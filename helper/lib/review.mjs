@@ -345,6 +345,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     try {
       late = mismatch(await read(), "after_review");
     } catch (error) {
+      if (error instanceof GhError && error.code === "cancelled") {
+        return done("cancelled", { detail: error.message });
+      }
       if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
         return done("failed", { reason: "versions_not_confirmed", detail: error.message });
       }
@@ -360,7 +363,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       posted = await postComment(gh, name, target.number, body);
     } catch (error) {
       if (error instanceof GhError) {
-        return done("failed", { reason: "post_failed", detail: error.message });
+        // A run cancelled while posting cannot tell whether the comment
+        // reached GitHub, so it does not say that nothing was posted.
+        return done("failed", { reason: error.code === "cancelled" ? "post_not_verified" : "post_failed", detail: error.message });
       }
       throw error;
     }

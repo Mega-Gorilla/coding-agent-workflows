@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { main } from "../bridge.mjs";
 import { createStopper, runProcess } from "../lib/codex.mjs";
+import { GhError } from "../lib/gh.mjs";
 import { isChatId, readPullRequestChat } from "../lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../lib/request.mjs";
 import { REVIEW_SCHEMA } from "../lib/review.mjs";
@@ -607,6 +608,28 @@ test("a cancelled review stops Codex and every program behind it, posts nothing,
     const refused = await context.run(await context.request(), "code", { run });
     assert.deepEqual([refused.result, refused.reason], ["cancelled", "cancelled"]);
     assert.equal((await starts(context)).length, before);
+    assert.deepEqual(await leftovers(context), []);
+  });
+});
+
+test("a run cancelled after Codex answered says whether something may have been posted", async () => {
+  await lab(async (context) => {
+    await context.answers();
+    // The helper's own `gh` refuses calls in this way once a run is cancelled.
+    const refuse = () => Promise.reject(new GhError("the run was cancelled", { cancelled: true }));
+    let answered = false;
+    const run = async (command, ...rest) => {
+      const result = await runProcess(command, ...rest);
+      answered ||= command !== "git";
+      return result;
+    };
+    // Cancelled before posting: nothing was posted, and the result says so.
+    const before = await context.run(await context.request(), "code", { run, through: (...args) => (answered ? refuse() : context.gh(...args)) });
+    assert.equal(before.result, "cancelled");
+    assert.deepEqual(context.gh.posted, []);
+    // Cancelled while posting: whether the comment arrived is not known.
+    const during = await context.run(await context.request(), "code", { through: (args, ...rest) => (args.includes("POST") ? refuse() : context.gh(args, ...rest)) });
+    assert.deepEqual([during.result, during.reason], ["failed", "post_not_verified"]);
     assert.deepEqual(await leftovers(context), []);
   });
 });
