@@ -23,7 +23,8 @@ The helper is kept small by these rules. Changing them needs a plan update first
 - It does not pin model names or reasoning effort.
 - Arguments go to `gh` and other programs as arrays, never through a shell.
 - Add a command only after checking that a Skill or an existing CLI feature cannot do the job.
-- `status` is read-only: it must not write to GitHub or start Codex.
+- `status` is read-only: it must not write to GitHub or start Codex. The only write to GitHub is the one comment `review` posts on the pull request it was given.
+- It posts an answer from Codex unchanged, and only after checking its record against the request and the current SHAs.
 - It targets native Windows only. Branches for other systems are not verified and carry no guarantee; do not add work to support them without a plan update.
 
 Do not add any other runtime, generated script, or committed state file.
@@ -106,5 +107,5 @@ Test installers only against scratch roots. Never test destructive migration aga
 - Exercise fresh install, repeat install, modified-file protection, dry-run legacy detection, explicit backup migration, force update, Windows PowerShell 5.1, and PowerShell/POSIX manifest alternation in scratch roots.
 - Verify that `-WhatIf` / `--dry-run` leaves every scratch agent root byte-identical, including with migration requested, and that a newer -> older -> newer package sequence refuses the downgrade, keeps the manifest unchanged, and still updates the newer Skills afterward. Also cover an existing manifest with a missing, empty, or invalid-JSON `packageVersion`, a manifest whose `packageVersion` line is readable but whose JSON is truncated, has appended garbage, or has an inserted unknown line, cross-acceptance of manifests written by every installer (with and without migrations), a second and third `--migrate-legacy` run by every writer order followed by a normal run of every installer, an invalid package `VERSION` on a fresh root, and version grammar boundaries (4 vs 5 components, 9 vs 10 digits) with identical exit codes in both installers.
 - Confirm `.md`, `.sh`, and `.mjs` use LF and `.ps1` uses CRLF according to `.gitattributes`.
-- Run `node --test "helper/test/*.test.mjs"` after any change under `helper/`. The tests use synthetic records only; they must not call GitHub, start Codex, or read real credentials. When a state rule changes, update `helper/README.md` and the plan in the same change.
+- Run `node --test "helper/test/*.test.mjs"` after any change under `helper/`. The tests use synthetic records and a throwaway local Git repository only; they must not call GitHub, start Codex, or read real credentials. When a state rule changes, update `helper/README.md` and the plan in the same change.
 - Verify that the three protocol references (`pr-review`, `pr-followup`, `pr-cleanup`) have the same SHA-256, and that `pr-cleanup` documents the same status set, item outcomes, deletion safety rules, and `coding-agent-cleanup:v1` fields in `SKILL.md`, `references/cleanup.md`, `references/examples.md`, and README.
