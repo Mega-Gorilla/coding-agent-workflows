@@ -1,0 +1,445 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { main } from "../bridge.mjs";
+import { askProjectChat, askPullRequestChat, deletePullRequestChat, execArguments, searchNotice, withLock } from "../lib/chats.mjs";
+import { close, CLOSE_SCHEMA } from "../lib/close.mjs";
+import { readPullRequestChat, writeProjectChat } from "../lib/registry.mjs";
+
+const REPOSITORY = "example/project";
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+
+// A scratch folder with the stand-in Codex, a bridge home, and a work area.
+// No real Codex is started and no real credential is read.
+async function lab(run) {
+  const directory = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    const script = join(directory, "fake-codex.mjs");
+    await copyFile(fileURLToPath(new URL("./fake-codex.mjs", import.meta.url)), script);
+    const home = join(directory, "home");
+    const cwd = join(directory, "work");
+    const tmpRoot = join(directory, "tmp");
+    await Promise.all([mkdir(home), mkdir(cwd), mkdir(tmpRoot)]);
+    const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: script, GH_TOKEN: "synthetic", GITHUB_TOKEN: "synthetic" };
+    const state = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8").catch(() => '{"chats":[]}'));
+    const setState = (value) => writeFile(join(directory, "state.json"), JSON.stringify(value));
+    const behave = async (behavior) => setState({ ...(await state()), behavior });
+    const calls = async () =>
+      (await readFile(join(directory, "calls.jsonl"), "utf8").catch(() => ""))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    return await run({ directory, home, cwd, tmpRoot, source, state, setState, behave, calls });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+const ask = (context, number, extra = {}) =>
+  askPullRequestChat({ repository: REPOSITORY, number, request: `review ${number}`, search: "disabled", read: ["/target"], cwd: context.cwd, home: context.home, source: context.source, platform: "win32", ...extra });
+const remove = (context, number) => deletePullRequestChat({ repository: REPOSITORY, number, home: context.home, source: context.source });
+const noted = async (context, number) => (await readPullRequestChat(REPOSITORY, number, { home: context.home })).entry;
+
+function gh(pulls) {
+  const calls = [];
+  const fake = async (args) => {
+    calls.push(args.join(" "));
+    if (args[0] === "repo") {
+      return { code: 0, stdout: `${REPOSITORY}\n`, stderr: "" };
+    }
+    const value = pulls[args.at(-1)];
+    return value === undefined ? { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" } : { code: 0, stdout: JSON.stringify(value), stderr: "" };
+  };
+  fake.calls = calls;
+  return fake;
+}
+
+test("builds the same launch settings for a new chat and for a resumed one", () => {
+  const options = { read: ["/target"], cwd: "/work", search: "live", outputFile: "/work/out.txt", platform: "win32" };
+  const fresh = execArguments(options);
+  const resumed = execArguments({ ...options, resumeId: PROJECT_CHAT });
+  assert.deepEqual(fresh, [
+    "exec",
+    "--ignore-user-config",
+    "-c",
+    "windows.sandbox=mxc",
+    "-c",
+    'permissions.review={filesystem={":minimal"="read","/target"="read","/work"="write"},network={enabled=false}}',
+    "-c",
+    'default_permissions="review"',
+    "-c",
+    'web_search="live"',
+    "-C",
+    "/work",
+    "--skip-git-repo-check",
+    "--json",
+    "-o",
+    "/work/out.txt",
+    "-",
+  ]);
+  // Resuming adds only `resume <id>`; every setting is passed again.
+  assert.deepEqual(resumed, [...fresh.slice(0, -1), "resume", PROJECT_CHAT, "-"]);
+  assert.ok(execArguments({ ...options, search: "disabled" }).includes('web_search="disabled"'));
+});
+
+test("refuses to start without an explicit search setting or by a chat name", () => {
+  const options = { read: [], cwd: "/work", outputFile: "/work/out.txt" };
+  assert.throws(() => execArguments(options), TypeError);
+  assert.throws(() => execArguments({ ...options, search: "cached" }), TypeError);
+  assert.throws(() => execArguments({ ...options, search: "live", resumeId: "PR 7 review" }), TypeError);
+});
+
+test("starts a temporary chat on the first review and resumes the same chat afterwards", async () => {
+  await lab(async (context) => {
+    const first = await ask(context, 7);
+    assert.deepEqual(first, { result: "ok", mode: "new", last_message: "answer 1" });
+    const entry = await noted(context, 7);
+    assert.match(entry.chat_id, UUID);
+    assert.deepEqual((await context.state()).chats, [entry.chat_id]);
+
+    const second = await ask(context, 7, { search: "live" });
+    assert.deepEqual(second, { result: "ok", mode: "resumed", last_message: "answer 2" });
+    assert.equal((await noted(context, 7)).chat_id, entry.chat_id);
+    assert.equal((await context.state()).chats.length, 1);
+    // No result carries the chat id.
+    assert.ok(!JSON.stringify([first, second]).includes(entry.chat_id));
+
+    const [started, resumed] = await context.calls();
+    assert.deepEqual(resumed.args.slice(-3), ["resume", entry.chat_id, "-"]);
+    assert.ok(!started.args.includes("resume"));
+    for (const call of [started, resumed]) {
+      assert.equal(call.args[0], "exec");
+      assert.ok(call.args.includes("--ignore-user-config"));
+      assert.ok(call.args.includes("windows.sandbox=mxc"));
+      assert.ok(call.args.includes('default_permissions="review"'));
+      assert.equal(call.args[call.args.indexOf("-C") + 1], context.cwd);
+      // Codex is started inside the work area, not where the helper was run.
+      assert.ok(call.cwd.endsWith("work"));
+      const names = call.env.map((name) => name.toUpperCase());
+      assert.ok(!names.includes("GH_TOKEN") && !names.includes("GITHUB_TOKEN"));
+    }
+    // Same permission profile both times; the search setting is always explicit.
+    const profile = (call) => call.args.find((value) => value.startsWith("permissions.review="));
+    assert.equal(profile(started), profile(resumed));
+    assert.ok(started.args.includes('web_search="disabled"'));
+    assert.ok(resumed.args.includes('web_search="live"'));
+    // The request is passed on standard input, followed by the matching search line.
+    assert.equal(started.input, `review 7\n\n${searchNotice("disabled")}\n`);
+    assert.equal(resumed.input, `review 7\n\n${searchNotice("live")}\n`);
+    // The answer file is the only thing left in the work area.
+    assert.ok((await readdir(context.cwd)).every((name) => name.startsWith("bridge-last-message-")));
+  });
+});
+
+test("keeps the chats of different pull requests apart", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    await ask(context, 8);
+    await ask(context, 7);
+    const [seven, eight] = [await noted(context, 7), await noted(context, 8)];
+    assert.notEqual(seven.chat_id, eight.chat_id);
+    const calls = await context.calls();
+    assert.deepEqual(calls[2].args.slice(-3), ["resume", seven.chat_id, "-"]);
+  });
+});
+
+test("after the note is lost, starts a new chat and leaves the old one alone", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const old = (await noted(context, 7)).chat_id;
+    await rm(join(context.home, "pr-chats.json"));
+
+    const again = await ask(context, 7, { earlierChatMayRemain: true });
+    assert.equal(again.mode, "new");
+    const current = await noted(context, 7);
+    assert.notEqual(current.chat_id, old);
+    assert.equal(current.earlier_chat_may_remain, true);
+    // The old chat was neither resumed nor deleted.
+    assert.ok(!(await context.calls()).some((call) => call.args.includes(old) && call.args.includes("resume")));
+
+    assert.deepEqual(await remove(context, 7), { result: "deleted", earlier_chat_may_remain: true });
+    assert.deepEqual((await context.state()).chats, [old]);
+  });
+});
+
+test("replaces a lost chat on request without deleting the old one", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const old = (await noted(context, 7)).chat_id;
+    const replaced = await ask(context, 7, { replace: true });
+    assert.equal(replaced.mode, "new");
+    const current = await noted(context, 7);
+    assert.notEqual(current.chat_id, old);
+    assert.equal(current.earlier_chat_may_remain, true);
+    assert.equal((await context.state()).chats.length, 2);
+  });
+});
+
+test("reports why a resumed chat could not be used and keeps the note", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const id = (await noted(context, 7)).chat_id;
+
+    await context.behave({ exec: "fail" });
+    const failed = await ask(context, 7);
+    assert.equal(failed.result, "failed");
+    assert.equal(failed.mode, "resumed");
+    assert.equal(failed.reason, "codex_failed");
+    assert.equal(failed.detail, "Error: synthetic failure for <chat>");
+
+    await context.behave({ exec: "active_writer" });
+    assert.equal((await ask(context, 7)).reason, "chat_in_use");
+
+    await context.behave({ exec: "other_chat" });
+    assert.equal((await ask(context, 7)).reason, "unexpected_chat");
+
+    await context.behave({ exec: "no_answer" });
+    assert.equal((await ask(context, 7)).reason, "no_answer");
+
+    assert.equal((await noted(context, 7)).chat_id, id);
+  });
+});
+
+test("notes a new chat even when its first run fails, and fails when no id is reported", async () => {
+  await lab(async (context) => {
+    await context.behave({ exec: "fail_after_start" });
+    const failed = await ask(context, 7);
+    assert.deepEqual([failed.result, failed.mode, failed.reason], ["failed", "new", "codex_failed"]);
+    const entry = await noted(context, 7);
+    assert.deepEqual((await context.state()).chats, [entry.chat_id]);
+
+    await context.behave({ exec: "no_event" });
+    const silent = await ask(context, 8);
+    assert.deepEqual([silent.result, silent.reason], ["failed", "no_chat_id"]);
+    assert.equal(await noted(context, 8), null);
+  });
+});
+
+test("does not start Codex when the note cannot be read or Codex is missing", async () => {
+  await lab(async (context) => {
+    await writeFile(join(context.home, "pr-chats.json"), "{ not json");
+    const unreadable = await ask(context, 7);
+    assert.deepEqual([unreadable.result, unreadable.reason], ["failed", "unreadable_note"]);
+    assert.deepEqual(await context.calls(), []);
+    assert.deepEqual(await remove(context, 7), { result: "none_noted", reason: "unreadable_note", earlier_chat_may_remain: false });
+
+    await rm(join(context.home, "pr-chats.json"));
+    const missing = await ask(context, 7, { source: { ...context.source, CODING_AGENT_BRIDGE_CODEX: join(context.directory, "missing.mjs") } });
+    assert.deepEqual([missing.result, missing.reason], ["failed", "codex_not_found"]);
+  });
+});
+
+test("deletes only the chat noted for the pull request", async () => {
+  await lab(async (context) => {
+    assert.deepEqual(await remove(context, 7), { result: "none_noted", earlier_chat_may_remain: false });
+    await ask(context, 7);
+    await ask(context, 8);
+    const other = (await noted(context, 8)).chat_id;
+
+    assert.deepEqual(await remove(context, 7), { result: "deleted", earlier_chat_may_remain: false });
+    assert.deepEqual((await context.state()).chats, [other]);
+    const entry = await noted(context, 7);
+    assert.equal(entry.chat_id, null);
+    assert.ok(entry.deleted_at);
+    // Running again does not ask Codex again.
+    const before = (await context.calls()).length;
+    assert.deepEqual(await remove(context, 7), { result: "already_deleted", earlier_chat_may_remain: false });
+    assert.equal((await context.calls()).length, before);
+  });
+});
+
+test("reports a chat it could not delete and keeps its note", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const id = (await noted(context, 7)).chat_id;
+    await context.behave({ delete: "fail" });
+    const result = await remove(context, 7);
+    assert.deepEqual(result, { result: "not_deleted", reason: "delete_failed", detail: "Error: failed to delete session", earlier_chat_may_remain: false });
+    assert.equal((await noted(context, 7)).chat_id, id);
+  });
+});
+
+test("ignores a note entry whose stored target does not match", async () => {
+  await lab(async (context) => {
+    await ask(context, 8);
+    const note = JSON.parse(await readFile(join(context.home, "pr-chats.json"), "utf8"));
+    // An entry filed under pull request 7 that says it belongs to 8.
+    note.pull_requests[`${REPOSITORY}#7`] = note.pull_requests[`${REPOSITORY}#8`];
+    await writeFile(join(context.home, "pr-chats.json"), JSON.stringify(note));
+    assert.equal(await noted(context, 7), null);
+    assert.deepEqual(await remove(context, 7), { result: "none_noted", earlier_chat_may_remain: false });
+    assert.equal((await context.state()).chats.length, 1);
+    assert.equal((await ask(context, 7)).mode, "new");
+    assert.equal((await context.state()).chats.length, 2);
+  });
+});
+
+test("asks the registered project chat in a scratch folder that is removed", async () => {
+  await lab(async (context) => {
+    const options = { repository: REPOSITORY, request: "merged", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source };
+    assert.equal((await askProjectChat(options)).reason, "no_project_chat");
+    assert.deepEqual(await context.calls(), []);
+
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await context.setState({ chats: [PROJECT_CHAT] });
+    assert.deepEqual(await askProjectChat(options), { result: "ok", last_message: "answer 1" });
+    const [call] = await context.calls();
+    assert.deepEqual(call.args.slice(-3), ["resume", PROJECT_CHAT, "-"]);
+    assert.ok(call.args.includes('web_search="disabled"'));
+    assert.ok(call.args[call.args.indexOf("-C") + 1].startsWith(context.tmpRoot));
+    assert.deepEqual(await readdir(context.tmpRoot), []);
+    assert.deepEqual(await readdir(join(context.home, "locks")), []);
+
+    await context.behave({ exec: "active_writer" });
+    assert.equal((await askProjectChat(options)).reason, "chat_in_use");
+  });
+});
+
+test("makes requests to one chat wait for each other, and takes over a lock left behind", async () => {
+  await lab(async (context) => {
+    const order = [];
+    const slow = withLock(context.home, "x", async () => {
+      order.push("first starts");
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      order.push("first ends");
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const waiting = withLock(context.home, "x", async () => order.push("second runs"), { pollMs: 20 });
+    const impatient = await withLock(context.home, "x", async () => order.push("never"), { waitMs: 0 });
+    assert.deepEqual(impatient, { busy: true });
+    await Promise.all([slow, waiting]);
+    assert.deepEqual(order, ["first starts", "first ends", "second runs"]);
+
+    // A lock whose process is gone does not block.
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(join(context.home, "locks", "x.lock"), JSON.stringify({ pid: gone, started_at: new Date().toISOString() }));
+    assert.deepEqual(await withLock(context.home, "x", async () => "ran", { waitMs: 0 }), { busy: false, value: "ran" });
+    assert.deepEqual(await readdir(join(context.home, "locks")), []);
+  });
+});
+
+test("close does nothing for a pull request that is not merged", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const reportFile = join(context.directory, "report.md");
+    await writeFile(reportFile, "merged 7\n");
+    const before = (await context.calls()).length;
+    const result = await close(gh({ "repos/example/project/pulls/7": { merged: false } }), { target: { number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
+    assert.deepEqual(result, {
+      schema: CLOSE_SCHEMA,
+      target: { repository: REPOSITORY, number: 7, merged: false },
+      result: "not_merged",
+      report: { result: "skipped" },
+      temporary_chat: { result: "skipped" },
+    });
+    assert.equal((await context.calls()).length, before);
+    assert.match((await noted(context, 7)).chat_id, UUID);
+  });
+});
+
+test("close reports to the project chat, deletes the temporary chat, and repeats neither", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const temporary = (await noted(context, 7)).chat_id;
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await context.setState({ chats: [temporary, PROJECT_CHAT] });
+    const reportFile = join(context.directory, "report.md");
+    await writeFile(reportFile, "merged 7\n");
+    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
+    const options = { home: context.home, source: context.source, tmpRoot: context.tmpRoot };
+
+    const first = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, options);
+    assert.deepEqual(first, {
+      schema: CLOSE_SCHEMA,
+      target: { repository: REPOSITORY, number: 7, merged: true, merge_commit_sha: "a".repeat(40) },
+      result: "done",
+      report: { result: "sent" },
+      temporary_chat: { result: "deleted", earlier_chat_may_remain: false },
+    });
+    // The project chat is never deleted.
+    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
+    const calls = await context.calls();
+    const report = calls.at(-2);
+    assert.deepEqual(report.args.slice(-3), ["resume", PROJECT_CHAT, "-"]);
+    // A report never searches, and carries no credential.
+    assert.ok(report.args.includes('web_search="disabled"'));
+    assert.equal(report.input, `merged 7\n\n${searchNotice("disabled")}\n`);
+    assert.ok(!report.env.map((name) => name.toUpperCase()).includes("GH_TOKEN"));
+    assert.deepEqual(calls.at(-1).args, ["delete", temporary, "--force"]);
+    assert.ok(!JSON.stringify(first).includes(temporary) && !JSON.stringify(first).includes(PROJECT_CHAT));
+
+    const second = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, options);
+    assert.deepEqual([second.result, second.report.result, second.temporary_chat.result], ["done", "already_sent", "already_deleted"]);
+    assert.equal((await context.calls()).length, calls.length);
+  });
+});
+
+test("close still deletes when the report fails, and a second run only reports", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const reportFile = join(context.directory, "report.md");
+    await writeFile(reportFile, "merged 7\n");
+    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
+    const options = { home: context.home, source: context.source, tmpRoot: context.tmpRoot };
+
+    const first = await close(pulls, { target: { owner: "example", repo: "project", number: 7 }, repository: null, reportFile }, options);
+    assert.equal(first.result, "partial");
+    assert.deepEqual([first.report.result, first.report.reason], ["failed", "no_project_chat"]);
+    assert.equal(first.temporary_chat.result, "deleted");
+    assert.deepEqual((await context.state()).chats, []);
+
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await context.setState({ chats: [PROJECT_CHAT] });
+    const before = (await context.calls()).length;
+    const second = await close(pulls, { target: { number: 7 }, repository: { owner: "example", repo: "project" }, reportFile }, options);
+    assert.deepEqual([second.result, second.report.result, second.temporary_chat.result], ["done", "sent", "already_deleted"]);
+    const added = (await context.calls()).slice(before);
+    assert.equal(added.length, 1);
+    assert.equal(added[0].args[0], "exec");
+  });
+});
+
+test("close without a noted chat reports and says that nothing was deleted", async () => {
+  await lab(async (context) => {
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await context.setState({ chats: [PROJECT_CHAT, "12121212-3434-4565-8787-909090909090"] });
+    const reportFile = join(context.directory, "report.md");
+    await writeFile(reportFile, "merged 7\n");
+    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
+    const result = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
+    assert.deepEqual([result.result, result.report.result, result.temporary_chat.result], ["done", "sent", "none_noted"]);
+    // Nothing was looked up by name or title, and nothing was deleted.
+    assert.equal((await context.state()).chats.length, 2);
+    assert.ok(!(await context.calls()).some((call) => call.args[0] === "delete"));
+    // The report is kept, so a second run does not send it again.
+    assert.ok((await noted(context, 7)).reported_at);
+  });
+});
+
+test("close rejects a missing or empty report and wrong arguments", async () => {
+  await lab(async (context) => {
+    const printed = [];
+    const write = (text) => printed.push(JSON.parse(text));
+    const empty = join(context.directory, "empty.md");
+    await writeFile(empty, "  \n");
+    const pulls = gh({});
+    for (const argv of [
+      ["close"],
+      ["close", "7"],
+      ["close", "7", "--report"],
+      ["close", "7", "8", "--report", empty],
+      ["close", "7", "--report", empty],
+      ["close", "7", "--report", join(context.directory, "missing.md")],
+      ["status", "7", "--report", empty],
+    ]) {
+      assert.equal(await main(argv, { gh: pulls, write }), 2, argv.join(" "));
+      assert.equal(printed.at(-1).error.code, "usage");
+    }
+    assert.deepEqual(pulls.calls, []);
+  });
+});
