@@ -1,0 +1,193 @@
+// A scratch world for the `review` tests: the stand-in Codex, a bridge home,
+// a small Git repository to fetch from, and a stand-in GitHub that keeps the
+// comments it is sent. Nothing here talks to GitHub, starts the real Codex,
+// or reads a real credential.
+
+import { execFileSync } from "node:child_process";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { writeProjectChat } from "../lib/registry.mjs";
+import { status as readStatus } from "../bridge.mjs";
+import { review } from "../lib/review.mjs";
+import { marker } from "./fixtures.mjs";
+
+export const REPOSITORY = "example/project";
+export const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+export const WORKFLOW = "11111111-1111-4111-8111-111111111111";
+const API = "repos/example/project";
+
+// A repository with a base branch and a feature branch of two commits.
+// Returns { path, base, previous, head, commit(branch, file, text) }.
+async function repository(directory) {
+  const path = join(directory, "origin");
+  await mkdir(path);
+  const config = join(directory, "gitconfig-for-tests");
+  await writeFile(config, "");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...args) => execFileSync("git", ["-C", path, "-c", "user.name=test", "-c", "user.email=test@example.invalid", ...args], { encoding: "utf8", env }).trim();
+  const commit = async (branch, file, text) => {
+    git("checkout", "-q", branch);
+    await writeFile(join(path, file), text);
+    git("add", ".");
+    git("commit", "-q", "-m", `change ${file}`);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q", "-b", "main", "--template=");
+  // Lets a commit be fetched by its SHA, as GitHub does.
+  git("config", "uploadpack.allowAnySHA1InWant", "true");
+  await writeFile(join(path, "app.js"), "export const one = 1;\n");
+  git("add", ".");
+  git("commit", "-q", "-m", "first");
+  const base = git("rev-parse", "HEAD");
+  git("branch", "feature");
+  const previous = await commit("feature", "app.js", "export const one = 1;\nexport const two = 2;\n");
+  const lines = Array.from({ length: 320 }, (_, index) => `export const value${index} = ${index}; // 行 ${index}`);
+  const head = await commit("feature", "values.js", `${lines.join("\n")}\n`);
+  return { path, base, previous, head, commit };
+}
+
+// A stand-in for `gh`. Comments that are posted are kept and returned by
+// later reads, so a run can be followed by another.
+function github(world) {
+  const posted = [];
+  const user = (login) => ({ login, type: "User" });
+  const gh = async (args, { input } = {}) => {
+    if (args[0] === "repo") {
+      return { code: 0, stdout: `${REPOSITORY}\n`, stderr: "" };
+    }
+    if (args[1] === "graphql") {
+      const nodes = JSON.parse(input).variables.ids.map((id) => ({ id, lastEditedAt: null }));
+      return { code: 0, stdout: JSON.stringify({ data: { nodes } }), stderr: "" };
+    }
+    const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+    if (args.includes("POST")) {
+      if (world.postFails) {
+        return { code: 1, stdout: "{}", stderr: "gh: Server Error (HTTP 502)" };
+      }
+      const path = args[args.indexOf("POST") + 1];
+      if (path !== `${API}/issues/7/comments`) {
+        return { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
+      }
+      world.beforePost?.();
+      const added = world.comment(JSON.parse(input).body, { user: user(world.poster) });
+      posted.push(added);
+      world.onPost?.();
+      return ok(added);
+    }
+    const [path, query = ""] = args.at(-1).split("?");
+    const page = Number(/(?:^|&)page=(\d+)/.exec(query)?.[1] ?? 1);
+    const list = (items) => ok(items.slice((page - 1) * 100, page * 100));
+    world.reads += 1;
+    switch (path) {
+      case `${API}/issues/7`:
+        return ok(world.isIssue ? { html_url: "https://github.com/example/project/issues/7", state: "open" } : { pull_request: {}, html_url: "https://github.com/example/project/pull/7", state: "open" });
+      case `${API}/pulls/7`:
+        return ok({
+          html_url: "https://github.com/example/project/pull/7",
+          state: world.state,
+          merged: false,
+          draft: false,
+          changed_files: 2,
+          user: user("maintainer"),
+          base: { ref: "main", repo: { full_name: REPOSITORY, clone_url: "https://github.com/example/project.git", visibility: world.visibility, private: world.visibility !== "public" } },
+          head: { ref: "feature", sha: world.head, repo: { full_name: world.fork ? "outsider/project" : REPOSITORY } },
+        });
+      case `${API}/branches/main`:
+        return ok({ commit: { sha: world.base } });
+      case `${API}/pulls/7/files`:
+        return list([{ filename: "app.js" }, { filename: "values.js" }]);
+      case `${API}/issues/7/comments`:
+        return list(world.comments);
+      case `${API}/pulls/7/reviews`:
+      case `${API}/pulls/7/comments`:
+        return list([]);
+      case `${API}/collaborators/maintainer/permission`:
+        return ok({ permission: "admin", user: { permissions: { push: true } } });
+      case `${API}/collaborators/outsider/permission`:
+        return ok({ permission: "read", user: { permissions: { push: false } } });
+      default:
+        return { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
+    }
+  };
+  gh.posted = posted;
+  return gh;
+}
+
+// Runs `test` with a context that has everything a review run needs.
+export async function lab(test) {
+  const directory = await mkdtemp(join(tmpdir(), "bridge-review-test-"));
+  try {
+    const script = join(directory, "fake-codex.mjs");
+    await copyFile(fileURLToPath(new URL("./fake-codex.mjs", import.meta.url)), script);
+    const home = join(directory, "home");
+    const tmpRoot = join(directory, "tmp");
+    await Promise.all([mkdir(home), mkdir(tmpRoot)]);
+    const origin = await repository(directory);
+    const world = {
+      head: origin.head,
+      base: origin.base,
+      state: "open",
+      visibility: "public",
+      fork: false,
+      isIssue: false,
+      poster: "maintainer",
+      postFails: false,
+      comments: [],
+      reads: 0,
+      beforePost: null,
+      onPost: null,
+      nextId: 500,
+      // Adds a comment as GitHub would store it and returns it.
+      comment(body, extra = {}) {
+        world.nextId += 1;
+        const at = `2026-01-01T00:${String(world.nextId % 60).padStart(2, "0")}:00Z`;
+        const added = { id: world.nextId, node_id: `IC_${world.nextId}`, user: { login: "maintainer", type: "User" }, created_at: at, updated_at: at, html_url: `https://github.com/example/project/pull/7#issuecomment-${world.nextId}`, body, ...extra };
+        world.comments.push(added);
+        return added;
+      },
+    };
+    const gh = github(world);
+    // The stand-in Codex keeps its chat records here, and the helper reads
+    // them from here: never from the real Codex folder.
+    const codexHome = join(directory, "codex-home");
+    await mkdir(codexHome);
+    await writeFile(join(codexHome, "synthetic-codex-home"), "");
+    const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: script, CODEX_HOME: codexHome, GH_TOKEN: "synthetic", GITHUB_TOKEN: "synthetic" };
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home });
+    const state = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8").catch(() => '{"chats":[]}'));
+    const setState = async (change) => writeFile(join(directory, "state.json"), JSON.stringify({ ...(await state()), ...change }));
+    await setState({ chats: [PROJECT_CHAT] });
+    const calls = async () =>
+      (await readFile(join(directory, "calls.jsonl"), "utf8").catch(() => ""))
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    let files = 0;
+    // Writes a request file. `fields` replaces header fields.
+    const request = async (kind = "code", fields = {}, text = "この PR をレビューしてください。\n") => {
+      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : {}), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", ...fields };
+      files += 1;
+      const file = join(directory, `request-${files}.md`);
+      const lines = Object.entries(header).map(([key, value]) => `${key}: ${value}`);
+      await writeFile(file, `<!-- coding-agent-request:v1\n${lines.join("\n")}\n-->\n\n${text}`);
+      return file;
+    };
+    // What the stand-in Codex answers: a review of the current head.
+    const answers = (decision = "approved", fields = {}, type = "review") => {
+      const record =
+        type === "review"
+          ? { workflow_id: WORKFLOW, origin_event_id: "none", decision, head_sha: world.head, finding_statuses: decision === "changes_requested" ? "F1=open" : "none", ...fields }
+          : { workflow_id: WORKFLOW, decision, head_sha: world.head, base_sha: world.base, finding_statuses: "none", ...fields };
+      return setState({ answer: `## レビュー結果\n\n本文です。\n\n${marker(type, record)}\n\nby.Spock\n` });
+    };
+    const run = (requestFile, kind = "code", extra = {}) =>
+      review(gh, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });
+    // What `status` says, read from the records alone.
+    const status = () => readStatus(gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    return await test({ directory, home, tmpRoot, origin, world, gh, source, state, setState, calls, request, answers, run, status });
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+}

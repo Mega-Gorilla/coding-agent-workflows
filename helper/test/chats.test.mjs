@@ -44,6 +44,8 @@ const ask = (context, number, extra = {}) =>
   askPullRequestChat({ repository: REPOSITORY, number, request: `review ${number}`, search: "disabled", read: ["/target"], cwd: context.cwd, home: context.home, source: context.source, platform: "win32", ...extra });
 const remove = (context, number) => deletePullRequestChat({ repository: REPOSITORY, number, home: context.home, source: context.source });
 const noted = async (context, number) => (await readPullRequestChat(REPOSITORY, number, { home: context.home })).entry;
+// A result without the event log, which is compared separately.
+const plain = ({ events, ...rest }) => rest;
 
 function gh(pulls) {
   const calls = [];
@@ -112,13 +114,15 @@ test("refuses to start without an explicit search setting or by a chat name", ()
 test("starts a temporary chat on the first review and resumes the same chat afterwards", async () => {
   await lab(async (context) => {
     const first = await ask(context, 7);
-    assert.deepEqual(first, { result: "ok", mode: "new", last_message: "answer 1" });
+    assert.deepEqual(plain(first), { result: "ok", mode: "new", last_message: "answer 1" });
+    // The event log is returned for the run log, with the chat id taken out.
+    assert.ok(first.events.includes('"thread_id":"<chat>"'));
     const entry = await noted(context, 7);
     assert.match(entry.chat_id, UUID);
     assert.deepEqual((await context.state()).chats, [entry.chat_id]);
 
     const second = await ask(context, 7, { search: "live" });
-    assert.deepEqual(second, { result: "ok", mode: "resumed", last_message: "answer 2" });
+    assert.deepEqual(plain(second), { result: "ok", mode: "resumed", last_message: "answer 2" });
     assert.equal((await noted(context, 7)).chat_id, entry.chat_id);
     assert.equal((await context.state()).chats.length, 1);
     // No result carries the chat id.
@@ -305,7 +309,9 @@ test("asks the registered project chat in a scratch folder that is removed", asy
 
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
     await context.setState({ chats: [PROJECT_CHAT] });
-    assert.deepEqual(await askProjectChat(options), { result: "ok", last_message: "answer 1" });
+    const answered = await askProjectChat(options);
+    assert.deepEqual(plain(answered), { result: "ok", last_message: "answer 1" });
+    assert.ok(!answered.events.includes(PROJECT_CHAT));
     const [call] = await context.calls();
     assert.deepEqual(call.args.slice(-3), ["resume", PROJECT_CHAT, "-"]);
     assert.ok(call.args.includes('web_search="disabled"'));
@@ -546,7 +552,7 @@ test("tells a chat that no longer exists apart, so that the caller can start a n
     await context.setState({ chats: [] });
 
     const missing = await ask(context, 7);
-    assert.deepEqual(missing, {
+    assert.deepEqual(plain(missing), {
       result: "failed",
       reason: "chat_not_found",
       detail: "Error: thread/resume: thread/resume failed: no rollout found for thread id <chat> (code -32600)",

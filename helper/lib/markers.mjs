@@ -74,9 +74,9 @@ export function parseStatusList(value) {
 const sha = matches(SHA, "a complete 40-character lowercase SHA");
 const uuid = matches(UUID, "a lowercase UUID");
 
-// The last three formats (consistency-review, user-request, revision-request)
-// are drafts: the plan still calls them proposals. They are read so that
-// `status` can be exercised end to end, and may change.
+// The last two formats (user-request, revision-request) are drafts: the plan
+// still calls them proposals. They are read so that `status` can be exercised
+// end to end, and may change. The consistency-review format is settled.
 const SCHEMAS = {
   review: {
     fields: {

@@ -2,11 +2,23 @@
 // CODING_AGENT_BRIDGE_CODEX. It keeps its chats in files beside itself, so
 // each test copies it into its own scratch folder. It never calls a model.
 //
-//   state.json     { chats: [ids], behavior: { exec?, delete? }, answers: n }
+//   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper? }, answers: n, answer? }
 //   calls.jsonl    one line per start: arguments, variable names, input, cwd
+//
+// When the folder next to the working folder holds diff files (as in a
+// review run), it "reads" them: it prints one command event per file, as
+// `behavior.read` says. `answer` replaces the last message it writes.
+//
+// Like Codex, it keeps a record of each chat under CODEX_HOME, with what the
+// model was given as the output of each command. `behavior.shown` says how
+// that differs from what the command printed: `all` (the same), `cut` (the
+// middle left out), `plain` (stored as plain text), `none` (no record) or
+// `garbage` (a record that cannot be read). The record is written only into
+// a folder the tests marked as theirs, never into a real Codex folder.
 
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const here = (name) => new URL(`./${name}`, import.meta.url);
 const args = process.argv.slice(2);
@@ -20,7 +32,72 @@ state.behavior ??= {};
 state.answers ??= 0;
 const save = () => writeFileSync(here("state.json"), JSON.stringify(state));
 const input = readFileSync(0, "utf8");
-appendFileSync(here("calls.jsonl"), `${JSON.stringify({ args, env: Object.keys(process.env), input, cwd: process.cwd() })}\n`);
+appendFileSync(here("calls.jsonl"), `${JSON.stringify({ args, env: Object.keys(process.env), git_config: process.env.GIT_CONFIG_GLOBAL ?? null, input, cwd: process.cwd() })}\n`);
+
+// Adds to the record of the chat what the model was given for one command.
+function keepRecord(id, output) {
+  const home = process.env.CODEX_HOME;
+  const how = state.behavior.shown ?? "all";
+  if (!home || !existsSync(join(home, "synthetic-codex-home")) || how === "none") {
+    return;
+  }
+  const directory = join(home, "sessions", "2026", "01", "01");
+  mkdirSync(directory, { recursive: true });
+  const file = join(directory, `rollout-2026-01-01T00-00-00-${id}.jsonl`);
+  if (how === "garbage") {
+    writeFileSync(file, "this is not a record\n");
+    return;
+  }
+  let shown = output;
+  if (how === "cut") {
+    // Codex keeps the top and the end of a long output and drops the middle.
+    const lines = output.trimEnd().split("\r\n");
+    shown = `${[...lines.slice(0, 2), "…40 tokens truncated…", ...lines.slice(-1)].join("\r\n")}\r\n`;
+  }
+  const items = [
+    { type: "input_text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" },
+    { type: "input_text", text: shown },
+  ];
+  const entry = (payload) => `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "response_item", payload })}\n`;
+  if (!existsSync(file)) {
+    writeFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id } })}\n`);
+  }
+  const call = `call_${randomUUID()}`;
+  appendFileSync(file, entry({ type: "custom_tool_call", status: "completed", call_id: call, name: "exec", input: "const r = await tools.exec_command({cmd:\"…\"}); text(r.output);\n" }));
+  appendFileSync(file, entry({ type: "custom_tool_call_output", call_id: call, output: how === "plain" ? `Script completed\nOutput:\n${shown}` : JSON.stringify(items) }));
+}
+
+// One command event per diff file, with the output a shell would print.
+function readDiff(how, id) {
+  const directory = join(dirname(process.cwd()), "input", "diff");
+  if (!existsSync(directory) || how === "none") {
+    return;
+  }
+  const wanted = how === "full" || how === "since" ? how : null;
+  readdirSync(directory).sort().forEach((file, index) => {
+    if (wanted !== null && !file.startsWith(wanted)) {
+      return;
+    }
+    let lines = readFileSync(join(directory, file), "utf8").trimEnd().split("\n");
+    if (how === "head") {
+      // Only the top of the file, as `Select-Object -First 3` would give.
+      lines = lines.slice(0, 3);
+    } else if (how === "cut") {
+      // The middle left out, as a tool does with long output.
+      lines = [...lines.slice(0, 2), "[... 40 tokens truncated ...]", ...lines.slice(-1)];
+    } else if (how === "numbered") {
+      lines = lines.map((line, at) => `${at + 1}: ${line}`);
+    }
+    const ended = how === "failed" ? { exit_code: 1, status: "failed" } : { exit_code: 0, status: "completed" };
+    const item = { id: `item_${index + 1}`, type: "command_execution", command: `Get-Content -LiteralPath ${file}`, aggregated_output: `${lines.join("\r\n")}\r\n`, ...ended };
+    console.log(JSON.stringify({ type: "item.completed", item }));
+    keepRecord(id, item.aggregated_output);
+  });
+  if (state.behavior.tamper) {
+    const first = readdirSync(directory).sort()[0];
+    writeFileSync(join(directory, first), "changed by the reviewer\n");
+  }
+}
 
 function fail(message) {
   console.error(message);
@@ -64,9 +141,10 @@ if (args[0] === "exec") {
   if (behavior === "fail_after_start") {
     fail("Error: synthetic failure after the chat started");
   }
+  readDiff(state.behavior.read ?? "all", id);
   console.log(JSON.stringify({ type: "turn.completed" }));
   if (behavior !== "no_answer") {
-    writeFileSync(args[args.indexOf("-o") + 1], `answer ${state.answers}`);
+    writeFileSync(args[args.indexOf("-o") + 1], state.answer ?? `answer ${state.answers}`);
   }
   process.exit(0);
 }
