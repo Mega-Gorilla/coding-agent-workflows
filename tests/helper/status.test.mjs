@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeStatus } from "../lib/status.mjs";
+import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import {
   BASE2,
   HEAD,

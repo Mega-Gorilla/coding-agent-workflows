@@ -3,12 +3,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { parseMarkers } from "../lib/markers.mjs";
-import { mentionsRequestId, parseRequest, postedRequestId, requestId, requestIdLine } from "../lib/request.mjs";
-import { decideSearch, readSearchChoice } from "../lib/search.mjs";
-import { secretShapes } from "../lib/secrets.mjs";
-import { computeStatus } from "../lib/status.mjs";
-import { UsageError } from "../lib/target.mjs";
+import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
+import { mentionsRequestId, parseRequest, postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { decideSearch, readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
+import { secretShapes } from "../../skills/dev-cycle/scripts/lib/secrets.mjs";
+import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { BASE, HEAD, OLD, WF, WF2, cleanup, consistency, followup, review, snapshot } from "./fixtures.mjs";
 
 const header = (fields) => `<!-- coding-agent-request:v1\n${Object.entries(fields).map(([key, value]) => `${key}: ${value}`).join("\n")}\n-->\n\n本文\n`;

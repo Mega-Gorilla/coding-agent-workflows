@@ -5,13 +5,13 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cancelOnSignals, CANCEL_SIGNALS, main } from "../bridge.mjs";
-import { cleanup, listProcesses } from "../lib/cleanup.mjs";
-import { createStopper, runProcess } from "../lib/codex.mjs";
-import { createGh } from "../lib/gh.mjs";
-import { holdScratch, makeScratch, SCRATCH_NAME } from "../lib/scratch.mjs";
+import { cancelOnSignals, CANCEL_SIGNALS, main } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { cleanup, listProcesses } from "../../skills/dev-cycle/scripts/lib/cleanup.mjs";
+import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { createGh } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
+import { holdScratch, makeScratch, SCRATCH_NAME } from "../../skills/dev-cycle/scripts/lib/scratch.mjs";
 
-const lib = (name) => new URL(`../lib/${name}`, import.meta.url).href;
+const lib = (name) => new URL(`../../skills/dev-cycle/scripts/lib/${name}`, import.meta.url).href;
 const windowsOnly = { skip: process.platform !== "win32" && "the helper targets native Windows only" };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

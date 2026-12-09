@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { childEnvironment, CodexError, permissionOptions, resolveCodex, runCodex, runProcess, sandboxArguments, tomlString } from "../lib/codex.mjs";
+import { childEnvironment, CodexError, permissionOptions, resolveCodex, runCodex, runProcess, sandboxArguments, tomlString } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 
 async function scratch(run) {
   const directory = await mkdtemp(join(tmpdir(), "bridge-test-"));

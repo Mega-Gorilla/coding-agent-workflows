@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { main } from "../bridge.mjs";
-import { createStopper, runProcess } from "../lib/codex.mjs";
-import { GhError } from "../lib/gh.mjs";
-import { isChatId, readPullRequestChat } from "../lib/registry.mjs";
-import { postedRequestId, requestIdLine } from "../lib/request.mjs";
-import { REVIEW_SCHEMA } from "../lib/review.mjs";
-import { UsageError } from "../lib/target.mjs";
+import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
+import { isChatId, readPullRequestChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
+import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { marker } from "./fixtures.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
@@ -102,7 +104,7 @@ test("posts the first code review once, from a new temporary chat", async () => 
     // The request is passed on unchanged, followed by where to read.
     assert.ok(call.input.startsWith(await readFile(file, "utf8")));
     assert.ok(call.input.includes(join(input, "checkout")));
-    assert.ok(call.input.includes(join(input, "diff", "full-001-of-003.txt")));
+    assert.ok(call.input.includes(showCommand(join(input, "diff", "full-001-of-003.txt"))));
     assert.ok(call.input.includes("Web 検索を使えます"));
 
     // Nothing is left in the scratch area; the run log is kept.
@@ -784,4 +786,24 @@ test("the review command checks its arguments", async () => {
   assert.deepEqual(await run("review", "7", "--kind", "code", "--request", "x.md", "--report", "y.md"), [2, "review does not take --report"]);
   assert.deepEqual(await run("review", "7", "--kind", "code", "--request", "no-such-file.md"), [2, "the request file cannot be read"]);
   assert.deepEqual(await run("status", "7", "--request", "x.md"), [2, "status does not take --request"]);
+});
+
+test("the command given for reading shows Japanese text unchanged", { skip: process.platform !== "win32" }, async () => {
+  const root = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    // With the default settings, the last character of the first line takes
+    // the line break with it.
+    const text = "+日本語の差分：能力表示ソ\n+末尾が漢字\nlast line\n";
+    const file = join(root, "part.txt");
+    await writeFile(file, text);
+    for (const shell of ["powershell.exe", "pwsh.exe"]) {
+      const shown = spawnSync(shell, ["-NoProfile", "-Command", showCommand(file)], { encoding: "utf8" });
+      if (shown.error?.code === "ENOENT") {
+        continue;
+      }
+      assert.equal(shown.stdout.replace(/\r\n/g, "\n"), text, shell);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

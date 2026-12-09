@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseMarkers } from "../lib/markers.mjs";
+import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { HEAD, OLD, WF, cleanup, marker, review, userRequest } from "./fixtures.mjs";
 
 test("reads a valid review record surrounded by prose", () => {

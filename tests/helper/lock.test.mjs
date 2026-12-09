@@ -4,10 +4,10 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test } from "node:test";
-import { lockAddress, withLock } from "../lib/lock.mjs";
-import { readProjectChat } from "../lib/registry.mjs";
+import { lockAddress, withLock } from "../../skills/dev-cycle/scripts/lib/lock.mjs";
+import { readProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 
-const lib = (name) => new URL(`../lib/${name}`, import.meta.url).href;
+const lib = (name) => new URL(`../../skills/dev-cycle/scripts/lib/${name}`, import.meta.url).href;
 const windowsOnly = { skip: process.platform !== "win32" && "the helper targets native Windows only" };
 
 async function scratch(run) {
