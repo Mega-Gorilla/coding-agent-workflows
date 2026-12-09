@@ -74,7 +74,7 @@ export function snapshot(comments = [], overrides = {}) {
     },
     base_sha: BASE,
     base_sha_error: null,
-    files: { paths: ["src/app.js", "README.md"], truncated: false },
+    files: { paths: ["src/app.js", "README.md"], complete: true },
     events,
     events_truncated: false,
     permissions: { maintainer: true, outsider: false, stranger: null, "helper[bot]": true },

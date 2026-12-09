@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { main, status } from "../bridge.mjs";
 import { readProjectChat } from "../lib/registry.mjs";
 import { parseTarget, UsageError } from "../lib/target.mjs";
-import { BASE, HEAD, NEWER, OLD, WF2, cleanup, review } from "./fixtures.mjs";
+import { BASE, BASE2, HEAD, NEWER, OLD, WF2, cleanup, consistency, review } from "./fixtures.mjs";
 
 const REPO = "repos/example/project";
 const user = (login, type = "User") => ({ login, type });
@@ -20,8 +20,11 @@ const comment = (id, body, extra = {}) => ({
   ...extra,
 });
 
-// A stand-in for `gh` that answers from a table and records every call.
+// A stand-in for `gh` that answers from a table and records every call. A
+// table entry may be a function of how many times its path has been read, so
+// that a test can move the head or the base branch during a read.
 function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
+  const reads = new Map();
   const gh = async (args, { input } = {}) => {
     calls.push(args.join(" "));
     if (args[0] === "repo") {
@@ -36,7 +39,8 @@ function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
       return { code: 0, stdout: JSON.stringify({ data: { nodes } }), stderr: "" };
     }
     const [path, query = ""] = args.at(-1).split("?");
-    const value = routes[path];
+    reads.set(path, (reads.get(path) ?? 0) + 1);
+    const value = typeof routes[path] === "function" ? routes[path](reads.get(path)) : routes[path];
     if (value === undefined) {
       return { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
     }
@@ -61,6 +65,7 @@ function routes(comments = [], extra = {}) {
       state: "open",
       merged: false,
       draft: false,
+      changed_files: 1,
       user: user("maintainer"),
       base: { ref: "release/1.x", repo: { full_name: "example/project" } },
       head: { ref: "feature", sha: HEAD, repo: { full_name: "example/project" } },
@@ -152,6 +157,55 @@ test("checks that a cleanup commit is still in the history of the head", async (
   assert.equal(rewritten.cleanup.reason, "not_in_current_history");
   const unknown = await run(fakeGh(routes(comments)));
   assert.equal(unknown.cleanup.reason, "history_unverified");
+});
+
+const settled = [comment(1, review("approved")), comment(2, cleanup("clean")), comment(3, consistency("approved"))];
+const branch = `${REPO}/branches/release%2F1.x`;
+const tip = (sha) => ({ commit: { sha } });
+
+test("a base branch that moves during the read is not answered with the older base", async () => {
+  assert.equal((await run(fakeGh(routes(settled)))).state, "ready");
+  // The first read of the branch sees the older tip; every later read sees the new one.
+  const result = await run(fakeGh(routes(settled, { [branch]: (count) => tip(count === 1 ? BASE : BASE2) })));
+  assert.equal(result.state, "waiting_consistency");
+  assert.deepEqual(result.state_reasons, ["base_advanced"]);
+  assert.equal(result.target.base_sha, BASE2);
+});
+
+test("a head that moves during the read is not answered with the older head", async () => {
+  const table = routes(settled);
+  const pull = table[`${REPO}/pulls/7`];
+  table[`${REPO}/pulls/7`] = (count) => ({ ...pull, head: { ...pull.head, sha: count === 1 ? HEAD : NEWER } });
+  const result = await run(fakeGh(table));
+  assert.equal(result.target.head_sha, NEWER);
+  assert.equal(result.state, "waiting_review");
+});
+
+test("versions that keep moving give an error instead of an answer", async () => {
+  const moving = { [branch]: (count) => tip(String(count % 10).repeat(40)) };
+  await assert.rejects(run(fakeGh(routes(settled, moving))), { code: "changed_while_reading" });
+  const printed = [];
+  const code = await main(["status", "example/project#7"], { gh: fakeGh(routes(settled, moving)), write: (text) => printed.push(JSON.parse(text)) });
+  assert.equal(code, 1);
+  assert.equal(printed[0].error.code, "changed_while_reading");
+});
+
+test("the file list is complete only when it has as many entries as the pull request changed", async () => {
+  const approved = [comment(1, review("approved"))];
+  const documents = (count) => Array.from({ length: count }, (_, index) => ({ filename: `docs/page-${index}.md` }));
+  const table = (count, changed) => {
+    const all = routes(approved, { [`${REPO}/pulls/7/files`]: documents(count) });
+    all[`${REPO}/pulls/7`].changed_files = changed;
+    return all;
+  };
+  assert.equal((await run(fakeGh(table(2, 2)))).cleanup.exempt, "docs_only");
+  // GitHub stops listing at 3,000 files; the 3,001st could be code.
+  const capped = await run(fakeGh(table(3000, 3001)));
+  assert.equal(capped.cleanup.exempt, null);
+  assert.equal(capped.state, "approved_waiting_cleanup");
+  const unknown = table(2, 2);
+  delete unknown[`${REPO}/pulls/7`].changed_files;
+  assert.equal((await run(fakeGh(unknown))).cleanup.exempt, null);
 });
 
 test("an unreadable base branch leaves the consistency check unconfirmed", async () => {

@@ -178,7 +178,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const reviews = of("review");
   const followups = of("followup");
 
-  // Review workflows.
+  // Review workflows. A workflow that is not finished is the one to continue,
+  // even when another workflow was approved before it started.
   const workflows = new Map();
   for (const record of [...reviews, ...followups]) {
     const id = record.data.workflow_id;
@@ -191,21 +192,28 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     const last = workflow.reviews.at(-1);
     return !last || last.data.decision === "changes_requested" || last.data.decision === "commented";
   });
-  const latestReview = reviews.at(-1) ?? null;
-  const latestFollowup = followups.at(-1) ?? null;
-  const workflow = latestReview
-    ? workflows.get(latestReview.data.workflow_id)
-    : latestFollowup
-      ? workflows.get(latestFollowup.data.workflow_id)
-      : null;
-  const answer = workflow
-    ? workflow.followups.filter((record) => !latestReview || after(record, latestReview)).at(-1) ?? null
-    : null;
+  const newest = reviews.at(-1) ?? followups.at(-1) ?? null;
+  const workflow = unfinished.length === 1 ? unfinished[0] : newest ? workflows.get(newest.data.workflow_id) : null;
+  const latestReview = workflow ? workflow.reviews.at(-1) ?? null : null;
+
+  // The follow-up that answers that review: later than it, and written about
+  // the head the review was about. It describes the present only while its
+  // result is still the current head.
+  const candidates = workflow ? workflow.followups.filter((record) => !latestReview || after(record, latestReview)) : [];
+  const matching = candidates.filter((record) => !latestReview || record.data.reviewed_head_sha === latestReview.data.head_sha);
+  for (const record of candidates) {
+    if (!matching.includes(record)) {
+      diagnostics.push({ event: record.event.id, problem: "followup_for_another_head" });
+    }
+  }
+  const answer = matching.at(-1) ?? null;
+  const answerIsCurrent = Boolean(answer && answer.data.result_head_sha === head);
 
   // Posts after the latest review record that carry no record of their own.
   // The agents read these; the helper only lists them.
+  const anchor = latestReview ?? reviews.at(-1) ?? null;
   const later = events
-    .filter(({ event, summary, markers }) => summary.trusted && markers.length === 0 && (!latestReview || byTime(event, latestReview.event) > 0));
+    .filter(({ event, summary, markers }) => summary.trusted && markers.length === 0 && (!anchor || byTime(event, anchor.event) > 0));
   // A formal review that still requests changes on this head. A reviewer's
   // later approval or a dismissal replaces their earlier request.
   const formal = new Map();
@@ -222,7 +230,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const boundary = of("revision-request").at(-1) ?? null;
   const cleanupRecord = of("cleanup").filter((record) => !boundary || after(record, boundary)).at(-1) ?? null;
   const paths = snapshot.files.paths;
-  const docsOnly = paths.length > 0 && !snapshot.files.truncated && paths.every(isDocument);
+  const docsOnly = paths.length > 0 && snapshot.files.complete === true && paths.every(isDocument);
   const cleanup = {
     exempt: docsOnly ? "docs_only" : null,
     done: false,
@@ -324,7 +332,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       for_current_head: Boolean(latestReview && latestReview.data.head_sha === head),
       findings,
     },
-    followup: { latest: reference(answer) },
+    followup: { latest: reference(answer), for_current_head: answerIsCurrent },
     cleanup,
     consistency,
     user_requests: userRequests,
@@ -341,13 +349,17 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
 
   // Conditions that stop the flow until the user acts.
   const stops = [];
+  if (snapshot.events_truncated) {
+    // Later records may be missing, so nothing can be decided from the rest.
+    stops.push("events_incomplete");
+  }
   if (unfinished.length > 1) {
     stops.push("ambiguous_workflow");
   }
   if (latestReview && latestReview.data.decision === "blocked") {
     stops.push("review_blocked");
   }
-  if (answer && answer.data.status === "blocked") {
+  if (answerIsCurrent && answer.data.status === "blocked") {
     stops.push("followup_blocked");
   }
   if (cleanupRecord && cleanupRecord.data.status === "blocked") {
@@ -388,15 +400,23 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
 
   function flow() {
     if (!latestReview) {
-      return ["waiting_review", "no_review_record"];
+      return ["waiting_review", answer ? "followup_awaiting_review" : "no_review_record"];
     }
     const decision = latestReview.data.decision;
-    if (decision === "changes_requested") {
-      return answer ? ["waiting_review", "followup_recorded"] : ["waiting_fix", "findings_open"];
-    }
-    if (decision === "commented") {
+    if (decision === "changes_requested" || decision === "commented") {
+      if (answer) {
+        return ["waiting_review", answerIsCurrent ? "followup_recorded" : "head_changed_after_followup"];
+      }
+      if (latestReview.data.head_sha !== head) {
+        // The review is about an older head. The current head has no review,
+        // so going back to fix the older one would be the wrong next step.
+        return ["waiting_review", "head_changed_without_followup"];
+      }
+      if (decision === "changes_requested") {
+        return ["waiting_fix", "findings_open"];
+      }
       const replied = later.some(({ event }) => event.kind === "issue_comment");
-      return answer || replied ? ["waiting_review", "answer_recorded"] : ["waiting_fix", "question_open"];
+      return replied ? ["waiting_review", "answer_recorded"] : ["waiting_fix", "question_open"];
     }
     if (decision === "blocked") {
       return ["waiting_review", "review_blocked"];

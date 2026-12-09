@@ -9,9 +9,13 @@
 import { pathToFileURL } from "node:url";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
 import { readProjectChat } from "./lib/registry.mjs";
-import { collectAncestry, collectIssueKind, collectSnapshot } from "./lib/snapshot.mjs";
+import { ChangedWhileReadingError, collectAncestry, collectIssueKind, collectSnapshot, collectVersion, sameVersion } from "./lib/snapshot.mjs";
 import { computeStatus, SCHEMA } from "./lib/status.mjs";
 import { parseRepository, parseTarget, UsageError } from "./lib/target.mjs";
+
+// How many times the records are read again when the head or the base tip
+// moved during a read.
+const READ_ATTEMPTS = 3;
 
 const USAGE = "usage: node bridge.mjs status <target> [--repo owner/name]";
 
@@ -61,17 +65,26 @@ export async function status(gh, { target, repository }, { projectChat = readPro
       next: "none",
     };
   }
-  const snapshot = await collectSnapshot(gh, fixed);
-  const options = { ancestry: {}, projectChat: await projectChat(snapshot.repository) };
-  let result = computeStatus(snapshot, options);
-  if (result.needs) {
-    for (const sha of result.needs.compare) {
-      options.ancestry[sha] = await collectAncestry(gh, snapshot, sha);
+  const chat = await projectChat(`${owner}/${repo}`);
+  for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
+    const snapshot = await collectSnapshot(gh, fixed);
+    const options = { ancestry: {}, projectChat: chat };
+    let result = computeStatus(snapshot, options);
+    if (result.needs) {
+      for (const sha of result.needs.compare) {
+        options.ancestry[sha] = await collectAncestry(gh, snapshot, sha);
+      }
+      result = computeStatus(snapshot, options);
     }
-    result = computeStatus(snapshot, options);
+    delete result.needs;
+    // The head and the base tip were read first and everything else after.
+    // Read them once more: an answer is returned only when it was computed
+    // for the versions that are still current at the end of the read.
+    if (sameVersion(snapshot, await collectVersion(gh, fixed))) {
+      return result;
+    }
   }
-  delete result.needs;
-  return result;
+  throw new ChangedWhileReadingError(`the head or the base branch of the pull request changed during each of ${READ_ATTEMPTS} reads; run status again`);
 }
 
 export async function main(argv, { gh = createGh(), write = (text) => process.stdout.write(text) } = {}) {
@@ -83,6 +96,10 @@ export async function main(argv, { gh = createGh(), write = (text) => process.st
     if (error instanceof UsageError) {
       write(`${JSON.stringify({ error: { code: "usage", message: error.message, usage: USAGE } }, null, 2)}\n`);
       return 2;
+    }
+    if (error instanceof ChangedWhileReadingError) {
+      write(`${JSON.stringify({ error: { code: error.code, message: error.message } }, null, 2)}\n`);
+      return 1;
     }
     if (error instanceof GhError) {
       write(`${JSON.stringify({ error: { code: "github", message: error.message, http_status: error.status } }, null, 2)}\n`);

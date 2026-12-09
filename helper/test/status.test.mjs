@@ -19,7 +19,7 @@ import {
 } from "./fixtures.mjs";
 
 const state = (comments, overrides, options) => computeStatus(snapshot(comments, overrides), options);
-const docs = { files: { paths: ["docs/guide.md", "README.md"], truncated: false } };
+const docs = { files: { paths: ["docs/guide.md", "README.md"], complete: true } };
 
 test("a pull request with no record waits for review", () => {
   const result = state([]);
@@ -95,9 +95,64 @@ test("a documentation-only change skips cleanup", () => {
   assert.equal(result.ready_if_consistency_is_skipped, true);
 });
 
-test("a truncated file list is not treated as documentation only", () => {
-  const result = state([review("approved")], { files: { paths: ["README.md"], truncated: true } });
+test("a file list that may be incomplete is not treated as documentation only", () => {
+  const result = state([review("approved")], { files: { paths: ["README.md"], complete: false } });
   assert.equal(result.state, "approved_waiting_cleanup");
+  assert.equal(result.cleanup.exempt, null);
+});
+
+test("an incomplete list of posts stops the flow, whatever the visible records say", () => {
+  const comments = [review("approved"), cleanup("clean"), consistency("approved")];
+  assert.equal(state(comments).state, "ready");
+  const result = state(comments, { events_truncated: true });
+  assert.equal(result.state, "stopped");
+  assert.deepEqual(result.state_reasons, ["events_incomplete"]);
+  assert.equal(result.next, "user");
+});
+
+test("a review of an older head does not send the work back to that head", () => {
+  const findings = state([review("changes_requested", "F1=open", { head_sha: OLD })]);
+  assert.equal(findings.state, "waiting_review");
+  assert.deepEqual(findings.state_reasons, ["head_changed_without_followup"]);
+  assert.equal(findings.review.for_current_head, false);
+  const question = state([review("commented", "none", { head_sha: OLD })]);
+  assert.equal(question.state, "waiting_review");
+  assert.deepEqual(question.state_reasons, ["head_changed_without_followup"]);
+});
+
+test("a follow-up about another head does not answer the review and cannot stop the flow", () => {
+  const other = followup("blocked", "F1=blocked", { reviewed_head_sha: OLD });
+  const result = state([review("changes_requested", "F1=open"), other]);
+  assert.equal(result.state, "waiting_fix");
+  assert.equal(result.followup.latest, null);
+  assert.equal(result.review.findings[0].followup, null);
+  assert.deepEqual(result.diagnostics.map((item) => item.problem), ["followup_for_another_head"]);
+});
+
+test("a follow-up whose result is no longer the head leaves the new head waiting for review", () => {
+  const base = [review("changes_requested", "F1=open", { head_sha: OLD })];
+  const moved = state([...base, followup("applied", "F1=applied", { result_head_sha: NEWER })]);
+  assert.equal(moved.state, "waiting_review");
+  assert.deepEqual(moved.state_reasons, ["head_changed_after_followup"]);
+  assert.equal(moved.followup.for_current_head, false);
+  const blocked = state([...base, followup("blocked", "F1=blocked", { result_head_sha: NEWER })]);
+  assert.equal(blocked.state, "waiting_review");
+});
+
+test("a workflow that started after an approval and has no review yet is not overtaken by that approval", () => {
+  const done = [review("approved"), cleanup("clean"), consistency("approved")];
+  assert.equal(state(done).state, "ready");
+  const feedback = "One more thing: the retry limit looks wrong.";
+  const answer = followup("already_resolved", "none", { workflow_id: WF2, origin_event_id: "issue_comment:103", reviewed_head_sha: HEAD });
+  const pending = state([...done, feedback, answer]);
+  assert.equal(pending.state, "waiting_review");
+  assert.deepEqual(pending.state_reasons, ["followup_awaiting_review"]);
+  assert.equal(pending.review.workflow_id, WF2);
+  assert.equal(pending.review.latest, null);
+  const reviewed = state([...done, feedback, answer, review("approved", "none", { workflow_id: WF2, origin_event_id: "issue_comment:103" })]);
+  assert.equal(reviewed.state, "ready");
+  const refused = state([...done, feedback, answer, review("changes_requested", "F1=open", { workflow_id: WF2, origin_event_id: "issue_comment:103" })]);
+  assert.equal(refused.state, "waiting_fix");
 });
 
 test("a clean cleanup keeps the approval", () => {
@@ -180,7 +235,7 @@ test("a required user request stops until it is answered or withdrawn", () => {
 });
 
 test("a declined required request keeps the stop, also after the head moves", () => {
-  const comments = [review("changes_requested", "F9=open", { head_sha: OLD }), userRequest("waiting", { head_sha: OLD }), userRequest("declined", { head_sha: OLD })];
+  const comments = [review("changes_requested", "F9=open"), userRequest("waiting", { head_sha: OLD }), userRequest("declined", { head_sha: OLD })];
   const declined = state(comments);
   assert.equal(declined.state, "stopped");
   assert.deepEqual(declined.state_reasons, ["user_request_declined"]);
@@ -201,7 +256,7 @@ test("an optional request, an untrusted result, and a result without a request d
 
 test("a blocked review or follow-up stops", () => {
   assert.deepEqual(state([review("blocked")]).state_reasons, ["review_blocked"]);
-  const blocked = state([review("changes_requested", "F1=open"), followup("blocked", "F1=blocked")]);
+  const blocked = state([review("changes_requested", "F1=open"), followup("blocked", "F1=blocked", { reviewed_head_sha: HEAD })]);
   assert.deepEqual(blocked.state_reasons, ["followup_blocked"]);
   const resumed = state([review("blocked"), review("changes_requested", "F1=open")]);
   assert.equal(resumed.state, "waiting_fix");
@@ -252,7 +307,7 @@ test("a comment with two records, a malformed record, and an unknown record are 
 
 test("counts completed unchanged dispute rounds per finding", () => {
   const open = (extra) => review("changes_requested", "F1=open,F2=open", extra);
-  const refuse = followup("not_applied", "F1=not_applied,F2=applied");
+  const refuse = followup("not_applied", "F1=not_applied,F2=applied", { reviewed_head_sha: HEAD });
   const result = state([open(), refuse, open(), refuse, open()]);
   const rounds = Object.fromEntries(result.review.findings.map((f) => [f.id, f.unchanged_dispute_rounds]));
   assert.deepEqual(rounds, { F1: 2, F2: 0 });

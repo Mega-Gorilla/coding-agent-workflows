@@ -44,7 +44,19 @@ export async function collectIssueKind(gh, { owner, repo, number }) {
   return { is_pull_request: Boolean(issue.pull_request), url: issue.html_url ?? null, state: issue.state ?? null };
 }
 
-export async function collectSnapshot(gh, { owner, repo, number }) {
+// Raised when the head or the base tip kept moving while the records were
+// being read, so no answer could be tied to one pair of versions.
+export class ChangedWhileReadingError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "ChangedWhileReadingError";
+    this.code = "changed_while_reading";
+  }
+}
+
+// The versions an answer depends on: the state and head of the pull request
+// and the current tip of its base branch.
+export async function collectVersion(gh, { owner, repo, number }) {
   const repository = `${owner}/${repo}`;
   const pull = await api(gh, `repos/${repository}/pulls/${number}`);
   const headRepository = pull.head?.repo?.full_name ?? null;
@@ -79,6 +91,17 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
     }
     baseShaError = error.message;
   }
+  return { pull, pr, base_sha: baseSha, base_sha_error: baseShaError };
+}
+
+// Whether two readings are of the same versions.
+export function sameVersion(a, b) {
+  return a.pr.state === b.pr.state && a.pr.head_sha === b.pr.head_sha && a.pr.base_ref === b.pr.base_ref && a.base_sha === b.base_sha;
+}
+
+export async function collectSnapshot(gh, { owner, repo, number }) {
+  const repository = `${owner}/${repo}`;
+  const { pull, pr, base_sha: baseSha, base_sha_error: baseShaError } = await collectVersion(gh, { owner, repo, number });
 
   const files = await apiList(gh, `repos/${repository}/pulls/${number}/files`);
   const comments = await apiList(gh, `repos/${repository}/issues/${number}/comments`);
@@ -135,7 +158,10 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
     base_sha_error: baseShaError,
     files: {
       paths: files.items.flatMap((item) => [item.filename, item.previous_filename].filter(Boolean)),
-      truncated: files.truncated,
+      // GitHub lists at most 3,000 files of a pull request, so reaching the
+      // last page does not prove that the list is whole. It is complete only
+      // when it has as many entries as the pull request says it changed.
+      complete: !files.truncated && Number.isInteger(pull.changed_files) && files.items.length === pull.changed_files,
     },
     events,
     events_truncated: comments.truncated || reviews.truncated || inline.truncated,
