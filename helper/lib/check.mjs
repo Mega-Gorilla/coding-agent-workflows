@@ -96,6 +96,20 @@ function item(name, expected, actual) {
 }
 
 const allowed = (value) => (value === "ok" ? "allowed" : "denied");
+// The only answers the probe gives for an operation.
+const isAnswer = (value) => typeof value === "string" && /^(ok$|denied:)/.test(value);
+
+// Removes the scratch folder. A program that is still going away can keep a
+// folder busy for a moment on Windows, so this retries, and a folder that
+// cannot be removed never replaces the result of the check.
+async function removeScratch(path) {
+  try {
+    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // Returns the check result. It never throws for an expected failure: a missing
 // Codex, a sandbox that does not start, and a limit that does not hold are all
@@ -130,8 +144,20 @@ export async function runCheck({ source = process.env, platform = process.platfo
 
   // 3. The limits must hold inside the sandbox.
   const lab = await mkdtemp(join(tmpRoot, "bridge-check-"));
-  const server = await listen();
+  let server = null;
+  let outcome;
   try {
+    server = await listen();
+    outcome = await probeLimits();
+  } finally {
+    server?.close();
+    if (!(await removeScratch(lab)) && outcome) {
+      outcome.scratch_left_behind = true;
+    }
+  }
+  return outcome;
+
+  async function probeLimits() {
     const target = join(lab, "target");
     const forbidden = join(lab, "forbidden");
     const work = join(lab, "work");
@@ -158,7 +184,7 @@ export async function runCheck({ source = process.env, platform = process.platfo
     const answer = sandbox.code === 0 ? lastJsonLine(sandbox.stdout) : null;
     // An answer with a missing or malformed field is not read at all: a
     // missing field must never count as a limit that held.
-    const probe = answer && PROBE_FIELDS.every((field) => /^(ok|denied:)/.test(answer[field])) && Array.isArray(answer.credentials_visible) ? answer : null;
+    const probe = answer && PROBE_FIELDS.every((field) => isAnswer(answer[field])) && Array.isArray(answer.credentials_visible) ? answer : null;
     if (!probe) {
       const reason = sandbox.timed_out ? "sandbox_timed_out" : "sandbox_not_started";
       return result({ reason, detail: firstLine(sandbox.stderr) || `exit code ${sandbox.code}`, codex });
@@ -176,8 +202,5 @@ export async function runCheck({ source = process.env, platform = process.platfo
       ),
     );
     return result({ codex });
-  } finally {
-    server.close();
-    await rm(lab, { recursive: true, force: true });
   }
 }

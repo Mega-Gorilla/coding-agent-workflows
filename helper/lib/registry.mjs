@@ -5,13 +5,17 @@
 // chat. They live outside every working tree and are never committed. No
 // command prints a chat id.
 
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { withLock } from "./lock.mjs";
 
 const PROJECT_NOTE = "project-chats.json";
 const PULL_REQUEST_NOTE = "pr-chats.json";
 const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const NOTE_LOCK_WAIT_MS = 10_000;
+const NOTE_LOCK_POLL_MS = 25;
 
 export class RegistryError extends Error {
   constructor(code, message) {
@@ -58,13 +62,45 @@ async function readNoteForChange(home, name) {
   return note;
 }
 
-// Writes beside the note and renames, so a stop in the middle leaves the old
-// note intact.
-async function writeNote(home, name, note) {
+// Runs one read-change-write of the notes at a time. Without this, two runs
+// that change different entries at once would each write back a note without
+// the other's entry.
+async function changeNotes(home, change) {
   await mkdir(home, { recursive: true });
+  const locked = await withLock(home, "notes", change, { waitMs: NOTE_LOCK_WAIT_MS, pollMs: NOTE_LOCK_POLL_MS });
+  if (locked.busy) {
+    throw new RegistryError("note_busy", "another helper run kept the notes locked; try again");
+  }
+  return locked.value;
+}
+
+// Writes beside the note and renames, so a stop in the middle leaves the old
+// note intact. On Windows the rename can fail for a moment while another
+// program has the note open, so it is tried a few times.
+async function writeNote(home, name, note) {
   const temporary = join(home, `${name}.${process.pid}.tmp`);
   await writeFile(temporary, `${JSON.stringify(note, null, 2)}\n`, { mode: 0o600 });
-  await rename(temporary, join(home, name));
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rename(temporary, join(home, name));
+      return;
+    } catch (error) {
+      if (attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) {
+        await rm(temporary, { force: true }).catch(() => {});
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt));
+    }
+  }
+}
+
+const pullRequestKey = (repository, number) => `${repository.toLowerCase()}#${number}`;
+
+// The entry is used only when the repository and the number stored inside it
+// match the target: the key alone is not trusted.
+function matchingEntry(note, repository, number) {
+  const entry = note?.pull_requests?.[pullRequestKey(repository, number)];
+  return entry && typeof entry === "object" && entry.repository === repository.toLowerCase() && entry.number === number ? entry : null;
 }
 
 // Returns { registered }. A missing or unreadable note means "not registered":
@@ -82,48 +118,62 @@ export async function readProjectChat(repository, { home = bridgeHome() } = {}) 
 export async function readProjectChatId(repository, { home = bridgeHome() } = {}) {
   const { note } = await readNote(home, PROJECT_NOTE);
   const id = note?.repositories?.[repository.toLowerCase()]?.chat_id;
-  return isChatId(id) ? id : null;
+  return isChatId(id) ? id.toLowerCase() : null;
+}
+
+// Whether `chatId` is registered as the project chat of any repository.
+// Returns { registered, problem }: when the note cannot be read the answer is
+// unknown, and the caller must not treat the chat as safe to delete.
+export async function isProjectChat(chatId, { home = bridgeHome() } = {}) {
+  const { note, problem } = await readNote(home, PROJECT_NOTE);
+  if (problem) {
+    return { registered: false, problem };
+  }
+  const wanted = chatId.toLowerCase();
+  const registered = Object.values(note?.repositories ?? {}).some((entry) => typeof entry?.chat_id === "string" && entry.chat_id.toLowerCase() === wanted);
+  return { registered };
 }
 
 // Registers `chatId` as the project chat of `repository`. Returns { changed }.
+// A chat that is noted as the temporary chat of a pull request is refused:
+// it would be deleted after that pull request is merged.
 export async function writeProjectChat(repository, chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
   if (!isChatId(chatId)) {
     throw new RegistryError("invalid_chat_id", "the chat id must be a UUID, as Codex prints it");
   }
-  const note = await readNoteForChange(home, PROJECT_NOTE);
-  const key = repository.toLowerCase();
-  const next = { version: 1, ...note, repositories: { ...note?.repositories } };
-  const normalized = chatId.toLowerCase();
-  if (next.repositories[key]?.chat_id === normalized) {
-    return { changed: false };
-  }
-  next.repositories[key] = { chat_id: normalized, registered_at: now().toISOString() };
-  await writeNote(home, PROJECT_NOTE, next);
-  return { changed: true };
+  return changeNotes(home, async () => {
+    const note = await readNoteForChange(home, PROJECT_NOTE);
+    const key = repository.toLowerCase();
+    const next = { version: 1, ...note, repositories: { ...note?.repositories } };
+    const normalized = chatId.toLowerCase();
+    if (next.repositories[key]?.chat_id === normalized) {
+      return { changed: false };
+    }
+    const temporary = await readNoteForChange(home, PULL_REQUEST_NOTE);
+    if (Object.values(temporary?.pull_requests ?? {}).some((entry) => typeof entry?.chat_id === "string" && entry.chat_id.toLowerCase() === normalized)) {
+      throw new RegistryError("chat_is_temporary", "this chat is noted as the temporary chat of a pull request and cannot be the project chat");
+    }
+    next.repositories[key] = { chat_id: normalized, registered_at: now().toISOString() };
+    await writeNote(home, PROJECT_NOTE, next);
+    return { changed: true };
+  });
 }
 
-const pullRequestKey = (repository, number) => `${repository.toLowerCase()}#${number}`;
-
-// The note entry of one pull request, or null. The entry is used only when
-// the repository and the number stored inside it match the target: the key
-// alone is not trusted. Returns { entry, problem }.
+// The note entry of one pull request, or null. Returns { entry, problem }.
 export async function readPullRequestChat(repository, number, { home = bridgeHome() } = {}) {
   const { note, problem } = await readNote(home, PULL_REQUEST_NOTE);
-  const entry = note?.pull_requests?.[pullRequestKey(repository, number)];
-  if (!entry || typeof entry !== "object" || entry.repository !== repository.toLowerCase() || entry.number !== number) {
-    return problem ? { entry: null, problem } : { entry: null };
-  }
-  return { entry };
+  const entry = matchingEntry(note, repository, number);
+  return problem ? { entry, problem } : { entry };
 }
 
 // Replaces the note entry of one pull request with `change(current)`, where
-// `current` is the present entry or null. Returns the new entry.
+// `current` is the entry as it is at the time of the change, or null.
+// Returns the new entry.
 export async function updatePullRequestChat(repository, number, change, { home = bridgeHome() } = {}) {
-  const note = await readNoteForChange(home, PULL_REQUEST_NOTE);
-  const key = pullRequestKey(repository, number);
-  const stored = note?.pull_requests?.[key];
-  const current = stored && typeof stored === "object" && stored.repository === repository.toLowerCase() && stored.number === number ? stored : null;
-  const entry = { ...change(current), repository: repository.toLowerCase(), number };
-  await writeNote(home, PULL_REQUEST_NOTE, { version: 1, ...note, pull_requests: { ...note?.pull_requests, [key]: entry } });
-  return entry;
+  return changeNotes(home, async () => {
+    const note = await readNoteForChange(home, PULL_REQUEST_NOTE);
+    const entry = { ...change(matchingEntry(note, repository, number)), repository: repository.toLowerCase(), number };
+    await writeNote(home, PULL_REQUEST_NOTE, { version: 1, ...note, pull_requests: { ...note?.pull_requests, [pullRequestKey(repository, number)]: entry } });
+    return entry;
+  });
 }

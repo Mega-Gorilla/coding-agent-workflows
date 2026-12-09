@@ -114,3 +114,19 @@ test("reports a program that cannot be started instead of throwing", async () =>
   assert.equal(result.timed_out, false);
   assert.notEqual(result.stderr, "");
 });
+
+test("returns at the time limit even when something the program started keeps running", async () => {
+  // The program starts another one that inherits its output and outlives it,
+  // as the npm launcher of Codex does.
+  const source = 'require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 20000)"], { stdio: "inherit" }); setTimeout(() => {}, 20000);';
+  const started = Date.now();
+  const result = await runProcess(process.execPath, ["-e", source], { env: process.env, timeoutMs: 300, graceMs: 2000 });
+  assert.equal(result.timed_out, true);
+  assert.notEqual(result.code, 0);
+  assert.ok(Date.now() - started < 10000);
+});
+
+test("lists a folder once when it is given for both reading and writing", () => {
+  const options = permissionOptions({ read: ["/a", "/w", "/a"], write: ["/w"], platform: "linux" });
+  assert.deepEqual(options, ["-c", 'permissions.review={filesystem={":minimal"="read","/a"="read","/w"="write"},network={enabled=false}}']);
+});

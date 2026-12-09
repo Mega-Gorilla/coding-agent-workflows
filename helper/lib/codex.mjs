@@ -115,13 +115,15 @@ export const PERMISSION_PROFILE = "review";
 // is required; without it Codex refuses the limited read range instead of
 // falling back to a weaker sandbox.
 export function permissionOptions({ read = [], write = [], platform = process.platform } = {}) {
-  const rules = ['":minimal"="read"'];
+  // A folder listed twice would be a duplicate key; write wins over read.
+  const access = new Map();
   for (const path of read) {
-    rules.push(`${tomlString(path)}="read"`);
+    access.set(path, "read");
   }
   for (const path of write) {
-    rules.push(`${tomlString(path)}="write"`);
+    access.set(path, "write");
   }
+  const rules = ['":minimal"="read"', ...[...access].map(([path, level]) => `${tomlString(path)}="${level}"`)];
   const profile = `permissions.${PERMISSION_PROFILE}={filesystem={${rules.join(",")}},network={enabled=false}}`;
   return [...(platform === "win32" ? ["-c", "windows.sandbox=mxc"] : []), "-c", profile];
 }
@@ -132,53 +134,84 @@ export function sandboxArguments({ read, write, cwd, command, platform = process
   return ["sandbox", ...permissionOptions({ read, write, platform }), "-P", PERMISSION_PROFILE, "-C", cwd, "--", ...command];
 }
 
+// Stops the program and everything it started. The npm `codex` is a launcher
+// that starts the real program, so stopping the launcher alone is not enough.
 function stopTree(child, platform) {
   if (child.pid === undefined) {
     return;
   }
   if (platform === "win32") {
-    // Children of the stopped process would otherwise keep running.
-    spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => {});
-  } else {
+    const stopper = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+    stopper.on("error", () => child.kill());
+    stopper.on("exit", (code) => {
+      if (code !== 0) {
+        child.kill();
+      }
+    });
+    return;
+  }
+  try {
+    // The program was started as the leader of its own process group.
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
     child.kill("SIGKILL");
   }
 }
 
-// Starts a program and waits for it. Returns { code, stdout, stderr, timed_out }.
-// A start failure is returned as code null with the reason in stderr.
-export function runProcess(command, args, { env, cwd, input = "", timeoutMs, platform = process.platform } = {}) {
+// How long to wait for a stopped program to go away before giving up on it.
+const STOP_GRACE_MS = 5_000;
+
+// Starts a program and waits for it. Returns { code, signal, stdout, stderr,
+// timed_out }. A start failure is returned with code and signal both null and
+// the reason in stderr. After the time limit the program is stopped, and the
+// call returns even when something it started keeps the output open.
+export function runProcess(command, args, { env, cwd, input = "", timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform } = {}) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(command, args, { env, cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      // On POSIX the program leads its own process group, so that the whole
+      // group can be stopped at the time limit.
+      child = spawn(command, args, { env, cwd, windowsHide: true, detached: platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
     } catch (error) {
-      resolve({ code: null, stdout: "", stderr: error.message, timed_out: false });
+      resolve({ code: null, signal: null, stdout: "", stderr: error.message, timed_out: false });
       return;
     }
     const out = [];
     const err = [];
     let timedOut = false;
+    let grace = null;
+    let settled = false;
+    const settle = (code, signal, startError = null) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      resolve({
+        code,
+        signal,
+        stdout: startError === null ? Buffer.concat(out).toString("utf8") : "",
+        stderr: startError === null ? Buffer.concat(err).toString("utf8") : startError.message,
+        timed_out: timedOut,
+      });
+    };
     const timer = timeoutMs
       ? setTimeout(() => {
           timedOut = true;
           stopTree(child, platform);
+          grace = setTimeout(() => {
+            child.stdout.destroy();
+            child.stderr.destroy();
+            child.unref();
+            settle(null, "SIGKILL");
+          }, graceMs);
         }, timeoutMs)
       : null;
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.stderr.on("data", (chunk) => err.push(chunk));
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({ code: null, stdout: "", stderr: error.message, timed_out: false });
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({
-        code,
-        stdout: Buffer.concat(out).toString("utf8"),
-        stderr: Buffer.concat(err).toString("utf8"),
-        timed_out: timedOut,
-      });
-    });
+    child.on("error", (error) => settle(null, null, error));
+    child.on("close", (code, signal) => settle(code, signal));
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
