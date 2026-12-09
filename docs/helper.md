@@ -37,7 +37,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | `merged`、`closed` | PR が開いていない | `none` |
 | `unsupported` | 対象が Issue である（事前レビューは、まだ作っていない） | `none` |
 
-`stopped` のときは、止まっていなければどの状態かを `state_without_stop` に出します。`waiting_consistency` のときは、`ready_if_consistency_is_skipped` が `true` になります。規模が小さい変更で整合性の確認を省くかどうかは、入口の Skill が決めます。
+`stopped` のときは、止まっていなければどの状態かを `state_without_stop` に出します。`waiting_consistency` のときは、整合性の確認を省けるかどうかを `ready_if_consistency_is_skipped` に出します。最新の整合性の確認が `approved` 以外で終わっている場合は、指摘を残したまま進まないように、`false` になります。規模が小さい変更で実際に省くかどうかは、入口の Skill が決めます。
 
 ### 出力の主な項目
 
@@ -48,7 +48,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、指摘ごとの状態 |
 | `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
 | `cleanup` | 整理が済んだか、対象外か、判断待ちの項目 |
-| `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ） |
+| `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ）。最新の記録の、指摘ごとの状態（`findings`）と、それに対する対応記録（`followup`） |
 | `user_requests` | ユーザーへの依頼と、その結果 |
 | `later_feedback` | 最新のレビュー記録より後の、記録を持たない信頼できる投稿。内容はエージェントが読む |
 | `events` | 投稿ごとに、信頼できるかどうかと理由 |
@@ -70,6 +70,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 - **整理** — ユーザーの修正の依頼の記録より後の、最も新しい整理の記録を使います。整理後の SHA が、現在の `HEAD` と同じか、その祖先であることを確かめます。
 - **ユーザーの修正の依頼** — 修正の依頼の記録が現在の `HEAD` を対象にしていて、その後にレビュー記録がない間は、`waiting_fix` を返します。修正を push すると、`waiting_review` に戻ります。
 - **整合性の確認** — 記録の `head_sha` と `base_sha` が、現在の値と一致するときだけ有効です。base ブランチの先頭は、ブランチの情報から取得します。
+- **整合性の指摘への対応** — 指摘が残っていて、対応の記録がない間は、`waiting_fix`（`consistency_findings`）を返します。修正を push すると、`waiting_review` に戻ります。push しないで対応を記録した場合（反論など）は、`waiting_consistency`（`consistency_answered`）を返します。対応の記録として扱うのは、確認の記録より後にあり、`workflow_id` が同じで、`reviewed_head_sha` が確認の記録の `head_sha` と、`result_head_sha` が現在の `HEAD` と一致するものだけです。
 - **同じ依頼への答え** — ヘルパーが投稿した答えには、依頼識別子の行があります。同じ依頼識別子の答えが複数ある場合は、最初の 1 件だけを使います。後の答えは、`diagnostics` に `repeated_request` として出します。
 - **追い越された答え** — 依頼識別子は、依頼が応えた投稿の ID を含めて計算した値です。`status` は、答えより前にある最も新しい信頼できる投稿から、同じ計算をやり直します。値が合わない答えは、その投稿を知らない依頼への答えなので、使いません（`diagnostics` に `outdated_request` として出します）。判定は、その前のレビューのままになり、追い越した投稿は `later_feedback` と `request.responds_to` に残ります。記録の `HEAD`、base、`workflow_id`、種類と合わない依頼識別子も、同じ扱いです。依頼識別子の行がない記録（ヘルパーを通さずに投稿されたレビュー）は、これまでどおりに読みます。
 - **停止** — レビュー、対応、整理のいずれかが `blocked` の場合、必須のユーザーへの依頼に結果がないか、最新の結果が `declined` の場合、完了していない流れが複数ある場合に、停止を返します。投稿の一覧を最後まで取得できなかった場合も、見えている記録からは判定せず、停止を返します（`events_incomplete`）。
@@ -84,7 +85,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 ### できないこと
 
 - 自由な文章の内容は判断しません。記録のないコメントを、承認や指摘として扱いません。正式なレビューで、現在の `HEAD` に「変更を求める」が付いた場合だけ、承認の後でも `waiting_fix` を返します。
-- 同じ指摘の対立が何往復したかは、記録の並びから数えるだけです（`unchanged_dispute_rounds`）。同じ理由の繰り返しかどうかは、判断しません。
+- 同じ指摘の対立が何往復したかは、コードレビューと整合性の確認のそれぞれについて、記録の並びから数えるだけです（`unchanged_dispute_rounds`）。数えるのは、同じ `workflow_id` の中だけです。同じ理由の繰り返しかどうかは、判断しません。
 - プロジェクトのチャットについては、手元の控えに登録があるかどうかだけを返します。そのチャットを実際に使えるかどうかは、確かめません。控えの場所と形式は仮のものです。
 - Issue を対象にした状態は、返しません。
 

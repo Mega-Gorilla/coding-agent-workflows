@@ -6,6 +6,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { cleanup, consistency, review, snapshot } from "./fixtures.mjs";
 
 const read = async (path) => (await readFile(new URL(`../../${path}`, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const HEAD = "a".repeat(40);
@@ -66,6 +68,35 @@ test("the Skill says what to do for every next step and every review result", as
   assert.ok(steps.size >= 8 && results.length >= 9);
   for (const name of [...steps, ...results]) {
     assert.match(skill, new RegExp(`^\\| [^|]*\`${name}\``, "m"), name);
+  }
+});
+
+test("the final report is guarded by a last status, and by every next step it may follow", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const finish = /\n## Finish\n([\s\S]*?)\n## /.exec(skill)[1];
+  const [before, report] = finish.split("Then report in Japanese:");
+  assert.ok(report);
+  assert.ok(before.indexOf("checks once") < before.indexOf("Run `status` again"), "the checks come before the last status");
+  for (const word of ["`head_sha`", "`base_sha`", "`final_confirmation`", "`consistency`", "go back to the Loop"]) {
+    assert.ok(before.includes(word), word);
+  }
+});
+
+test("the Skill names only fields that status returns", async () => {
+  const text = (await read("skills/dev-cycle/SKILL.md")) + (await read("skills/dev-cycle/references/request.md"));
+  const result = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]));
+  const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
+  assert.ok(named.has("consistency.findings") && named.has("review.findings"));
+  for (const path of named) {
+    let at = result;
+    for (const key of path.split(".")) {
+      // Present only while a blocked workflow may be resumed.
+      if (key === "resumable_workflow_id") {
+        break;
+      }
+      assert.ok(at !== null && typeof at === "object" && key in at, path);
+      at = at[key];
+    }
   }
 });
 

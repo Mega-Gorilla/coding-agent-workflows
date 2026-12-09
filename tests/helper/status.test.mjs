@@ -223,6 +223,60 @@ test("consistency findings wait for a fix, and a decision for the user stops", (
   assert.deepEqual(decision.state_reasons, ["consistency_needs_user_decision"]);
 });
 
+test("an answer to consistency findings goes back to the project chat, and the dispute is counted", () => {
+  const open = () => consistency("changes_requested", { finding_statuses: "F1=open,F2=open" });
+  const refuse = () => followup("partially_applied", "F1=not_applied,F2=already_resolved", { reviewed_head_sha: HEAD });
+  const start = [review("approved"), cleanup("clean"), open()];
+
+  const found = state(start);
+  assert.equal(found.next, "followup");
+  assert.equal(found.consistency.followup, null);
+  assert.deepEqual(found.consistency.findings.map((f) => [f.id, f.status, f.followup]), [["F1", "open", null], ["F2", "open", null]]);
+
+  const answered = state([...start, refuse()]);
+  assert.equal(answered.next, "consistency");
+  assert.deepEqual(answered.state_reasons, ["consistency_answered"]);
+  assert.equal(answered.ready_if_consistency_is_skipped, false);
+  assert.deepEqual(answered.consistency.findings.map((f) => f.followup), ["not_applied", "already_resolved"]);
+
+  const rounds = (comments) => Object.fromEntries(state(comments).consistency.findings.map((f) => [f.id, f.unchanged_dispute_rounds]));
+  assert.deepEqual(rounds([...start, refuse()]), { F1: 0, F2: 0 });
+  assert.deepEqual(rounds([...start, refuse(), open()]), { F1: 1, F2: 0 });
+  const twice = [...start, refuse(), open(), refuse(), open()];
+  assert.deepEqual(rounds(twice), { F1: 2, F2: 0 });
+  assert.equal(state(twice).next, "followup");
+  assert.equal(state([...twice, consistency("approved", { finding_statuses: "F1=resolved,F2=resolved" })]).state, "ready");
+});
+
+test("only a follow-up to this consistency check on this head counts as its answer", () => {
+  const start = [review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })];
+  const answer = (extra) => followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD, ...extra });
+  for (const extra of [{ reviewed_head_sha: OLD }, { result_head_sha: NEWER }]) {
+    assert.deepEqual(state([...start, answer(extra)]).state_reasons, ["consistency_findings"]);
+  }
+  const early = [review("approved"), answer(), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })];
+  assert.deepEqual(state(early).state_reasons, ["consistency_findings"]);
+  // A blocked answer stops, as it does after a code review.
+  assert.deepEqual(state([...start, followup("blocked", "F1=blocked", { reviewed_head_sha: HEAD })]).state_reasons, ["followup_blocked"]);
+});
+
+test("a check that raised something stays on record, and cannot be skipped, when the base branch moves", () => {
+  const comments = [review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })];
+  const moved = state(comments, { base_sha: BASE2 });
+  assert.deepEqual(moved.state_reasons, ["base_advanced"]);
+  assert.equal(moved.ready_if_consistency_is_skipped, false);
+  assert.deepEqual(moved.consistency.findings.map((f) => f.id), ["F1"]);
+  const passed = state([review("approved"), cleanup("clean"), consistency("approved")], { base_sha: BASE2 });
+  assert.equal(passed.ready_if_consistency_is_skipped, true);
+});
+
+test("what was ready is not ready once the head or the base branch moves", () => {
+  const comments = [review("approved"), cleanup("clean"), consistency("approved")];
+  assert.equal(state(comments).next, "final_confirmation");
+  assert.equal(state(comments, { base_sha: BASE2 }).next, "consistency");
+  assert.equal(state(comments, { pr: { ...snapshot().pr, head_sha: NEWER } }).next, "review");
+});
+
 test("a required user request stops until it is answered or withdrawn", () => {
   const base = [review("changes_requested", "F9=open")];
   const waiting = state([...base, userRequest("waiting", { items: "F9" })]);

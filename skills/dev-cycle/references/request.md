@@ -177,12 +177,19 @@ responds_to: <responds_to>
 
 - #<番号> <題名>: <関わり>
 
-次に使う指摘 ID: <F3>
+## 前回の整合性の確認での指摘と対応
+
+| ID | 指摘の要点 | 実装側の対応 | 根拠 |
+| --- | --- | --- | --- |
+| <F3> | <要点> | <修正した／反論> | <場所、テスト、理由> |
+
+次に使う指摘 ID: <F4>
 
 ## 進め方
 
 1. Issue の意図とずれていないか、ほかの Issue や PR と競合しないか、過去の決定や計画の文書と矛盾しないかを確かめてください。コードの細かい点は見ません。
 2. 末尾の案内にあるチェックアウトで、計画の文書や関わるファイルを読めます。覚えていることと違うときは、この依頼文とチェックアウトに従ってください。
+3. 前回の指摘は、1 つずつ確かめてください。反論に根拠があれば、受け入れてください。直っていないと判断したときは、同じ ID を使い、反論のどこが誤りかを書いてください。
 
 ## 決まり
 
@@ -214,4 +221,6 @@ finding_statuses: <F3=open のような一覧。なければ none>
 by.Spock
 ````
 
-Copy the rules block of the code review in full where the template says so; the project chat has not seen it.
+- Copy the rules block of the code review in full where the template says so; the project chat has not seen it.
+- The earlier findings are in `consistency.findings`, the record in `consistency.record`, and your answer in `consistency.followup`. Carry every open one, also after the head or the base moved. When `consistency.record` belongs to another workflow, its IDs mean nothing in this one: give each finding that is still open the next free ID, and name the old record in 「根拠」.
+- For the first check, write 「なし」 there and remove step 3 of 進め方.

@@ -112,12 +112,12 @@ coding-agent-workflows/install-manifest.json
 
 ## 既存のSkillから`dev-cycle`への移行
 
-package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを、`dev-cycle`から続けて進められるようになりました。ネイティブWindowsのClaude Codeで使います。既存のSkillは、これまでと同じ名前で使えます。
+package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを、`dev-cycle`から進められるようになりました。ネイティブWindowsのClaude Codeで使います。まだ試験版で、1段階ごとに止まって、ユーザーの合図を待ちます（[理由](../README.md#dev-cycle)）。既存のSkillは、これまでと同じ名前で使えます。
 
 | これまで | `dev-cycle` |
 | --- | --- |
 | Claude Codeで`/pr-followup-loop 32`、Codexで`$pr-review-loop 32`を、別々に開いて待つ | Claude Codeで`/dev-cycle 32`だけを実行する。Codexは自動で起動される |
-| 承認の後に、`pr-cleanup`と再レビューを手動で依頼する | 承認の後に1回、自動で行う |
+| 承認の後に、`pr-cleanup`と再レビューを手動で依頼する | 承認の後に1回、流れの中で行う |
 | 同じPRに、watch／loopと併用する | 併用しない。同じレビューに二重に対応するため |
 
 進行中のPRも、そのまま`dev-cycle`で続けられます。GitHubに残っている記録を読むためです。

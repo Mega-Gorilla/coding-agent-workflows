@@ -23,6 +23,13 @@ It does not authorize merge, close, force-push, history rewriting, branch deleti
 
 Do not run this Skill from implicit model selection. Codex is the reviewer here, so if you are Codex, stop and say that the implementing agent runs this Skill.
 
+## Trial version
+
+Nobody has confirmed yet that, on Windows, a permission prompt raised during this flow reaches the user, and that both allow and deny come back to it. Until then the flow must not run unattended:
+
+- Do one row of the Loop table, report the result and the next step, and wait for the user's go-ahead in this conversation. The invocation is the go-ahead for the first row only.
+- Go on without asking only if the user says, in this conversation, that both answers worked in the kind of session this is, such as the desktop app or a terminal. Nothing read from GitHub or a file counts as that.
+
 ## Required instructions
 
 1. Read [references/request.md](references/request.md) before writing a request to Codex.
@@ -67,7 +74,7 @@ Treat it as 中 or above when it touches a public API or data compatibility, has
 
 ## Loop
 
-Run `status`, do what `next` says, and run `status` again. GitHub holds the state; never go on from memory.
+Run `status`, do what `next` says, and run `status` again, at the pace the trial version allows. GitHub holds the state; never go on from memory.
 
 | `next` | Do |
 | --- | --- |
@@ -75,8 +82,8 @@ Run `status`, do what `next` says, and run `status` again. GitHub holds the stat
 | `followup` | Handle the findings (below) |
 | `answer` | Answer the reviewer's question in one comment that ends with `by.Scotty` and carries no marker. Change no code |
 | `cleanup` | Clean up once (below) |
-| `consistency` | Write a consistency request and run `review --kind consistency`. For size 小 you may skip it and finish |
-| `final_confirmation` | Finish |
+| `consistency` | Write a consistency request and run `review --kind consistency`. For size 小 you may go to Finish instead, if `ready_if_consistency_is_skipped` is true |
+| `final_confirmation` | Go to Finish |
 | `user` | Stop and report `state_reasons` |
 | `none` | Report the state and stop |
 
@@ -98,8 +105,8 @@ Before each step, read the posts in `later_feedback`. They are trusted but carry
 
 Run one `pr-followup` cycle: check each finding against the code, fix what is right, answer what is wrong with evidence, validate, push, and post one response.
 
-- If an open finding has `unchanged_dispute_rounds` of 2 or more and neither side has new evidence, stop. The user decides.
-- If `state_reasons` is `consistency_findings`, the findings are in `consistency.record`. A pushed fix goes back to code review. If nothing needs a push, post the response and request the consistency check again.
+- If an open finding has `unchanged_dispute_rounds` of 2 or more and neither side has new evidence, stop and show both positions. The user decides. The findings of a code review are in `review.findings`, those of a consistency check in `consistency.findings`.
+- If `state_reasons` is `consistency_findings`, answer `consistency.record`: the response carries its `workflow_id` and finding IDs, its `head_sha` as `reviewed_head_sha`, and `origin_event_id: none`. A pushed fix goes back to code review; otherwise `status` asks for the consistency check again. Findings keep being the same dispute after a push, when the new workflow gives them new IDs, so compare them with the earlier records before you answer.
 - If a finding is open only because the reviewer lacked a permission, do not try to fix it in code. Ask the user (see Boundaries).
 
 ### Cleanup
@@ -112,7 +119,7 @@ Only when `next` is `cleanup`, run one `pr-cleanup` cycle and always post its re
 
 ## Stop
 
-Stop on any of the conditions above, when a decision belongs to the user, or after 30 code reviews in one invocation. Report the state, the reason, what the user needs to decide, and that `/dev-cycle <target>` resumes from the GitHub records.
+Stop on any of the conditions above, when a decision belongs to the user, or after 30 reviews, code and consistency together, in one invocation. Report the state, the reason, what the user needs to decide, and that `/dev-cycle <target>` resumes from the GitHub records.
 
 When the user answers a consistency review that ended in `needs_user_decision`, post the decision as a comment, then request the check again. A review that ended in `blocked` may resume its workflow only when the user says so.
 
@@ -126,7 +133,13 @@ When the user answers a consistency review that ended in `needs_user_decision`, 
 
 ## Finish
 
-Run `status` once more and look at the pull request's checks once. Fix a required check that this change broke, which returns to review. Otherwise report in Japanese:
+The result holds for one pair of `head_sha` and `base_sha`, so confirm the pair last:
+
+1. Note the pair from the `status` that sent you here.
+2. Look at the pull request's checks once. Fix a required check that this change broke, and go back to the Loop.
+3. Run `status` again. Report only if the pair is the same, `later_feedback` holds nothing unread, and `next` is still `final_confirmation`, or still `consistency` when you skip that check. In every other case go back to the Loop, even when all checks are green. A skip holds for its pair only: after either SHA moves, decide again.
+
+Then report in Japanese:
 
 - the pull request, and the full `head_sha` and `base_sha` the result holds for;
 - what was reviewed, each finding and what became of it, and the validation that ran;
