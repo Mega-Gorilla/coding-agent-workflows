@@ -24,6 +24,7 @@ The helper is kept small by these rules. Changing them needs a plan update first
 - Arguments go to `gh` and other programs as arrays, never through a shell.
 - Add a command only after checking that a Skill or an existing CLI feature cannot do the job.
 - `status` is read-only: it must not write to GitHub or start Codex.
+- It targets native Windows only. Branches for other systems are not verified and carry no guarantee; do not add work to support them without a plan update.
 
 Do not add any other runtime, generated script, or committed state file.
 
