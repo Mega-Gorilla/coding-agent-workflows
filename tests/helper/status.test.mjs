@@ -270,6 +270,16 @@ test("a check that raised something stays on record, and cannot be skipped, when
   assert.equal(passed.ready_if_consistency_is_skipped, true);
 });
 
+test("a check that was done meanwhile withdraws the skip although both SHAs and the next step are the same", () => {
+  const before = [review("approved"), cleanup("clean")];
+  const meanwhile = [consistency("changes_requested", { finding_statuses: "F1=open" }), followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD })];
+  const [first, second] = [state(before), state([...before, ...meanwhile])];
+  assert.deepEqual([second.target.head_sha, second.target.base_sha], [first.target.head_sha, first.target.base_sha]);
+  assert.deepEqual([first.next, second.next], ["consistency", "consistency"]);
+  assert.deepEqual(second.later_feedback, []);
+  assert.deepEqual([first.ready_if_consistency_is_skipped, second.ready_if_consistency_is_skipped], [true, false]);
+});
+
 test("what was ready is not ready once the head or the base branch moves", () => {
   const comments = [review("approved"), cleanup("clean"), consistency("approved")];
   assert.equal(state(comments).next, "final_confirmation");

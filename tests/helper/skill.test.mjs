@@ -80,6 +80,8 @@ test("the final report is guarded by a last status, and by every next step it ma
   for (const word of ["`head_sha`", "`base_sha`", "`final_confirmation`", "`consistency`", "go back to the Loop"]) {
     assert.ok(before.includes(word), word);
   }
+  const last = before.slice(before.indexOf("Run `status` again"));
+  assert.ok(last.includes("`ready_if_consistency_is_skipped` still true"), "a skip is confirmed by the last status");
 });
 
 test("the Skill names only fields that status returns", async () => {

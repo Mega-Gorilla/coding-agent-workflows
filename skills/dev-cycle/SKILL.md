@@ -137,7 +137,7 @@ The result holds for one pair of `head_sha` and `base_sha`, so confirm the pair 
 
 1. Note the pair from the `status` that sent you here.
 2. Look at the pull request's checks once. Fix a required check that this change broke, and go back to the Loop.
-3. Run `status` again. Report only if the pair is the same, `later_feedback` holds nothing unread, and `next` is still `final_confirmation`, or still `consistency` when you skip that check. In every other case go back to the Loop, even when all checks are green. A skip holds for its pair only: after either SHA moves, decide again.
+3. Run `status` again. Report only if the pair is the same, `later_feedback` holds nothing unread, and `next` is still `final_confirmation`. When you skip the consistency check, `next` must instead still be `consistency`, and `ready_if_consistency_is_skipped` still true: another session may have had the check done meanwhile, and its findings must not be dropped. In every other case go back to the Loop, even when all checks are green. A skip holds for its pair only: after either SHA moves, decide again.
 
 Then report in Japanese:
 
