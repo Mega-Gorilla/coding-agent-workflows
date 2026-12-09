@@ -73,6 +73,7 @@ function github(world) {
       }
       const added = world.comment(JSON.parse(input).body, { user: user(world.poster) });
       posted.push(added);
+      world.onPost?.();
       return ok(added);
     }
     const [path, query = ""] = args.at(-1).split("?");
@@ -139,6 +140,7 @@ export async function lab(test) {
       edited: [],
       reads: 0,
       onRead: null,
+      onPost: null,
       nextId: 500,
       // Adds a comment as GitHub would store it and returns it.
       comment(body, extra = {}) {

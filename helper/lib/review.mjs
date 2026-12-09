@@ -337,10 +337,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // sent and is the first trusted answer to this request.
     let first;
     let stored;
+    let latest;
     try {
       const again = await collectSnapshot(gh, fixed);
       first = answerTo(again, id);
       stored = again.events.find((event) => event.id === mine.id) ?? null;
+      latest = { head_sha: again.pr.head_sha, base_sha: again.base_sha };
     } catch (error) {
       if (error instanceof GhError) {
         return done("failed", { reason: "post_not_verified", detail: error.message, comment: mine });
@@ -352,6 +354,16 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     if (!first || !stored || comparable(stored.body) !== comparable(body)) {
       return done("failed", { reason: "post_not_verified", comment: mine });
+    }
+    // GitHub cannot be told to accept a comment only for one commit, so a
+    // push can still arrive between the last check and the post. The
+    // comment is then about an older version: it stays, and `status` does
+    // not count it for the new one.
+    if (latest.head_sha !== headSha) {
+      return done("stale", { reason: "head_changed", stage: "after_post", current: latest, ...described(first), comment: mine });
+    }
+    if (kind === "consistency" && latest.base_sha !== baseSha) {
+      return done("stale", { reason: "base_changed", stage: "after_post", current: latest, ...described(first), comment: mine });
     }
     return done("posted", { ...described(first), comment: mine });
   };

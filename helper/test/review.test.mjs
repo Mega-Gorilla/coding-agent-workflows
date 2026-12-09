@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { main } from "../bridge.mjs";
+import { main, status } from "../bridge.mjs";
 import { runProcess } from "../lib/codex.mjs";
 import { readPullRequestChat } from "../lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../lib/request.mjs";
@@ -138,6 +138,42 @@ test("a head that moves during the review means nothing is posted", async () => 
     // The answer is kept in the run log and nowhere else.
     assert.ok((await readFile(join(result.log, "last-message.md"), "utf8")).includes(reviewed));
     assert.deepEqual(await leftovers(context), []);
+  });
+});
+
+test("a review that became outdated while it was being posted is not counted for the new version", async () => {
+  await lab(async (context) => {
+    const read = () =>
+      status(context.gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    // A push arrives after the last check and before the comment is stored.
+    await context.answers("approved");
+    const reviewed = context.world.head;
+    const moved = await context.origin.commit("feature", "late.js", "export const late = true;\n");
+    context.world.onPost = () => (context.world.head = moved);
+    const result = await context.run(await context.request());
+    assert.deepEqual([result.result, result.reason, result.stage], ["stale", "head_changed", "after_post"]);
+    assert.equal(result.current.head_sha, moved);
+    assert.equal(result.comment.id, `issue_comment:${context.gh.posted[0].id}`);
+    // The approval stays on the pull request, and is not an approval of the new head.
+    const after = await read();
+    assert.deepEqual([after.state, after.state_reasons, after.next], ["waiting_review", ["head_changed_after_approval"], "review"]);
+    assert.deepEqual([after.review.latest.head_sha, after.review.for_current_head], [reviewed, false]);
+    assert.equal(after.request.consistency, null);
+
+    // The same for a consistency check when the base branch moves.
+    context.world.onPost = null;
+    context.world.comments.length = 0;
+    context.world.comment(`${reviewRecord(context)}\n`);
+    const file = await context.request("consistency");
+    await context.answers("approved", {}, "consistency-review");
+    const base = await context.origin.commit("main", "other.js", "export const other = 1;\n");
+    context.world.onPost = () => (context.world.base = base);
+    const check = await context.run(file, "consistency");
+    assert.deepEqual([check.result, check.reason, check.stage], ["stale", "base_changed", "after_post"]);
+    assert.equal(check.current.base_sha, base);
+    const later = await read();
+    assert.deepEqual([later.consistency.valid, later.consistency.reason], [false, "base_advanced"]);
+    assert.equal(later.consistency.record.request_id, check.request_id);
   });
 });
 
