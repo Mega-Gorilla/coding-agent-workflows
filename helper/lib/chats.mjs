@@ -90,6 +90,11 @@ function failureReason(result) {
   if (/already has an active writer/i.test(`${result.stderr}\n${result.stdout}`)) {
     return "chat_in_use";
   }
+  // The chat is gone: it was deleted, or its record was lost. Codex starts
+  // no new chat in this case.
+  if (/no rollout found for thread id/i.test(result.stderr)) {
+    return "chat_not_found";
+  }
   return "codex_failed";
 }
 

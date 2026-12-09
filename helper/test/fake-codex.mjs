@@ -47,7 +47,8 @@ if (args[0] === "exec") {
     fail(`Error: synthetic failure for ${id}`);
   }
   if (resumeAt !== -1 && !state.chats.includes(id)) {
-    fail("Error: synthetic: no such chat");
+    // The wording of codex-cli 0.160.0 for a chat that does not exist.
+    fail(`Error: thread/resume: thread/resume failed: no rollout found for thread id ${id} (code -32600)`);
   }
   if (behavior === "other_chat") {
     id = randomUUID();

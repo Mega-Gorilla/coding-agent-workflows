@@ -183,6 +183,7 @@ node helper/bridge.mjs close <PR> --report <ファイル> [--repo owner/name]
 | `project_chat_busy` | ヘルパーの別の実行が、同じプロジェクトのチャットを使っていて、15 分待っても終わらなかった |
 | `chat_in_use` | Codex のデスクトップアプリが、チャットを保持している。待たずに返す |
 | `codex_not_found`、`codex_not_started`、`codex_timed_out`、`codex_failed` | Codex を起動できなかった、時間内に終わらなかった、失敗した |
+| `chat_not_found` | 再開しようとしたチャットが、存在しない（削除された、または記録が失われた）。新しいチャットは、自動では作らない。呼び出す側が、新しいチャットを作らせる |
 | `no_answer`、`unexpected_chat` | Codex が答えを残さなかった。指定したのとは別のチャットで答えた |
 | `is_project_chat` | 控えの ID が、プロジェクトのチャットとして登録されている。削除しない。登録の控えを読めない場合も、削除しない（`unreadable_note`） |
 | `report_error` | 報告の途中で、予期しないエラーが起きた。削除には進む |
@@ -209,4 +210,4 @@ node helper/bridge.mjs close <PR> --report <ファイル> [--repo owner/name]
 - **別のチャットで答えた場合** — 再開を依頼したのに、Codex が別のチャットで答えた場合は、その答えを使いません（`unexpected_chat`）。ヘルパーが把握していないチャットが残っている可能性を、控えに残します。
 - **チャットの ID を出力しない** — どの関数も、結果に ID を含めません。Codex のエラーの文面に ID が含まれる場合は、伏せます。
 
-実際のモデルを使った起動と再開は、まだ確かめていません。テストは、模擬の Codex（`test/fake-codex.mjs`）で行っています。
+テストは、模擬の Codex（`test/fake-codex.mjs`）で行っています。実際の Codex では、新しい起動、再開、マージ後の処理を、合成のフォルダーで 1 回ずつ確かめました（計画の「検証の記録」）。

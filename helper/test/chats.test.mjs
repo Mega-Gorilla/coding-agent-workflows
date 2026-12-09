@@ -538,3 +538,26 @@ test("close finishes both steps and says so when neither can be noted", async ()
     assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
   });
 });
+
+test("tells a chat that no longer exists apart, so that the caller can start a new one", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const lost = (await noted(context, 7)).chat_id;
+    await context.setState({ chats: [] });
+
+    const missing = await ask(context, 7);
+    assert.deepEqual(missing, {
+      result: "failed",
+      reason: "chat_not_found",
+      detail: "Error: thread/resume: thread/resume failed: no rollout found for thread id <chat> (code -32600)",
+      mode: "resumed",
+    });
+    // Nothing is started in its place until the caller asks for it.
+    assert.deepEqual((await context.state()).chats, []);
+    assert.equal((await noted(context, 7)).chat_id, lost);
+
+    const replaced = await ask(context, 7, { replace: true });
+    assert.deepEqual([replaced.result, replaced.mode], ["ok", "new"]);
+    assert.notEqual((await noted(context, 7)).chat_id, lost);
+  });
+});
