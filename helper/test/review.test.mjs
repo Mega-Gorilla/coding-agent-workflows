@@ -349,9 +349,21 @@ test("a trusted post that arrives while Codex is working stops the answer from b
       overtaking = context.world.comment("直前の追加確認です。\n");
     };
     const raced = await context.run(await context.request("code", { responds_to: `issue_comment:${reply.id}` }));
-    assert.deepEqual([raced.result, raced.reason, raced.stage], ["stale", "records_changed", "after_post"]);
+    assert.deepEqual([raced.result, raced.reason, raced.stage, raced.decision], ["stale", "records_changed", "after_post", "approved"]);
     assert.equal(raced.current.responds_to, `issue_comment:${overtaking.id}`);
     assert.equal(raced.comment.id, `issue_comment:${context.gh.posted.at(-1).id}`);
+    // A fresh `status`, from the records alone, does not take that answer as
+    // the decision: the review that was posted before it is still the latest
+    // one, and the post it did not see is the one to respond to.
+    const seen = await status(context.gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    assert.equal(seen.review.latest.event, `issue_comment:${context.gh.posted.at(-2).id}`);
+    assert.deepEqual(seen.later_feedback, [`issue_comment:${reply.id}`, `issue_comment:${overtaking.id}`]);
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, code: { workflow_id: "new" }, consistency: { workflow_id: WORKFLOW } });
+    assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}` }]);
+    assert.equal(seen.events.find((event) => event.id === raced.comment.id).used, false);
+    // The same request again is not answered from the answer that was set aside.
+    const repeated = await context.run(await context.request("code", { responds_to: `issue_comment:${reply.id}` }));
+    assert.deepEqual([repeated.result, repeated.reason, repeated.stage], ["stale", "records_changed", "before_review"]);
 
     // A post made after the answer is ordinary later feedback.
     await context.answers("approved", { workflow_id: "88888888-8888-4888-8888-888888888888" });
@@ -361,6 +373,37 @@ test("a trusted post that arrives while Codex is working stops the answer from b
     };
     const last = await context.run(await context.request("code", { responds_to: `issue_comment:${overtaking.id}` }));
     assert.equal(last.result, "posted");
+  });
+});
+
+test("an approval that a trusted post overtook is posted, and a fresh status does not take it as the decision", async () => {
+  await lab(async (context) => {
+    // The first review of the pull request. A trusted comment lands between
+    // the last check and the post.
+    await context.answers("approved");
+    let overtaking;
+    context.world.beforePost = () => {
+      context.world.beforePost = null;
+      overtaking = context.world.comment("承認の前に、この点を確認してください。\n");
+    };
+    const raced = await context.run(await context.request());
+    assert.deepEqual([raced.result, raced.reason, raced.stage, raced.decision], ["stale", "records_changed", "after_post", "approved"]);
+    assert.equal(context.gh.posted.length, 1);
+
+    // Read again as after an interruption: from the records on GitHub only.
+    const seen = await status(context.gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    assert.deepEqual([seen.state, seen.state_reasons, seen.next], ["waiting_review", ["no_review_record"], "review"]);
+    assert.equal(seen.review.latest, null);
+    assert.deepEqual(seen.later_feedback, [`issue_comment:${overtaking.id}`]);
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, code: { workflow_id: "new" }, consistency: null });
+    assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}` }]);
+
+    // The next request knows the comment, and its answer is the decision.
+    await context.answers("approved", { workflow_id: "99999999-9999-4999-8999-999999999999" });
+    const next = await context.run(await context.request("code", { responds_to: `issue_comment:${overtaking.id}` }));
+    assert.equal(next.result, "posted");
+    const after = await status(context.gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    assert.deepEqual([after.state, after.review.latest.event, after.later_feedback], ["approved_waiting_cleanup", next.comment.id, []]);
   });
 });
 

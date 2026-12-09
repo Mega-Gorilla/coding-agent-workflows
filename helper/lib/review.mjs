@@ -357,10 +357,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, responds_to: again.status.request.responds_to };
-      // A trusted post that the request did not know about, and that was
-      // made before this answer.
-      const order = again.status.events.map((event) => event.id);
-      overtaken = latest.responds_to !== request.responds_to && order.includes(latest.responds_to) && order.indexOf(latest.responds_to) < order.indexOf(mine.id);
+      // A trusted post that the request did not know about was made before
+      // this answer. `status` sees that from the records alone, and does
+      // not use the answer.
+      overtaken = again.status.diagnostics.some((entry) => entry.event === mine.id && entry.problem === "outdated_request");
     } catch (error) {
       if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
         return done("failed", { reason: "post_not_verified", detail: error.message, comment: mine });
@@ -370,18 +370,26 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (first && first.event.id !== mine.id) {
       return done("duplicate", { ...described(first), superseded_comment: mine });
     }
-    if (!first || !stored || comparable(stored.body) !== comparable(body)) {
+    if (!stored || comparable(stored.body) !== comparable(body)) {
       return done("failed", { reason: "post_not_verified", comment: mine });
     }
-    // GitHub cannot be told to accept a comment only for one commit, so a
-    // push or a post can still arrive between the last check and the post.
-    // The comment stays. For a push, `status` does not count it for the new
-    // version. For a post, the caller is told that the answer did not see it.
-    const outdated = latest.head_sha !== headSha ? "head_changed" : kind === "consistency" && latest.base_sha !== baseSha ? "base_changed" : overtaken ? "records_changed" : null;
-    if (outdated) {
-      return done("stale", { reason: outdated, stage: "after_post", current: latest, ...described(first), comment: mine });
+    // GitHub cannot be told to accept a comment only for one commit or one
+    // state of the records, so a push or a post can still arrive between
+    // the last check and the post. The comment stays, and `status` does not
+    // use it: a record for another version is not the decision for this
+    // one, and an answer that a trusted post overtook is set aside.
+    const outcome = { ...described({ event: { id: mine.id }, data: checked.record }), comment: mine };
+    if (overtaken) {
+      return done("stale", { reason: "records_changed", stage: "after_post", current: latest, ...outcome });
     }
-    return done("posted", { ...described(first), comment: mine });
+    if (!first) {
+      return done("failed", { reason: "post_not_verified", comment: mine });
+    }
+    const moved = latest.head_sha !== headSha ? "head_changed" : kind === "consistency" && latest.base_sha !== baseSha ? "base_changed" : null;
+    if (moved) {
+      return done("stale", { reason: moved, stage: "after_post", current: latest, ...outcome });
+    }
+    return done("posted", outcome);
   };
 
   const locked = await withPullRequestLock(name, target.number, steps, { home, lock });

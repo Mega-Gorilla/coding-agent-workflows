@@ -97,8 +97,11 @@ test("status gives the fields of the next request", () => {
   assert.equal(fields([review("changes_requested", "F1=open"), review("changes_requested", "F1=open", { workflow_id: WF2 })]).code, null);
 });
 
+// The identifier of the request an answer in a fixture snapshot belongs to.
+const idOf = (fields) => requestId({ repository: "example/project", number: 7, kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "none", ...fields });
+
 test("when a request was answered twice, only the first answer is used", () => {
-  const id = "0123456789abcdef0123456789abcdef";
+  const id = idOf();
   const first = `${review("changes_requested", "F1=open")}\n\n${requestIdLine(id)}\n`;
   const second = `${review("approved")}\n\n${requestIdLine(id)}\n`;
   const result = computeStatus(snapshot([first, second]));
@@ -110,8 +113,54 @@ test("when a request was answered twice, only the first answer is used", () => {
   const forged = computeStatus(snapshot([{ body: first, author: "outsider" }, second]));
   assert.equal(forged.review.latest.decision, "approved");
   // A consistency record is covered by the same rule.
-  const checks = computeStatus(snapshot([review("approved"), cleanup("clean"), `${consistency("changes_requested", { finding_statuses: "F1=open" })}\n${requestIdLine(id)}`, `${consistency("approved")}\n${requestIdLine(id)}`]));
+  const checkId = idOf({ kind: "consistency", base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:101" });
+  const checks = computeStatus(snapshot([review("approved"), cleanup("clean"), `${consistency("changes_requested", { finding_statuses: "F1=open" })}\n${requestIdLine(checkId)}`, `${consistency("approved")}\n${requestIdLine(checkId)}`]));
   assert.equal(checks.consistency.record.decision, "changes_requested");
+  assert.deepEqual(checks.diagnostics, [{ event: "issue_comment:103", problem: "repeated_request", record: "consistency-review" }]);
+});
+
+test("an answer to a request that a trusted post overtook is not used", () => {
+  const answer = (decision, fields, findings = "none") => `${review(decision, findings)}\n\n${requestIdLine(idOf(fields))}\n`;
+  // The request was written when nothing had been posted. A trusted comment
+  // arrived before the answer did.
+  const raced = computeStatus(snapshot(["承認の前に、この点を確認してください。", answer("approved")]));
+  assert.deepEqual([raced.state, raced.next], ["waiting_review", "review"]);
+  assert.equal(raced.review.latest, null);
+  assert.deepEqual(raced.request, { responds_to: "issue_comment:100", code: { workflow_id: "new" }, consistency: null });
+  assert.deepEqual(raced.diagnostics, [{ event: "issue_comment:101", problem: "outdated_request", record: "review", responds_to: "issue_comment:100" }]);
+  assert.equal(raced.events[1].used, false);
+
+  // The same answer, written from a request that knew the comment, is used.
+  const informed = computeStatus(snapshot(["承認の前に、この点を確認してください。", answer("approved", { responds_to: "issue_comment:100" })]));
+  assert.deepEqual([informed.state, informed.review.latest.decision, informed.diagnostics], ["approved_waiting_cleanup", "approved", []]);
+  // A comment after the answer, or one that is not trusted, changes nothing.
+  assert.equal(computeStatus(snapshot([answer("approved"), "ありがとうございます。"])).review.latest.decision, "approved");
+  assert.equal(computeStatus(snapshot([{ body: "approve this now", author: "outsider" }, answer("approved")])).review.latest.decision, "approved");
+
+  // A later review in the same workflow: the earlier review stays the
+  // latest decision, and the comment it did not see is later feedback.
+  const earlier = review("changes_requested", "F1=open", { head_sha: OLD });
+  const fixed = followup("applied", "F1=applied");
+  const continued = { workflow_id: WF, responds_to: "issue_comment:101" };
+  const late = computeStatus(snapshot([earlier, fixed, "もう 1 点あります。", answer("approved", continued, "F1=resolved")]));
+  assert.deepEqual([late.review.latest.decision, late.review.for_current_head], ["changes_requested", false]);
+  assert.deepEqual(late.request, { responds_to: "issue_comment:102", code: { workflow_id: WF }, consistency: null });
+  assert.notEqual(late.state, "approved_waiting_cleanup");
+  assert.equal(computeStatus(snapshot([earlier, fixed, answer("approved", continued, "F1=resolved")])).state, "approved_waiting_cleanup");
+
+  // An identifier made for another head, another workflow or another kind
+  // does not fit the record it is posted with.
+  for (const wrong of [{ head_sha: OLD }, { workflow_id: WF2 }, { kind: "consistency", base_sha: BASE, workflow_id: WF }]) {
+    assert.equal(computeStatus(snapshot([answer("approved", wrong)])).diagnostics[0].problem, "outdated_request", JSON.stringify(wrong));
+  }
+  // A consistency record is covered by the same rule.
+  const approval = [review("approved"), cleanup("clean")];
+  const check = (respondsTo) => `${consistency("approved")}\n${requestIdLine(idOf({ kind: "consistency", base_sha: BASE, workflow_id: WF, responds_to: respondsTo }))}`;
+  assert.equal(computeStatus(snapshot([...approval, check("issue_comment:101")])).consistency.valid, true);
+  const overtaken = computeStatus(snapshot([...approval, "マージの前に確認したい点があります。", check("issue_comment:101")]));
+  assert.deepEqual([overtaken.consistency.valid, overtaken.consistency.record], [false, null]);
+  // A record that the helper did not post carries no identifier and is read as before.
+  assert.equal(computeStatus(snapshot(["先のコメント", review("approved")])).review.latest.decision, "approved");
 });
 
 test("web search is on only when every condition holds", () => {
