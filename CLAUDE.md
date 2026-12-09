@@ -19,7 +19,7 @@ The helper is kept small by these rules. Changing them needs a plan update first
 - It never runs as a daemon and never polls. Monitoring belongs to the agents' own features.
 - It makes no review or fix decisions, and never rewrites, summarizes, or re-asks an agent's output.
 - It does not compose the request text sent to Codex.
-- It stores no decisions locally. Validity is recomputed from GitHub records and the current SHAs on every call. Local files are limited to run logs and chat notes, and losing them must not block the workflow.
+- It stores no decisions locally. Validity is recomputed from GitHub records and the current SHAs on every call. Local files are limited to run logs, chat notes, and short-lived lock files that make helper runs take turns; losing them must not block the workflow.
 - It does not pin model names or reasoning effort.
 - Arguments go to `gh` and other programs as arrays, never through a shell.
 - Add a command only after checking that a Skill or an existing CLI feature cannot do the job.

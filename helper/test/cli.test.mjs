@@ -269,7 +269,8 @@ test("registers the project chat once and keeps the other repositories", async (
     assert.deepEqual(await readProjectChat("example/other", { home }), { registered: true });
     const note = JSON.parse(await readFile(join(home, "project-chats.json"), "utf8"));
     assert.equal(note.repositories["example/project"].chat_id, CHAT);
-    assert.deepEqual((await readdir(home)).sort(), ["project-chats.json"]);
+    assert.deepEqual((await readdir(home)).sort(), ["locks", "project-chats.json"]);
+    assert.deepEqual(await readdir(join(home, "locks")), []);
     await assert.rejects(writeProjectChat("example/project", "not-an-id", { home }), (error) => error instanceof RegistryError && error.code === "invalid_chat_id");
   } finally {
     await rm(home, { recursive: true, force: true });
@@ -313,5 +314,30 @@ test("the new commands reject arguments they do not take", async () => {
   for (const argv of [["check", "7"], ["check", "--repo", "example/project"], ["project-chat", "chat-1"], ["project-chat", CHAT, CHAT], ["project-chat", "--force"]]) {
     assert.equal(await main(argv, { gh: fakeGh(routes()), write }), 2, argv.join(" "));
     assert.equal(printed.at(-1).error.code, "usage");
+  }
+});
+
+test("the project-chat command prints no chat id", async () => {
+  const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  const previous = process.env.CODING_AGENT_BRIDGE_HOME;
+  process.env.CODING_AGENT_BRIDGE_HOME = home;
+  try {
+    const printed = [];
+    const write = (text) => printed.push(text);
+    assert.equal(await main(["project-chat", CHAT, "--repo", "example/project"], { gh: fakeGh(routes()), write }), 0);
+    assert.equal(await main(["project-chat"], { gh: fakeGh(routes()), write }), 0);
+    assert.deepEqual(printed.map((text) => JSON.parse(text).registered), [true, true]);
+    assert.ok(!printed.join("").toLowerCase().includes(CHAT));
+    // A note that cannot be read is an error, not a silent overwrite.
+    await writeFile(join(home, "project-chats.json"), "{ not json");
+    assert.equal(await main(["project-chat", CHAT, "--repo", "example/project"], { gh: fakeGh(routes()), write }), 1);
+    assert.equal(JSON.parse(printed.at(-1)).error.code, "unreadable_note");
+  } finally {
+    if (previous === undefined) {
+      delete process.env.CODING_AGENT_BRIDGE_HOME;
+    } else {
+      process.env.CODING_AGENT_BRIDGE_HOME = previous;
+    }
+    await rm(home, { recursive: true, force: true });
   }
 });

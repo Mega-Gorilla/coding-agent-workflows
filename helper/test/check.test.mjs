@@ -24,8 +24,25 @@ console.log(JSON.stringify({ read_target: "ok", write_target: "denied:EPERM", re
 `,
   // The sandbox refuses to start, as Codex does when MXC is not available.
   refused: `${VERSION}
+import { appendFileSync } from "node:fs";
+appendFileSync(new URL("./starts.txt", import.meta.url), process.argv.slice(2, 5).join(" ") + "\\n");
 console.error("windows sandbox failed: synthetic refusal");
 process.exit(1);
+`,
+  // The limits hold, but a credential is visible to the command.
+  leaking: `${VERSION}
+console.log(JSON.stringify({ read_target: "ok", write_target: "denied:EPERM", read_forbidden: "denied:EPERM", write_work: "ok", connect_local: "denied:EACCES", credentials_visible: ["GH_TOKEN"] }));
+`,
+  // Answers that are close to, but not, what the probe prints.
+  sloppy: `${VERSION}
+console.log(JSON.stringify({ read_target: "ok", write_target: "ok (wrote 1 byte)", read_forbidden: ["ok"], write_work: "ok", connect_local: "okay", credentials_visible: [] }));
+`,
+  // Leaves a program running inside the work folder for a moment.
+  lingering: `${VERSION}
+import { spawn } from "node:child_process";
+const work = process.argv[process.argv.indexOf("-C") + 1];
+spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], { cwd: work, detached: true, stdio: "ignore" }).unref();
+console.log(JSON.stringify({ read_target: "ok", write_target: "denied:EPERM", read_forbidden: "denied:EPERM", write_work: "ok", connect_local: "denied:EACCES", credentials_visible: [] }));
 `,
   // The command ran but printed nothing the check can read.
   silent: `${VERSION}
@@ -94,12 +111,14 @@ test("check reports each limit that does not hold", async () => {
 });
 
 test("check fails with a reason when the sandbox does not start, and never falls back", async () => {
-  await withFake("refused", async ({ source, tmpRoot }) => {
-    const result = await runCheck({ source, tmpRoot });
+  await withFake("refused", async ({ source, tmpRoot, directory }) => {
+    const result = await runCheck({ source, tmpRoot, platform: "win32" });
     assert.equal(result.result, "failed");
     assert.equal(result.reason, "sandbox_not_started");
     assert.equal(result.detail, "windows sandbox failed: synthetic refusal");
     assert.equal(result.items.length, 1);
+    // One attempt, with MXC, and no second attempt with other settings.
+    assert.equal(await readFile(join(directory, "starts.txt"), "utf8"), "sandbox -c windows.sandbox=mxc\n");
     assert.deepEqual(await readdir(tmpRoot), []);
   });
   await withFake("silent", async ({ source, tmpRoot }) => {
@@ -133,4 +152,31 @@ test("check does not read an answer with a missing field as a limit that held", 
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("check reports a credential that a command can see", async () => {
+  await withFake("leaking", async ({ source, tmpRoot }) => {
+    const result = await runCheck({ source, tmpRoot });
+    assert.equal(result.result, "failed");
+    const entry = byName(result).credentials_not_visible_to_commands;
+    assert.deepEqual([entry.actual, entry.ok], ["GH_TOKEN", false]);
+  });
+});
+
+test("check does not read an answer that only resembles the probe's as a limit that held", async () => {
+  await withFake("sloppy", async ({ source, tmpRoot }) => {
+    const result = await runCheck({ source, tmpRoot });
+    assert.equal(result.result, "failed");
+    assert.equal(result.reason, "sandbox_not_started");
+    assert.equal(result.items.length, 1);
+  });
+});
+
+test("check returns its result when the scratch folder is busy for a moment", async () => {
+  await withFake("lingering", async ({ source, tmpRoot }) => {
+    const result = await runCheck({ source, tmpRoot });
+    assert.equal(result.result, "ok");
+    assert.equal(result.scratch_left_behind, undefined);
+    assert.deepEqual(await readdir(tmpRoot), []);
+  });
 });
