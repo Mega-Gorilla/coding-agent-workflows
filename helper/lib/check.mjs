@@ -5,11 +5,11 @@
 // used, so the check costs nothing. Everything it touches is synthetic and
 // lives in a folder it creates and removes.
 
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { childEnvironment, CodexError, runCodex, sandboxArguments } from "./codex.mjs";
+import { childEnvironment, CodexError, removeScratch, runCodex, sandboxArguments } from "./codex.mjs";
 
 export const CHECK_SCHEMA = "coding-agent-bridge/check:v1";
 
@@ -110,18 +110,6 @@ function limit(name, expected, answer) {
   }
   const code = answer.slice("failed:".length);
   return REFUSALS.has(code) ? item(name, expected, "denied") : { ...item(name, expected, "unconfirmed"), detail: code };
-}
-
-// Removes the scratch folder. A program that is still going away can keep a
-// folder busy for a moment on Windows, so this retries, and a folder that
-// cannot be removed never replaces the result of the check.
-async function removeScratch(path) {
-  try {
-    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // Returns the check result. It never throws for an expected failure: a missing

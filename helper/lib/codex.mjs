@@ -3,7 +3,7 @@
 // used each time. Arguments are passed as an array; no shell is involved.
 
 import { spawn } from "node:child_process";
-import { stat } from "node:fs/promises";
+import { rm, stat } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
 export class CodexError extends Error {
@@ -219,6 +219,19 @@ export function runProcess(command, args, { env, cwd, input = "", timeoutMs, gra
 
 // Runs Codex with the reduced environment. `source` is the helper's own
 // environment; only the listed variables are passed on.
+// Removes a scratch folder made for one run. Returns false when it could not
+// be removed, and never throws: a folder left behind must not replace the
+// result of the run. A program that is still going away can keep a folder
+// busy for a moment on Windows, so this retries.
+export async function removeScratch(path) {
+  try {
+    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function runCodex(args, { source = process.env, cwd, input, timeoutMs, platform = process.platform, run = runProcess } = {}) {
   const { command, prefix } = await resolveCodex({ env: source, platform });
   return run(command, [...prefix, ...args], { env: childEnvironment(source, platform), cwd, input, timeoutMs, platform });

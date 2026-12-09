@@ -5,12 +5,14 @@
 //   node bridge.mjs status <target> [--repo owner/name]
 //   node bridge.mjs check
 //   node bridge.mjs project-chat [<chat-id>] [--repo owner/name]
+//   node bridge.mjs close <pull-request> --report <file> [--repo owner/name]
 //
 // Exit codes: 0 the command ran (read `state` or `result`), 1 it could not
 // run, 2 usage.
 
 import { pathToFileURL } from "node:url";
 import { runCheck } from "./lib/check.mjs";
+import { close } from "./lib/close.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
 import { isChatId, readProjectChat, RegistryError, writeProjectChat } from "./lib/registry.mjs";
 import { ChangedWhileReadingError, collectAncestry, collectIssueKind, collectSnapshot, collectVersion, sameVersion } from "./lib/snapshot.mjs";
@@ -27,15 +29,17 @@ const USAGE = [
   "usage: node bridge.mjs status <target> [--repo owner/name]",
   "       node bridge.mjs check",
   "       node bridge.mjs project-chat [<chat-id>] [--repo owner/name]",
+  "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
 ].join("\n");
 
-const COMMANDS = ["status", "check", "project-chat"];
+const COMMANDS = ["status", "check", "project-chat", "close"];
 
-// Splits the arguments after the command into positional values and the
-// `--repo` option. No other option exists yet.
+// Splits the arguments after the command into positional values, the
+// `--repo` option, and the `--report` option of `close`.
 function splitArguments(rest) {
   const positional = [];
   let repository = null;
+  let reportFile = null;
   for (let index = 0; index < rest.length; index += 1) {
     const value = rest[index];
     if (value === "--repo") {
@@ -44,13 +48,19 @@ function splitArguments(rest) {
         throw new UsageError("--repo needs a value");
       }
       repository = parseRepository(rest[index]);
+    } else if (value === "--report") {
+      index += 1;
+      if (index >= rest.length) {
+        throw new UsageError("--report needs a file");
+      }
+      reportFile = rest[index];
     } else if (value.startsWith("--")) {
       throw new UsageError(`unknown option: ${value}`);
     } else {
       positional.push(value);
     }
   }
-  return { positional, repository };
+  return { positional, repository, reportFile };
 }
 
 function parseArguments(argv) {
@@ -58,7 +68,19 @@ function parseArguments(argv) {
   if (!COMMANDS.includes(command)) {
     throw new UsageError(command ? `unknown command: ${command}` : "missing command");
   }
-  const { positional, repository } = splitArguments(rest);
+  const { positional, repository, reportFile } = splitArguments(rest);
+  if (reportFile !== null && command !== "close") {
+    throw new UsageError(`${command} does not take --report`);
+  }
+  if (command === "close") {
+    if (positional.length !== 1) {
+      throw new UsageError(positional.length === 0 ? "missing pull request" : "only one pull request is accepted");
+    }
+    if (reportFile === null) {
+      throw new UsageError("close needs --report <file>");
+    }
+    return { command, target: parseTarget(positional[0]), repository, reportFile };
+  }
   if (command === "status") {
     if (positional.length > 1) {
       throw new UsageError("only one target is accepted");
@@ -141,6 +163,9 @@ async function run(gh, parsed) {
   }
   if (parsed.command === "project-chat") {
     return projectChat(gh, parsed);
+  }
+  if (parsed.command === "close") {
+    return close(gh, parsed);
   }
   return status(gh, parsed);
 }
