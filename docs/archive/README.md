@@ -2,7 +2,7 @@
 
 以前の計画と試験の記録です。経緯を確認するための資料で、今後は更新しません。
 
-現在の計画は [Claude–Codex 橋渡し計画](../plans/2026-12-09-claude-codex-bridge.md) を参照してください。
+現在の計画は [Claude–Codex 橋渡し計画](../plans/2026-12-09-claude-codex-bridge/README.md) を参照してください。
 
 ## 収録している文書
 
