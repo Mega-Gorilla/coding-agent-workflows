@@ -165,7 +165,7 @@ function readRecords(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics };
+  return { events, records, diagnostics, respondsTo };
 }
 
 // The records the status is decided from, oldest first: one per trusted post
@@ -218,10 +218,8 @@ function pullRequestTrust(snapshot) {
 // GitHub agree and the same request always gets the same identifier.
 // `responds_to` is the newest trusted post that is not itself an answer from
 // the review side: a follow-up, a reply, a cleanup record, and so on.
-function requestFields({ snapshot, events, selection }) {
+function requestFields({ snapshot, respondsTo, selection }) {
   const { workflow, latestReview, ambiguous } = selection;
-  // The same rule as in readRecords, for a request written now.
-  const newest = events.findLast(({ summary, markers }) => summary.trusted && !markers.some((marker) => REVIEW_SIDE.includes(marker.type)));
   const decision = latestReview ? latestReview.data.decision : null;
   const unfinished = Boolean(workflow) && (decision === null || decision === "changes_requested" || decision === "commented");
   let code = null;
@@ -234,7 +232,7 @@ function requestFields({ snapshot, events, selection }) {
   }
   const approvedHere = decision === "approved" && latestReview.data.head_sha === snapshot.pr.head_sha;
   return {
-    responds_to: newest ? newest.event.id : "none",
+    responds_to: respondsTo,
     code,
     consistency: approvedHere && snapshot.base_sha ? { workflow_id: workflow.id } : null,
   };
@@ -518,7 +516,7 @@ function flowState({ head, selection, later, blockingReview, boundary, cleanup, 
 
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {
   const head = snapshot.pr.head_sha;
-  const { events, records, diagnostics } = readRecords(snapshot);
+  const { events, records, diagnostics, respondsTo } = readRecords(snapshot);
   const of = (type) => records.filter((record) => record.type === type);
 
   const selection = selectWorkflow(of("review"), of("followup"), head, diagnostics);
@@ -558,7 +556,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     state_reasons: [],
     next: null,
     project_chat: projectChat,
-    request: requestFields({ snapshot, events, selection }),
+    request: requestFields({ snapshot, respondsTo, selection }),
     // Whether a review of this pull request may use web search. `review`
     // starts Codex with exactly this setting.
     web_search: decideSearch({ kind: "code", trusted: pullRequestTrust(snapshot).trusted, visibility: snapshot.pr.visibility ?? null, choice: search.choice ?? null, problem: search.problem ?? null }),

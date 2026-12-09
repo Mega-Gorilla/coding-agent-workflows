@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { main, status } from "../bridge.mjs";
+import { main } from "../bridge.mjs";
 import { runProcess } from "../lib/codex.mjs";
 import { readPullRequestChat } from "../lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../lib/request.mjs";
@@ -14,6 +14,20 @@ import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const starts = async (context) => (await context.calls()).filter((call) => call.args[0] === "exec");
 const leftovers = (context) => readdir(context.tmpRoot);
+// Runs Codex, and makes something happen on GitHub before it returns.
+const during = (happen) => {
+  let happened = false;
+  return {
+    run: async (...args) => {
+      const outcome = await runProcess(...args);
+      if (!happened) {
+        happened = true;
+        happen();
+      }
+      return outcome;
+    },
+  };
+};
 const reviewRecord = (context, fields = {}) =>
   marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: context.world.head, finding_statuses: "none", ...fields });
 
@@ -123,13 +137,7 @@ test("a head that moves during the review means nothing is posted", async () => 
     const reviewed = context.world.head;
     const moved = await context.origin.commit("feature", "late.js", "export const late = true;\n");
     // The push arrives while Codex is running.
-    const result = await context.run(file, "code", {
-      run: async (...args) => {
-        const outcome = await runProcess(...args);
-        context.world.head = moved;
-        return outcome;
-      },
-    });
+    const result = await context.run(file, "code", during(() => (context.world.head = moved)));
     assert.equal(result.result, "stale");
     assert.equal(result.stage, "after_review");
     assert.equal(result.target.head_sha, reviewed);
@@ -143,8 +151,6 @@ test("a head that moves during the review means nothing is posted", async () => 
 
 test("a review that became outdated while it was being posted is not counted for the new version", async () => {
   await lab(async (context) => {
-    const read = () =>
-      status(context.gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
     // A push arrives after the last check and before the comment is stored.
     await context.answers("approved");
     const reviewed = context.world.head;
@@ -155,7 +161,7 @@ test("a review that became outdated while it was being posted is not counted for
     assert.equal(result.current.head_sha, moved);
     assert.equal(result.comment.id, `issue_comment:${context.gh.posted[0].id}`);
     // The approval stays on the pull request, and is not an approval of the new head.
-    const after = await read();
+    const after = await context.status();
     assert.deepEqual([after.state, after.state_reasons, after.next], ["waiting_review", ["head_changed_after_approval"], "review"]);
     assert.deepEqual([after.review.latest.head_sha, after.review.for_current_head], [reviewed, false]);
     assert.equal(after.request.consistency, null);
@@ -171,7 +177,7 @@ test("a review that became outdated while it was being posted is not counted for
     const check = await context.run(file, "consistency");
     assert.deepEqual([check.result, check.reason, check.stage], ["stale", "base_changed", "after_post"]);
     assert.equal(check.current.base_sha, base);
-    const later = await read();
+    const later = await context.status();
     assert.deepEqual([later.consistency.valid, later.consistency.reason], [false, "base_advanced"]);
     assert.equal(later.consistency.record.request_id, check.request_id);
   });
@@ -308,20 +314,6 @@ test("a re-review of a head that was already reviewed reads the whole diff, not 
 
 test("a trusted post that arrives while Codex is working stops the answer from being posted", async () => {
   await lab(async (context) => {
-    // Runs Codex, and makes something happen on GitHub before it returns.
-    const during = (happen) => {
-      let happened = false;
-      return {
-        run: async (...args) => {
-          const outcome = await runProcess(...args);
-          if (!happened) {
-            happened = true;
-            happen();
-          }
-          return outcome;
-        },
-      };
-    };
     await context.answers("approved");
     const file = await context.request();
     let late;
@@ -355,7 +347,7 @@ test("a trusted post that arrives while Codex is working stops the answer from b
     // A fresh `status`, from the records alone, does not take that answer as
     // the decision: the review that was posted before it is still the latest
     // one, and the post it did not see is the one to respond to.
-    const seen = await status(context.gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    const seen = await context.status();
     assert.equal(seen.review.latest.event, `issue_comment:${context.gh.posted.at(-2).id}`);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${reply.id}`, `issue_comment:${overtaking.id}`]);
     assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, code: { workflow_id: "new" }, consistency: { workflow_id: WORKFLOW } });
@@ -391,7 +383,7 @@ test("an approval that a trusted post overtook is posted, and a fresh status doe
     assert.equal(context.gh.posted.length, 1);
 
     // Read again as after an interruption: from the records on GitHub only.
-    const seen = await status(context.gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    const seen = await context.status();
     assert.deepEqual([seen.state, seen.state_reasons, seen.next], ["waiting_review", ["no_review_record"], "review"]);
     assert.equal(seen.review.latest, null);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${overtaking.id}`]);
@@ -402,7 +394,7 @@ test("an approval that a trusted post overtook is posted, and a fresh status doe
     await context.answers("approved", { workflow_id: "99999999-9999-4999-8999-999999999999" });
     const next = await context.run(await context.request("code", { responds_to: `issue_comment:${overtaking.id}` }));
     assert.equal(next.result, "posted");
-    const after = await status(context.gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    const after = await context.status();
     assert.deepEqual([after.state, after.review.latest.event, after.later_feedback], ["approved_waiting_cleanup", next.comment.id, []]);
   });
 });

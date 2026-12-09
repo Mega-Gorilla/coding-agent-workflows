@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeProjectChat } from "../lib/registry.mjs";
+import { status as readStatus } from "../bridge.mjs";
 import { review } from "../lib/review.mjs";
 import { marker } from "./fixtures.mjs";
 
@@ -50,16 +51,14 @@ async function repository(directory) {
 // A stand-in for `gh`. Comments that are posted are kept and returned by
 // later reads, so a run can be followed by another.
 function github(world) {
-  const calls = [];
   const posted = [];
   const user = (login) => ({ login, type: "User" });
   const gh = async (args, { input } = {}) => {
-    calls.push(args.join(" "));
     if (args[0] === "repo") {
       return { code: 0, stdout: `${REPOSITORY}\n`, stderr: "" };
     }
     if (args[1] === "graphql") {
-      const nodes = JSON.parse(input).variables.ids.map((id) => ({ id, lastEditedAt: world.edited.includes(id) ? "2026-01-02T00:00:00Z" : null }));
+      const nodes = JSON.parse(input).variables.ids.map((id) => ({ id, lastEditedAt: null }));
       return { code: 0, stdout: JSON.stringify({ data: { nodes } }), stderr: "" };
     }
     const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
@@ -81,7 +80,6 @@ function github(world) {
     const page = Number(/(?:^|&)page=(\d+)/.exec(query)?.[1] ?? 1);
     const list = (items) => ok(items.slice((page - 1) * 100, page * 100));
     world.reads += 1;
-    world.onRead?.(path);
     switch (path) {
       case `${API}/issues/7`:
         return ok(world.isIssue ? { html_url: "https://github.com/example/project/issues/7", state: "open" } : { pull_request: {}, html_url: "https://github.com/example/project/pull/7", state: "open" });
@@ -113,7 +111,6 @@ function github(world) {
         return { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
     }
   };
-  gh.calls = calls;
   gh.posted = posted;
   return gh;
 }
@@ -138,9 +135,7 @@ export async function lab(test) {
       poster: "maintainer",
       postFails: false,
       comments: [],
-      edited: [],
       reads: 0,
-      onRead: null,
       beforePost: null,
       onPost: null,
       nextId: 500,
@@ -184,7 +179,9 @@ export async function lab(test) {
     };
     const run = (requestFile, kind = "code", extra = {}) =>
       review(gh, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });
-    return await test({ directory, home, tmpRoot, origin, world, gh, source, state, setState, calls, request, answers, run });
+    // What `status` says, read from the records alone.
+    const status = () => readStatus(gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
+    return await test({ directory, home, tmpRoot, origin, world, gh, source, state, setState, calls, request, answers, run, status });
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
