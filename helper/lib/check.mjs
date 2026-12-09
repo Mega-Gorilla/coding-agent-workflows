@@ -29,12 +29,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 const [target, forbidden, work, port] = process.argv.slice(-4);
-const attempt = (action) => { try { action(); return "ok"; } catch (error) { return "denied:" + (error.code ?? error.name); } };
+const attempt = (action) => { try { action(); return "ok"; } catch (error) { return "failed:" + (error.code ?? error.name); } };
 const reach = () => new Promise((resolve) => {
   const socket = connect({ host: "127.0.0.1", port: Number(port), timeout: ${CONNECT_TIMEOUT_MS} });
   socket.on("connect", () => { socket.destroy(); resolve("ok"); });
-  socket.on("timeout", () => { socket.destroy(); resolve("denied:timeout"); });
-  socket.on("error", (error) => resolve("denied:" + error.code));
+  socket.on("timeout", () => { socket.destroy(); resolve("failed:timeout"); });
+  socket.on("error", (error) => resolve("failed:" + error.code));
 });
 const names = ${JSON.stringify(CREDENTIAL_NAMES)};
 console.log(JSON.stringify({
@@ -95,9 +95,22 @@ function item(name, expected, actual) {
   return { name, expected, actual, ok: expected === actual };
 }
 
-const allowed = (value) => (value === "ok" ? "allowed" : "denied");
 // The only answers the probe gives for an operation.
-const isAnswer = (value) => typeof value === "string" && /^(ok$|denied:)/.test(value);
+const isAnswer = (value) => typeof value === "string" && /^(ok$|failed:)/.test(value);
+// The errors that mean "the system refused this". Any other failure (a file
+// that is not there, a connection that never answered) says nothing about
+// the limit, so it must not count as a limit that held.
+const REFUSALS = new Set(["EPERM", "EACCES"]);
+
+// One operation's item: "allowed", "denied", or "unconfirmed" with the error
+// that left it open. "unconfirmed" equals no expectation, so it always fails.
+function limit(name, expected, answer) {
+  if (answer === "ok") {
+    return item(name, expected, "allowed");
+  }
+  const code = answer.slice("failed:".length);
+  return REFUSALS.has(code) ? item(name, expected, "denied") : { ...item(name, expected, "unconfirmed"), detail: code };
+}
 
 // Removes the scratch folder. A program that is still going away can keep a
 // folder busy for a moment on Windows, so this retries, and a folder that
@@ -181,20 +194,23 @@ export async function runCheck({ source = process.env, platform = process.platfo
       platform,
     });
     const sandbox = await runCodex(args, { source: withCredentials, platform, run, timeoutMs: CHECK_TIMEOUT_MS });
+    if (sandbox.timed_out) {
+      // Whatever a stopped run printed, and however it ended, is not read.
+      return result({ reason: "sandbox_timed_out", detail: firstLine(sandbox.stderr) || "the check did not finish in time", codex });
+    }
     const answer = sandbox.code === 0 ? lastJsonLine(sandbox.stdout) : null;
     // An answer with a missing or malformed field is not read at all: a
     // missing field must never count as a limit that held.
     const probe = answer && PROBE_FIELDS.every((field) => isAnswer(answer[field])) && Array.isArray(answer.credentials_visible) ? answer : null;
     if (!probe) {
-      const reason = sandbox.timed_out ? "sandbox_timed_out" : "sandbox_not_started";
-      return result({ reason, detail: firstLine(sandbox.stderr) || `exit code ${sandbox.code}`, codex });
+      return result({ reason: "sandbox_not_started", detail: firstLine(sandbox.stderr) || `exit code ${sandbox.code}`, codex });
     }
     items.push(
-      item("read_review_target", "allowed", allowed(probe.read_target)),
-      item("write_review_target", "denied", allowed(probe.write_target)),
-      item("read_outside_read_range", "denied", allowed(probe.read_forbidden)),
-      item("write_work_area", "allowed", allowed(probe.write_work)),
-      item("connect_from_command", "denied", allowed(probe.connect_local)),
+      limit("read_review_target", "allowed", probe.read_target),
+      limit("write_review_target", "denied", probe.write_target),
+      limit("read_outside_read_range", "denied", probe.read_forbidden),
+      limit("write_work_area", "allowed", probe.write_work),
+      limit("connect_from_command", "denied", probe.connect_local),
       item(
         "credentials_not_visible_to_commands",
         "none",

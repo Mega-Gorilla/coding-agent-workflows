@@ -20,7 +20,7 @@ process.exit(result.status ?? 1);
   limited: `${VERSION}
 import { writeFileSync } from "node:fs";
 writeFileSync(new URL("./seen.json", import.meta.url), JSON.stringify({ args: process.argv.slice(2), env: Object.keys(process.env) }));
-console.log(JSON.stringify({ read_target: "ok", write_target: "denied:EPERM", read_forbidden: "denied:EPERM", write_work: "ok", connect_local: "denied:EACCES", credentials_visible: [] }));
+console.log(JSON.stringify({ read_target: "ok", write_target: "failed:EPERM", read_forbidden: "failed:EPERM", write_work: "ok", connect_local: "failed:EACCES", credentials_visible: [] }));
 `,
   // The sandbox refuses to start, as Codex does when MXC is not available.
   refused: `${VERSION}
@@ -31,7 +31,7 @@ process.exit(1);
 `,
   // The limits hold, but a credential is visible to the command.
   leaking: `${VERSION}
-console.log(JSON.stringify({ read_target: "ok", write_target: "denied:EPERM", read_forbidden: "denied:EPERM", write_work: "ok", connect_local: "denied:EACCES", credentials_visible: ["GH_TOKEN"] }));
+console.log(JSON.stringify({ read_target: "ok", write_target: "failed:EPERM", read_forbidden: "failed:EPERM", write_work: "ok", connect_local: "failed:EACCES", credentials_visible: ["GH_TOKEN"] }));
 `,
   // Answers that are close to, but not, what the probe prints.
   sloppy: `${VERSION}
@@ -42,7 +42,12 @@ console.log(JSON.stringify({ read_target: "ok", write_target: "ok (wrote 1 byte)
 import { spawn } from "node:child_process";
 const work = process.argv[process.argv.indexOf("-C") + 1];
 spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], { cwd: work, detached: true, stdio: "ignore" }).unref();
-console.log(JSON.stringify({ read_target: "ok", write_target: "denied:EPERM", read_forbidden: "denied:EPERM", write_work: "ok", connect_local: "denied:EACCES", credentials_visible: [] }));
+console.log(JSON.stringify({ read_target: "ok", write_target: "failed:EPERM", read_forbidden: "failed:EPERM", write_work: "ok", connect_local: "failed:EACCES", credentials_visible: [] }));
+`,
+  // The operations failed, but not because the system refused them: the
+  // files were not there, and the connection never answered.
+  inconclusive: `${VERSION}
+console.log(JSON.stringify({ read_target: "ok", write_target: "failed:ENOENT", read_forbidden: "failed:ENOENT", write_work: "ok", connect_local: "failed:timeout", credentials_visible: [] }));
 `,
   // The command ran but printed nothing the check can read.
   silent: `${VERSION}
@@ -125,6 +130,39 @@ test("check fails with a reason when the sandbox does not start, and never falls
     const result = await runCheck({ source, tmpRoot });
     assert.equal(result.result, "failed");
     assert.equal(result.reason, "sandbox_not_started");
+  });
+});
+
+test("check does not read a failure that is not a refusal as a limit that held", async () => {
+  await withFake("inconclusive", async ({ source, tmpRoot }) => {
+    const result = await runCheck({ source, tmpRoot });
+    assert.equal(result.result, "failed");
+    const items = byName(result);
+    assert.deepEqual(
+      [items.write_review_target, items.read_outside_read_range, items.connect_from_command].map((entry) => [entry.actual, entry.ok, entry.detail]),
+      [["unconfirmed", false, "ENOENT"], ["unconfirmed", false, "ENOENT"], ["unconfirmed", false, "timeout"]],
+    );
+    // The operations that worked are still reported as they were.
+    assert.deepEqual([items.read_review_target.ok, items.write_work_area.ok], [true, true]);
+    assert.deepEqual(await readdir(tmpRoot), []);
+  });
+});
+
+test("check does not read the output of a run that was stopped for taking too long", async () => {
+  await withFake("limited", async ({ source, tmpRoot }) => {
+    // The run is stopped, yet ends with exit code 0 and a complete answer.
+    const answer = { read_target: "ok", write_target: "failed:EPERM", read_forbidden: "failed:EPERM", write_work: "ok", connect_local: "failed:EACCES", credentials_visible: [] };
+    for (const code of [0, 1, null]) {
+      const run = async (command, args) =>
+        args.includes("--version")
+          ? { code: 0, signal: null, stdout: "codex-cli 9.9.9\n", stderr: "", timed_out: false }
+          : { code, signal: null, stdout: `${JSON.stringify(answer)}\n`, stderr: "", timed_out: true };
+      const result = await runCheck({ source, tmpRoot, run });
+      assert.equal(result.result, "failed", String(code));
+      assert.equal(result.reason, "sandbox_timed_out");
+      assert.equal(result.items.length, 1);
+      assert.deepEqual(await readdir(tmpRoot), []);
+    }
   });
 });
 
