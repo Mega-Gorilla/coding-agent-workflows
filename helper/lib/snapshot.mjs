@@ -54,6 +54,15 @@ export class ChangedWhileReadingError extends Error {
   }
 }
 
+// "public", "private", "internal", or null when GitHub does not say. A
+// repository counts as public only when both fields agree.
+function repositoryVisibility(repo) {
+  if (repo?.visibility === "public") {
+    return repo.private === false ? "public" : null;
+  }
+  return ["private", "internal"].includes(repo?.visibility) ? repo.visibility : null;
+}
+
 // The versions an answer depends on: the state and head of the pull request
 // and the current tip of its base branch.
 export async function collectVersion(gh, { owner, repo, number }) {
@@ -71,6 +80,11 @@ export async function collectVersion(gh, { owner, repo, number }) {
     is_cross_repository: headRepository === null || headRepository.toLowerCase() !== baseRepository.toLowerCase(),
     author: login(pull.user),
     author_type: pull.user?.type ?? null,
+    // Where the commits of this pull request can be fetched from, and who
+    // can see the repository. Both come from the repository the pull request
+    // is against, not from a fork.
+    clone_url: typeof pull.base?.repo?.clone_url === "string" ? pull.base.repo.clone_url : null,
+    visibility: repositoryVisibility(pull.base?.repo),
   };
 
   // The current tip of the base branch. The pull request's own `base.sha` is

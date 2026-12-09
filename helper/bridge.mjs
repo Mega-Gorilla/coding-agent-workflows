@@ -5,6 +5,7 @@
 //   node bridge.mjs status <target> [--repo owner/name]
 //   node bridge.mjs check
 //   node bridge.mjs project-chat [<chat-id>] [--repo owner/name]
+//   node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]
 //   node bridge.mjs close <pull-request> --report <file> [--repo owner/name]
 //
 // Exit codes: 0 the command ran (read `state` or `result`), 1 it could not
@@ -14,14 +15,14 @@ import { pathToFileURL } from "node:url";
 import { runCheck } from "./lib/check.mjs";
 import { close } from "./lib/close.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
+import { readPullRequest } from "./lib/read.mjs";
 import { isChatId, readProjectChat, RegistryError, writeProjectChat } from "./lib/registry.mjs";
-import { ChangedWhileReadingError, collectAncestry, collectIssueKind, collectSnapshot, collectVersion, sameVersion } from "./lib/snapshot.mjs";
-import { computeStatus, SCHEMA } from "./lib/status.mjs";
+import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
+import { review } from "./lib/review.mjs";
+import { readSearchChoice } from "./lib/search.mjs";
+import { ChangedWhileReadingError, collectIssueKind } from "./lib/snapshot.mjs";
+import { SCHEMA } from "./lib/status.mjs";
 import { parseRepository, parseTarget, UsageError } from "./lib/target.mjs";
-
-// How many times the records are read again when the head or the base tip
-// moved during a read.
-const READ_ATTEMPTS = 3;
 
 export const PROJECT_CHAT_SCHEMA = "coding-agent-bridge/project-chat:v1";
 
@@ -29,38 +30,42 @@ const USAGE = [
   "usage: node bridge.mjs status <target> [--repo owner/name]",
   "       node bridge.mjs check",
   "       node bridge.mjs project-chat [<chat-id>] [--repo owner/name]",
+  "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
 ].join("\n");
 
-const COMMANDS = ["status", "check", "project-chat", "close"];
+const COMMANDS = ["status", "check", "project-chat", "review", "close"];
+
+// The options that take a value, and the only command each belongs to.
+const OPTIONS = { "--report": "close", "--kind": "review", "--request": "review" };
 
 // Splits the arguments after the command into positional values, the
-// `--repo` option, and the `--report` option of `close`.
+// `--repo` option, and the options of one command.
 function splitArguments(rest) {
   const positional = [];
+  const options = {};
   let repository = null;
-  let reportFile = null;
   for (let index = 0; index < rest.length; index += 1) {
     const value = rest[index];
-    if (value === "--repo") {
+    if (value === "--repo" || value in OPTIONS) {
       index += 1;
       if (index >= rest.length) {
-        throw new UsageError("--repo needs a value");
+        throw new UsageError(`${value} needs a value`);
       }
-      repository = parseRepository(rest[index]);
-    } else if (value === "--report") {
-      index += 1;
-      if (index >= rest.length) {
-        throw new UsageError("--report needs a file");
+      if (value === "--repo") {
+        repository = parseRepository(rest[index]);
+      } else if (value in options) {
+        throw new UsageError(`${value} is given twice`);
+      } else {
+        options[value] = rest[index];
       }
-      reportFile = rest[index];
     } else if (value.startsWith("--")) {
       throw new UsageError(`unknown option: ${value}`);
     } else {
       positional.push(value);
     }
   }
-  return { positional, repository, reportFile };
+  return { positional, repository, options };
 }
 
 function parseArguments(argv) {
@@ -68,9 +73,28 @@ function parseArguments(argv) {
   if (!COMMANDS.includes(command)) {
     throw new UsageError(command ? `unknown command: ${command}` : "missing command");
   }
-  const { positional, repository, reportFile } = splitArguments(rest);
-  if (reportFile !== null && command !== "close") {
-    throw new UsageError(`${command} does not take --report`);
+  const { positional, repository, options } = splitArguments(rest);
+  for (const name of Object.keys(options)) {
+    if (OPTIONS[name] !== command) {
+      throw new UsageError(`${command} does not take ${name}`);
+    }
+  }
+  const reportFile = options["--report"] ?? null;
+  if (command === "review") {
+    if (positional.length !== 1) {
+      throw new UsageError(positional.length === 0 ? "missing pull request" : "only one pull request is accepted");
+    }
+    const kind = options["--kind"];
+    if (kind === undefined || options["--request"] === undefined) {
+      throw new UsageError("review needs --kind <code|consistency> and --request <file>");
+    }
+    if (RESERVED_KINDS.includes(kind)) {
+      throw new UsageError(`--kind ${kind} is not available yet`);
+    }
+    if (!(kind in KINDS)) {
+      throw new UsageError(`unknown kind: expected one of ${Object.keys(KINDS).join(", ")}`);
+    }
+    return { command, target: parseTarget(positional[0]), repository, kind, requestFile: options["--request"] };
   }
   if (command === "close") {
     if (positional.length !== 1) {
@@ -118,7 +142,7 @@ export async function projectChat(gh, { chatId, repository }, { read = readProje
   return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered: true, changed };
 }
 
-export async function status(gh, { target, repository }, { projectChat = readProjectChat } = {}) {
+export async function status(gh, { target, repository }, { projectChat = readProjectChat, searchChoice = readSearchChoice } = {}) {
   let { owner, repo } = target;
   if (!owner) {
     ({ owner, repo } = repository ?? parseRepository(await currentRepository(gh)));
@@ -135,26 +159,8 @@ export async function status(gh, { target, repository }, { projectChat = readPro
       next: "none",
     };
   }
-  const chat = await projectChat(`${owner}/${repo}`);
-  for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
-    const snapshot = await collectSnapshot(gh, fixed);
-    const options = { ancestry: {}, projectChat: chat };
-    let result = computeStatus(snapshot, options);
-    if (result.needs) {
-      for (const sha of result.needs.compare) {
-        options.ancestry[sha] = await collectAncestry(gh, snapshot, sha);
-      }
-      result = computeStatus(snapshot, options);
-    }
-    delete result.needs;
-    // The head and the base tip were read first and everything else after.
-    // Read them once more: an answer is returned only when it was computed
-    // for the versions that are still current at the end of the read.
-    if (sameVersion(snapshot, await collectVersion(gh, fixed))) {
-      return result;
-    }
-  }
-  throw new ChangedWhileReadingError(`the head or the base branch of the pull request changed during each of ${READ_ATTEMPTS} reads; run status again`);
+  const name = `${owner}/${repo}`;
+  return (await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) })).status;
 }
 
 async function run(gh, parsed) {
@@ -166,6 +172,9 @@ async function run(gh, parsed) {
   }
   if (parsed.command === "close") {
     return close(gh, parsed);
+  }
+  if (parsed.command === "review") {
+    return review(gh, parsed);
   }
   return status(gh, parsed);
 }

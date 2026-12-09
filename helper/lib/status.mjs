@@ -3,6 +3,8 @@
 // always give the same answer.
 
 import { parseMarkers, parseStatusList } from "./markers.mjs";
+import { postedRequestId } from "./request.mjs";
+import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
 
@@ -60,8 +62,14 @@ function isDocument(path) {
 }
 
 function reference(record) {
-  return record ? { event: record.event.id, created_at: record.event.created_at, ...record.data } : null;
+  if (!record) {
+    return null;
+  }
+  return { event: record.event.id, created_at: record.event.created_at, ...(record.request_id ? { request_id: record.request_id } : {}), ...record.data };
 }
+
+// The records that answer a request made through the helper.
+const REVIEW_SIDE = ["review", "consistency-review"];
 
 // Reads every post in time order. A record is used only when its post is
 // trusted, holds exactly one record, and that record is known and well formed.
@@ -69,6 +77,7 @@ function reference(record) {
 function readRecords(snapshot) {
   const diagnostics = [];
   const records = [];
+  const answered = new Set();
   const events = [...snapshot.events].sort(byTime).map((event) => {
     const reasons = distrust(event, snapshot.permissions);
     const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
@@ -96,8 +105,19 @@ function readRecords(snapshot) {
       } else if (reasons.length > 0) {
         diagnostics.push({ event: event.id, problem: "untrusted_record", record: marker.type, detail: reasons });
       } else {
-        summary.used = true;
-        records.push({ type: marker.type, data: marker.data, event });
+        // The helper marks each answer it posts with the identifier of the
+        // request. When two runs answered the same request, only the first
+        // answer counts.
+        const requestId = REVIEW_SIDE.includes(marker.type) ? postedRequestId(event.body) : null;
+        if (requestId !== null && answered.has(requestId)) {
+          diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
+        } else {
+          if (requestId !== null) {
+            answered.add(requestId);
+          }
+          summary.used = true;
+          records.push({ type: marker.type, data: marker.data, event, request_id: requestId });
+        }
       }
     }
     return { event, summary, markers };
@@ -109,6 +129,33 @@ function readRecords(snapshot) {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
   return { events, records, diagnostics };
+}
+
+// The records the status is decided from, oldest first: one per trusted post
+// that holds exactly one well-formed record.
+export function usedRecords(snapshot) {
+  return readRecords(snapshot).records;
+}
+
+// The answer that was posted for a request, or null. When a request was
+// answered more than once, this is the first answer.
+export function answerTo(snapshot, requestId) {
+  return usedRecords(snapshot).find((record) => record.request_id === requestId) ?? null;
+}
+
+// Every workflow id that appears in a record on the pull request, whether
+// the record is used or not. A review that starts a new workflow must not
+// take one of these.
+export function knownWorkflowIds(snapshot) {
+  const ids = new Set();
+  for (const event of snapshot.events) {
+    for (const marker of parseMarkers(event.body)) {
+      if (typeof marker.data.workflow_id === "string") {
+        ids.add(marker.data.workflow_id);
+      }
+    }
+  }
+  return ids;
 }
 
 // Whether the pull request itself can be trusted: not from a fork, and by an
@@ -128,6 +175,31 @@ function pullRequestTrust(snapshot) {
     reasons.push("author_is_bot");
   }
   return { trusted: reasons.length === 0, reasons };
+}
+
+// What the header of the next request must say, so that the request and
+// GitHub agree and the same request always gets the same identifier.
+// `responds_to` is the newest trusted post that is not itself an answer from
+// the review side: a follow-up, a reply, a cleanup record, and so on.
+function requestFields({ snapshot, events, selection }) {
+  const { workflow, latestReview, ambiguous } = selection;
+  const newest = events.findLast(({ summary, markers }) => summary.trusted && !markers.some((marker) => REVIEW_SIDE.includes(marker.type)));
+  const decision = latestReview ? latestReview.data.decision : null;
+  const unfinished = Boolean(workflow) && (decision === null || decision === "changes_requested" || decision === "commented");
+  let code = null;
+  if (!ambiguous) {
+    code = { workflow_id: unfinished ? workflow.id : "new" };
+    if (decision === "blocked") {
+      // A blocked workflow may be taken up again when the user says so.
+      code.resumable_workflow_id = workflow.id;
+    }
+  }
+  const approvedHere = decision === "approved" && latestReview.data.head_sha === snapshot.pr.head_sha;
+  return {
+    responds_to: newest ? newest.event.id : "none",
+    code,
+    consistency: approvedHere && snapshot.base_sha ? { workflow_id: workflow.id } : null,
+  };
 }
 
 // Picks the review workflow to continue, its latest review, and the follow-up
@@ -406,7 +478,7 @@ function flowState({ head, selection, later, blockingReview, boundary, cleanup, 
   return ["waiting_consistency", consistency.reason];
 }
 
-export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false } } = {}) {
+export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {
   const head = snapshot.pr.head_sha;
   const { events, records, diagnostics } = readRecords(snapshot);
   const of = (type) => records.filter((record) => record.type === type);
@@ -448,6 +520,10 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     state_reasons: [],
     next: null,
     project_chat: projectChat,
+    request: requestFields({ snapshot, events, selection }),
+    // Whether a review of this pull request may use web search. `review`
+    // starts Codex with exactly this setting.
+    web_search: decideSearch({ kind: "code", trusted: pullRequestTrust(snapshot).trusted, visibility: snapshot.pr.visibility ?? null, choice: search.choice ?? null, problem: search.problem ?? null }),
     review: {
       workflow_id: workflow ? workflow.id : null,
       latest: reference(latestReview),

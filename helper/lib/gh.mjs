@@ -1,6 +1,6 @@
 // Thin wrapper around the GitHub CLI. Arguments are passed as an array, so no
-// value is ever parsed by a shell. The helper reads only; nothing here writes
-// to GitHub.
+// value is ever parsed by a shell. Everything here reads, except
+// `postComment`, which adds one comment to one issue or pull request.
 
 import { spawn } from "node:child_process";
 
@@ -54,6 +54,18 @@ export async function api(gh, path) {
     throw failure(result, `GET ${path}`);
   }
   return parse(result.stdout, `GET ${path}`);
+}
+
+// Adds a comment to an issue or pull request and returns what GitHub stored.
+// This is the only write the helper makes to GitHub. The body travels as
+// data on standard input, never as part of a command line.
+export async function postComment(gh, repository, number, body) {
+  const path = `repos/${repository}/issues/${number}/comments`;
+  const result = await gh(["api", "-H", "Accept: application/vnd.github+json", "--method", "POST", path, "--input", "-"], { input: JSON.stringify({ body }) });
+  if (result.code !== 0) {
+    throw failure(result, `POST ${path}`);
+  }
+  return parse(result.stdout, `POST ${path}`);
 }
 
 const PER_PAGE = 100;
