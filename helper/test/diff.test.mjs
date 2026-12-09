@@ -14,19 +14,18 @@ const parts = (text, limits = {}) => buildParts({ name: "full", token: "t0ken", 
 const command = (output, extra = {}) => JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: "Get-Content", aggregated_output: output, exit_code: 0, status: "completed", ...extra } });
 const shown = (part) => part.text.replace(/\n/g, "\r\n");
 
-test("cuts a diff into small files without splitting a line", () => {
+test("cuts a diff into small files", () => {
   assert.deepEqual(splitLines(""), [[]]);
   assert.deepEqual(splitLines("one\ntwo\n"), [["one", "two"]]);
   assert.deepEqual(splitLines("one\n\ntwo"), [["one", "", "two"]]);
   const many = Array.from({ length: PART_MAX_LINES * 2 + 1 }, (_, index) => `line ${index}`);
   assert.deepEqual(splitLines(many.join("\n")).map((group) => group.length), [PART_MAX_LINES, PART_MAX_LINES, 1]);
-  // Size counts in bytes, and a line that is too long gets a file of its own.
+  // Size counts in bytes.
   const wide = "あ".repeat(Math.ceil(PART_MAX_BYTES / 3) + 10);
-  assert.deepEqual(splitLines(`short\n${wide}\nshort\n`).map((group) => group.length), [1, 1, 1]);
   assert.deepEqual(splitLines("ab\ncd\nef\n", { maxBytes: 6 }).map((group) => group.join("+")), ["ab+cd", "ef"]);
   assert.equal(splitLines(many.join("\n")).flat().join("\n"), many.join("\n"));
-  // With a line to mark the cut, a line that is too long is cut into pieces
-  // that each fit, never inside a character.
+  // A line that is too long is cut into pieces that each fit, never inside
+  // a character, with the given line where it was cut.
   const pieces = splitLines(`short\n${wide}\nshort\n`, { continues: "[cut]" });
   assert.ok(pieces.every((group) => Buffer.byteLength(group.join("\n"), "utf8") < PART_MAX_BYTES));
   assert.equal(pieces.flat().filter((line) => line === "[cut]").length, 1);

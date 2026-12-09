@@ -74,10 +74,12 @@ function startedChat(stdout) {
   return null;
 }
 
+const CHAT_ID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
 // The first line of what Codex said on failure, with chat ids removed.
 function detail(result) {
   const line = result.stderr.trim().split(/\r?\n/)[0] || (result.timed_out ? "stopped for taking too long" : result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
-  return line.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<chat>").slice(0, 300);
+  return line.replace(CHAT_ID_TEXT, "<chat>").slice(0, 300);
 }
 
 function failureReason(result) {
@@ -108,8 +110,6 @@ const lockName = (kind, text) => `${kind}-${createHash("sha256").update(text).di
 export function withPullRequestLock(repository, number, action, { home, lock = {} }) {
   return withLock(home, lockName("pr-chat", `${repository.toLowerCase()}#${number}`), action, lock);
 }
-
-const CHAT_ID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 // The event log of a run with the id of its chat removed, so that the log
 // can be kept and passed around like any other result.

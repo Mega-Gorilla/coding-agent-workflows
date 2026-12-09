@@ -37,26 +37,22 @@ function pieces(line, maxBytes) {
   return result;
 }
 
-// Cuts diff text into groups of lines. A line that is longer than a file may
-// be is cut into pieces, and `continues` (a line of the helper) is put after
-// each piece but the last, so that no file is too long to be shown whole.
-// Without `continues`, such a line is kept whole in a file of its own. An
-// empty diff gives one empty group, so that there is still a file to read.
-export function splitLines(text, { maxLines = PART_MAX_LINES, maxBytes = PART_MAX_BYTES, continues = null } = {}) {
+// Cuts diff text into groups of lines. A line too long for one file is cut
+// into pieces, and `continues` (a line of the helper) is put after each piece
+// but the last, so that no file is too long to be shown whole. An empty diff
+// gives one empty group, so that there is still a file to read.
+export function splitLines(text, { maxLines = PART_MAX_LINES, maxBytes = PART_MAX_BYTES, continues } = {}) {
   const lines = String(text).split("\n");
   if (lines.at(-1) === "") {
     lines.pop();
   }
   const room = maxBytes - 1;
-  const cut =
-    continues === null
-      ? lines
-      : lines.flatMap((line) => {
-          if (Buffer.byteLength(line, "utf8") <= room) {
-            return [line];
-          }
-          return pieces(line, room).flatMap((piece, at, all) => (at < all.length - 1 ? [piece, continues] : [piece]));
-        });
+  const cut = lines.flatMap((line) => {
+    if (Buffer.byteLength(line, "utf8") <= room) {
+      return [line];
+    }
+    return pieces(line, room).flatMap((piece, at, all) => (at < all.length - 1 ? [piece, continues] : [piece]));
+  });
   const groups = [];
   let group = [];
   let bytes = 0;
