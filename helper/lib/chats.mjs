@@ -6,10 +6,10 @@
 // or title. No function here returns a chat id.
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString } from "./codex.mjs";
+import { CodexError, PERMISSION_PROFILE, permissionOptions, removeScratch, runCodex, tomlString } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
 import { bridgeHome, isChatId, isProjectChat, readProjectChatId, readPullRequestChat, updatePullRequestChat } from "./registry.mjs";
 
@@ -96,12 +96,6 @@ function failureReason(result) {
     return "chat_not_found";
   }
   return "codex_failed";
-}
-
-// Removes a scratch folder without ever replacing the result of the run. A
-// program that is still going away can keep it busy for a moment on Windows.
-async function removeScratch(path) {
-  await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
 }
 
 const lockName = (kind, text) => `${kind}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;

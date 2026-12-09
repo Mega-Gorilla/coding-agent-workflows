@@ -59,6 +59,21 @@ function gh(pulls) {
   return fake;
 }
 
+// A pull request with a temporary chat, a registered project chat, a report
+// file, and a GitHub that says the pull request is merged.
+async function merged(context) {
+  await ask(context, 7);
+  const temporary = (await noted(context, 7)).chat_id;
+  await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+  await context.setState({ chats: [temporary, PROJECT_CHAT] });
+  const reportFile = join(context.directory, "report.md");
+  await writeFile(reportFile, "merged 7\n");
+  const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
+  const options = { home: context.home, source: context.source, tmpRoot: context.tmpRoot };
+  const run = (extra = {}) => close(pulls, { target: { number: 7 }, repository: null, reportFile }, { ...options, ...extra });
+  return { temporary, run, before: (await context.calls()).length };
+}
+
 test("builds the same launch settings for a new chat and for a resumed one", () => {
   const options = { read: ["/target"], cwd: "/work", search: "live", outputFile: "/work/out.txt", platform: "win32" };
   const fresh = execArguments(options);
@@ -325,16 +340,9 @@ test("close does nothing for a pull request that is not merged", async () => {
 
 test("close reports to the project chat, deletes the temporary chat, and repeats neither", async () => {
   await lab(async (context) => {
-    await ask(context, 7);
-    const temporary = (await noted(context, 7)).chat_id;
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-    await context.setState({ chats: [temporary, PROJECT_CHAT] });
-    const reportFile = join(context.directory, "report.md");
-    await writeFile(reportFile, "merged 7\n");
-    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
-    const options = { home: context.home, source: context.source, tmpRoot: context.tmpRoot };
+    const { temporary, run } = await merged(context);
 
-    const first = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, options);
+    const first = await run();
     assert.deepEqual(first, {
       schema: CLOSE_SCHEMA,
       target: { repository: REPOSITORY, number: 7, merged: true, merge_commit_sha: "a".repeat(40) },
@@ -354,7 +362,7 @@ test("close reports to the project chat, deletes the temporary chat, and repeats
     assert.deepEqual(calls.at(-1).args, ["delete", temporary, "--force"]);
     assert.ok(!JSON.stringify(first).includes(temporary) && !JSON.stringify(first).includes(PROJECT_CHAT));
 
-    const second = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, options);
+    const second = await run();
     assert.deepEqual([second.result, second.report.result, second.temporary_chat.result], ["done", "already_sent", "already_deleted"]);
     assert.equal((await context.calls()).length, calls.length);
   });
@@ -510,13 +518,9 @@ test("refuses to register a temporary chat as the project chat", async () => {
 
 test("close still deletes when Codex fails to take the report", async () => {
   await lab(async (context) => {
-    await ask(context, 7);
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-    await context.setState({ chats: [(await noted(context, 7)).chat_id, PROJECT_CHAT], behavior: { exec: "fail" } });
-    const reportFile = join(context.directory, "report.md");
-    await writeFile(reportFile, "merged 7\n");
-    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
-    const result = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
+    const { run } = await merged(context);
+    await context.behave({ exec: "fail" });
+    const result = await run();
     assert.deepEqual([result.result, result.report.result, result.report.reason, result.temporary_chat.result], ["partial", "failed", "codex_failed", "deleted"]);
     assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
     assert.equal((await noted(context, 7)).reported_at, undefined);
@@ -525,14 +529,9 @@ test("close still deletes when Codex fails to take the report", async () => {
 
 test("close finishes both steps and says so when neither can be noted", async () => {
   await lab(async (context) => {
-    await ask(context, 7);
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-    await context.setState({ chats: [(await noted(context, 7)).chat_id, PROJECT_CHAT] });
-    const reportFile = join(context.directory, "report.md");
-    await writeFile(reportFile, "merged 7\n");
-    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
+    const { run } = await merged(context);
     await blockNoteWrites(context);
-    const result = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
+    const result = await run();
     assert.deepEqual(result.report, { result: "sent", noted: false });
     assert.deepEqual(result.temporary_chat, { result: "deleted", noted: false, earlier_chat_may_remain: false });
     assert.equal(result.result, "done");
@@ -562,21 +561,6 @@ test("tells a chat that no longer exists apart, so that the caller can start a n
     assert.notEqual((await noted(context, 7)).chat_id, lost);
   });
 });
-
-// A pull request with a temporary chat, a registered project chat, a report
-// file, and a GitHub that says the pull request is merged.
-async function merged(context) {
-  await ask(context, 7);
-  const temporary = (await noted(context, 7)).chat_id;
-  await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-  await context.setState({ chats: [temporary, PROJECT_CHAT] });
-  const reportFile = join(context.directory, "report.md");
-  await writeFile(reportFile, "merged 7\n");
-  const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
-  const options = { home: context.home, source: context.source, tmpRoot: context.tmpRoot };
-  const run = (extra = {}) => close(pulls, { target: { number: 7 }, repository: null, reportFile }, { ...options, ...extra });
-  return { temporary, run, before: (await context.calls()).length };
-}
 
 test("close runs made at the same time report once and delete once", async () => {
   await lab(async (context) => {
