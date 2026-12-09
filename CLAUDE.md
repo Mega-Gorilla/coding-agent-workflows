@@ -11,7 +11,7 @@ Judgment stays in the Skills and the agents. PR resolution, polling, deadlines, 
 Deterministic code is allowed in two places only:
 
 - The installers, for file backup, migration, hashing, manifests, and restoration safety.
-- The bridge helper in `helper/`, for the Claude-implements / Codex-reviews workflow planned in `docs/plans/2026-12-09-claude-codex-bridge/` (Issue #16). It exists because re-reading GitHub records, checking trust, edits, and SHAs, starting Codex with fixed permissions, and posting exactly once must behave the same way every time.
+- The bridge helper in `skills/dev-cycle/scripts/`, for the Claude-implements / Codex-reviews workflow planned in `docs/plans/2026-12-09-claude-codex-bridge/` (Issue #16). It exists because re-reading GitHub records, checking trust, edits, and SHAs, starting Codex with fixed permissions, and posting exactly once must behave the same way every time.
 
 The helper is kept small by these rules. Changing them needs a plan update first.
 
@@ -34,7 +34,9 @@ Do not add any other runtime, generated script, or committed state file.
 
 - `skills/<kebab-name>/SKILL.md`: primary Claude Code and Codex workflow.
 - `skills/<name>/references/`: protocol and examples loaded by that Skill.
-- `helper/`: the bridge helper (`bridge.mjs`, `lib/`, `test/`). It is not installed yet; it moves into the entry Skill's folder when that Skill ships, because the installers copy every folder under `skills/`.
+- `skills/dev-cycle/scripts/`: the bridge helper (`bridge.mjs`, `lib/`). The installers copy it with the Skill, so keep tests and development documents out of it.
+- `docs/helper.md`: how to use the helper, and every value it returns.
+- `tests/helper/`: tests of the helper, and of the parts of `dev-cycle` that must agree with it.
 - `legacy/claude-commands/`: historical Claude Code command prompts; not installed normally.
 - `docs/migration.md`: migration and restore instructions.
 - `docs/plans/`: current plan documents, named `YYYY-MM-DD-<topic>.md`, or a folder `YYYY-MM-DD-<topic>/` with a `README.md` when a plan is split into several files. Child Issues are created from the plan.
@@ -44,13 +46,14 @@ Do not add any other runtime, generated script, or committed state file.
 
 Current Skills:
 
+- `dev-cycle`: the entry to the bridge. Takes one PR through Codex review, fixes, cleanup, and the consistency check, up to the user's final decision.
 - `pr-review`: one review or re-review cycle.
 - `pr-review-watch`: wait for and process at most one review cycle.
 - `pr-review-loop`: repeat review cycles until approval or a bounded stop.
 - `pr-followup`: one review-response cycle.
 - `pr-followup-watch`: wait for and process at most one follow-up cycle.
 - `pr-followup-loop`: repeat follow-up cycles until approval or a bounded stop.
-- `pr-cleanup`: one cleanup of technical debt newly introduced by a PR, before its final review.
+- `pr-cleanup`: one cleanup of technical debt newly introduced by a PR, after its approval or before its final review.
 - `pr-merge`: merge workflow retained from the original package.
 - `startup-status`: read-only project status workflow.
 
@@ -61,8 +64,10 @@ Current Skills:
 - Keep essential workflow and authorization boundaries in `SKILL.md`; put marker schemas and substantial examples in `references/`.
 - The four watch/loop Skills depend on their corresponding one-shot Skill installed by this package. They must reuse it for review or implementation decisions rather than duplicate business logic.
 - The duplicated `pr-review`, `pr-followup`, and `pr-cleanup` protocol references must remain byte-identical. The four `watch-loop.md` references must also remain byte-identical.
-- `pr-cleanup` changes only debt that its target PR newly introduced, stays behavior-preserving, never deletes files outside its deletion safety rules, and reports with the separate `coding-agent-cleanup:v1` marker, which carries no `workflow_id` and never controls or approves a review workflow. It is implementer-side output and ends with `by.Scotty`. Do not wire it into follow-up cycles, watch/loop, or merge checks before the pilot described in Issue #8.
-- Watch/loop Skills are explicit-only in both agents: Claude Code frontmatter uses `disable-model-invocation: true`, and Codex metadata uses `policy.allow_implicit_invocation: false`.
+- `pr-cleanup` changes only debt that its target PR newly introduced, stays behavior-preserving, never deletes files outside its deletion safety rules, and reports with the separate `coding-agent-cleanup:v1` marker, which carries no `workflow_id` and never controls or approves a review workflow. It is implementer-side output and ends with `by.Scotty`. A run with nothing to clean posts `clean`, so that GitHub shows the cleanup was done. `dev-cycle` runs it once after an approval; do not wire it into watch/loop or single follow-up cycles.
+- `dev-cycle` drives the flow but owns no review, fix, or cleanup rules: it starts Codex through the helper and reuses `pr-followup` and `pr-cleanup`. It decides from what `status` returns, never from memory, and never merges. The request file carries everything Codex needs, because the sandboxed reviewer can read neither GitHub nor installed Skills.
+- Writes to GitHub stay in the repository the user is working on. Elsewhere, only an Issue or a comment is allowed, each after the user agrees to that one post; never a PR or a push.
+- `dev-cycle` and the watch/loop Skills are explicit-only in both agents: Claude Code frontmatter uses `disable-model-invocation: true`, and Codex metadata uses `policy.allow_implicit_invocation: false`.
 - Watch/loop keep their scriptless monitoring record in task context and reconstruct durable state from GitHub events and markers. Do not add committed state files or generated polling-script files. A host-native Monitor or background command containing an inline bounded loop is allowed when passed directly to the execution tool and not saved as a script.
 - GitHub-facing review and follow-up output is Japanese Markdown.
 - `by.Spock` marks reviewer-role output; `by.Scotty` marks implementer-role output.
@@ -100,7 +105,7 @@ Test installers only against scratch roots. Never test destructive migration aga
 
 ## Validation
 
-- Run the Skill Creator `quick_validate.py` against every Skill directory with UTF-8 enabled. For the four explicit-only Skills, validate a temporary copy with the Claude-only `disable-model-invocation` field removed because the Codex validator rejects that cross-agent extension; separately assert that the real `SKILL.md` retains it and that `agents/openai.yaml` sets `allow_implicit_invocation: false`.
+- Run the Skill Creator `quick_validate.py` against every Skill directory with UTF-8 enabled. For the five explicit-only Skills, validate a temporary copy with the Claude-only `disable-model-invocation` field removed because the Codex validator rejects that cross-agent extension; separately assert that the real `SKILL.md` retains it and that `agents/openai.yaml` sets `allow_implicit_invocation: false`.
 - Verify the four watch/loop references have the same SHA-256; the protocol reference check is listed below.
 - Verify that the four watch/loop `SKILL.md` files, `watch-loop.md`, and README state the same default polling interval (60 seconds), take the first snapshot immediately, act on a detected event without an extra wait, and never wait past the current `cycle_deadline_at`.
 - Verify that the cycle model is consistent in all watch/loop files: a 30-minute `cycle_deadline_at` moved only by the listed trusted progress events, at most 30 cycles per loop invocation and 1 per watch invocation, `max_cycles` reported separately from `timeout` and `blocked` without posting a marker, the dispute early stop kept, and the PR #9 timeline example still reaching the 09:09:24 follow-up before its cycle deadline.
@@ -108,5 +113,5 @@ Test installers only against scratch roots. Never test destructive migration aga
 - Exercise fresh install, repeat install, modified-file protection, dry-run legacy detection, explicit backup migration, force update, Windows PowerShell 5.1, and PowerShell/POSIX manifest alternation in scratch roots.
 - Verify that `-WhatIf` / `--dry-run` leaves every scratch agent root byte-identical, including with migration requested, and that a newer -> older -> newer package sequence refuses the downgrade, keeps the manifest unchanged, and still updates the newer Skills afterward. Also cover an existing manifest with a missing, empty, or invalid-JSON `packageVersion`, a manifest whose `packageVersion` line is readable but whose JSON is truncated, has appended garbage, or has an inserted unknown line, cross-acceptance of manifests written by every installer (with and without migrations), a second and third `--migrate-legacy` run by every writer order followed by a normal run of every installer, an invalid package `VERSION` on a fresh root, and version grammar boundaries (4 vs 5 components, 9 vs 10 digits) with identical exit codes in both installers.
 - Confirm `.md`, `.sh`, and `.mjs` use LF and `.ps1` uses CRLF according to `.gitattributes`.
-- Run `node --test "helper/test/*.test.mjs"` after any change under `helper/`. The tests use synthetic records and a throwaway local Git repository only; they must not call GitHub, start Codex, or read real credentials. The tests of cancelling and `cleanup` start small programs of their own; they must not stop any other program. When a state rule changes, update `helper/README.md` and the plan in the same change.
+- Run `node --test "tests/helper/*.test.mjs"` after any change under `skills/dev-cycle/` or `tests/helper/`. The tests use synthetic records and a throwaway local Git repository only; they must not call GitHub, start Codex, or read real credentials. The tests of cancelling and `cleanup` start small programs of their own; they must not stop any other program. When a state rule changes, update `docs/helper.md`, the `dev-cycle` Skill, and the plan in the same change.
 - Verify that the three protocol references (`pr-review`, `pr-followup`, `pr-cleanup`) have the same SHA-256, and that `pr-cleanup` documents the same status set, item outcomes, deletion safety rules, and `coding-agent-cleanup:v1` fields in `SKILL.md`, `references/cleanup.md`, `references/examples.md`, and README.

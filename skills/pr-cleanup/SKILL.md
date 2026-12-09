@@ -1,6 +1,6 @@
 ---
 name: pr-cleanup
-description: Inventory and remove technical debt newly introduced by one GitHub pull request, with behavior-preserving cleanup, safe deletion, validation, and a Japanese report. Use before a final review; do not use for review decisions, feature work, repository-wide refactors, or merge.
+description: Inventory and remove technical debt newly introduced by one GitHub pull request, with behavior-preserving cleanup, safe deletion, validation, and a Japanese report. Use once a pull request is approved or before its final review; do not use for review decisions, feature work, repository-wide refactors, or merge.
 ---
 
 # PR Cleanup
@@ -11,6 +11,7 @@ Clean up what one pull request newly introduced, then hand the resulting HEAD to
 
 - If the user's latest message itself is an invocation in the form `/pr-cleanup <target>` or `$pr-cleanup <target>`, it authorizes, for that PR only: scoped edits and behavior-preserving refactoring, deletion of files proven safe under the deletion rules, relevant tests, lint, builds, and static analysis, a normal commit and push to the PR branch, and one cleanup report comment.
 - A natural-language request authorizes only the actions it explicitly requests. Without explicit deletion, commit, push, or posting wording, stop at the assessment and the proposed cleanup.
+- When `dev-cycle` runs this workflow, the authorization in that Skill applies instead.
 - If authorization is ambiguous, return the assessment and proposal without editing, deleting, committing, pushing, or posting.
 - Authorization never includes cleanup of pre-existing debt unrelated to the PR, public API, persistent data format, or external contract changes, large architecture changes, deletion of untracked files whose ownership is unclear, opportunistic optimizations that change behavior, dependency additions or major updates, merge, force-push, branch deletion, or history rewriting.
 
@@ -31,7 +32,7 @@ Read [references/protocol.md](references/protocol.md) before resolving the targe
 9. Re-check for leftover unnecessary files, dead references, duplication, and debug output. Run `git status` and a reference search after every deletion.
 10. Before commit and again before push, re-fetch the remote PR HEAD. Do not overwrite a changed remote branch, and never force-push. If the remote moved unexpectedly, stop as `blocked` unless integration is within authorization and safe.
 11. If commit/push is authorized and there are changes, commit only the cleanup, push normally, and poll the PR HEAD a few times with short bounded delays, for no more than 30 seconds total, until it equals the pushed commit's complete SHA; otherwise stop as `blocked`.
-12. Produce the Japanese report described in `references/cleanup.md`, including the exact `coding-agent-cleanup:v1` marker, and end the visible comment with `by.Scotty`. Then direct the user to run `pr-review` on the after-cleanup HEAD. Cleanup never makes a PR mergeable on its own authority.
+12. Produce the Japanese report described in `references/cleanup.md`, including the exact `coding-agent-cleanup:v1` marker, and end the visible comment with `by.Scotty`. If the HEAD changed, direct the user to run `pr-review` on the after-cleanup HEAD; inside `dev-cycle`, return to its loop instead. Cleanup never makes a PR mergeable on its own authority.
 
 ## Status
 
@@ -43,7 +44,7 @@ Choose the overall status in this priority order:
 4. `cleaned` if every cleanup candidate was cleaned.
 5. `clean` if no cleanup candidate was found.
 
-For `clean`, do not create an empty commit and do not post a PR comment; report the result to the user only. Never treat `partially_cleaned` as success or as permission to merge.
+For `clean`, do not create an empty commit. When posting is authorized, post a short report with the marker, so that GitHub shows the cleanup was done; an approval of that HEAD stays valid. Never treat `partially_cleaned` as success or as permission to merge.
 
 ## Reporting
 

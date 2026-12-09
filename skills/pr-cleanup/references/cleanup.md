@@ -79,17 +79,17 @@ cleanup_items: C1=cleaned,C2=kept_intended
 -->
 ```
 
-- `status`: `cleaned`, `partially_cleaned`, `needs_decision`, or `blocked`. A `clean` result posts no comment and therefore no marker.
+- `status`: `clean`, `cleaned`, `partially_cleaned`, `needs_decision`, or `blocked`.
 - `before_head_sha`: the complete PR HEAD pinned at the start.
-- `after_head_sha`: the complete remote PR HEAD after the cleanup. When nothing was pushed, it equals `before_head_sha`. Never claim a push that did not happen.
-- `cleanup_items`: comma-separated `Cx=outcome` entries with no duplicate IDs, using the item outcomes above.
+- `after_head_sha`: the complete remote PR HEAD after the cleanup. When nothing was pushed, as is always the case for `clean`, it equals `before_head_sha`. Never claim a push that did not happen.
+- `cleanup_items`: comma-separated `Cx=outcome` entries with no duplicate IDs, using the item outcomes above, or `none` when there are no items.
 - Both SHAs are exactly 40 hexadecimal characters.
 
 ### Relationship to review and follow-up markers
 
 - The cleanup marker is a separate marker type. It carries no `workflow_id`, does not continue, complete, or reopen a review workflow, and never counts as approval.
 - `pr-review`, `pr-followup`, and the watch/loop Skills control workflows only through `coding-agent-review:v1` and `coding-agent-followup:v1` markers. They treat a cleanup marker and its comment as evidence.
-- A cleanup push creates a new HEAD. The next `pr-review` reviews that HEAD normally; cleanup does not replace review.
+- A cleanup push creates a new HEAD. The next `pr-review` reviews that HEAD normally; cleanup does not replace review. A cleanup that changed nothing leaves an approval of that HEAD valid.
 - The same trust and edit rules as other markers apply before anyone relies on a cleanup marker.
 
 ## Report contents
@@ -104,4 +104,6 @@ Write the report in Japanese Markdown and include:
 - pre-existing debt left out of scope;
 - tests, lint, builds, and static analysis actually run, with results;
 - checks not run, with reasons;
-- remaining risks, user decisions needed, and the instruction to run `pr-review` on the after-cleanup HEAD next.
+- remaining risks, user decisions needed, and, when the HEAD changed, that the after-cleanup HEAD needs a review next.
+
+For `clean`, the target, the inspected scope, any `kept_intended` or `out_of_scope` items, and the marker are enough.

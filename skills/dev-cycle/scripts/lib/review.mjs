@@ -46,6 +46,7 @@ function locationNote({ kind, prepared, headSha, required }) {
     `- レビュー用チェックアウト（${headSha} の内容）: ${prepared.checkout}`,
     `- Git で履歴を調べる場合は、場所を指定して実行します: git --git-dir "${join(prepared.checkout, ".git")}" --work-tree "${prepared.checkout}" log`,
   ];
+  lines.push(`- ファイルを表示する場合は、文字コードを指定します（例: ${showCommand(join(prepared.checkout, "README.md"))}）。指定しないと、日本語が文字化けします。`);
   if (kind !== "code") {
     return lines.join("\n");
   }
@@ -56,7 +57,7 @@ function locationNote({ kind, prepared, headSha, required }) {
   }
   const name = required === "since" ? "前回レビューした版からの差分" : "コードの差分";
   lines.push(
-    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[required][0].path)}）。例のように文字コードを指定しないと、日本語が文字化けして、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
+    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
   if (prepared[required].some((part) => part.cut)) {
     lines.push("- 1 つのファイルに収まらない長い行は、途中で分けてあります。分けた場所には、「the line above is cut here and continues on the next line」と書いた行があります。その行は、差分の内容ではありません。");
