@@ -7,11 +7,10 @@
 // again from GitHub, so a run can be repeated safely after any failure.
 
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askNotedChat, askProjectChat, withPullRequestLock } from "./chats.mjs";
-import { removeScratch } from "./codex.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
@@ -19,6 +18,7 @@ import { parseMarkers, parseStatusList } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
+import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
@@ -208,13 +208,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return answer("failed", { reason: "no_fetch_address", web_search: search });
     }
 
-    const root = await mkdtemp(join(tmpRoot, "bridge-review-"));
+    const scratch = await makeScratch(tmpRoot, "review");
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, source, root, read });
+      finished = await run({ snapshot, search, source, root: scratch.path, read });
     } finally {
-      removed = await removeScratch(root);
+      removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
@@ -232,10 +232,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const previousSha = kind === "code" && lastReviewed !== headSha ? lastReviewed : null;
     let prepared;
     try {
-      prepared = await prepare({ root, source, headSha, baseSha, previousSha, withDiff: kind === "code" });
+      prepared = await prepare({ root, source, headSha, baseSha, previousSha, withDiff: kind === "code", run: launch.run });
     } catch (error) {
       if (error instanceof InputError) {
-        return answer("failed", { reason: error.code, detail: error.message, web_search: search });
+        return answer(error.code === "cancelled" ? "cancelled" : "failed", { reason: error.code, detail: error.message, web_search: search });
       }
       throw error;
     }
@@ -297,6 +297,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (asked.reason === "codex_timed_out") {
         return done("timeout", { detail: asked.detail });
       }
+      if (asked.reason === "cancelled") {
+        return done("cancelled", { detail: asked.detail });
+      }
       if (kind === "consistency" && ["no_project_chat", "chat_not_found"].includes(asked.reason)) {
         return done("no_project_chat", { reason: asked.reason === "chat_not_found" ? "chat_not_found" : "not_registered" });
       }
@@ -342,6 +345,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     try {
       late = mismatch(await read(), "after_review");
     } catch (error) {
+      if (error instanceof GhError && error.code === "cancelled") {
+        return done("cancelled", { detail: error.message });
+      }
       if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
         return done("failed", { reason: "versions_not_confirmed", detail: error.message });
       }
@@ -357,7 +363,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       posted = await postComment(gh, name, target.number, body);
     } catch (error) {
       if (error instanceof GhError) {
-        return done("failed", { reason: "post_failed", detail: error.message });
+        // A run cancelled while posting cannot tell whether the comment
+        // reached GitHub, so it does not say that nothing was posted.
+        return done("failed", { reason: error.code === "cancelled" ? "post_not_verified" : "post_failed", detail: error.message });
       }
       throw error;
     }

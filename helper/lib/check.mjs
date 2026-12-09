@@ -5,11 +5,12 @@
 // used, so the check costs nothing. Everything it touches is synthetic and
 // lives in a folder it creates and removes.
 
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { childEnvironment, CodexError, removeScratch, runCodex, sandboxArguments } from "./codex.mjs";
+import { childEnvironment, CodexError, runCodex, sandboxArguments } from "./codex.mjs";
+import { makeScratch } from "./scratch.mjs";
 
 export const CHECK_SCHEMA = "coding-agent-bridge/check:v1";
 
@@ -139,12 +140,16 @@ export async function runCheck({ source = process.env, platform = process.platfo
     throw error;
   }
   const codex = { found: true, version: version.code === 0 ? firstLine(version.stdout) : null };
+  if (version.cancelled) {
+    return result({ reason: "cancelled", codex });
+  }
   if (version.code !== 0) {
     return result({ reason: "codex_not_runnable", detail: firstLine(version.stderr) || `exit code ${version.code}`, codex });
   }
 
   // 3. The limits must hold inside the sandbox.
-  const lab = await mkdtemp(join(tmpRoot, "bridge-check-"));
+  const scratch = await makeScratch(tmpRoot, "check");
+  const lab = scratch.path;
   let server = null;
   let outcome;
   try {
@@ -152,7 +157,7 @@ export async function runCheck({ source = process.env, platform = process.platfo
     outcome = await probeLimits();
   } finally {
     server?.close();
-    if (!(await removeScratch(lab)) && outcome) {
+    if (!(await scratch.remove()) && outcome) {
       outcome.scratch_left_behind = true;
     }
   }
@@ -182,6 +187,9 @@ export async function runCheck({ source = process.env, platform = process.platfo
       platform,
     });
     const sandbox = await runCodex(args, { source: withCredentials, platform, run, timeoutMs: CHECK_TIMEOUT_MS });
+    if (sandbox.cancelled) {
+      return result({ reason: "cancelled", codex });
+    }
     if (sandbox.timed_out) {
       // Whatever a stopped run printed, and however it ended, is not read.
       return result({ reason: "sandbox_timed_out", detail: firstLine(sandbox.stderr) || "the check did not finish in time", codex });

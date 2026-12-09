@@ -62,6 +62,9 @@ export async function prepareInput({ root, source, headSha, baseSha, previousSha
   const isolated = { ...env, ...quiet, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
   const git = async (args, { environment = isolated, timeoutMs = GIT_TIMEOUT_MS } = {}) => {
     const result = await run("git", ["-C", checkout, ...args], { env: environment, timeoutMs });
+    if (result.cancelled) {
+      throw new InputError("cancelled", "git was stopped because the run was cancelled");
+    }
     if (result.code === null && !result.signal && !result.timed_out) {
       throw new InputError("git_not_found", `git could not be started: ${firstLine(result.stderr)}`);
     }

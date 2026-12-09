@@ -475,8 +475,17 @@ test("first reviews of one pull request made at the same time share one chat", a
 
 test("reviews of different pull requests made at the same time are all noted", async () => {
   await lab(async (context) => {
-    const codex = join(context.directory, "fake-codex.mjs");
-    await Promise.all([1, 2, 3, 4].map((number) => runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, String(number)])));
+    // These runs do not wait for each other, and the stand-in's own state
+    // file is not made for that: each run gets a stand-in of its own.
+    await Promise.all(
+      [1, 2, 3, 4].map(async (number) => {
+        const own = join(context.directory, `codex-${number}`);
+        await mkdir(own);
+        const codex = join(own, "fake-codex.mjs");
+        await copyFile(join(context.directory, "fake-codex.mjs"), codex);
+        await runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, String(number)]);
+      }),
+    );
     const ids = [];
     for (const number of [1, 2, 3, 4]) {
       ids.push((await noted(context, number)).chat_id);

@@ -182,8 +182,8 @@ export async function lab(test) {
           : { workflow_id: WORKFLOW, decision, head_sha: world.head, base_sha: world.base, finding_statuses: "none", ...fields };
       return setState({ answer: `## レビュー結果\n\n本文です。\n\n${marker(type, record)}\n\nby.Spock\n` });
     };
-    const run = (requestFile, kind = "code", extra = {}) =>
-      review(gh, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });
+    const run = (requestFile, kind = "code", { through = gh, ...extra } = {}) =>
+      review(through, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });
     // What `status` says, read from the records alone.
     const status = () => readStatus(gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
     return await test({ directory, home, tmpRoot, origin, world, gh, source, state, setState, calls, request, answers, run, status });

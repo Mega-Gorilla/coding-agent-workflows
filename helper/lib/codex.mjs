@@ -3,7 +3,7 @@
 // used each time. Arguments are passed as an array; no shell is involved.
 
 import { spawn } from "node:child_process";
-import { rm, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
 export class CodexError extends Error {
@@ -161,12 +161,44 @@ function stopTree(child, platform) {
 // How long to wait for a stopped program to go away before giving up on it.
 const STOP_GRACE_MS = 5_000;
 
+// Lets one helper run be cancelled: `cancel` stops every program the run has
+// going, and from then on the run starts no other. What was stopped ends as
+// a failed program does, so the run winds down the way it does after any
+// failure, removing what it made.
+export function createStopper() {
+  const stops = new Set();
+  let cancelled = false;
+  return {
+    get cancelled() {
+      return cancelled;
+    },
+    // Registers how to stop one program. Returns the function that takes the
+    // registration back when the program has ended.
+    add(stop) {
+      stops.add(stop);
+      return () => stops.delete(stop);
+    },
+    cancel() {
+      cancelled = true;
+      for (const stop of stops) {
+        stop();
+      }
+    },
+  };
+}
+
 // Starts a program and waits for it. Returns { code, signal, stdout, stderr,
 // timed_out }. A start failure is returned with code and signal both null and
-// the reason in stderr. After the time limit the program is stopped, and the
-// call returns even when something it started keeps the output open.
-export function runProcess(command, args, { env, cwd, input = "", timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform } = {}) {
+// the reason in stderr. After the time limit the program is stopped with
+// everything it started, and the call returns even when something keeps the
+// output open. With a `stopper`, the same happens when the run is cancelled,
+// and the result has `cancelled: true`; after that, nothing is started.
+export function runProcess(command, args, { env, cwd, input = "", timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform, stopper = null } = {}) {
   return new Promise((resolve) => {
+    if (stopper?.cancelled) {
+      resolve({ code: null, signal: null, stdout: "", stderr: "not started: the run was cancelled", timed_out: false, cancelled: true });
+      return;
+    }
     let child;
     try {
       // On POSIX the program leads its own process group, so that the whole
@@ -181,6 +213,7 @@ export function runProcess(command, args, { env, cwd, input = "", timeoutMs, gra
     let timedOut = false;
     let grace = null;
     let settled = false;
+    let forget = () => {};
     const settle = (code, signal, startError = null) => {
       if (settled) {
         return;
@@ -188,26 +221,37 @@ export function runProcess(command, args, { env, cwd, input = "", timeoutMs, gra
       settled = true;
       clearTimeout(timer);
       clearTimeout(grace);
+      forget();
       resolve({
         code,
         signal,
         stdout: startError === null ? Buffer.concat(out).toString("utf8") : "",
         stderr: startError === null ? Buffer.concat(err).toString("utf8") : startError.message,
         timed_out: timedOut,
+        ...(stopper?.cancelled ? { cancelled: true } : {}),
       });
+    };
+    const stop = () => {
+      if (grace !== null || settled) {
+        return;
+      }
+      stopTree(child, platform);
+      grace = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.unref();
+        settle(null, "SIGKILL");
+      }, graceMs);
     };
     const timer = timeoutMs
       ? setTimeout(() => {
           timedOut = true;
-          stopTree(child, platform);
-          grace = setTimeout(() => {
-            child.stdout.destroy();
-            child.stderr.destroy();
-            child.unref();
-            settle(null, "SIGKILL");
-          }, graceMs);
+          stop();
         }, timeoutMs)
       : null;
+    if (stopper) {
+      forget = stopper.add(stop);
+    }
     child.stdout.on("data", (chunk) => out.push(chunk));
     child.stderr.on("data", (chunk) => err.push(chunk));
     child.on("error", (error) => settle(null, null, error));
@@ -215,19 +259,6 @@ export function runProcess(command, args, { env, cwd, input = "", timeoutMs, gra
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
-}
-
-// Removes a scratch folder made for one run. Returns false when it could not
-// be removed, and never throws: a folder left behind must not replace the
-// result of the run. A program that is still going away can keep a folder
-// busy for a moment on Windows, so this retries.
-export async function removeScratch(path) {
-  try {
-    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // Runs Codex with the reduced environment. `source` is the helper's own

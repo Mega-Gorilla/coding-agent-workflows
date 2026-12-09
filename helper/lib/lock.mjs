@@ -48,23 +48,29 @@ function take(address) {
   });
 }
 
+// Takes the lock `name` under `home` without waiting. Returns the function
+// that gives it back, or null when another run holds it.
+export async function hold(home, name) {
+  const server = await take(await lockAddress(home, name));
+  return server === null ? null : () => new Promise((resolve) => server.close(resolve));
+}
+
 // Runs `action` while holding the lock `name` under `home`. Waits for another
 // run to finish, up to `waitMs`. Returns { busy: false, value } with the
 // action's result, or { busy: true } when the wait ran out.
 export async function withLock(home, name, action, { waitMs = WAIT_MS, pollMs = POLL_MS } = {}) {
-  const address = await lockAddress(home, name);
   const deadline = Date.now() + waitMs;
-  let server = await take(address);
-  while (server === null) {
+  let release = await hold(home, name);
+  while (release === null) {
     if (Date.now() >= deadline) {
       return { busy: true };
     }
     await sleep(Math.min(pollMs, Math.max(deadline - Date.now(), 1)));
-    server = await take(address);
+    release = await hold(home, name);
   }
   try {
     return { busy: false, value: await action() };
   } finally {
-    await new Promise((resolve) => server.close(resolve));
+    await release();
   }
 }

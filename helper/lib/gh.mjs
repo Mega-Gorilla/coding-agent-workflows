@@ -5,25 +5,41 @@
 import { spawn } from "node:child_process";
 
 export class GhError extends Error {
-  constructor(message, { status = null } = {}) {
+  constructor(message, { status = null, cancelled = false } = {}) {
     super(message);
     this.name = "GhError";
-    this.code = "github";
+    this.code = cancelled ? "cancelled" : "github";
     this.status = status;
   }
 }
 
-// Returns a function gh(args, { input }) -> { code, stdout, stderr }.
-export function createGh({ command = "gh", cwd = process.cwd(), env = process.env } = {}) {
+// Returns a function gh(args, { input }) -> { code, stdout, stderr }. With a
+// `stopper` (see codex.mjs), a cancelled run stops the call that is going
+// and makes no other.
+export function createGh({ command = "gh", cwd = process.cwd(), env = process.env, stopper = null } = {}) {
   return function gh(args, { input } = {}) {
     return new Promise((resolve, reject) => {
+      const cancelled = () => new GhError("the run was cancelled", { cancelled: true });
+      if (stopper?.cancelled) {
+        reject(cancelled());
+        return;
+      }
       const child = spawn(command, args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      const forget = stopper ? stopper.add(() => child.kill()) : () => {};
       const out = [];
       const err = [];
       child.stdout.on("data", (chunk) => out.push(chunk));
       child.stderr.on("data", (chunk) => err.push(chunk));
-      child.on("error", (error) => reject(new GhError(`could not start ${command}: ${error.message}`)));
+      child.on("error", (error) => {
+        forget();
+        reject(new GhError(`could not start ${command}: ${error.message}`));
+      });
       child.on("close", (code) => {
+        forget();
+        if (stopper?.cancelled) {
+          reject(cancelled());
+          return;
+        }
         resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
       });
       child.stdin.on("error", () => {});

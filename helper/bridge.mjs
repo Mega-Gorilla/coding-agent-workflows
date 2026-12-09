@@ -7,13 +7,19 @@
 //   node bridge.mjs project-chat [<chat-id>] [--repo owner/name]
 //   node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]
 //   node bridge.mjs close <pull-request> --report <file> [--repo owner/name]
+//   node bridge.mjs cleanup
 //
 // Exit codes: 0 the command ran (read `state` or `result`), 1 it could not
 // run, 2 usage.
+//
+// Ctrl+C, Ctrl+Break, or closing the console cancels the run: what it started
+// is stopped, what it made is removed, and it starts nothing else.
 
 import { pathToFileURL } from "node:url";
 import { runCheck } from "./lib/check.mjs";
+import { cleanup } from "./lib/cleanup.mjs";
 import { close } from "./lib/close.mjs";
+import { createStopper, runProcess } from "./lib/codex.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
 import { readPullRequest } from "./lib/read.mjs";
 import { isChatId, readProjectChat, RegistryError, writeProjectChat } from "./lib/registry.mjs";
@@ -32,9 +38,10 @@ const USAGE = [
   "       node bridge.mjs project-chat [<chat-id>] [--repo owner/name]",
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
+  "       node bridge.mjs cleanup",
 ].join("\n");
 
-const COMMANDS = ["status", "check", "project-chat", "review", "close"];
+const COMMANDS = ["status", "check", "project-chat", "review", "close", "cleanup"];
 
 // The options that take a value, and the only command each belongs to.
 const OPTIONS = { "--report": "close", "--kind": "review", "--request": "review" };
@@ -114,9 +121,9 @@ function parseArguments(argv) {
     }
     return { command, target: parseTarget(positional[0]), repository };
   }
-  if (command === "check") {
+  if (command === "check" || command === "cleanup") {
     if (positional.length > 0 || repository) {
-      throw new UsageError("check takes no arguments");
+      throw new UsageError(`${command} takes no arguments`);
     }
     return { command };
   }
@@ -163,25 +170,67 @@ export async function status(gh, { target, repository }, { projectChat = readPro
   return (await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) })).status;
 }
 
-async function run(gh, parsed) {
+// `launch` carries how programs are started, so that a cancelled run stops
+// them and starts no other.
+async function run(gh, parsed, launch) {
   if (parsed.command === "check") {
-    return runCheck();
+    return runCheck(launch);
+  }
+  if (parsed.command === "cleanup") {
+    return cleanup(launch);
   }
   if (parsed.command === "project-chat") {
     return projectChat(gh, parsed);
   }
   if (parsed.command === "close") {
-    return close(gh, parsed);
+    return close(gh, parsed, launch);
   }
   if (parsed.command === "review") {
-    return review(gh, parsed);
+    return review(gh, parsed, launch);
   }
   return status(gh, parsed);
 }
 
-export async function main(argv, { gh = createGh(), write = (text) => process.stdout.write(text) } = {}) {
+// What tells a run on Windows to stop: Ctrl+C, Ctrl+Break, and the console
+// being closed. (A program that is ended from outside gets no word at all;
+// `cleanup` is for what such a run leaves behind.)
+export const CANCEL_SIGNALS = ["SIGINT", "SIGBREAK", "SIGHUP"];
+
+// How long a cancelled run may take to wind down. A run that is waiting for
+// something other than a program (another run's lock, for one) would
+// otherwise go on waiting.
+const WIND_DOWN_MS = 15_000;
+
+// Cancels the run at the first of these signals. The helper ends at once,
+// without waiting for what it is winding down, at a second signal or when
+// winding down takes too long. Returns the function that stops listening.
+export function cancelOnSignals(stopper, { source = process, exit = (code) => process.exit(code), windDownMs = WIND_DOWN_MS } = {}) {
+  let limit = null;
+  const listener = () => {
+    if (stopper.cancelled) {
+      exit(1);
+      return;
+    }
+    stopper.cancel();
+    limit = setTimeout(() => exit(1), windDownMs);
+    limit.unref();
+  };
+  for (const name of CANCEL_SIGNALS) {
+    source.on(name, listener);
+  }
+  return () => {
+    clearTimeout(limit);
+    for (const name of CANCEL_SIGNALS) {
+      source.off(name, listener);
+    }
+  };
+}
+
+export async function main(argv, { stopper = createStopper(), gh = createGh({ stopper }), write = (text) => process.stdout.write(text), signals = process } = {}) {
+  const forget = cancelOnSignals(stopper, { source: signals });
   try {
-    const result = await run(gh, parseArguments(argv));
+    const launch = { run: (command, args, options) => runProcess(command, args, { ...options, stopper }) };
+    const result = await run(gh, parseArguments(argv), launch);
     write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   } catch (error) {
@@ -194,10 +243,12 @@ export async function main(argv, { gh = createGh(), write = (text) => process.st
       return 1;
     }
     if (error instanceof GhError) {
-      write(`${JSON.stringify({ error: { code: "github", message: error.message, http_status: error.status } }, null, 2)}\n`);
+      write(`${JSON.stringify({ error: { code: error.code, message: error.message, ...(error.code === "github" ? { http_status: error.status } : {}) } }, null, 2)}\n`);
       return 1;
     }
     throw error;
+  } finally {
+    forget();
   }
 }
 

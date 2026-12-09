@@ -4,6 +4,7 @@
 //
 //   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper? }, answers: n, answer? }
 //   calls.jsonl    one line per start: arguments, variable names, input, cwd
+//   hanging.jsonl  one line per program of a run that does not end (`exec: "hang"`)
 //
 // When the folder next to the working folder holds diff files (as in a
 // review run), it "reads" them: it prints one command event per file, as
@@ -16,12 +17,20 @@
 // `garbage` (a record that cannot be read). The record is written only into
 // a folder the tests marked as theirs, never into a real Codex folder.
 
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const here = (name) => new URL(`./${name}`, import.meta.url);
 const args = process.argv.slice(2);
+if (args[0] === "--sleep") {
+  // The command of a run that does not end (see `hang` below).
+  appendFileSync(here("hanging.jsonl"), `${JSON.stringify({ role: "command", pid: process.pid })}\n`);
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+}
 if (args[0] === "--version") {
   console.log("codex-cli 9.9.9");
   process.exit(0);
@@ -140,6 +149,17 @@ if (args[0] === "exec") {
   }
   if (behavior === "fail_after_start") {
     fail("Error: synthetic failure after the chat started");
+  }
+  if (behavior === "hang") {
+    // Like Codex in the middle of a command: a program of another kind sits
+    // between this one and the command, so the command does not end by
+    // itself when only this program is ended. Its command line names the
+    // working folder, as a command that reads the given files does.
+    const command = `""${process.execPath}" "${fileURLToPath(import.meta.url)}" --sleep "${process.cwd()}""`;
+    const middle = spawn(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", command], { stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true });
+    appendFileSync(here("hanging.jsonl"), `${JSON.stringify({ role: "codex", pid: process.pid })}\n${JSON.stringify({ role: "middle", pid: middle.pid })}\n`);
+    setInterval(() => {}, 1000);
+    await new Promise(() => {});
   }
   readDiff(state.behavior.read ?? "all", id);
   console.log(JSON.stringify({ type: "turn.completed" }));
