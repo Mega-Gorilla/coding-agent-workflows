@@ -6,12 +6,13 @@
 // or title. No function here returns a chat id.
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CodexError, PERMISSION_PROFILE, permissionOptions, removeScratch, runCodex, tomlString } from "./codex.mjs";
+import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
 import { codexHome, shownToModel } from "./record.mjs";
+import { makeScratch } from "./scratch.mjs";
 import { bridgeHome, isChatId, isProjectChat, readProjectChatId, readPullRequestChat, updatePullRequestChat } from "./registry.mjs";
 
 export const SEARCH_SETTINGS = ["live", "disabled"];
@@ -78,11 +79,14 @@ const CHAT_ID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 // The first line of what Codex said on failure, with chat ids removed.
 function detail(result) {
-  const line = result.stderr.trim().split(/\r?\n/)[0] || (result.timed_out ? "stopped for taking too long" : result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
+  const line = (result.cancelled ? "stopped because the run was cancelled" : result.stderr.trim().split(/\r?\n/)[0]) || (result.timed_out ? "stopped for taking too long" : result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
   return line.replace(CHAT_ID_TEXT, "<chat>").slice(0, 300);
 }
 
 function failureReason(result) {
+  if (result.cancelled) {
+    return "cancelled";
+  }
   if (result.timed_out) {
     return "codex_timed_out";
   }
@@ -141,9 +145,9 @@ async function runChat({ request, read, cwd, search, resumeId = null, environmen
     // Codex answered in another chat than the one that was asked for.
     return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat", events };
   }
-  if (result.timed_out || result.code !== 0) {
-    // A run that was stopped for taking too long failed, however it ended
-    // and whatever it left behind.
+  if (result.cancelled || result.timed_out || result.code !== 0) {
+    // A run that was stopped, for taking too long or on request, failed,
+    // however it ended and whatever it left behind.
     return { ok: false, chat_id: chatId, reason: failureReason(result), detail: detail(result), events };
   }
   if (chatId === null) {
@@ -184,15 +188,15 @@ export async function askProjectChat({ repository, request, search, read = [], h
   if (chatId === null) {
     return { result: "failed", reason: "no_project_chat", detail: "no project chat is registered for this repository" };
   }
-  const cwd = await mkdtemp(join(tmpRoot, "bridge-chat-"));
+  const scratch = await makeScratch(tmpRoot, "chat");
   try {
-    const locked = await withLock(home, lockName("project-chat", chatId), () => runChat({ ...launch, request, read, cwd, search, resumeId: chatId }), lock);
+    const locked = await withLock(home, lockName("project-chat", chatId), () => runChat({ ...launch, request, read, cwd: scratch.path, search, resumeId: chatId }), lock);
     if (locked.busy) {
       return { result: "failed", reason: "project_chat_busy", detail: "another helper run is still using the project chat" };
     }
     return locked.value.ok ? answered(locked.value) : failed(locked.value);
   } finally {
-    await removeScratch(cwd);
+    await scratch.remove();
   }
 }
 
@@ -306,11 +310,13 @@ export async function deleteNotedChat({ repository, number, home = bridgeHome(),
     }
     throw error;
   }
-  if (result.timed_out || result.code !== 0) {
+  if (result.cancelled || result.timed_out || result.code !== 0) {
     // Codex gives the same answer for a chat that is gone and for one it
     // could not delete, so this is reported as not confirmed. A run that was
-    // stopped for taking too long is not confirmed either, however it ended.
-    return { result: "not_deleted", reason: result.timed_out ? "codex_timed_out" : "delete_failed", detail: detail(result), earlier_chat_may_remain: remains };
+    // stopped, for taking too long or on request, is not confirmed either,
+    // however it ended.
+    const reason = result.cancelled ? "cancelled" : result.timed_out ? "codex_timed_out" : "delete_failed";
+    return { result: "not_deleted", reason, detail: detail(result), earlier_chat_may_remain: remains };
   }
   const kept = await keepInNote(repository, number, (current) => ({ ...current, chat_id: null, deleted_at: now().toISOString() }), { home });
   return { result: "deleted", ...(kept ? {} : { noted: false }), earlier_chat_may_remain: remains };

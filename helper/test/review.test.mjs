@@ -3,8 +3,8 @@ import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { main } from "../bridge.mjs";
-import { runProcess } from "../lib/codex.mjs";
-import { readPullRequestChat } from "../lib/registry.mjs";
+import { createStopper, runProcess } from "../lib/codex.mjs";
+import { isChatId, readPullRequestChat } from "../lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../lib/request.mjs";
 import { REVIEW_SCHEMA } from "../lib/review.mjs";
 import { UsageError } from "../lib/target.mjs";
@@ -14,13 +14,14 @@ import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const starts = async (context) => (await context.calls()).filter((call) => call.args[0] === "exec");
 const leftovers = (context) => readdir(context.tmpRoot);
-// Runs Codex, and makes something happen on GitHub before it returns.
+// Runs Codex, and makes something happen on GitHub before it returns. (Git,
+// which prepares the files before Codex is started, runs as usual.)
 const during = (happen) => {
   let happened = false;
   return {
-    run: async (...args) => {
-      const outcome = await runProcess(...args);
-      if (!happened) {
+    run: async (command, ...rest) => {
+      const outcome = await runProcess(command, ...rest);
+      if (!happened && command !== "git") {
         happened = true;
         happen();
       }
@@ -28,6 +29,30 @@ const during = (happen) => {
     },
   };
 };
+const windowsOnly = { skip: process.platform !== "win32" && "the helper targets native Windows only" };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+// The programs of a run of the stand-in Codex that does not end: Codex, the
+// program between, and the command behind it.
+const hanging = async (context) =>
+  (await readFile(join(context.directory, "hanging.jsonl"), "utf8").catch(() => ""))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+async function until(condition, what) {
+  const deadline = Date.now() + 15_000;
+  while (!(await condition())) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await sleep(50);
+  }
+}
 const reviewRecord = (context, fields = {}) =>
   marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: context.world.head, finding_statuses: "none", ...fields });
 
@@ -528,9 +553,60 @@ test("an answer with something shaped like a secret is not posted", async () => 
 test("a run that is stopped for taking too long posts nothing, whatever it left behind", async () => {
   await lab(async (context) => {
     await context.answers();
-    const result = await context.run(await context.request(), "code", { run: async (...args) => ({ ...(await runProcess(...args)), timed_out: true }) });
+    // Git prepares the files as usual; it is the run of Codex that is stopped.
+    const run = async (command, ...rest) => {
+      const result = await runProcess(command, ...rest);
+      return command === "git" ? result : { ...result, timed_out: true };
+    };
+    const result = await context.run(await context.request(), "code", { run });
     assert.equal(result.result, "timeout");
     assert.deepEqual(context.gh.posted, []);
+    assert.deepEqual(await leftovers(context), []);
+  });
+});
+
+test("at the time limit, Codex and every program behind it are stopped", windowsOnly, async () => {
+  await lab(async (context) => {
+    await context.answers();
+    await context.setState({ behavior: { exec: "hang" } });
+    const result = await context.run(await context.request(), "code", { timeoutMs: 3000 });
+    assert.equal(result.result, "timeout");
+    const programs = await hanging(context);
+    assert.deepEqual(programs.map((program) => program.role).sort(), ["codex", "command", "middle"]);
+    await until(() => programs.every((program) => !alive(program.pid)), "the programs to end");
+    assert.deepEqual(context.gh.posted, []);
+    assert.deepEqual(await leftovers(context), []);
+  });
+});
+
+test("a cancelled review stops Codex and every program behind it, posts nothing, and leaves nothing behind", windowsOnly, async () => {
+  await lab(async (context) => {
+    await context.answers();
+    await context.setState({ behavior: { exec: "hang" } });
+    const stopper = createStopper();
+    const run = (command, args, options) => runProcess(command, args, { ...options, stopper });
+    const going = context.run(await context.request(), "code", { run });
+    await until(async () => (await hanging(context)).length === 3, "Codex to be in the middle of a command");
+    const programs = await hanging(context);
+    assert.ok(programs.every((program) => alive(program.pid)));
+    assert.equal((await leftovers(context)).length, 1);
+
+    stopper.cancel();
+    const result = await going;
+    assert.deepEqual([result.result, result.chat], ["cancelled", "new"]);
+    await until(() => programs.every((program) => !alive(program.pid)), "the programs to end");
+    assert.deepEqual(context.gh.posted, []);
+    assert.deepEqual(await leftovers(context), []);
+    // The chat that was started is noted, so that a later review resumes it
+    // and the close deletes it.
+    assert.ok(isChatId((await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id));
+
+    // Cancelled before anything was started: nothing is fetched, and no
+    // Codex is started.
+    const before = (await starts(context)).length;
+    const refused = await context.run(await context.request(), "code", { run });
+    assert.deepEqual([refused.result, refused.reason], ["cancelled", "cancelled"]);
+    assert.equal((await starts(context)).length, before);
     assert.deepEqual(await leftovers(context), []);
   });
 });
