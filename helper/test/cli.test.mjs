@@ -269,8 +269,7 @@ test("registers the project chat once and keeps the other repositories", async (
     assert.deepEqual(await readProjectChat("example/other", { home }), { registered: true });
     const note = JSON.parse(await readFile(join(home, "project-chats.json"), "utf8"));
     assert.equal(note.repositories["example/project"].chat_id, CHAT);
-    assert.deepEqual((await readdir(home)).sort(), ["locks", "project-chats.json"]);
-    assert.deepEqual(await readdir(join(home, "locks")), []);
+    assert.deepEqual(await readdir(home), ["project-chats.json"]);
     await assert.rejects(writeProjectChat("example/project", "not-an-id", { home }), (error) => error instanceof RegistryError && error.code === "invalid_chat_id");
   } finally {
     await rm(home, { recursive: true, force: true });

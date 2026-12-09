@@ -296,7 +296,8 @@ test("asks the registered project chat in a scratch folder that is removed", asy
     assert.ok(call.args.includes('web_search="disabled"'));
     assert.ok(call.args[call.args.indexOf("-C") + 1].startsWith(context.tmpRoot));
     assert.deepEqual(await readdir(context.tmpRoot), []);
-    assert.deepEqual(await readdir(join(context.home, "locks")), []);
+    // The lock leaves no file behind.
+    assert.deepEqual(await readdir(context.home), ["project-chats.json"]);
 
     await context.behave({ exec: "active_writer" });
     assert.equal((await askProjectChat(options)).reason, "chat_in_use");

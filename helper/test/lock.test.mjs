@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { test } from "node:test";
-import { withLock } from "../lib/lock.mjs";
+import { lockAddress, withLock } from "../lib/lock.mjs";
 import { readProjectChat } from "../lib/registry.mjs";
 
 const lib = (name) => new URL(`../lib/${name}`, import.meta.url).href;
+const windowsOnly = { skip: process.platform !== "win32" && "the helper targets native Windows only" };
 
 async function scratch(run) {
   const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
@@ -29,7 +30,44 @@ function runScript(source, args) {
   });
 }
 
-const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid;
+// Starts a process that takes the lock, says so, and never lets go. Returns
+// a function that kills it and waits until it is gone.
+async function holdInAnotherProcess(home, name) {
+  const source = `
+    const [lockUrl, home, name] = process.argv.slice(-3);
+    const { withLock } = await import(lockUrl);
+    await withLock(home, name, () => { console.log("held"); return new Promise(() => {}); });
+  `;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", source, lib("lock.mjs"), home, name], { stdio: ["ignore", "pipe", "inherit"] });
+  const gone = new Promise((resolve) => child.once("exit", resolve));
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", resolve);
+    child.once("exit", () => reject(new Error("the holder ended before it took the lock")));
+  });
+  return async () => {
+    child.kill();
+    await gone;
+  };
+}
+
+// Several processes take the lock in turns and log the start and the end of
+// each turn.
+function contend(home, log, { processes, rounds }) {
+  const source = `
+    import { appendFileSync } from "node:fs";
+    const [lockUrl, home, log, rounds] = process.argv.slice(-4);
+    const { withLock } = await import(lockUrl);
+    for (let round = 0; round < Number(rounds); round += 1) {
+      const result = await withLock(home, "x", async () => {
+        appendFileSync(log, "s");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        appendFileSync(log, "e");
+      }, { pollMs: 5 });
+      if (result.busy) process.exit(3);
+    }
+  `;
+  return Promise.all(Array.from({ length: processes }, () => runScript(source, [lib("lock.mjs"), home, log, String(rounds)])));
+}
 
 test("runs that share a lock take turns, and a run that cannot wait is told so", async () => {
   await scratch(async (home) => {
@@ -46,7 +84,6 @@ test("runs that share a lock take turns, and a run that cannot wait is told so",
     assert.deepEqual(await withLock(home, "y", async () => "free", { waitMs: 0 }), { busy: false, value: "free" });
     await Promise.all([slow, waiting]);
     assert.deepEqual(order, ["first starts", "first ends", "second runs"]);
-    assert.deepEqual(await readdir(join(home, "locks")), []);
   });
 });
 
@@ -57,63 +94,59 @@ test("releases the lock when the action throws", async () => {
   });
 });
 
-test("takes over a lock that was left behind, but not one that is held", async () => {
+test("leaves no file behind", windowsOnly, async () => {
   await scratch(async (home) => {
-    await mkdir(join(home, "locks"));
-    const path = join(home, "locks", "x.lock");
-    const leftBehind = [
-      { pid: deadPid(), token: "a", started_at: new Date().toISOString() },
-      // Held by a live process id for longer than any run can take.
-      { pid: process.pid, token: "b", started_at: new Date(Date.now() - 3 * 60 * 60_000).toISOString() },
-      { pid: "not a number", token: "c", started_at: new Date().toISOString() },
-    ];
-    for (const holder of leftBehind) {
-      await writeFile(path, JSON.stringify(holder));
-      assert.deepEqual(await withLock(home, "x", async () => "ran", { waitMs: 0 }), { busy: false, value: "ran" }, holder.token);
+    await withLock(home, "x", async () => assert.deepEqual(await readdir(home), []));
+    assert.deepEqual(await readdir(home), []);
+  });
+});
+
+test("a lock held by another process is not taken, and is free as soon as that process is killed", windowsOnly, async () => {
+  await scratch(async (home) => {
+    const kill = await holdInAnotherProcess(home, "x");
+    try {
+      assert.deepEqual(await withLock(home, "x", async () => "ran", { waitMs: 100, pollMs: 20 }), { busy: true });
+    } finally {
+      await kill();
     }
-    await writeFile(path, "not json");
     assert.deepEqual(await withLock(home, "x", async () => "ran", { waitMs: 0 }), { busy: false, value: "ran" });
-
-    const held = JSON.stringify({ pid: process.pid, token: "held", started_at: new Date().toISOString() });
-    await writeFile(path, held);
-    assert.deepEqual(await withLock(home, "x", async () => "ran", { waitMs: 0 }), { busy: true });
-    assert.equal(await readFile(path, "utf8"), held);
   });
 });
 
-test("does not remove a lock that another run took over", async () => {
+test("processes that contend for a lock never hold it together", async () => {
   await scratch(async (home) => {
-    const path = join(home, "locks", "x.lock");
-    const other = JSON.stringify({ pid: process.pid, token: "other", started_at: new Date().toISOString() });
-    await withLock(home, "x", async () => {
-      // As if this run had been judged gone and another run now holds the lock.
-      await writeFile(path, other);
-    });
-    assert.equal(await readFile(path, "utf8"), other);
-  });
-});
-
-test("processes that find a lock left behind never hold it together", async () => {
-  await scratch(async (home) => {
-    await mkdir(join(home, "locks"));
-    await writeFile(join(home, "locks", "x.lock"), JSON.stringify({ pid: deadPid(), token: "gone", started_at: new Date().toISOString() }));
     const log = join(home, "log.txt");
-    const source = `
-      import { appendFileSync } from "node:fs";
-      const [lockUrl, home, log] = process.argv.slice(-3);
-      const { withLock } = await import(lockUrl);
-      for (let round = 0; round < 5; round += 1) {
-        const result = await withLock(home, "x", async () => {
-          appendFileSync(log, "s");
-          await new Promise((resolve) => setTimeout(resolve, 10));
-          appendFileSync(log, "e");
-        }, { pollMs: 5 });
-        if (result.busy) process.exit(3);
-      }
-    `;
-    await Promise.all(Array.from({ length: 6 }, () => runScript(source, [lib("lock.mjs"), home, log])));
+    await contend(home, log, { processes: 6, rounds: 5 });
     // Every start is followed by its own end before the next start.
     assert.equal(await readFile(log, "utf8"), "se".repeat(30));
+  });
+});
+
+test("processes that wait for a lock whose holder is killed never hold it together", windowsOnly, async () => {
+  await scratch(async (home) => {
+    const log = join(home, "log.txt");
+    for (let round = 0; round < 3; round += 1) {
+      const kill = await holdInAnotherProcess(home, "x");
+      const waiting = contend(home, log, { processes: 6, rounds: 3 });
+      // Let every process start waiting, then take the holder away from all
+      // of them at once.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(await readFile(log, "utf8").catch(() => ""), "se".repeat(18 * round));
+      await kill();
+      await waiting;
+      assert.equal(await readFile(log, "utf8"), "se".repeat(18 * (round + 1)));
+    }
+  });
+});
+
+test("one folder gives one lock however it is written, and the name shows nothing readable", windowsOnly, async () => {
+  await scratch(async (home) => {
+    const address = await lockAddress(home, "pr-example/project-12");
+    assert.equal(await lockAddress(home.toUpperCase(), "pr-example/project-12"), address);
+    assert.equal(await lockAddress(`${home}${sep}.${sep}`, "pr-example/project-12"), address);
+    assert.notEqual(await lockAddress(home, "pr-example/project-13"), address);
+    assert.notEqual(await lockAddress(join(home, "other"), "pr-example/project-12"), address);
+    assert.match(address, /^\\\\\.\\pipe\\coding-agent-bridge-[0-9a-f]{32}$/);
   });
 });
 
@@ -133,6 +166,6 @@ test("registrations made at the same time by several processes are all kept", as
         assert.deepEqual(await readProjectChat(`example/repo-${index}-${round}`, { home }), { registered: true });
       }
     }
-    assert.deepEqual((await readdir(home)).sort(), ["locks", "project-chats.json"]);
+    assert.deepEqual(await readdir(home), ["project-chats.json"]);
   });
 });

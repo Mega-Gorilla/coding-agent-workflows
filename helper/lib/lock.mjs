@@ -1,111 +1,50 @@
-// A lock file, so that two helper runs do not change the same note or talk
-// to the same chat at once. It only coordinates helper runs with each other;
-// it is not a record and losing it changes no decision.
+// A lock, so that two helper runs do not change the same note or talk to the
+// same chat at once. It only coordinates helper runs with each other; it is
+// not a record, and it leaves nothing behind.
 //
-// Every change to a lock file (taking it, taking over one that was left
-// behind, releasing it) is made while holding a second, short-lived file
-// beside it, the gate. Without the gate, two waiting runs could both decide
-// that the same lock was left behind, and the second would remove the lock
-// the first had just taken.
+// The lock is a named pipe that the run listens on. The system lets only one
+// program listen on a name, and frees the name when that program ends, even
+// when it is killed. So a run never has to judge whether a lock was left
+// behind by a run that stopped, and never takes over a lock. (Lock files
+// need that judgment, and two runs that make it at the same time can both
+// come away holding the lock.)
 
-import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, realpath } from "node:fs/promises";
+import { createServer } from "node:net";
 import { join } from "node:path";
 
 const WAIT_MS = 15 * 60_000;
 const POLL_MS = 2_000;
-// No single thing the helper does under a lock takes this long, so an older
-// lock belongs to a run that stopped, or to a process id that was given to
-// another program. A run that outlives this (a machine that slept) can
-// overlap with the next one; that is accepted.
-const MAX_AGE_MS = 2 * 60 * 60_000;
-// The gate is held for a few file operations only.
-const GATE_STALE_MS = 30_000;
-const GATE_WAIT_MS = 10_000;
-const GATE_POLL_MS = 20;
+const PIPE_PREFIX = String.raw`\\.\pipe\coding-agent-bridge-`;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // No permission to signal it means it exists.
-    return error.code === "EPERM";
+// Where the run listens for the lock `name` under `home`. Pipe names are
+// shared by the whole machine and any program can list them, so the name
+// carries a hash and nothing readable (a lock name can contain a chat ID).
+export async function lockAddress(home, name, platform = process.platform) {
+  await mkdir(home, { recursive: true });
+  // One folder can be written in several ways; they must give one lock.
+  const folder = await realpath(home);
+  const key = `${platform === "win32" ? folder.toLowerCase() : folder}\n${name}`;
+  const digest = createHash("sha256").update(key).digest("hex").slice(0, 32);
+  if (platform === "win32") {
+    return `${PIPE_PREFIX}${digest}`;
   }
+  // Not verified, and not a target (see the plan). A socket file stays when
+  // its program is killed, and then has to be removed by hand.
+  await mkdir(join(folder, "locks"), { recursive: true });
+  return join(folder, "locks", `${digest}.sock`);
 }
 
-// Runs `action` while holding the gate of `path`.
-async function gated(path, action) {
-  const gate = `${path}.gate`;
-  const deadline = Date.now() + GATE_WAIT_MS;
-  for (;;) {
-    let handle;
-    try {
-      handle = await open(gate, "wx", 0o600);
-    } catch (error) {
-      // On Windows a file that is being removed answers EPERM for a moment.
-      if (error.code !== "EEXIST" && error.code !== "EPERM") {
-        throw error;
-      }
-      const written = await stat(gate).then((info) => info.mtimeMs, () => null);
-      if (written !== null && Date.now() - written > GATE_STALE_MS) {
-        await rm(gate, { force: true });
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error("the lock gate stayed busy");
-      }
-      await sleep(GATE_POLL_MS);
-      continue;
-    }
-    await handle.close();
-    try {
-      return await action();
-    } finally {
-      await rm(gate, { force: true, maxRetries: 5, retryDelay: 20 });
-    }
-  }
-}
-
-async function readHolder(path) {
-  try {
-    return JSON.parse(await readFile(path, "utf8"));
-  } catch (error) {
-    return error.code === "ENOENT" ? null : {};
-  }
-}
-
-// Takes the lock when it is free or was left behind. Returns the token of
-// the new lock, or null when another run holds it.
-function take(path) {
-  return gated(path, async () => {
-    const holder = await readHolder(path);
-    if (holder !== null) {
-      const held = Number.isInteger(holder.pid) && alive(holder.pid) && Date.now() - Date.parse(holder.started_at) <= MAX_AGE_MS;
-      if (held) {
-        return null;
-      }
-      await rm(path, { force: true, maxRetries: 5, retryDelay: 20 });
-    }
-    const token = randomUUID();
-    const handle = await open(path, "wx", 0o600);
-    try {
-      await handle.writeFile(JSON.stringify({ pid: process.pid, token, started_at: new Date().toISOString() }));
-    } finally {
-      await handle.close();
-    }
-    return token;
-  });
-}
-
-// Removes the lock only while it is still this run's own.
-function release(path, token) {
-  return gated(path, async () => {
-    if ((await readHolder(path))?.token === token) {
-      await rm(path, { force: true, maxRetries: 5, retryDelay: 20 });
-    }
+// Starts listening. Returns the server, or null when another run holds the
+// lock.
+function take(address) {
+  return new Promise((resolve, reject) => {
+    const server = createServer((socket) => socket.destroy());
+    server.once("error", (error) => (error.code === "EADDRINUSE" ? resolve(null) : reject(error)));
+    server.listen(address, () => resolve(server));
   });
 }
 
@@ -113,21 +52,19 @@ function release(path, token) {
 // run to finish, up to `waitMs`. Returns { busy: false, value } with the
 // action's result, or { busy: true } when the wait ran out.
 export async function withLock(home, name, action, { waitMs = WAIT_MS, pollMs = POLL_MS } = {}) {
-  const directory = join(home, "locks");
-  await mkdir(directory, { recursive: true });
-  const path = join(directory, `${name}.lock`);
+  const address = await lockAddress(home, name);
   const deadline = Date.now() + waitMs;
-  let token = await take(path);
-  while (token === null) {
+  let server = await take(address);
+  while (server === null) {
     if (Date.now() >= deadline) {
       return { busy: true };
     }
     await sleep(Math.min(pollMs, Math.max(deadline - Date.now(), 1)));
-    token = await take(path);
+    server = await take(address);
   }
   try {
     return { busy: false, value: await action() };
   } finally {
-    await release(path, token).catch(() => {});
+    await new Promise((resolve) => server.close(resolve));
   }
 }
