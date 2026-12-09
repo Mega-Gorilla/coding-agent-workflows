@@ -1,6 +1,6 @@
 # 検証の記録
 
-[Claude–Codex 橋渡し計画](README.md) の一部である。計画を決めるために行った実機試験と確認の記録を収める。いつ、誰が、何を確かめたかを残す。記録から決めたことは、[権限と作業場所](permissions.md#42-実現方法の案最初に実証する) に書く。
+[Claude–Codex 橋渡し計画](README.md) の一部である。計画を決めるために行った実機試験、確認、調査の記録を収める。いつ、誰が、何を確かめたかを残す。記録から決めたことは、[権限と作業場所](permissions.md#42-実現方法の案最初に実証する) と [決定事項](README.md#12-決定事項) に書く。
 
 ## レビューでの実測（2026-12-09）
 
@@ -72,3 +72,20 @@ Claude Code の側で確かめられなかった項目は、PR #17 のコメン�
 | 9 | 設定を省いた再開が拒否された理由 | Windows のサンドボックスの方式（`windows.sandbox`）を指定していないためだった。方式だけを指定し直すと、コマンドは実行されたが、読み取りを限定する設定がなければ、ほかのファイルを読めた。方式の指定と、読み取りを限定する設定の両方が要る |
 
 レビュアーは、上の「Claude Code からの実機試験」の起動の形が、追検証で使った「読み取り範囲を限定したプロファイル」と同じ権限のモデルであることも確かめている。
+
+## 秘密の検出の範囲の調査（2026-12-09）
+
+[決定事項](README.md#12-決定事項) の 10 の判断に使った調査である。
+
+ほかのプロジェクトが、秘密の検出の範囲をどう決めているかを調べた。Web の調査はサブエージェントが行い、この計画の作成者は URL を開いて確かめていない。手元に複製がある 2 つは、作成者がコードと文書を直接読んだ。
+
+| プロジェクト | 扱い | 確認の方法 |
+| --- | --- | --- |
+| [anthropics/claude-code-action](https://github.com/anthropics/claude-code-action/blob/main/src/github/utils/sanitizer.ts) | GitHub のトークンの決まった接頭辞だけを伏せる | サブエージェントの調査 |
+| [GitHub の push 保護](https://docs.github.com/en/code-security/secret-scanning/introduction/supported-secret-scanning-patterns) | 既定で止めるのは、提供元ごとの形式だけ。一般的な形式は別に有効にする | サブエージェントの調査 |
+| [openai/codex](https://github.com/openai/codex/blob/main/codex-rs/secrets/src/sanitizer.rs) | 決まった形式に加えて、`api_key` や `password` などの名前がついた代入を伏せる | サブエージェントの調査 |
+| [gitleaks](https://github.com/gitleaks/gitleaks/blob/master/README.md) | 提供元ごとの規則と、キーワードを条件にした一般的な規則。Git の SHA を誤検出の例に挙げている | サブエージェントの調査 |
+| [TruffleHog](https://github.com/trufflesecurity/trufflehog/blob/main/README.md) | 提供元ごとの検出と、見つけた値が実際に有効かどうかの確認 | サブエージェントの調査 |
+| [detect-secrets](https://github.com/Yelp/detect-secrets/blob/master/README.md) | ランダムさだけでも検出する。誤検出を人が仕分ける手順が前提 | サブエージェントの調査 |
+| oh-my-claudecode | 決まった形式を伏せるのが既定。名前がついた代入の検査は、任意の設定 | 手元の複製（`src/notifications/redact.ts`） |
+| wwind123/coding-review-agent-loop | 秘密鍵、AWS のキー、GitHub のトークン、認証ヘッダー、名前がついた代入 | 手元の複製（`docs/local_agent_loop.md`） |

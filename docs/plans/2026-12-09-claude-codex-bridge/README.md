@@ -2,7 +2,7 @@
 
 | 項目 | 内容 |
 | --- | --- |
-| 状態 | **草案**（レビュー待ち） |
+| 状態 | **レビュー済みの計画**（[#17](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/17) で承認され、マージした。実装は子 Issue で行う） |
 | 作成日 | 2026-12-09 |
 | 親 Issue | [#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) |
 | 旧計画 | [docs/archive/](../../archive/README.md) |
@@ -20,7 +20,7 @@
 | [flow.md](flow.md) | 基本フロー | 5 |
 | [chats-and-sessions.md](chats-and-sessions.md) | チャットの構成、既存の Skill の扱い | 10、11 |
 | [acceptance-tests.md](acceptance-tests.md) | 受け入れ試験 | 9 |
-| [verification-log.md](verification-log.md) | 実機試験と確認の記録 | 4.2 から分けた記録 |
+| [verification-log.md](verification-log.md) | 実機試験、確認、調査の記録 | 4.2 と 12 から分けた記録 |
 
 ## 1. 一枚で分かる全体像
 
@@ -175,25 +175,14 @@ flowchart LR
 | 7 | 規模を判断する目安の内容 | [5.1](flow.md#51-進め方の選び方) の案で始める | 固定の規則にせず、試験運用で判断のぶれを見てから調整する |
 | 8 | 整理するものがなかったときの記録 | 短い記録を残す（`coding-agent-cleanup:v1` の `status` に `clean` を加える） | 記録がないと、状態を読み直すたびに整理をやり直してしまう。`pr-cleanup` の定義、例、README を変更する（子 C） |
 | 9 | 整理後の再レビューの `workflow_id` | 新しい `workflow_id` にする | 現在のプロトコルは、承認で流れが完了し、その後のレビューは新しい流れになると定めている。プロトコルを変えずに済む。前の流れとは、整理の記録にある整理前後の SHA でつながる |
-| 10 | 出力の検査で見る「秘密らしい文字列」の範囲 | 形が決まっているものに限る（GitHub のトークン、主なクラウドのキー、秘密鍵のヘッダーなど） | この検査は、見つけたら投稿しない。誤って検出すると、レビューが止まる。主な守りは読み取りの制限（[4.2](permissions.md#42-実現方法の案最初に実証する)）で、この検査は補助である。ほかのプロジェクトの扱いは下の表にある。試験運用で範囲を調整する |
+| 10 | 出力の検査で見る「秘密らしい文字列」の範囲 | 形が決まっているものに限る（GitHub のトークン、主なクラウドのキー、秘密鍵のヘッダーなど） | この検査は、見つけたら投稿しない。誤って検出すると、レビューが止まる。主な守りは読み取りの制限（[4.2](permissions.md#42-実現方法の案最初に実証する)）で、この検査は補助である。ほかのプロジェクトの扱いは、[検証の記録](verification-log.md#秘密の検出の範囲の調査2026-12-09) にある。試験運用で範囲を調整する |
 | 11 | ユーザーの最終確認の結果を GitHub にどう記録するか | 修正の依頼だけを、Claude が対象の SHA をつけて PR のコメントに記録する | 整理の周の区切りには、修正の依頼の記録で足りる。承認はマージそのものが記録になる。PR #17 のレビューでは承認も記録する案が支持されたが、Claude が書いた承認が承認の証明と読み違えられる余地があるので、採らない。再開時にチャットでの承認を確かめられなければ、承認を取り直す（[5.4](flow.md#54-ユーザーの最終確認とマージ)） |
 | 12 | 依頼識別子の記録形式 | レビュー記録と同じコメントの末尾に、ヘルパーが別の 1 行として加える | 既存の `coding-agent-review:v1` の項目を変えずに済む。細かい形式は子 C で確定し、既存の読み手が読めることを確かめる（[3.2](helper.md#32-review-の手順)） |
 | 13 | Claude 側の作業セッションを何で実現するか | 役割で定義し、手段は環境ごとに選ぶ | デスクトップアプリ、CLI、別のターミナルで、使える手段が違う。手段を 1 つに決めると、使えない環境で同時に進められなくなる。使える手段は子 A で確かめる（[10.5](chats-and-sessions.md#105-claude-側のセッション)） |
 
-**10 の判断に使った調査（2026-12-09）**
+**10 の判断に使った調査**
 
-ほかのプロジェクトが、秘密の検出の範囲をどう決めているかを調べた。Web の調査はサブエージェントが行い、この計画の作成者は URL を開いて確かめていない。手元に複製がある 2 つは、作成者がコードと文書を直接読んだ。
-
-| プロジェクト | 扱い | 確認の方法 |
-| --- | --- | --- |
-| [anthropics/claude-code-action](https://github.com/anthropics/claude-code-action/blob/main/src/github/utils/sanitizer.ts) | GitHub のトークンの決まった接頭辞だけを伏せる | サブエージェントの調査 |
-| [GitHub の push 保護](https://docs.github.com/en/code-security/secret-scanning/introduction/supported-secret-scanning-patterns) | 既定で止めるのは、提供元ごとの形式だけ。一般的な形式は別に有効にする | サブエージェントの調査 |
-| [openai/codex](https://github.com/openai/codex/blob/main/codex-rs/secrets/src/sanitizer.rs) | 決まった形式に加えて、`api_key` や `password` などの名前がついた代入を伏せる | サブエージェントの調査 |
-| [gitleaks](https://github.com/gitleaks/gitleaks/blob/master/README.md) | 提供元ごとの規則と、キーワードを条件にした一般的な規則。Git の SHA を誤検出の例に挙げている | サブエージェントの調査 |
-| [TruffleHog](https://github.com/trufflesecurity/trufflehog/blob/main/README.md) | 提供元ごとの検出と、見つけた値が実際に有効かどうかの確認 | サブエージェントの調査 |
-| [detect-secrets](https://github.com/Yelp/detect-secrets/blob/master/README.md) | ランダムさだけでも検出する。誤検出を人が仕分ける手順が前提 | サブエージェントの調査 |
-| oh-my-claudecode | 決まった形式を伏せるのが既定。名前がついた代入の検査は、任意の設定 | 手元の複製（`src/notifications/redact.ts`） |
-| wwind123/coding-review-agent-loop | 秘密鍵、AWS のキー、GitHub のトークン、認証ヘッダー、名前がついた代入 | 手元の複製（`docs/local_agent_loop.md`） |
+ほかのプロジェクトが、秘密の検出の範囲をどう決めているかを調べた。調査の記録は、[検証の記録](verification-log.md#秘密の検出の範囲の調査2026-12-09) にある。
 
 出力を GitHub に投稿する道具で、ランダムさだけを条件に止めるものは見つからなかった。名前がついた代入まで見る道具はあるが、レビューはコードを引用するので、このヘルパーでは誤って止まりやすい。そのため、形が決まっているものから始める。
 
