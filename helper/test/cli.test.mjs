@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { main, status } from "../bridge.mjs";
-import { readProjectChat } from "../lib/registry.mjs";
+import { main, PROJECT_CHAT_SCHEMA, projectChat, status } from "../bridge.mjs";
+import { readProjectChat, RegistryError, writeProjectChat } from "../lib/registry.mjs";
 import { parseTarget, UsageError } from "../lib/target.mjs";
 import { BASE, BASE2, HEAD, NEWER, OLD, WF2, cleanup, consistency, review } from "./fixtures.mjs";
 
@@ -247,12 +247,96 @@ test("reads the project chat note without returning the chat id", async () => {
   const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
   try {
     assert.deepEqual(await readProjectChat("Example/Project", { home }), { registered: false });
-    await writeFile(join(home, "project-chats.json"), JSON.stringify({ repositories: { "example/project": { chat_id: "chat-1" } } }));
+    await writeFile(join(home, "project-chats.json"), JSON.stringify({ repositories: { "example/project": { chat_id: "11111111-2222-4333-8444-555555555555" } } }));
     assert.deepEqual(await readProjectChat("Example/Project", { home }), { registered: true });
     assert.deepEqual(await readProjectChat("example/other", { home }), { registered: false });
     await writeFile(join(home, "project-chats.json"), "{ not json");
     assert.deepEqual(await readProjectChat("example/project", { home }), { registered: false, problem: "unreadable_note" });
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+const CHAT = "11111111-2222-4333-8444-555555555555";
+
+test("registers the project chat once and keeps the other repositories", async () => {
+  const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    assert.deepEqual(await writeProjectChat("Example/Project", CHAT.toUpperCase(), { home }), { changed: true });
+    assert.deepEqual(await writeProjectChat("example/project", CHAT, { home }), { changed: false });
+    assert.deepEqual(await writeProjectChat("example/other", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", { home }), { changed: true });
+    assert.deepEqual(await readProjectChat("example/project", { home }), { registered: true });
+    assert.deepEqual(await readProjectChat("example/other", { home }), { registered: true });
+    const note = JSON.parse(await readFile(join(home, "project-chats.json"), "utf8"));
+    assert.equal(note.repositories["example/project"].chat_id, CHAT);
+    assert.deepEqual(await readdir(home), ["project-chats.json"]);
+    await assert.rejects(writeProjectChat("example/project", "not-an-id", { home }), (error) => error instanceof RegistryError && error.code === "invalid_chat_id");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("does not overwrite a note it cannot read", async () => {
+  const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    await writeFile(join(home, "project-chats.json"), "{ not json");
+    await assert.rejects(writeProjectChat("example/project", CHAT, { home }), (error) => error.code === "unreadable_note");
+    assert.equal(await readFile(join(home, "project-chats.json"), "utf8"), "{ not json");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("project-chat reports and registers without printing the chat id", async () => {
+  const stored = new Map();
+  const options = {
+    read: async (name) => ({ registered: stored.has(name.toLowerCase()) }),
+    write: async (name, id) => {
+      const changed = stored.get(name.toLowerCase()) !== id;
+      stored.set(name.toLowerCase(), id);
+      return { changed };
+    },
+  };
+  const gh = fakeGh(routes());
+  const before = await projectChat(gh, { chatId: null, repository: null }, options);
+  assert.deepEqual(before, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: false, changed: false });
+  const first = await projectChat(gh, { chatId: CHAT, repository: { owner: "example", repo: "project" } }, options);
+  assert.deepEqual(first, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: true, changed: true });
+  const again = await projectChat(gh, { chatId: CHAT, repository: null }, options);
+  assert.equal(again.changed, false);
+  assert.ok(!JSON.stringify([before, first, again]).includes(CHAT));
+});
+
+test("the new commands reject arguments they do not take", async () => {
+  const printed = [];
+  const write = (text) => printed.push(JSON.parse(text));
+  for (const argv of [["check", "7"], ["check", "--repo", "example/project"], ["project-chat", "chat-1"], ["project-chat", CHAT, CHAT], ["project-chat", "--force"]]) {
+    assert.equal(await main(argv, { gh: fakeGh(routes()), write }), 2, argv.join(" "));
+    assert.equal(printed.at(-1).error.code, "usage");
+  }
+});
+
+test("the project-chat command prints no chat id", async () => {
+  const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  const previous = process.env.CODING_AGENT_BRIDGE_HOME;
+  process.env.CODING_AGENT_BRIDGE_HOME = home;
+  try {
+    const printed = [];
+    const write = (text) => printed.push(text);
+    assert.equal(await main(["project-chat", CHAT, "--repo", "example/project"], { gh: fakeGh(routes()), write }), 0);
+    assert.equal(await main(["project-chat"], { gh: fakeGh(routes()), write }), 0);
+    assert.deepEqual(printed.map((text) => JSON.parse(text).registered), [true, true]);
+    assert.ok(!printed.join("").toLowerCase().includes(CHAT));
+    // A note that cannot be read is an error, not a silent overwrite.
+    await writeFile(join(home, "project-chats.json"), "{ not json");
+    assert.equal(await main(["project-chat", CHAT, "--repo", "example/project"], { gh: fakeGh(routes()), write }), 1);
+    assert.equal(JSON.parse(printed.at(-1)).error.code, "unreadable_note");
+  } finally {
+    if (previous === undefined) {
+      delete process.env.CODING_AGENT_BRIDGE_HOME;
+    } else {
+      process.env.CODING_AGENT_BRIDGE_HOME = previous;
+    }
     await rm(home, { recursive: true, force: true });
   }
 });

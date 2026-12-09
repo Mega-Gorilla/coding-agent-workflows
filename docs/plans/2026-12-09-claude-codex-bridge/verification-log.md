@@ -153,3 +153,23 @@ Claude Code の側で確かめられなかった項目は、PR #17 のコメン�
 | [detect-secrets](https://github.com/Yelp/detect-secrets/blob/master/README.md) | ランダムさだけでも検出する。誤検出を人が仕分ける手順が前提 | サブエージェントの調査 |
 | oh-my-claudecode | 決まった形式を伏せるのが既定。名前がついた代入の検査は、任意の設定 | 手元の複製（`src/notifications/redact.ts`） |
 | wwind123/coding-review-agent-loop | 秘密鍵、AWS のキー、GitHub のトークン、認証ヘッダー、名前がついた代入 | 手元の複製（`docs/local_agent_loop.md`） |
+
+## 子 F での環境の確認（2026-12-09）
+
+チャットの扱い（子 F、[#21](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/21)）で、ヘルパーの `check` を実装し、この計画の作成者が、ネイティブ Windows の `codex-cli 0.160.0` で実行した。モデルは使っていない。使ったのは、`check` が一時フォルダーに作る合成のフォルダーだけである。
+
+| # | 確かめたこと | 結果 |
+| --- | --- | --- |
+| 1 | `check` を、実際の Codex で実行する | 7 項目すべてが期待どおりで、結果は `ok` だった。対象は読めて書けず、読み取り範囲の外は読めず、作業用のフォルダーには書けた。この PC の中の接続先への接続は、拒否された（`EACCES`）。起動元に置いた試験用の GitHub のトークンは、Codex に渡す環境にも、実行したコマンドにも、見えなかった。サンドボックスの実行は、0.4 秒ほどで終わった |
+| 2 | `codex sandbox` で、権限の設定を選ぶ | `-c default_permissions="review"` だけでは、`--permission-profile` が必須であるとして、実行されなかった。`-P review` で選ぶと、`-c` で渡した設定が使われた。`codex exec` での選び方（`-c default_permissions`）とは違う |
+| 3 | MXC の指定を省く | 実行されなかった（`elevated Windows sandbox requires effective :root read access`）。読み取りを限定した設定は、弱い方式に切り替わらずに、拒否された |
+| 4 | 確認用のコードを、ファイルで渡す | 読み取り範囲に入れたフォルダーに置いても、Node.js がファイルの場所をたどる途中で、ドライブの最上位を読めずに失敗した（`EPERM`）。コードを引数として渡すと、動いた |
+| 5 | Node.js のあるフォルダーを、読み取り範囲に加えない | 動いた。この PC では、`:minimal` の範囲だけで、Node.js を実行できた。Node.js が利用者のフォルダーに入っている環境もあるので、`check` は、Node.js のフォルダーを読み取り範囲に加える |
+| 6 | 制限が効いていない状態を検出する | 模擬の Codex（制限をかけずにコマンドを実行するもの）に差し替えたテストで、対象への書き込み、範囲の外の読み取り、接続の 3 項目が、期待と違うと報告された。この場合も、認証用の環境変数は見えなかった。ヘルパーが、起動の前に除いているためである |
+| 7 | Codex を起動する形 | npm で入れた Codex は、Windows では `codex.cmd` である。シェルを通さないと起動できないので、ヘルパーは、隣にある本体（`codex.js`）を Node.js で直接起動する |
+
+確かめていないのは、次である。
+
+- macOS と Linux での動作。対象の OS をネイティブ Windows だけとしたので（[決定事項](README.md#12-決定事項) の 15）、確かめない。
+- プロキシが必要な環境。ヘルパーは、プロキシの設定を Codex に渡さない。
+- 実際のモデルを使った、新しい起動と再開。一時チャットの作成と再開を実装するときに確かめる。
