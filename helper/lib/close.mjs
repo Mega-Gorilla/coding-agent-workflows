@@ -1,10 +1,12 @@
 // `close`: what follows a merge. The result of the merge is reported to the
 // project chat, and the temporary chat noted for the pull request is deleted.
 // The two steps are reported separately. A step that is done is kept in the
-// local note, so running the command again does only what is left.
+// local note, so running the command again does only what is left. Both
+// steps run under the lock of the pull request: a second run that starts
+// meanwhile waits, and then finds in the note what the first one did.
 
 import { readFile } from "node:fs/promises";
-import { askProjectChat, deletePullRequestChat, keepInNote } from "./chats.mjs";
+import { askProjectChat, deleteNotedChat, keepInNote, withPullRequestLock } from "./chats.mjs";
 import { api, currentRepository } from "./gh.mjs";
 import { bridgeHome, readPullRequestChat } from "./registry.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
@@ -13,6 +15,7 @@ export const CLOSE_SCHEMA = "coding-agent-bridge/close:v1";
 
 const REPORT_TIMEOUT_MS = 10 * 60_000;
 
+// The caller holds the lock of the pull request.
 async function report({ name, number, text, home, now, launch, ask }) {
   const { entry, problem } = await readPullRequestChat(name, number, { home });
   if (entry?.reported_at) {
@@ -35,7 +38,7 @@ async function report({ name, number, text, home, now, launch, ask }) {
 
 // Returns the result of the two steps. Nothing is done unless GitHub says the
 // pull request is merged.
-export async function close(gh, { target, repository, reportFile }, { home = bridgeHome(), now = () => new Date(), ask = askProjectChat, remove = deletePullRequestChat, ...launch } = {}) {
+export async function close(gh, { target, repository, reportFile }, { home = bridgeHome(), now = () => new Date(), ask = askProjectChat, remove = deleteNotedChat, lock = {}, ...launch } = {}) {
   let text;
   try {
     text = await readFile(reportFile, "utf8");
@@ -61,15 +64,31 @@ export async function close(gh, { target, repository, reportFile }, { home = bri
       temporary_chat: { result: "skipped" },
     };
   }
-  // A failed report does not stop the deletion: the next request to the
-  // project chat carries the merged pull requests anyway.
-  let reported;
-  try {
-    reported = await report({ name, number: target.number, text, home, now, launch, ask });
-  } catch (error) {
-    reported = { result: "failed", reason: "report_error", detail: String(error?.message ?? error).slice(0, 300) };
+  const steps = async () => {
+    // A failed report does not stop the deletion: the next request to the
+    // project chat carries the merged pull requests anyway.
+    let reported;
+    try {
+      reported = await report({ name, number: target.number, text, home, now, launch: { ...launch, lock }, ask });
+    } catch (error) {
+      reported = { result: "failed", reason: "report_error", detail: String(error?.message ?? error).slice(0, 300) };
+    }
+    return { reported, removed: await remove({ ...launch, repository: name, number: target.number, home, now }) };
+  };
+  const locked = await withPullRequestLock(name, target.number, steps, { home, lock });
+  if (locked.busy) {
+    // Another run is reviewing or closing this pull request. Nothing was
+    // read or done here; running the command again later does what is left.
+    const busy = { reason: "chat_busy", detail: "another helper run is still working on this pull request" };
+    return {
+      schema: CLOSE_SCHEMA,
+      target: { ...described, merge_commit_sha: pull.merge_commit_sha ?? null },
+      result: "partial",
+      report: { result: "failed", ...busy },
+      temporary_chat: { result: "not_deleted", ...busy },
+    };
   }
-  const removed = await remove({ ...launch, repository: name, number: target.number, home, now });
+  const { reported, removed } = locked.value;
   const done = ["sent", "already_sent"].includes(reported.result) && ["deleted", "already_deleted", "none_noted"].includes(removed.result);
   return {
     schema: CLOSE_SCHEMA,

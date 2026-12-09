@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { main } from "../bridge.mjs";
-import { askProjectChat, askPullRequestChat, deletePullRequestChat, execArguments, searchNotice } from "../lib/chats.mjs";
+import { askProjectChat, askPullRequestChat, deletePullRequestChat, execArguments, searchNotice, withPullRequestLock } from "../lib/chats.mjs";
 import { close, CLOSE_SCHEMA } from "../lib/close.mjs";
 import { readPullRequestChat, RegistryError, writeProjectChat } from "../lib/registry.mjs";
 
@@ -560,5 +560,114 @@ test("tells a chat that no longer exists apart, so that the caller can start a n
     const replaced = await ask(context, 7, { replace: true });
     assert.deepEqual([replaced.result, replaced.mode], ["ok", "new"]);
     assert.notEqual((await noted(context, 7)).chat_id, lost);
+  });
+});
+
+// A pull request with a temporary chat, a registered project chat, a report
+// file, and a GitHub that says the pull request is merged.
+async function merged(context) {
+  await ask(context, 7);
+  const temporary = (await noted(context, 7)).chat_id;
+  await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+  await context.setState({ chats: [temporary, PROJECT_CHAT] });
+  const reportFile = join(context.directory, "report.md");
+  await writeFile(reportFile, "merged 7\n");
+  const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
+  const options = { home: context.home, source: context.source, tmpRoot: context.tmpRoot };
+  const run = (extra = {}) => close(pulls, { target: { number: 7 }, repository: null, reportFile }, { ...options, ...extra });
+  return { temporary, run, before: (await context.calls()).length };
+}
+
+test("close runs made at the same time report once and delete once", async () => {
+  await lab(async (context) => {
+    const { run, before } = await merged(context);
+    const results = await Promise.all(Array.from({ length: 3 }, () => run({ lock: { pollMs: 10 } })));
+    const calls = (await context.calls()).slice(before);
+    assert.deepEqual(calls.map((call) => (call.args.includes("resume") ? "report" : call.args[0])), ["report", "delete"]);
+    assert.deepEqual(results.map((result) => result.result), ["done", "done", "done"]);
+    assert.deepEqual(
+      results.map((result) => `${result.report.result} ${result.temporary_chat.result}`).sort(),
+      ["already_sent already_deleted", "already_sent already_deleted", "sent deleted"],
+    );
+    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
+  });
+});
+
+test("close and delete do nothing while another run holds the pull request, and say so", async () => {
+  await lab(async (context) => {
+    const { temporary, run, before } = await merged(context);
+    const held = await withPullRequestLock(
+      REPOSITORY,
+      7,
+      async () => {
+        const result = await run({ lock: { waitMs: 0 } });
+        assert.deepEqual(
+          [result.result, result.report.result, result.report.reason, result.temporary_chat.result, result.temporary_chat.reason],
+          ["partial", "failed", "chat_busy", "not_deleted", "chat_busy"],
+        );
+        const removed = await deletePullRequestChat({ repository: REPOSITORY, number: 7, home: context.home, source: context.source, lock: { waitMs: 0 } });
+        assert.deepEqual(removed, { result: "not_deleted", reason: "chat_busy", detail: "another helper run is still working on this pull request", earlier_chat_may_remain: false });
+      },
+      { home: context.home },
+    );
+    assert.equal(held.busy, false);
+    assert.equal((await context.calls()).length, before);
+    const entry = await noted(context, 7);
+    assert.deepEqual([entry.chat_id, entry.reported_at, entry.deleted_at], [temporary, undefined, undefined]);
+    // Once the other run is done, the same command does both steps.
+    assert.equal((await run()).result, "done");
+  });
+});
+
+test("does not accept an answer when Codex does not say which chat it resumed", async () => {
+  await lab(async (context) => {
+    const { temporary, run } = await merged(context);
+    await context.behave({ exec: "no_event" });
+
+    const review = await ask(context, 7);
+    assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "resumed", "no_chat_id", undefined]);
+    assert.equal(review.detail, "Codex did not report which chat it resumed");
+    assert.equal((await noted(context, 7)).chat_id, temporary);
+
+    const project = await askProjectChat({ repository: REPOSITORY, request: "merged", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source });
+    assert.deepEqual([project.result, project.reason, project.last_message], ["failed", "no_chat_id", undefined]);
+
+    // The report is not kept as sent, so a later run sends it again.
+    const closed = await run();
+    assert.deepEqual([closed.result, closed.report.result, closed.report.reason], ["partial", "failed", "no_chat_id"]);
+    assert.equal((await noted(context, 7)).reported_at, undefined);
+    await context.behave({});
+    assert.deepEqual([(await run()).report.result], ["sent"]);
+  });
+});
+
+test("does not accept the result of a run that was stopped for taking too long", async () => {
+  await lab(async (context) => {
+    const { temporary, run } = await merged(context);
+    // The run is stopped, yet ends with exit code 0, names the chat, and
+    // leaves a complete answer.
+    const stopped = (chat) => async (command, args) => {
+      if (args.includes("-o")) {
+        await writeFile(args[args.indexOf("-o") + 1], "an answer");
+      }
+      const stdout = chat ? `${JSON.stringify({ type: "thread.started", thread_id: chat })}\n` : "";
+      return { code: 0, signal: null, stdout, stderr: "", timed_out: true };
+    };
+
+    const review = await ask(context, 7, { run: stopped(temporary) });
+    assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "resumed", "codex_timed_out", undefined]);
+    assert.equal(review.detail, "stopped for taking too long");
+
+    const project = await askProjectChat({ repository: REPOSITORY, request: "merged", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run: stopped(PROJECT_CHAT) });
+    assert.deepEqual([project.result, project.reason, project.last_message], ["failed", "codex_timed_out", undefined]);
+
+    const removed = await deletePullRequestChat({ repository: REPOSITORY, number: 7, home: context.home, source: context.source, run: stopped(null) });
+    assert.deepEqual([removed.result, removed.reason], ["not_deleted", "codex_timed_out"]);
+
+    // Neither step of close is kept as done.
+    const closed = await run({ run: stopped(PROJECT_CHAT) });
+    assert.deepEqual([closed.result, closed.report.reason, closed.temporary_chat.reason], ["partial", "codex_timed_out", "codex_timed_out"]);
+    const entry = await noted(context, 7);
+    assert.deepEqual([entry.chat_id, entry.reported_at, entry.deleted_at], [temporary, undefined, undefined]);
   });
 });

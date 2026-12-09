@@ -75,7 +75,7 @@ function startedChat(stdout) {
 
 // The first line of what Codex said on failure, with chat ids removed.
 function detail(result) {
-  const line = result.stderr.trim().split(/\r?\n/)[0] || (result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
+  const line = result.stderr.trim().split(/\r?\n/)[0] || (result.timed_out ? "stopped for taking too long" : result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
   return line.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<chat>").slice(0, 300);
 }
 
@@ -106,6 +106,14 @@ async function removeScratch(path) {
 
 const lockName = (kind, text) => `${kind}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
 
+// Runs `action` while holding the lock of one pull request. Everything that
+// reads the note of that pull request, acts on it, and writes the outcome
+// back runs under this lock, so that two runs never act on the same reading.
+// Returns what `withLock` returns.
+export function withPullRequestLock(repository, number, action, { home, lock = {} }) {
+  return withLock(home, lockName("pr-chat", `${repository.toLowerCase()}#${number}`), action, lock);
+}
+
 // One run of Codex in `cwd`. Returns { ok, chat_id, last_message } or
 // { ok: false, chat_id, reason, detail }. `chat_id` is for the caller's note
 // only: the chat Codex reported, or null.
@@ -126,11 +134,16 @@ async function runChat({ request, read, cwd, search, resumeId = null, source, pl
     // Codex answered in another chat than the one that was asked for.
     return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat" };
   }
-  if (result.code !== 0) {
+  if (result.timed_out || result.code !== 0) {
+    // A run that was stopped for taking too long failed, however it ended
+    // and whatever it left behind.
     return { ok: false, chat_id: chatId, reason: failureReason(result), detail: detail(result) };
   }
-  if (resumeId === null && chatId === null) {
-    return { ok: false, chat_id: null, reason: "no_chat_id", detail: "Codex did not report the id of the new chat" };
+  if (chatId === null) {
+    // Without the id there is no telling which chat answered. For a resumed
+    // chat, the answer counts only when Codex names the chat that was asked.
+    const what = resumeId === null ? "the id of the new chat" : "which chat it resumed";
+    return { ok: false, chat_id: null, reason: "no_chat_id", detail: `Codex did not report ${what}` };
   }
   let lastMessage;
   try {
@@ -222,7 +235,7 @@ export async function askPullRequestChat({ repository, number, request, search, 
     }
     return outcome.ok ? { result: "ok", mode: "new", last_message: outcome.last_message } : failed(outcome, { mode: "new" });
   };
-  const locked = await withLock(home, lockName("pr-chat", `${repository.toLowerCase()}#${number}`), ask, lock);
+  const locked = await withPullRequestLock(repository, number, ask, { home, lock });
   if (locked.busy) {
     return { result: "failed", mode: "none", reason: "chat_busy", detail: "another helper run is still using the chat of this pull request" };
   }
@@ -232,7 +245,17 @@ export async function askPullRequestChat({ repository, number, request, search, 
 // Deletes the temporary chat noted for a pull request, and nothing else.
 // Returns { result, earlier_chat_may_remain } where result is `deleted`,
 // `already_deleted`, `none_noted`, or `not_deleted` with a reason.
-export async function deletePullRequestChat({ repository, number, home = bridgeHome(), now = () => new Date(), source, platform, run, timeoutMs = DELETE_TIMEOUT_MS }) {
+export async function deletePullRequestChat({ repository, number, home = bridgeHome(), lock = {}, ...rest }) {
+  const locked = await withPullRequestLock(repository, number, () => deleteNotedChat({ repository, number, home, ...rest }), { home, lock });
+  if (locked.busy) {
+    const { entry } = await readPullRequestChat(repository, number, { home });
+    return { result: "not_deleted", reason: "chat_busy", detail: "another helper run is still working on this pull request", earlier_chat_may_remain: Boolean(entry?.earlier_chat_may_remain) };
+  }
+  return locked.value;
+}
+
+// The same, for a caller that already holds the lock of the pull request.
+export async function deleteNotedChat({ repository, number, home = bridgeHome(), now = () => new Date(), source, platform, run, timeoutMs = DELETE_TIMEOUT_MS }) {
   const { entry, problem } = await readPullRequestChat(repository, number, { home });
   const remains = Boolean(entry?.earlier_chat_may_remain);
   if (entry?.deleted_at) {
@@ -258,9 +281,10 @@ export async function deletePullRequestChat({ repository, number, home = bridgeH
     }
     throw error;
   }
-  if (result.code !== 0) {
+  if (result.timed_out || result.code !== 0) {
     // Codex gives the same answer for a chat that is gone and for one it
-    // could not delete, so this is reported as not confirmed.
+    // could not delete, so this is reported as not confirmed. A run that was
+    // stopped for taking too long is not confirmed either, however it ended.
     return { result: "not_deleted", reason: result.timed_out ? "codex_timed_out" : "delete_failed", detail: detail(result), earlier_chat_may_remain: remains };
   }
   const kept = await keepInNote(repository, number, (current) => ({ ...current, chat_id: null, deleted_at: now().toISOString() }), { home });
