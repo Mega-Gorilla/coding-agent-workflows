@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { main } from "../bridge.mjs";
-import { askProjectChat, askPullRequestChat, deletePullRequestChat, execArguments, searchNotice, withLock } from "../lib/chats.mjs";
+import { askProjectChat, askPullRequestChat, deletePullRequestChat, execArguments, searchNotice } from "../lib/chats.mjs";
 import { close, CLOSE_SCHEMA } from "../lib/close.mjs";
-import { readPullRequestChat, writeProjectChat } from "../lib/registry.mjs";
+import { readPullRequestChat, RegistryError, writeProjectChat } from "../lib/registry.mjs";
 
 const REPOSITORY = "example/project";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -196,7 +196,10 @@ test("reports why a resumed chat could not be used and keeps the note", async ()
     assert.equal((await ask(context, 7)).reason, "chat_in_use");
 
     await context.behave({ exec: "other_chat" });
+    assert.equal((await noted(context, 7)).earlier_chat_may_remain, false);
     assert.equal((await ask(context, 7)).reason, "unexpected_chat");
+    // The chat Codex started instead is not used, and the note says one may remain.
+    assert.equal((await noted(context, 7)).earlier_chat_may_remain, true);
 
     await context.behave({ exec: "no_answer" });
     assert.equal((await ask(context, 7)).reason, "no_answer");
@@ -297,29 +300,6 @@ test("asks the registered project chat in a scratch folder that is removed", asy
 
     await context.behave({ exec: "active_writer" });
     assert.equal((await askProjectChat(options)).reason, "chat_in_use");
-  });
-});
-
-test("makes requests to one chat wait for each other, and takes over a lock left behind", async () => {
-  await lab(async (context) => {
-    const order = [];
-    const slow = withLock(context.home, "x", async () => {
-      order.push("first starts");
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      order.push("first ends");
-    });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    const waiting = withLock(context.home, "x", async () => order.push("second runs"), { pollMs: 20 });
-    const impatient = await withLock(context.home, "x", async () => order.push("never"), { waitMs: 0 });
-    assert.deepEqual(impatient, { busy: true });
-    await Promise.all([slow, waiting]);
-    assert.deepEqual(order, ["first starts", "first ends", "second runs"]);
-
-    // A lock whose process is gone does not block.
-    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
-    await writeFile(join(context.home, "locks", "x.lock"), JSON.stringify({ pid: gone, started_at: new Date().toISOString() }));
-    assert.deepEqual(await withLock(context.home, "x", async () => "ran", { waitMs: 0 }), { busy: false, value: "ran" });
-    assert.deepEqual(await readdir(join(context.home, "locks")), []);
   });
 });
 
@@ -441,5 +421,120 @@ test("close rejects a missing or empty report and wrong arguments", async () => 
       assert.equal(printed.at(-1).error.code, "usage");
     }
     assert.deepEqual(pulls.calls, []);
+  });
+});
+
+// Makes every write of the note of temporary chats fail, while reads still work.
+const blockNoteWrites = (context) => mkdir(join(context.home, `pr-chats.json.${process.pid}.tmp`));
+
+// Runs a module script in its own process and waits for it.
+function runScript(source, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", source, ...args], { stdio: ["ignore", "ignore", "pipe"] });
+    let err = "";
+    child.stderr.on("data", (chunk) => (err += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}: ${err}`))));
+  });
+}
+
+const ASK_IN_PROCESS = `
+  const [chatsUrl, home, cwd, codex, number] = process.argv.slice(-5);
+  const { askPullRequestChat } = await import(chatsUrl);
+  const result = await askPullRequestChat({ repository: "example/project", number: Number(number), request: "review", search: "disabled", cwd, home, source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex }, lock: { pollMs: 10 } });
+  if (result.result !== "ok") { console.error(JSON.stringify(result)); process.exit(3); }
+`;
+const chatsUrl = new URL("../lib/chats.mjs", import.meta.url).href;
+
+test("first reviews of one pull request made at the same time share one chat", async () => {
+  await lab(async (context) => {
+    const codex = join(context.directory, "fake-codex.mjs");
+    await Promise.all(Array.from({ length: 3 }, () => runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, "7"])));
+    const calls = await context.calls();
+    assert.equal(calls.filter((call) => !call.args.includes("resume")).length, 1);
+    assert.equal(calls.filter((call) => call.args.includes("resume")).length, 2);
+    assert.deepEqual((await context.state()).chats, [(await noted(context, 7)).chat_id]);
+    assert.equal((await noted(context, 7)).earlier_chat_may_remain, false);
+  });
+});
+
+test("reviews of different pull requests made at the same time are all noted", async () => {
+  await lab(async (context) => {
+    const codex = join(context.directory, "fake-codex.mjs");
+    await Promise.all([1, 2, 3, 4].map((number) => runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, String(number)])));
+    const ids = [];
+    for (const number of [1, 2, 3, 4]) {
+      ids.push((await noted(context, number)).chat_id);
+    }
+    assert.equal(new Set(ids).size, 4);
+  });
+});
+
+test("says so when a new chat was started but could not be noted", async () => {
+  await lab(async (context) => {
+    await blockNoteWrites(context);
+    const result = await ask(context, 7);
+    assert.deepEqual([result.result, result.mode, result.reason], ["failed", "new", "chat_not_noted"]);
+  });
+});
+
+test("never deletes a chat that is registered as a project chat", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    await writeProjectChat("example/other", PROJECT_CHAT, { home: context.home });
+    // A note of temporary chats that names the project chat, as after a hand edit.
+    const path = join(context.home, "pr-chats.json");
+    const note = JSON.parse(await readFile(path, "utf8"));
+    note.pull_requests[`${REPOSITORY}#7`].chat_id = PROJECT_CHAT;
+    await writeFile(path, JSON.stringify(note));
+    await context.setState({ chats: [PROJECT_CHAT] });
+
+    assert.deepEqual(await remove(context, 7), { result: "not_deleted", reason: "is_project_chat", earlier_chat_may_remain: false });
+    // When the registrations cannot be read, nothing is deleted either.
+    await writeFile(join(context.home, "project-chats.json"), "{ not json");
+    assert.deepEqual(await remove(context, 7), { result: "not_deleted", reason: "unreadable_note", earlier_chat_may_remain: false });
+    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
+    assert.ok(!(await context.calls()).some((call) => call.args[0] === "delete"));
+  });
+});
+
+test("refuses to register a temporary chat as the project chat", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    const temporary = (await noted(context, 7)).chat_id;
+    await assert.rejects(writeProjectChat(REPOSITORY, temporary, { home: context.home }), (error) => error instanceof RegistryError && error.code === "chat_is_temporary");
+    await assert.rejects(writeProjectChat("example/other", temporary.toUpperCase(), { home: context.home }), (error) => error.code === "chat_is_temporary");
+  });
+});
+
+test("close still deletes when Codex fails to take the report", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await context.setState({ chats: [(await noted(context, 7)).chat_id, PROJECT_CHAT], behavior: { exec: "fail" } });
+    const reportFile = join(context.directory, "report.md");
+    await writeFile(reportFile, "merged 7\n");
+    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
+    const result = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
+    assert.deepEqual([result.result, result.report.result, result.report.reason, result.temporary_chat.result], ["partial", "failed", "codex_failed", "deleted"]);
+    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
+    assert.equal((await noted(context, 7)).reported_at, undefined);
+  });
+});
+
+test("close finishes both steps and says so when neither can be noted", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await context.setState({ chats: [(await noted(context, 7)).chat_id, PROJECT_CHAT] });
+    const reportFile = join(context.directory, "report.md");
+    await writeFile(reportFile, "merged 7\n");
+    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
+    await blockNoteWrites(context);
+    const result = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
+    assert.deepEqual(result.report, { result: "sent", noted: false });
+    assert.deepEqual(result.temporary_chat, { result: "deleted", noted: false, earlier_chat_may_remain: false });
+    assert.equal(result.result, "done");
+    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
   });
 });

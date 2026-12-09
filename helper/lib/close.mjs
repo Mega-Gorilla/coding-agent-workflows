@@ -4,9 +4,9 @@
 // local note, so running the command again does only what is left.
 
 import { readFile } from "node:fs/promises";
-import { askProjectChat, deletePullRequestChat } from "./chats.mjs";
+import { askProjectChat, deletePullRequestChat, keepInNote } from "./chats.mjs";
 import { api, currentRepository } from "./gh.mjs";
-import { bridgeHome, readPullRequestChat, RegistryError, updatePullRequestChat } from "./registry.mjs";
+import { bridgeHome, readPullRequestChat } from "./registry.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const CLOSE_SCHEMA = "coding-agent-bridge/close:v1";
@@ -27,15 +27,10 @@ async function report({ name, number, text, home, now, launch, ask }) {
   if (outcome.result !== "ok") {
     return { result: "failed", reason: outcome.reason, detail: outcome.detail };
   }
-  try {
-    await updatePullRequestChat(name, number, (current) => ({ ...current, reported_at: now().toISOString() }), { home });
-  } catch (error) {
-    if (!(error instanceof RegistryError)) {
-      throw error;
-    }
-    return { result: "sent", noted: false };
-  }
-  return { result: "sent" };
+  // When the step cannot be kept, a second run would send the report again;
+  // `noted: false` says so. The deletion still follows.
+  const kept = await keepInNote(name, number, (current) => ({ ...current, reported_at: now().toISOString() }), { home });
+  return kept ? { result: "sent" } : { result: "sent", noted: false };
 }
 
 // Returns the result of the two steps. Nothing is done unless GitHub says the
@@ -68,7 +63,12 @@ export async function close(gh, { target, repository, reportFile }, { home = bri
   }
   // A failed report does not stop the deletion: the next request to the
   // project chat carries the merged pull requests anyway.
-  const reported = await report({ name, number: target.number, text, home, now, launch, ask });
+  let reported;
+  try {
+    reported = await report({ name, number: target.number, text, home, now, launch, ask });
+  } catch (error) {
+    reported = { result: "failed", reason: "report_error", detail: String(error?.message ?? error).slice(0, 300) };
+  }
   const removed = await remove({ ...launch, repository: name, number: target.number, home, now });
   const done = ["sent", "already_sent"].includes(reported.result) && ["deleted", "already_deleted", "none_noted"].includes(removed.result);
   return {

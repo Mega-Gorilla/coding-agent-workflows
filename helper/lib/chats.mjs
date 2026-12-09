@@ -6,22 +6,17 @@
 // or title. No function here returns a chat id.
 
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString } from "./codex.mjs";
-import { bridgeHome, isChatId, readProjectChatId, readPullRequestChat, RegistryError, updatePullRequestChat } from "./registry.mjs";
+import { withLock } from "./lock.mjs";
+import { bridgeHome, isChatId, isProjectChat, readProjectChatId, readPullRequestChat, updatePullRequestChat } from "./registry.mjs";
 
 export const SEARCH_SETTINGS = ["live", "disabled"];
 
 const CHAT_TIMEOUT_MS = 30 * 60_000;
 const DELETE_TIMEOUT_MS = 60_000;
-const LOCK_WAIT_MS = 15 * 60_000;
-const LOCK_POLL_MS = 2_000;
-// A lock older than this is treated as left behind by a stopped run.
-const LOCK_MAX_AGE_MS = 6 * 60 * 60_000;
-// A lock file that stays unreadable this long was left half-written.
-const LOCK_UNREADABLE_MS = 30_000;
 
 // The line added after the request, so that what the request says about web
 // search always matches the setting Codex was started with.
@@ -80,7 +75,7 @@ function startedChat(stdout) {
 
 // The first line of what Codex said on failure, with chat ids removed.
 function detail(result) {
-  const line = result.stderr.trim().split(/\r?\n/)[0] || `exit code ${result.code}`;
+  const line = result.stderr.trim().split(/\r?\n/)[0] || (result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
   return line.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<chat>").slice(0, 300);
 }
 
@@ -88,7 +83,7 @@ function failureReason(result) {
   if (result.timed_out) {
     return "codex_timed_out";
   }
-  if (result.code === null) {
+  if (result.code === null && !result.signal) {
     return "codex_not_started";
   }
   // The desktop app holds the chat: waiting would not help.
@@ -98,9 +93,17 @@ function failureReason(result) {
   return "codex_failed";
 }
 
+// Removes a scratch folder without ever replacing the result of the run. A
+// program that is still going away can keep it busy for a moment on Windows.
+async function removeScratch(path) {
+  await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
+}
+
+const lockName = (kind, text) => `${kind}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
+
 // One run of Codex in `cwd`. Returns { ok, chat_id, last_message } or
 // { ok: false, chat_id, reason, detail }. `chat_id` is for the caller's note
-// only.
+// only: the chat Codex reported, or null.
 async function runChat({ request, read, cwd, search, resumeId = null, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, resumeId, outputFile, platform });
@@ -114,12 +117,12 @@ async function runChat({ request, read, cwd, search, resumeId = null, source, pl
     throw error;
   }
   const chatId = startedChat(result.stdout);
-  if (result.code !== 0) {
-    return { ok: false, chat_id: chatId, reason: failureReason(result), detail: detail(result) };
-  }
   if (resumeId !== null && chatId !== null && chatId !== resumeId.toLowerCase()) {
     // Codex answered in another chat than the one that was asked for.
-    return { ok: false, chat_id: null, reason: "unexpected_chat", detail: "Codex did not resume the noted chat" };
+    return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat" };
+  }
+  if (result.code !== 0) {
+    return { ok: false, chat_id: chatId, reason: failureReason(result), detail: detail(result) };
   }
   if (resumeId === null && chatId === null) {
     return { ok: false, chat_id: null, reason: "no_chat_id", detail: "Codex did not report the id of the new chat" };
@@ -135,64 +138,6 @@ async function runChat({ request, read, cwd, search, resumeId = null, source, pl
 
 const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, ...extra });
 
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
-  }
-}
-
-// Runs `action` while holding a lock file, so that two helper runs do not
-// talk to the same chat at once. Waits for another run to finish, up to
-// `waitMs`; returns { busy: true } when the wait ran out.
-export async function withLock(home, name, action, { waitMs = LOCK_WAIT_MS, pollMs = LOCK_POLL_MS, now = Date.now } = {}) {
-  const directory = join(home, "locks");
-  const path = join(directory, `${name}.lock`);
-  await mkdir(directory, { recursive: true });
-  const deadline = now() + waitMs;
-  for (;;) {
-    let handle;
-    try {
-      handle = await open(path, "wx", 0o600);
-    } catch (error) {
-      if (error.code !== "EEXIST") {
-        throw error;
-      }
-      let holder = null;
-      try {
-        holder = JSON.parse(await readFile(path, "utf8"));
-      } catch {
-        // being written, or left unreadable
-      }
-      let stale;
-      if (holder === null) {
-        const written = await stat(path).then((info) => info.mtimeMs, () => null);
-        stale = written !== null && Date.now() - written > LOCK_UNREADABLE_MS;
-      } else {
-        stale = !Number.isInteger(holder.pid) || !alive(holder.pid) || !(now() - Date.parse(holder.started_at) <= LOCK_MAX_AGE_MS);
-      }
-      if (stale) {
-        await rm(path, { force: true });
-        continue;
-      }
-      if (now() >= deadline) {
-        return { busy: true };
-      }
-      await new Promise((resolve) => setTimeout(resolve, pollMs));
-      continue;
-    }
-    try {
-      await handle.writeFile(JSON.stringify({ pid: process.pid, started_at: new Date(now()).toISOString() }));
-      await handle.close();
-      return { busy: false, value: await action() };
-    } finally {
-      await rm(path, { force: true });
-    }
-  }
-}
-
 // Sends one request to the registered project chat of `repository`. Requests
 // to a project chat are made one at a time. The working root is a scratch
 // folder that is removed afterwards.
@@ -202,16 +147,28 @@ export async function askProjectChat({ repository, request, search, read = [], h
   if (chatId === null) {
     return { result: "failed", reason: "no_project_chat", detail: "no project chat is registered for this repository" };
   }
-  const name = `project-chat-${createHash("sha256").update(chatId).digest("hex").slice(0, 16)}`;
   const cwd = await mkdtemp(join(tmpRoot, "bridge-chat-"));
   try {
-    const locked = await withLock(home, name, () => runChat({ ...launch, request, read, cwd, search, resumeId: chatId }), lock);
+    const locked = await withLock(home, lockName("project-chat", chatId), () => runChat({ ...launch, request, read, cwd, search, resumeId: chatId }), lock);
     if (locked.busy) {
       return { result: "failed", reason: "project_chat_busy", detail: "another helper run is still using the project chat" };
     }
     return locked.value.ok ? { result: "ok", last_message: locked.value.last_message } : failed(locked.value);
   } finally {
-    await rm(cwd, { recursive: true, force: true });
+    await removeScratch(cwd);
+  }
+}
+
+// Keeps a change to the note of a pull request. Returns false when it could
+// not be written. It never throws: it runs after something that cannot be
+// taken back (a chat was started or deleted, a report was sent), and the
+// result of that must still be returned.
+export async function keepInNote(repository, number, change, { home }) {
+  try {
+    await updatePullRequestChat(repository, number, change, { home });
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -220,42 +177,51 @@ export async function askProjectChat({ repository, request, search, read = [], h
 // is started and its id is noted. `replace` starts a new chat even when one
 // is noted, for a chat that was lost; the old one is not deleted.
 // `earlierChatMayRemain` records that an older chat of this pull request may
-// still exist although the note does not know it.
+// still exist although the note does not know it. Requests for one pull
+// request are made one at a time.
 // Returns { result: "ok", mode, last_message } or { result: "failed", mode, reason, detail }.
-export async function askPullRequestChat({ repository, number, request, search, read = [], cwd, replace = false, earlierChatMayRemain = false, home = bridgeHome(), now = () => new Date(), ...launch }) {
-  const { entry, problem } = await readPullRequestChat(repository, number, { home });
-  if (problem) {
-    // Without a readable note the new chat's id could not be kept.
-    return { result: "failed", mode: "none", reason: problem, detail: "the note of temporary chats exists but cannot be read" };
-  }
-  const noted = entry && isChatId(entry.chat_id) ? entry.chat_id : null;
-  if (noted !== null && !replace) {
-    const outcome = await runChat({ ...launch, request, read, cwd, search, resumeId: noted });
-    return outcome.ok ? { result: "ok", mode: "resumed", last_message: outcome.last_message } : failed(outcome, { mode: "resumed" });
-  }
-  const outcome = await runChat({ ...launch, request, read, cwd, search });
-  if (outcome.chat_id !== null) {
-    // Noted even when the run failed, so that the chat can be resumed or
-    // deleted later instead of being left behind unknown.
-    try {
-      await updatePullRequestChat(
+export async function askPullRequestChat({ repository, number, request, search, read = [], cwd, replace = false, earlierChatMayRemain = false, home = bridgeHome(), now = () => new Date(), lock = {}, ...launch }) {
+  const ask = async () => {
+    const { entry, problem } = await readPullRequestChat(repository, number, { home });
+    if (problem) {
+      // Without a readable note the new chat's id could not be kept.
+      return { result: "failed", mode: "none", reason: problem, detail: "the note of temporary chats exists but cannot be read" };
+    }
+    const noted = entry && isChatId(entry.chat_id) ? entry.chat_id : null;
+    if (noted !== null && !replace) {
+      const outcome = await runChat({ ...launch, request, read, cwd, search, resumeId: noted });
+      if (outcome.reason === "unexpected_chat") {
+        // Codex started another chat instead. It is not used, and the note
+        // says that a chat the helper does not track may remain.
+        await keepInNote(repository, number, (current) => ({ ...current, earlier_chat_may_remain: true }), { home });
+      }
+      return outcome.ok ? { result: "ok", mode: "resumed", last_message: outcome.last_message } : failed(outcome, { mode: "resumed" });
+    }
+    const outcome = await runChat({ ...launch, request, read, cwd, search });
+    if (outcome.chat_id !== null) {
+      // Noted even when the run failed, so that the chat can be resumed or
+      // deleted later instead of being left behind unknown.
+      const kept = await keepInNote(
         repository,
         number,
         (current) => ({
           chat_id: outcome.chat_id,
           created_at: now().toISOString(),
-          earlier_chat_may_remain: Boolean(earlierChatMayRemain || noted !== null || current?.earlier_chat_may_remain),
+          earlier_chat_may_remain: Boolean(earlierChatMayRemain || isChatId(current?.chat_id) || current?.earlier_chat_may_remain),
         }),
         { home },
       );
-    } catch (error) {
-      if (!(error instanceof RegistryError)) {
-        throw error;
+      if (!kept) {
+        return { result: "failed", mode: "new", reason: "chat_not_noted", detail: "a new chat was started but its id could not be written to the note" };
       }
-      return { result: "failed", mode: "new", reason: "chat_not_noted", detail: error.message };
     }
+    return outcome.ok ? { result: "ok", mode: "new", last_message: outcome.last_message } : failed(outcome, { mode: "new" });
+  };
+  const locked = await withLock(home, lockName("pr-chat", `${repository.toLowerCase()}#${number}`), ask, lock);
+  if (locked.busy) {
+    return { result: "failed", mode: "none", reason: "chat_busy", detail: "another helper run is still using the chat of this pull request" };
   }
-  return outcome.ok ? { result: "ok", mode: "new", last_message: outcome.last_message } : failed(outcome, { mode: "new" });
+  return locked.value;
 }
 
 // Deletes the temporary chat noted for a pull request, and nothing else.
@@ -271,6 +237,13 @@ export async function deletePullRequestChat({ repository, number, home = bridgeH
     // No id was noted, so nothing is deleted. A chat may remain.
     return { result: "none_noted", ...(problem ? { reason: problem } : {}), earlier_chat_may_remain: remains };
   }
+  // A project chat is never deleted, whatever the note of temporary chats
+  // says. When the registrations cannot be read, the answer is unknown and
+  // nothing is deleted.
+  const project = await isProjectChat(entry.chat_id, { home });
+  if (project.registered || project.problem) {
+    return { result: "not_deleted", reason: project.registered ? "is_project_chat" : project.problem, earlier_chat_may_remain: remains };
+  }
   let result;
   try {
     result = await runCodex(["delete", entry.chat_id, "--force"], { source, platform, run, timeoutMs });
@@ -285,13 +258,6 @@ export async function deletePullRequestChat({ repository, number, home = bridgeH
     // could not delete, so this is reported as not confirmed.
     return { result: "not_deleted", reason: result.timed_out ? "codex_timed_out" : "delete_failed", detail: detail(result), earlier_chat_may_remain: remains };
   }
-  try {
-    await updatePullRequestChat(repository, number, (current) => ({ ...current, chat_id: null, deleted_at: now().toISOString() }), { home });
-  } catch (error) {
-    if (!(error instanceof RegistryError)) {
-      throw error;
-    }
-    return { result: "deleted", noted: false, earlier_chat_may_remain: remains };
-  }
-  return { result: "deleted", earlier_chat_may_remain: remains };
+  const kept = await keepInNote(repository, number, (current) => ({ ...current, chat_id: null, deleted_at: now().toISOString() }), { home });
+  return { result: "deleted", ...(kept ? {} : { noted: false }), earlier_chat_may_remain: remains };
 }
