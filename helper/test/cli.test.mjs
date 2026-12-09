@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { main, status } from "../bridge.mjs";
+import { readProjectChat } from "../lib/registry.mjs";
+import { parseTarget, UsageError } from "../lib/target.mjs";
+import { BASE, HEAD, NEWER, OLD, WF2, cleanup, review } from "./fixtures.mjs";
+
+const REPO = "repos/example/project";
+const user = (login, type = "User") => ({ login, type });
+const comment = (id, body, extra = {}) => ({
+  id,
+  node_id: `IC_${id}`,
+  user: user("maintainer"),
+  created_at: `2026-01-01T00:00:${String(id % 60).padStart(2, "0")}Z`,
+  updated_at: `2026-01-01T00:00:${String(id % 60).padStart(2, "0")}Z`,
+  body,
+  ...extra,
+});
+
+// A stand-in for `gh` that answers from a table and records every call.
+function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
+  const gh = async (args, { input } = {}) => {
+    calls.push(args.join(" "));
+    if (args[0] === "repo") {
+      return { code: 0, stdout: "example/project\n", stderr: "" };
+    }
+    if (args[1] === "graphql") {
+      if (graphql !== "ok") {
+        return { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" };
+      }
+      const ids = JSON.parse(input).variables.ids;
+      const nodes = ids.map((id) => ({ id, lastEditedAt: routes.edited?.includes(id) ? "2026-01-02T00:00:00Z" : null }));
+      return { code: 0, stdout: JSON.stringify({ data: { nodes } }), stderr: "" };
+    }
+    const [path, query = ""] = args.at(-1).split("?");
+    const value = routes[path];
+    if (value === undefined) {
+      return { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
+    }
+    if (typeof value === "number") {
+      return { code: 1, stdout: "{}", stderr: `gh: error (HTTP ${value})` };
+    }
+    if (Array.isArray(value)) {
+      const page = Number(/(?:^|&)page=(\d+)/.exec(query)?.[1] ?? 1);
+      return { code: 0, stdout: JSON.stringify(value.slice((page - 1) * 100, page * 100)), stderr: "" };
+    }
+    return { code: 0, stdout: JSON.stringify(value), stderr: "" };
+  };
+  gh.calls = calls;
+  return gh;
+}
+
+function routes(comments = [], extra = {}) {
+  return {
+    [`${REPO}/issues/7`]: { pull_request: {}, html_url: "https://github.com/example/project/pull/7", state: "open" },
+    [`${REPO}/pulls/7`]: {
+      html_url: "https://github.com/example/project/pull/7",
+      state: "open",
+      merged: false,
+      draft: false,
+      user: user("maintainer"),
+      base: { ref: "release/1.x", repo: { full_name: "example/project" } },
+      head: { ref: "feature", sha: HEAD, repo: { full_name: "example/project" } },
+    },
+    [`${REPO}/branches/release%2F1.x`]: { commit: { sha: BASE } },
+    [`${REPO}/pulls/7/files`]: [{ filename: "src/app.js" }],
+    [`${REPO}/issues/7/comments`]: comments,
+    [`${REPO}/pulls/7/reviews`]: [],
+    [`${REPO}/pulls/7/comments`]: [],
+    [`${REPO}/collaborators/maintainer/permission`]: { permission: "admin", user: { permissions: { push: true } } },
+    ...extra,
+  };
+}
+
+const noChat = async () => ({ registered: false });
+const run = (gh, target = "7") => status(gh, { target: parseTarget(target), repository: null }, { projectChat: noChat });
+
+test("accepts the documented target forms and rejects others", () => {
+  assert.deepEqual(parseTarget("32"), { number: 32 });
+  assert.deepEqual(parseTarget("#32"), { number: 32 });
+  assert.deepEqual(parseTarget("example/project#32"), { owner: "example", repo: "project", number: 32 });
+  assert.deepEqual(parseTarget("https://github.com/example/project/pull/32#issuecomment-1"), { owner: "example", repo: "project", number: 32 });
+  assert.deepEqual(parseTarget("https://github.com/example/project/issues/5"), { owner: "example", repo: "project", number: 5 });
+  for (const bad of ["", "0", "abc", "example/project", "a/b/c#1", "example/pro ject#1", "$(id)#1", "https://example.com/a/b/pull/1", "-1"]) {
+    assert.throws(() => parseTarget(bad), UsageError, bad);
+  }
+});
+
+test("reads the records and reports the state", async () => {
+  const gh = fakeGh(routes([comment(1, review("approved"))]));
+  const result = await run(gh);
+  assert.equal(result.state, "approved_waiting_cleanup");
+  assert.equal(result.target.repository, "example/project");
+  assert.equal(result.target.base_sha, BASE);
+  assert.equal(result.project_chat.registered, false);
+  assert.equal("needs" in result, false);
+});
+
+test("only reads: every call is a GET or the edit lookup", async () => {
+  const gh = fakeGh(routes([comment(1, review("approved"))]));
+  await run(gh);
+  for (const call of gh.calls) {
+    assert.ok(/^(repo view |api -H |api graphql --input -$)/.test(call), call);
+    assert.ok(!/(-X|--method|-f |-F |--field)/.test(call), call);
+  }
+});
+
+test("reads every page of a long comment list", async () => {
+  const many = Array.from({ length: 150 }, (_, index) => comment(1000 + index, `note ${index}`));
+  many.push(comment(2000, review("approved"), { created_at: "2026-02-01T00:00:00Z", updated_at: "2026-02-01T00:00:00Z" }));
+  const result = await run(fakeGh(routes(many)));
+  assert.equal(result.events.length, 151);
+  assert.equal(result.review.latest.event, "issue_comment:2000");
+});
+
+test("an edited comment is found through the edit lookup, and through timestamps when the lookup fails", async () => {
+  const edited = await run(fakeGh({ ...routes([comment(1, review("approved"))]), edited: ["IC_1"] }));
+  assert.equal(edited.state, "waiting_review");
+  assert.deepEqual(edited.events[0].reasons, ["edited"]);
+  const changed = comment(1, review("approved"), { updated_at: "2026-03-01T00:00:00Z" });
+  const fallback = await run(fakeGh(routes([changed]), { graphql: "down" }));
+  assert.equal(fallback.state, "waiting_review");
+  assert.ok(fallback.diagnostics.some((item) => item.problem === "edit_status_from_rest_timestamps"));
+  const untouched = await run(fakeGh(routes([comment(1, review("approved"))]), { graphql: "down" }));
+  assert.equal(untouched.state, "approved_waiting_cleanup");
+});
+
+test("an author who is not a collaborator, or whose permission cannot be read, is not trusted", async () => {
+  const outsider = comment(1, review("approved"), { user: user("outsider") });
+  const missing = await run(fakeGh(routes([outsider])));
+  assert.deepEqual(missing.events[0].reasons, ["no_push_permission"]);
+  const forbidden = await run(fakeGh(routes([outsider], { [`${REPO}/collaborators/outsider/permission`]: 403 })));
+  assert.deepEqual(forbidden.events[0].reasons, ["permission_unverified"]);
+  const bot = comment(1, review("approved"), { user: user("helper[bot]", "Bot") });
+  const botResult = await run(fakeGh(routes([bot], { [`${REPO}/collaborators/helper%5Bbot%5D/permission`]: { user: { permissions: { push: true } } } })));
+  assert.deepEqual(botResult.events[0].reasons, ["bot"]);
+});
+
+test("checks that a cleanup commit is still in the history of the head", async () => {
+  const comments = [
+    comment(1, review("approved", "none", { head_sha: OLD })),
+    comment(2, cleanup("cleaned", { before_head_sha: OLD, after_head_sha: NEWER, cleanup_items: "C1=cleaned" })),
+    comment(3, review("approved", "none", { workflow_id: WF2 })),
+  ];
+  const inHistory = await run(fakeGh(routes(comments, { [`${REPO}/compare/${NEWER}...${HEAD}`]: { status: "ahead" } })));
+  assert.equal(inHistory.state, "waiting_consistency");
+  const rewritten = await run(fakeGh(routes(comments, { [`${REPO}/compare/${NEWER}...${HEAD}`]: { status: "diverged" } })));
+  assert.equal(rewritten.state, "approved_waiting_cleanup");
+  assert.equal(rewritten.cleanup.reason, "not_in_current_history");
+  const unknown = await run(fakeGh(routes(comments)));
+  assert.equal(unknown.cleanup.reason, "history_unverified");
+});
+
+test("an unreadable base branch leaves the consistency check unconfirmed", async () => {
+  const result = await run(fakeGh(routes([], { [`${REPO}/branches/release%2F1.x`]: 404 })));
+  assert.equal(result.target.base_sha, null);
+});
+
+test("a fork is reported as an untrusted pull request", async () => {
+  const table = routes();
+  table[`${REPO}/pulls/7`].head.repo = { full_name: "someone/project" };
+  assert.deepEqual((await run(fakeGh(table))).pr_trust.reasons, ["fork"]);
+  table[`${REPO}/pulls/7`].head.repo = null;
+  assert.deepEqual((await run(fakeGh(table))).pr_trust.reasons, ["fork"]);
+});
+
+test("an issue target is reported as not supported yet", async () => {
+  const table = routes();
+  table[`${REPO}/issues/7`] = { html_url: "https://github.com/example/project/issues/7", state: "open" };
+  const result = await run(fakeGh(table));
+  assert.equal(result.target.kind, "issue");
+  assert.equal(result.state, "unsupported");
+});
+
+test("the command line prints JSON and uses exit codes 0, 1, and 2", async () => {
+  const printed = [];
+  const write = (text) => printed.push(JSON.parse(text));
+  assert.equal(await main(["status", "example/project#7"], { gh: fakeGh(routes()), write }), 0);
+  assert.equal(printed.at(-1).state, "waiting_review");
+  assert.equal(await main(["status", "example/project#8"], { gh: fakeGh(routes()), write }), 1);
+  assert.equal(printed.at(-1).error.code, "github");
+  assert.equal(printed.at(-1).error.http_status, 404);
+  for (const argv of [[], ["status"], ["review", "7"], ["status", "7", "8"], ["status", "7", "--repo"], ["status", "7", "--repo", "bad"], ["status", "7", "--force"]]) {
+    assert.equal(await main(argv, { gh: fakeGh(routes()), write }), 2, argv.join(" "));
+    assert.equal(printed.at(-1).error.code, "usage");
+  }
+});
+
+test("reads the project chat note without returning the chat id", async () => {
+  const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    assert.deepEqual(await readProjectChat("Example/Project", { home }), { registered: false });
+    await writeFile(join(home, "project-chats.json"), JSON.stringify({ repositories: { "example/project": { chat_id: "chat-1" } } }));
+    assert.deepEqual(await readProjectChat("Example/Project", { home }), { registered: true });
+    assert.deepEqual(await readProjectChat("example/other", { home }), { registered: false });
+    await writeFile(join(home, "project-chats.json"), "{ not json");
+    assert.deepEqual(await readProjectChat("example/project", { home }), { registered: false, problem: "unreadable_note" });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});

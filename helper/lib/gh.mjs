@@ -1,0 +1,115 @@
+// Thin wrapper around the GitHub CLI. Arguments are passed as an array, so no
+// value is ever parsed by a shell. The helper reads only; nothing here writes
+// to GitHub.
+
+import { spawn } from "node:child_process";
+
+export class GhError extends Error {
+  constructor(message, { status = null, stderr = "" } = {}) {
+    super(message);
+    this.name = "GhError";
+    this.code = "github";
+    this.status = status;
+    this.stderr = stderr;
+  }
+}
+
+// Returns a function gh(args, { input }) -> { code, stdout, stderr }.
+export function createGh({ command = "gh", cwd = process.cwd(), env = process.env } = {}) {
+  return function gh(args, { input } = {}) {
+    return new Promise((resolve, reject) => {
+      const child = spawn(command, args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      const out = [];
+      const err = [];
+      child.stdout.on("data", (chunk) => out.push(chunk));
+      child.stderr.on("data", (chunk) => err.push(chunk));
+      child.on("error", (error) => reject(new GhError(`could not start ${command}: ${error.message}`)));
+      child.on("close", (code) => {
+        resolve({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8") });
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(input ?? "");
+    });
+  };
+}
+
+function failure(result, what) {
+  const match = /HTTP (\d{3})/.exec(result.stderr);
+  const status = match ? Number(match[1]) : null;
+  const detail = result.stderr.trim().split("\n")[0] || `exit code ${result.code}`;
+  return new GhError(`${what} failed: ${detail}`, { status, stderr: result.stderr });
+}
+
+function parse(text, what) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new GhError(`${what} returned output that is not JSON`);
+  }
+}
+
+// GET one REST resource.
+export async function api(gh, path) {
+  const result = await gh(["api", "-H", "Accept: application/vnd.github+json", path]);
+  if (result.code !== 0) {
+    throw failure(result, `GET ${path}`);
+  }
+  return parse(result.stdout, `GET ${path}`);
+}
+
+const PER_PAGE = 100;
+const MAX_PAGES = 100;
+
+// GET every page of a REST list. `truncated` is true when the page cap was hit.
+export async function apiList(gh, path) {
+  const items = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const separator = path.includes("?") ? "&" : "?";
+    const chunk = await api(gh, `${path}${separator}per_page=${PER_PAGE}&page=${page}`);
+    if (!Array.isArray(chunk)) {
+      throw new GhError(`GET ${path} did not return a list`);
+    }
+    items.push(...chunk);
+    if (chunk.length < PER_PAGE) {
+      return { items, truncated: false };
+    }
+  }
+  return { items, truncated: true };
+}
+
+const NODES_QUERY = "query($ids: [ID!]!) { nodes(ids: $ids) { id ... on Comment { lastEditedAt } } }";
+
+// Edit information for comment and review nodes. Returns a Map of node id to
+// { lastEditedAt } (null when never edited). Ids that GitHub does not return
+// are left out, so the caller can tell "not edited" from "unknown".
+export async function editInfo(gh, nodeIds) {
+  const info = new Map();
+  for (let start = 0; start < nodeIds.length; start += PER_PAGE) {
+    const ids = nodeIds.slice(start, start + PER_PAGE);
+    const body = JSON.stringify({ query: NODES_QUERY, variables: { ids } });
+    const result = await gh(["api", "graphql", "--input", "-"], { input: body });
+    if (result.code !== 0) {
+      throw failure(result, "GraphQL edit lookup");
+    }
+    const nodes = parse(result.stdout, "GraphQL edit lookup")?.data?.nodes;
+    if (!Array.isArray(nodes)) {
+      throw new GhError("GraphQL edit lookup returned no nodes");
+    }
+    for (const node of nodes) {
+      if (node && typeof node.id === "string" && "lastEditedAt" in node) {
+        info.set(node.id, { lastEditedAt: node.lastEditedAt });
+      }
+    }
+  }
+  return info;
+}
+
+// The repository selected for the working directory (GH_REPO, the gh default,
+// or one unambiguous remote), as "owner/name".
+export async function currentRepository(gh) {
+  const result = await gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
+  if (result.code !== 0) {
+    throw failure(result, "resolving the repository for this directory");
+  }
+  return result.stdout.trim();
+}

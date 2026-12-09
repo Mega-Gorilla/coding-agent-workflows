@@ -166,7 +166,7 @@ flowchart TD
 | 判断が必要な項目 | `needs_decision` と `partially_cleaned` で残った項目は、最終確認の資料の「確認点」に載せて、ユーザーの判断を受ける。一部を push した場合は、先に整理後の `HEAD` の承認を受ける |
 | 流れの識別 | 整理後の再レビューは、新しい `workflow_id` で始める。前の流れとは、整理の記録にある整理前後の SHA でつながる（[12 章](README.md#12-決定事項) の 9） |
 
-この組み込みは [#8](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/8) の「既存の流れへの接続の判断」に当たる。現在の `CLAUDE.md` は、#8 の試験運用が終わるまで `pr-cleanup` をほかの流れに組み込まないと定めているため、実装時に #8 の結論として記録し、`CLAUDE.md` を更新する。
+この組み込みは、[#8](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/8) が残していた「既存の流れへの接続の判断」の結論である。#8 は、この結論を記録して閉じた。実 PR での評価は、第 1 段階の試験運用（子 D）で行う。現在の `CLAUDE.md` は、`pr-cleanup` をほかの流れに組み込まないと定めているため、子 C の実装時に `CLAUDE.md` を更新する。
 
 ### 5.4 ユーザーの最終確認とマージ
 

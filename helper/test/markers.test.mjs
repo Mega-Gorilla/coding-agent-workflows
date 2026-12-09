@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseMarkers } from "../lib/markers.mjs";
+import { HEAD, OLD, WF, cleanup, marker, review, userRequest } from "./fixtures.mjs";
+
+test("reads a valid review record surrounded by prose", () => {
+  const [found, ...rest] = parseMarkers(`## Review\n\ntext\n\n${review("approved")}\n\nby.Spock\n`);
+  assert.equal(rest.length, 0);
+  assert.equal(found.type, "review");
+  assert.equal(found.valid, true);
+  assert.equal(found.data.head_sha, HEAD);
+  assert.equal(found.data.workflow_id, WF);
+});
+
+test("accepts CRLF line endings", () => {
+  const [found] = parseMarkers(review("changes_requested", "F1=open").replace(/\n/g, "\r\n"));
+  assert.equal(found.valid, true);
+});
+
+test("ignores a record quoted inside a fenced code block", () => {
+  assert.equal(parseMarkers(`Example:\n\n\`\`\`html\n${review("approved")}\n\`\`\`\n`).length, 0);
+  assert.equal(parseMarkers(`~~~\n${review("approved")}\n~~~\n`).length, 0);
+});
+
+test("reads a record that follows a closed code block", () => {
+  const found = parseMarkers(`\`\`\`\ncode\n\`\`\`\n\n${review("approved")}\n`);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].valid, true);
+});
+
+test("reports every record when a comment holds more than one", () => {
+  assert.equal(parseMarkers(`${review("approved")}\n\n${cleanup("clean")}\n`).length, 2);
+});
+
+test("rejects a short SHA, an unknown field, a repeated field, and a missing field", () => {
+  const short = parseMarkers(review("approved", "none", { head_sha: "abc1234" }))[0];
+  assert.equal(short.valid, false);
+  const unknown = parseMarkers(review("approved", "none", { extra: "x" }))[0];
+  assert.equal(unknown.valid, false);
+  const repeated = parseMarkers(review("approved").replace("-->", "decision: approved\n-->"))[0];
+  assert.equal(repeated.valid, false);
+  const missing = parseMarkers(marker("review", { workflow_id: WF, decision: "approved" }))[0];
+  assert.equal(missing.valid, false);
+  assert.ok(missing.errors.some((error) => error.includes("head_sha")));
+});
+
+test("applies the decision rules of the review record", () => {
+  assert.equal(parseMarkers(review("approved", "F1=open"))[0].valid, false);
+  assert.equal(parseMarkers(review("changes_requested", "F1=resolved"))[0].valid, false);
+  assert.equal(parseMarkers(review("commented", "F1=open"))[0].valid, false);
+  assert.equal(parseMarkers(review("approved", "F1=resolved,F2=resolved"))[0].valid, true);
+  assert.equal(parseMarkers(review("changes_requested", "F1=open,F1=open"))[0].valid, false);
+});
+
+test("marks an unknown version or type as not known", () => {
+  const version = parseMarkers(review("approved").replace(":v1", ":v2"))[0];
+  assert.equal(version.known, false);
+  const type = parseMarkers(marker("mystery", { a: "b" }))[0];
+  assert.equal(type.known, false);
+});
+
+test("requires the same SHA before and after for a clean cleanup", () => {
+  assert.equal(parseMarkers(cleanup("clean"))[0].valid, true);
+  assert.equal(parseMarkers(cleanup("clean", { before_head_sha: OLD }))[0].valid, false);
+  assert.equal(parseMarkers(cleanup("cleaned", { before_head_sha: OLD, cleanup_items: "C1=cleaned" }))[0].valid, true);
+});
+
+test("reads the draft user-request record", () => {
+  const found = parseMarkers(userRequest("waiting", { items: "F9" }))[0];
+  assert.equal(found.valid, true);
+  assert.equal(found.draft, true);
+  assert.equal(parseMarkers(userRequest("maybe"))[0].valid, false);
+});
+
+test("does not read a record that is not closed before another comment", () => {
+  const broken = `<!-- coding-agent-review:v1\nworkflow_id: ${WF}\n<!-- other -->\n-->`;
+  assert.ok(parseMarkers(broken).every((found) => !found.valid));
+});

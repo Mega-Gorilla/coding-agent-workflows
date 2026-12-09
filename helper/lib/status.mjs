@@ -1,0 +1,424 @@
+// Decides the state of a pull request from a snapshot of its GitHub records.
+// This module is pure: it reads nothing and keeps nothing, so the same records
+// always give the same answer.
+
+import { parseMarkers, parseStatusList } from "./markers.mjs";
+
+export const SCHEMA = "coding-agent-bridge/status:v1";
+
+const DOC_EXTENSIONS = [".md", ".markdown", ".mdx", ".txt", ".rst", ".adoc"];
+
+const NEXT = {
+  waiting_review: "review",
+  waiting_fix: "followup",
+  approved_waiting_cleanup: "cleanup",
+  waiting_consistency: "consistency",
+  ready: "final_confirmation",
+  stopped: "user",
+  merged: "none",
+  closed: "none",
+};
+
+function byTime(a, b) {
+  if (a.created_at !== b.created_at) {
+    return String(a.created_at) < String(b.created_at) ? -1 : 1;
+  }
+  return a.rest_id - b.rest_id;
+}
+
+function after(record, other) {
+  return byTime(record.event, other.event) > 0;
+}
+
+// Why a post cannot be relied on. An empty list means it is trusted.
+function distrust(event, permissions) {
+  const reasons = [];
+  if (!event.author) {
+    reasons.push("no_author");
+  } else {
+    if (event.author_type === "Bot") {
+      reasons.push("bot");
+    }
+    const push = permissions[event.author];
+    if (push === false) {
+      reasons.push("no_push_permission");
+    } else if (push !== true) {
+      reasons.push("permission_unverified");
+    }
+  }
+  if (event.edited === true) {
+    reasons.push("edited");
+  } else if (event.edited !== false) {
+    reasons.push("edit_status_unknown");
+  }
+  return reasons;
+}
+
+function isDocument(path) {
+  const name = path.toLowerCase();
+  return DOC_EXTENSIONS.some((extension) => name.endsWith(extension));
+}
+
+function reference(record) {
+  return record ? { event: record.event.id, created_at: record.event.created_at, ...record.data } : null;
+}
+
+// Counts, per finding, how many times in a row the sequence "review keeps it
+// open, follow-up answers not_applied, review keeps it open" has completed.
+// This is the shape of the history only; whether the reasons were the same is
+// for the agents to judge.
+function disputeRounds(workflow) {
+  const rounds = new Map();
+  const state = new Map();
+  const entries = [
+    ...workflow.reviews.map((record) => ({ kind: "review", record })),
+    ...workflow.followups.map((record) => ({ kind: "followup", record })),
+  ].sort((a, b) => byTime(a.record.event, b.record.event));
+  for (const { kind, record } of entries) {
+    for (const { id, status } of parseStatusList(record.data.finding_statuses)) {
+      const previous = state.get(id) ?? { open: false, answer: null };
+      if (kind === "followup") {
+        state.set(id, { ...previous, answer: status });
+      } else if (status === "open") {
+        if (previous.open && previous.answer === "not_applied") {
+          rounds.set(id, (rounds.get(id) ?? 0) + 1);
+        } else if (previous.answer !== null) {
+          rounds.set(id, 0);
+        }
+        state.set(id, { open: true, answer: null });
+      } else {
+        rounds.set(id, 0);
+        state.set(id, { open: false, answer: null });
+      }
+    }
+  }
+  return rounds;
+}
+
+export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false } } = {}) {
+  const head = snapshot.pr.head_sha;
+  const diagnostics = [];
+  const records = [];
+  const events = [...snapshot.events].sort(byTime).map((event) => {
+    const reasons = distrust(event, snapshot.permissions);
+    const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
+    const summary = {
+      id: event.id,
+      author: event.author,
+      created_at: event.created_at,
+      trusted: reasons.length === 0,
+      reasons,
+      records: markers.map((marker) => marker.type),
+      used: false,
+    };
+    if (event.kind === "pull_review") {
+      summary.review_state = event.review_state;
+      summary.commit_id = event.commit_id;
+    }
+    if (markers.length > 1) {
+      diagnostics.push({ event: event.id, problem: "multiple_records" });
+    } else if (markers.length === 1) {
+      const marker = markers[0];
+      if (!marker.known) {
+        diagnostics.push({ event: event.id, problem: "unknown_record", detail: marker.errors });
+      } else if (!marker.valid) {
+        diagnostics.push({ event: event.id, problem: "malformed_record", record: marker.type, detail: marker.errors });
+      } else if (reasons.length > 0) {
+        diagnostics.push({ event: event.id, problem: "untrusted_record", record: marker.type, detail: reasons });
+      } else {
+        summary.used = true;
+        records.push({ type: marker.type, data: marker.data, event });
+      }
+    }
+    return { event, summary, markers };
+  });
+  if (snapshot.events_truncated) {
+    diagnostics.push({ problem: "events_truncated" });
+  }
+  if (snapshot.edit_source !== "graphql") {
+    diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
+  }
+
+  const authorPush = snapshot.pr.author ? snapshot.permissions[snapshot.pr.author] : null;
+  const prReasons = [];
+  if (snapshot.pr.is_cross_repository) {
+    prReasons.push("fork");
+  }
+  if (authorPush === false) {
+    prReasons.push("author_no_push_permission");
+  } else if (authorPush !== true) {
+    prReasons.push("author_permission_unverified");
+  }
+  if (snapshot.pr.author_type === "Bot") {
+    prReasons.push("author_is_bot");
+  }
+
+  const result = {
+    schema: SCHEMA,
+    target: {
+      kind: "pr",
+      repository: snapshot.repository,
+      number: snapshot.number,
+      url: snapshot.pr.url,
+      state: snapshot.pr.state,
+      draft: snapshot.pr.draft,
+      base_ref: snapshot.pr.base_ref,
+      base_sha: snapshot.base_sha,
+      head_ref: snapshot.pr.head_ref,
+      head_sha: head,
+    },
+    pr_trust: { trusted: prReasons.length === 0, reasons: prReasons },
+    state: null,
+    state_reasons: [],
+    next: null,
+    project_chat: projectChat,
+  };
+
+  const of = (type) => records.filter((record) => record.type === type);
+  const reviews = of("review");
+  const followups = of("followup");
+
+  // Review workflows.
+  const workflows = new Map();
+  for (const record of [...reviews, ...followups]) {
+    const id = record.data.workflow_id;
+    if (!workflows.has(id)) {
+      workflows.set(id, { id, reviews: [], followups: [] });
+    }
+    workflows.get(id)[record.type === "review" ? "reviews" : "followups"].push(record);
+  }
+  const unfinished = [...workflows.values()].filter((workflow) => {
+    const last = workflow.reviews.at(-1);
+    return !last || last.data.decision === "changes_requested" || last.data.decision === "commented";
+  });
+  const latestReview = reviews.at(-1) ?? null;
+  const latestFollowup = followups.at(-1) ?? null;
+  const workflow = latestReview
+    ? workflows.get(latestReview.data.workflow_id)
+    : latestFollowup
+      ? workflows.get(latestFollowup.data.workflow_id)
+      : null;
+  const answer = workflow
+    ? workflow.followups.filter((record) => !latestReview || after(record, latestReview)).at(-1) ?? null
+    : null;
+
+  // Posts after the latest review record that carry no record of their own.
+  // The agents read these; the helper only lists them.
+  const later = events
+    .filter(({ event, summary, markers }) => summary.trusted && markers.length === 0 && (!latestReview || byTime(event, latestReview.event) > 0));
+  // A formal review that still requests changes on this head. A reviewer's
+  // later approval or a dismissal replaces their earlier request.
+  const formal = new Map();
+  for (const { event } of later) {
+    if (event.kind === "pull_review" && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(event.review_state)) {
+      formal.set(event.author, event);
+    }
+  }
+  const blockingReview = [...formal.values()]
+    .filter((event) => event.review_state === "CHANGES_REQUESTED" && event.commit_id === head)
+    .at(-1) ?? null;
+
+  // Cleanup. Only records after the user's latest revision request count.
+  const boundary = of("revision-request").at(-1) ?? null;
+  const cleanupRecord = of("cleanup").filter((record) => !boundary || after(record, boundary)).at(-1) ?? null;
+  const paths = snapshot.files.paths;
+  const docsOnly = paths.length > 0 && !snapshot.files.truncated && paths.every(isDocument);
+  const cleanup = {
+    exempt: docsOnly ? "docs_only" : null,
+    done: false,
+    reason: null,
+    record: reference(cleanupRecord),
+    pending_items: [],
+    round_started_by: boundary ? boundary.event.id : null,
+  };
+  const needs = { compare: [] };
+  if (cleanupRecord) {
+    cleanup.pending_items = parseStatusList(cleanupRecord.data.cleanup_items)
+      .filter((item) => item.status === "deferred" || item.status === "needs_decision" || item.status === "blocked");
+  }
+  if (docsOnly) {
+    cleanup.done = true;
+  } else if (!cleanupRecord) {
+    cleanup.reason = "no_record";
+  } else if (cleanupRecord.data.status === "blocked") {
+    cleanup.reason = "blocked";
+  } else {
+    const sha = cleanupRecord.data.after_head_sha;
+    const relation = sha === head ? "identical" : ancestry[sha];
+    if (relation === undefined) {
+      needs.compare.push(sha);
+      cleanup.reason = "history_not_checked";
+    } else if (relation === "identical" || relation === "ahead") {
+      cleanup.done = true;
+    } else if (relation === "unknown") {
+      cleanup.reason = "history_unverified";
+    } else {
+      cleanup.reason = "not_in_current_history";
+    }
+  }
+
+  // Consistency check by the project chat. Valid only for this head and for
+  // the current tip of the base branch.
+  const consistencyRecord = of("consistency-review").at(-1) ?? null;
+  const consistency = { valid: false, reason: null, record: reference(consistencyRecord) };
+  if (!consistencyRecord) {
+    consistency.reason = "no_record";
+  } else if (consistencyRecord.data.head_sha !== head) {
+    consistency.reason = "head_changed";
+  } else if (!snapshot.base_sha) {
+    consistency.reason = "base_unknown";
+  } else if (consistencyRecord.data.base_sha !== snapshot.base_sha) {
+    consistency.reason = "base_advanced";
+  } else {
+    consistency.valid = true;
+  }
+
+  // Requests to the user. A result is a later record with the same request id.
+  const requests = new Map();
+  for (const record of of("user-request")) {
+    const id = record.data.request_id;
+    if (record.data.state === "waiting") {
+      if (requests.has(id)) {
+        diagnostics.push({ event: record.event.id, problem: "repeated_user_request" });
+      } else {
+        requests.set(id, { request: record, result: null });
+      }
+    } else if (requests.has(id)) {
+      requests.get(id).result = record;
+    } else {
+      diagnostics.push({ event: record.event.id, problem: "user_request_result_without_request" });
+    }
+  }
+  const userRequests = [...requests.values()].map(({ request, result: outcome }) => {
+    const state = outcome ? outcome.data.state : "waiting";
+    const required = request.data.required === "yes";
+    return {
+      request_id: request.data.request_id,
+      workflow_id: request.data.workflow_id,
+      head_sha: request.data.head_sha,
+      items: request.data.items,
+      required,
+      state,
+      blocking: required && (state === "waiting" || state === "declined"),
+      request_event: request.event.id,
+      result_event: outcome ? outcome.event.id : null,
+    };
+  });
+
+  // Findings of the latest review, with the implementer's latest answer.
+  const rounds = workflow ? disputeRounds(workflow) : new Map();
+  const answers = new Map(answer ? parseStatusList(answer.data.finding_statuses).map((item) => [item.id, item.status]) : []);
+  const findings = latestReview
+    ? parseStatusList(latestReview.data.finding_statuses).map((item) => ({
+        id: item.id,
+        status: item.status,
+        followup: answers.get(item.id) ?? null,
+        unchanged_dispute_rounds: rounds.get(item.id) ?? 0,
+      }))
+    : [];
+
+  Object.assign(result, {
+    review: {
+      workflow_id: workflow ? workflow.id : null,
+      latest: reference(latestReview),
+      for_current_head: Boolean(latestReview && latestReview.data.head_sha === head),
+      findings,
+    },
+    followup: { latest: reference(answer) },
+    cleanup,
+    consistency,
+    user_requests: userRequests,
+    later_feedback: later.map(({ event }) => event.id),
+    events: events.map(({ summary }) => summary),
+    diagnostics,
+  });
+
+  if (snapshot.pr.state !== "open") {
+    result.state = snapshot.pr.state === "merged" ? "merged" : "closed";
+    result.next = NEXT[result.state];
+    return result;
+  }
+
+  // Conditions that stop the flow until the user acts.
+  const stops = [];
+  if (unfinished.length > 1) {
+    stops.push("ambiguous_workflow");
+  }
+  if (latestReview && latestReview.data.decision === "blocked") {
+    stops.push("review_blocked");
+  }
+  if (answer && answer.data.status === "blocked") {
+    stops.push("followup_blocked");
+  }
+  if (cleanupRecord && cleanupRecord.data.status === "blocked") {
+    stops.push("cleanup_blocked");
+  }
+  if (consistency.valid && ["needs_user_decision", "blocked"].includes(consistencyRecord.data.decision)) {
+    stops.push(`consistency_${consistencyRecord.data.decision}`);
+  }
+  if (userRequests.some((request) => request.blocking && request.state === "waiting")) {
+    stops.push("user_request_waiting");
+  }
+  if (userRequests.some((request) => request.blocking && request.state === "declined")) {
+    stops.push("user_request_declined");
+  }
+
+  const [state, reason] = flow();
+  if (stops.length > 0) {
+    result.state = "stopped";
+    result.state_reasons = stops;
+    result.state_without_stop = state;
+  } else {
+    result.state = state;
+    result.state_reasons = [reason];
+  }
+  result.next = NEXT[result.state];
+  if (result.state === "waiting_fix" && reason === "question_open") {
+    result.next = "answer";
+  }
+  if (result.state === "waiting_consistency") {
+    // Everything else is in place. A small change may skip this check; that
+    // choice belongs to the entry Skill, not to the helper.
+    result.ready_if_consistency_is_skipped = true;
+  }
+  if (needs.compare.length > 0) {
+    result.needs = needs;
+  }
+  return result;
+
+  function flow() {
+    if (!latestReview) {
+      return ["waiting_review", "no_review_record"];
+    }
+    const decision = latestReview.data.decision;
+    if (decision === "changes_requested") {
+      return answer ? ["waiting_review", "followup_recorded"] : ["waiting_fix", "findings_open"];
+    }
+    if (decision === "commented") {
+      const replied = later.some(({ event }) => event.kind === "issue_comment");
+      return answer || replied ? ["waiting_review", "answer_recorded"] : ["waiting_fix", "question_open"];
+    }
+    if (decision === "blocked") {
+      return ["waiting_review", "review_blocked"];
+    }
+    if (latestReview.data.head_sha !== head) {
+      return ["waiting_review", "head_changed_after_approval"];
+    }
+    if (blockingReview) {
+      return ["waiting_fix", "formal_review_requests_changes"];
+    }
+    if (boundary && boundary.data.head_sha === head && after(boundary, latestReview)) {
+      return ["waiting_fix", "user_revision_requested"];
+    }
+    if (!cleanup.done) {
+      return ["approved_waiting_cleanup", cleanup.reason];
+    }
+    if (consistency.valid && consistencyRecord.data.decision === "approved") {
+      return ["ready", "approved_cleaned_and_consistent"];
+    }
+    if (consistency.valid && consistencyRecord.data.decision === "changes_requested") {
+      return ["waiting_fix", "consistency_findings"];
+    }
+    return ["waiting_consistency", consistency.reason];
+  }
+}
