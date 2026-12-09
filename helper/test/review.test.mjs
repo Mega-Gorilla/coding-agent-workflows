@@ -246,6 +246,51 @@ test("a code review is posted only when the log shows the whole diff was read", 
   });
 });
 
+test("a diff that a command printed in full but the model was given in part is not posted", async () => {
+  await lab(async (context) => {
+    await context.answers();
+    const file = await context.request();
+    // Without the record of the chat, nothing is known about what the model
+    // was given. The event log alone is not taken as proof.
+    for (const [shown, problem] of [["none", "record_not_found"], ["garbage", "record_unreadable"]]) {
+      await context.setState({ behavior: { shown } });
+      const blind = await context.run(file);
+      assert.deepEqual([blind.result, blind.reason, blind.detail], ["failed", "chat_record_unreadable", problem]);
+      assert.deepEqual(blind.diff, { required: "full", files: 3 });
+    }
+    // Every command printed its whole file, and the log says so. The record
+    // shows that the middle of each output did not reach the model.
+    await context.setState({ behavior: { shown: "cut" } });
+    const cut = await context.run(file);
+    assert.deepEqual([cut.result, cut.reason], ["invalid_output", "diff_not_delivered"]);
+    assert.deepEqual(cut.diff, { required: "full", files: 3, undelivered: ["full-001-of-003.txt", "full-002-of-003.txt", "full-003-of-003.txt"] });
+    const events = await readFile(join(cut.log, "events.jsonl"), "utf8");
+    for (const at of [1, 2, 3]) {
+      assert.ok(events.includes(` full ${at}/3 end]`), `the log holds the end of file ${at}`);
+    }
+    assert.ok(!events.includes("tokens truncated"));
+    assert.deepEqual(context.gh.posted, []);
+    assert.deepEqual(await leftovers(context), []);
+
+    // The same output stored as plain text is read as well.
+    await context.setState({ behavior: { shown: "plain" } });
+    const whole = await context.run(file);
+    assert.deepEqual([whole.result, whole.diff], ["posted", { required: "full", files: 3 }]);
+  });
+});
+
+test("a line too long for one file is cut into pieces that can be shown whole", async () => {
+  await lab(async (context) => {
+    context.world.head = await context.origin.commit("feature", "data.js", `export const data = "${"x".repeat(30_000)}";\n`);
+    await context.answers();
+    const result = await context.run(await context.request());
+    assert.equal(result.result, "posted");
+    assert.ok(result.diff.files >= 6);
+    const asked = (await starts(context)).at(-1).input;
+    assert.ok(asked.includes("長い行は、途中で分けてあります"));
+  });
+});
+
 test("a later review resumes the chat and reads what changed since the last one", async () => {
   await lab(async (context) => {
     // The first review was of the previous head.

@@ -149,7 +149,12 @@ export async function lab(test) {
       },
     };
     const gh = github(world);
-    const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: script, GH_TOKEN: "synthetic", GITHUB_TOKEN: "synthetic" };
+    // The stand-in Codex keeps its chat records here, and the helper reads
+    // them from here: never from the real Codex folder.
+    const codexHome = join(directory, "codex-home");
+    await mkdir(codexHome);
+    await writeFile(join(codexHome, "synthetic-codex-home"), "");
+    const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: script, CODEX_HOME: codexHome, GH_TOKEN: "synthetic", GITHUB_TOKEN: "synthetic" };
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home });
     const state = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8").catch(() => '{"chats":[]}'));
     const setState = async (change) => writeFile(join(directory, "state.json"), JSON.stringify({ ...(await state()), ...change }));

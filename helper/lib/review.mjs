@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askNotedChat, askProjectChat, withPullRequestLock } from "./chats.mjs";
 import { removeScratch } from "./codex.mjs";
-import { unreadParts } from "./diff.mjs";
+import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
@@ -49,8 +49,11 @@ function locationNote({ kind, prepared, headSha, required }) {
   }
   const name = required === "since" ? "前回レビューした版からの差分" : "コードの差分";
   lines.push(
-    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: Get-Content -LiteralPath "${prepared[required][0].path}"）。すべてのファイルを最後まで表示したことを実行の記録で確かめられない場合、このレビューは投稿されません。`,
+    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: Get-Content -LiteralPath "${prepared[required][0].path}"）。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
+  if (prepared[required].some((part) => part.cut)) {
+    lines.push("- 1 つのファイルに収まらない長い行は、途中で分けてあります。分けた場所には、「the line above is cut here and continues on the next line」と書いた行があります。その行は、差分の内容ではありません。");
+  }
   return lines.join("\n");
 }
 
@@ -255,6 +258,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           read: [prepared.input],
           cwd: prepared.work,
           environment,
+          record: true,
           home,
           now,
           ...extra,
@@ -307,11 +311,23 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return done("invalid_output", { reason: checked.problems[0], problems: checked.problems, ...(checked.detail ? { detail: checked.detail } : {}) });
     }
     if (kind === "code") {
-      const unread = unreadParts(asked.events, prepared[required]);
+      const parts = prepared[required];
+      const unread = unreadParts(asked.events, parts);
       if (unread.length > 0) {
-        return done("invalid_output", { reason: "diff_not_read", diff: { required, files: prepared[required].length, unread: unread.map((part) => part.file) } });
+        return done("invalid_output", { reason: "diff_not_read", diff: { required, files: parts.length, unread: unread.map((part) => part.file) } });
       }
-      about.diff = { required, files: prepared[required].length };
+      // A command that printed a whole file does not show that the model
+      // was given all of it. The record of the chat does. Without that
+      // record nothing is known, and nothing is posted.
+      const shown = asked.shown ?? { problem: "record_not_read" };
+      if (shown.problem) {
+        return done("failed", { reason: "chat_record_unreadable", detail: shown.problem, diff: { required, files: parts.length } });
+      }
+      const undelivered = missingParts(shown.texts, parts);
+      if (undelivered.length > 0) {
+        return done("invalid_output", { reason: "diff_not_delivered", diff: { required, files: parts.length, undelivered: undelivered.map((part) => part.file) } });
+      }
+      about.diff = { required, files: parts.length };
     }
     const shapes = secretShapes(asked.last_message);
     if (shapes.length > 0) {

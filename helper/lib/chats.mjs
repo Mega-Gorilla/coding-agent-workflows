@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexError, PERMISSION_PROFILE, permissionOptions, removeScratch, runCodex, tomlString } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
+import { codexHome, shownToModel } from "./record.mjs";
 import { bridgeHome, isChatId, isProjectChat, readProjectChatId, readPullRequestChat, updatePullRequestChat } from "./registry.mjs";
 
 export const SEARCH_SETTINGS = ["live", "disabled"];
@@ -119,8 +120,10 @@ function eventLog(stdout, chatId) {
 // One run of Codex in `cwd`. Returns { ok, chat_id, last_message, events } or
 // { ok: false, chat_id, reason, detail, events }. `chat_id` is for the
 // caller's note only: the chat Codex reported, or null. `events` is what
-// Codex printed about the run, for the run log.
-async function runChat({ request, read, cwd, search, resumeId = null, environment = {}, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+// Codex printed about the run, for the run log. With `record`, a run that
+// ended well also returns `shown`: what the record of the chat says the
+// model was given as tool output ({ texts } or { problem }).
+async function runChat({ request, read, cwd, search, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, resumeId, outputFile, platform });
   let result;
@@ -155,8 +158,19 @@ async function runChat({ request, read, cwd, search, resumeId = null, environmen
   } catch {
     return { ok: false, chat_id: chatId, reason: "no_answer", detail: "Codex did not write its last message", events };
   }
-  return { ok: true, chat_id: chatId, last_message: lastMessage, events };
+  const outcome = { ok: true, chat_id: chatId, last_message: lastMessage, events };
+  if (record) {
+    try {
+      outcome.shown = await shownToModel(chatId, { home: codexHome(source ?? process.env) });
+    } catch {
+      outcome.shown = { problem: "record_unreadable" };
+    }
+  }
+  return outcome;
 }
+
+// What a run that ended well gives back to the caller of a chat function.
+const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_message: outcome.last_message, events: outcome.events, ...(outcome.shown ? { shown: outcome.shown } : {}) });
 
 const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...extra });
 
@@ -176,7 +190,7 @@ export async function askProjectChat({ repository, request, search, read = [], h
     if (locked.busy) {
       return { result: "failed", reason: "project_chat_busy", detail: "another helper run is still using the project chat" };
     }
-    return locked.value.ok ? { result: "ok", last_message: locked.value.last_message, events: locked.value.events } : failed(locked.value);
+    return locked.value.ok ? answered(locked.value) : failed(locked.value);
   } finally {
     await removeScratch(cwd);
   }
@@ -203,7 +217,8 @@ export async function keepInNote(repository, number, change, { home }) {
 // still exist although the note does not know it. Requests for one pull
 // request are made one at a time.
 // Returns { result: "ok", mode, last_message, events } or
-// { result: "failed", mode, reason, detail, events }.
+// { result: "failed", mode, reason, detail, events }. With `record: true`,
+// an "ok" result also has `shown` (see runChat).
 export async function askPullRequestChat({ repository, number, home = bridgeHome(), lock = {}, ...rest }) {
   const locked = await withPullRequestLock(repository, number, () => askNotedChat({ repository, number, home, ...rest }), { home, lock });
   if (locked.busy) {
@@ -228,7 +243,7 @@ export async function askNotedChat({ repository, number, request, search, read =
         // says that a chat the helper does not track may remain.
         await keepInNote(repository, number, (current) => ({ ...current, earlier_chat_may_remain: true }), { home });
       }
-      return outcome.ok ? { result: "ok", mode: "resumed", last_message: outcome.last_message, events: outcome.events } : failed(outcome, { mode: "resumed" });
+      return outcome.ok ? answered(outcome, { mode: "resumed" }) : failed(outcome, { mode: "resumed" });
     }
     const outcome = await runChat({ ...launch, request, read, cwd, search });
     if (outcome.chat_id !== null) {
@@ -248,7 +263,7 @@ export async function askNotedChat({ repository, number, request, search, read =
         return { result: "failed", mode: "new", reason: "chat_not_noted", detail: "a new chat was started but its id could not be written to the note" };
       }
     }
-    return outcome.ok ? { result: "ok", mode: "new", last_message: outcome.last_message, events: outcome.events } : failed(outcome, { mode: "new" });
+    return outcome.ok ? answered(outcome, { mode: "new" }) : failed(outcome, { mode: "new" });
   }
 }
 

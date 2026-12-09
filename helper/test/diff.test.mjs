@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildParts, commandOutputs, PART_MAX_BYTES, PART_MAX_LINES, splitLines, unreadParts } from "../lib/diff.mjs";
+import { buildParts, commandOutputs, missingParts, PART_MAX_BYTES, PART_MAX_LINES, splitLines, unreadParts } from "../lib/diff.mjs";
 import { inputIntact, InputError, prepareInput } from "../lib/input.mjs";
 
 const A = "a".repeat(40);
@@ -25,6 +25,13 @@ test("cuts a diff into small files without splitting a line", () => {
   assert.deepEqual(splitLines(`short\n${wide}\nshort\n`).map((group) => group.length), [1, 1, 1]);
   assert.deepEqual(splitLines("ab\ncd\nef\n", { maxBytes: 6 }).map((group) => group.join("+")), ["ab+cd", "ef"]);
   assert.equal(splitLines(many.join("\n")).flat().join("\n"), many.join("\n"));
+  // With a line to mark the cut, a line that is too long is cut into pieces
+  // that each fit, never inside a character.
+  const pieces = splitLines(`short\n${wide}\nshort\n`, { continues: "[cut]" });
+  assert.ok(pieces.every((group) => Buffer.byteLength(group.join("\n"), "utf8") < PART_MAX_BYTES));
+  assert.equal(pieces.flat().filter((line) => line === "[cut]").length, 1);
+  assert.equal(pieces.flat().join("\n").replace(/\n\[cut\]\n/g, ""), `short\n${wide}\nshort`);
+  assert.deepEqual(splitLines("abcdefgh\nij\n", { maxBytes: 4, continues: "+" }), [["abc"], ["+"], ["def"], ["+"], ["gh"], ["ij"]]);
 });
 
 test("each file names the run, the versions, and its place in the series", () => {
@@ -33,6 +40,38 @@ test("each file names the run, the versions, and its place in the series", () =>
   assert.equal(first.text, `[bridge-diff t0ken full 1/2 ${A}..${B} begin]\none\ntwo\n[bridge-diff t0ken full 1/2 end]\n`);
   assert.equal(second.text, `[bridge-diff t0ken full 2/2 ${A}..${B} begin]\nthree\n[bridge-diff t0ken full 2/2 end]\n`);
   assert.equal(parts("")[0].text, `[bridge-diff t0ken full 1/1 ${A}..${B} begin]\n[bridge-diff t0ken full 1/1 end]\n`);
+});
+
+test("a line that is too long for one file is cut, and every file still fits", () => {
+  const note = "[bridge-diff t0ken the line above is cut here and continues on the next line]";
+  const long = `+${"x".repeat(PART_MAX_BYTES * 3)}`;
+  const all = parts(`+before\n${long}\n+after\n`);
+  assert.ok(all.length >= 4);
+  for (const part of all) {
+    assert.ok(Buffer.byteLength(part.lines.join("\n"), "utf8") <= PART_MAX_BYTES, part.file);
+  }
+  // Taking the helper's lines out gives the diff back.
+  const lines = all.flatMap((part) => part.lines);
+  assert.equal(lines.join("\n").split(`\n${note}\n`).join(""), `+before\n${long}\n+after`);
+  assert.equal(lines.filter((line) => line === note).length, 3);
+  assert.ok(all.some((part) => part.cut));
+  assert.deepEqual(parts("+short\n").map((part) => part.cut), [false]);
+  // A line of the diff that only looks like the helper's line is not one.
+  assert.deepEqual(parts("+[bridge-diff other the line above is cut here and continues on the next line]\n").map((part) => part.cut), [false]);
+});
+
+test("what the model was given is checked apart from what the command printed", () => {
+  const all = parts("+const a = 1;\n-const b = 2;\n+const c = 3;\n+const d = 4;\n", { maxLines: 2 });
+  const [first, second] = all;
+  const header = "Script completed\nWall time 0.6 seconds\nOutput:\n";
+  const missing = (texts) => missingParts(texts, all).map((part) => part.index);
+  assert.deepEqual(missing([]), [1, 2]);
+  assert.deepEqual(missing([header + shown(first), header + shown(second)]), []);
+  // The command printed everything, and Codex dropped the middle on the way.
+  const dropped = shown(first).replace("-const b = 2;", "…12 tokens truncated…");
+  assert.deepEqual(unreadParts([command(shown(first)), command(shown(second))].join("\n"), all), []);
+  assert.deepEqual(missing([header + dropped, header + shown(second)]), [1]);
+  assert.deepEqual(missing([header + shown(first).split("\r\n").slice(0, 2).join("\r\n"), header + shown(second)]), [1]);
 });
 
 test("a file counts as read only when one command printed all of it", () => {
