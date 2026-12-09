@@ -68,7 +68,6 @@ test("requires the same SHA before and after for a clean cleanup", () => {
 test("reads the draft user-request record", () => {
   const found = parseMarkers(userRequest("waiting", { items: "F9" }))[0];
   assert.equal(found.valid, true);
-  assert.equal(found.draft, true);
   assert.equal(parseMarkers(userRequest("maybe"))[0].valid, false);
 });
 

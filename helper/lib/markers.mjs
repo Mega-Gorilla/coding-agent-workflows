@@ -74,8 +74,9 @@ export function parseStatusList(value) {
 const sha = matches(SHA, "a complete 40-character lowercase SHA");
 const uuid = matches(UUID, "a lowercase UUID");
 
-// `draft: true` marks formats that the plan still calls a proposal. They are
-// read so that `status` can be exercised end to end, and may change.
+// The last three formats (consistency-review, user-request, revision-request)
+// are drafts: the plan still calls them proposals. They are read so that
+// `status` can be exercised end to end, and may change.
 const SCHEMAS = {
   review: {
     fields: {
@@ -125,7 +126,6 @@ const SCHEMAS = {
     },
   },
   "consistency-review": {
-    draft: true,
     fields: {
       workflow_id: uuid,
       decision: oneOf("approved", "changes_requested", "needs_user_decision", "blocked"),
@@ -135,7 +135,6 @@ const SCHEMAS = {
     },
   },
   "user-request": {
-    draft: true,
     fields: {
       workflow_id: uuid,
       request_id: uuid,
@@ -146,14 +145,11 @@ const SCHEMAS = {
     },
   },
   "revision-request": {
-    draft: true,
     fields: {
       head_sha: sha,
     },
   },
 };
-
-export const KNOWN_TYPES = Object.keys(SCHEMAS);
 
 // Removes fenced code blocks, so that a record quoted as an example is not
 // read as a record.
@@ -182,7 +178,7 @@ function withoutFences(text) {
 const MARKER = /^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n-->[ \t]*$/gm;
 
 // Returns every record found in a comment body:
-// { type, version, known, draft, valid, errors, data }.
+// { type, version, known, valid, errors, data }.
 export function parseMarkers(body) {
   const text = withoutFences(String(body ?? "").replace(/\r\n?/g, "\n"));
   const found = [];
@@ -190,7 +186,7 @@ export function parseMarkers(body) {
     const [, type, versionText, block] = match;
     const version = Number(versionText);
     const schema = version === 1 ? SCHEMAS[type] : undefined;
-    const marker = { type, version, known: Boolean(schema), draft: Boolean(schema?.draft), valid: false, errors: [], data: {} };
+    const marker = { type, version, known: Boolean(schema), valid: false, errors: [], data: {} };
     found.push(marker);
     if (!schema) {
       marker.errors.push(version === 1 ? `unknown record type ${type}` : `unknown version v${version}`);

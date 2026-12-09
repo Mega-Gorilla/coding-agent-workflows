@@ -68,7 +68,6 @@ export async function collectVersion(gh, { owner, repo, number }) {
     base_ref: pull.base.ref,
     head_ref: pull.head.ref,
     head_sha: pull.head.sha,
-    head_repository: headRepository,
     is_cross_repository: headRepository === null || headRepository.toLowerCase() !== baseRepository.toLowerCase(),
     author: login(pull.user),
     author_type: pull.user?.type ?? null,
@@ -78,20 +77,15 @@ export async function collectVersion(gh, { owner, repo, number }) {
   // not used: it is the commit the pull request was last compared with and can
   // lag behind the branch.
   let baseSha = null;
-  let baseShaError = null;
   try {
     const branch = await api(gh, `repos/${repository}/branches/${encodeURIComponent(pr.base_ref)}`);
     baseSha = typeof branch?.commit?.sha === "string" ? branch.commit.sha : null;
-    if (baseSha === null) {
-      baseShaError = "the branch response had no commit SHA";
-    }
   } catch (error) {
     if (!(error instanceof GhError)) {
       throw error;
     }
-    baseShaError = error.message;
   }
-  return { pull, pr, base_sha: baseSha, base_sha_error: baseShaError };
+  return { pull, pr, base_sha: baseSha };
 }
 
 // Whether two readings are of the same versions.
@@ -101,7 +95,7 @@ export function sameVersion(a, b) {
 
 export async function collectSnapshot(gh, { owner, repo, number }) {
   const repository = `${owner}/${repo}`;
-  const { pull, pr, base_sha: baseSha, base_sha_error: baseShaError } = await collectVersion(gh, { owner, repo, number });
+  const { pull, pr, base_sha: baseSha } = await collectVersion(gh, { owner, repo, number });
 
   const files = await apiList(gh, `repos/${repository}/pulls/${number}/files`);
   const comments = await apiList(gh, `repos/${repository}/issues/${number}/comments`);
@@ -155,7 +149,6 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
     number,
     pr,
     base_sha: baseSha,
-    base_sha_error: baseShaError,
     files: {
       paths: files.items.flatMap((item) => [item.filename, item.previous_filename].filter(Boolean)),
       // GitHub lists at most 3,000 files of a pull request, so reaching the

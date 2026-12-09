@@ -46,7 +46,7 @@ node helper/bridge.mjs status <対象> [--repo owner/name]
 | `target` | リポジトリ、番号、`head_sha`、base ブランチと、その現在の先頭（`base_sha`）。状態は、この 2 つの版に対する答えである |
 | `pr_trust` | PR を信頼できるかどうか。フォークからの PR と、push 権限のない作者の PR は、信頼しない |
 | `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、指摘ごとの状態 |
-| `followup` | そのレビューより後の、最新の対応記録 |
+| `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
 | `cleanup` | 整理が済んだか、対象外か、判断待ちの項目 |
 | `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ） |
 | `user_requests` | ユーザーへの依頼と、その結果 |

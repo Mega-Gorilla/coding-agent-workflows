@@ -63,40 +63,10 @@ function reference(record) {
   return record ? { event: record.event.id, created_at: record.event.created_at, ...record.data } : null;
 }
 
-// Counts, per finding, how many times in a row the sequence "review keeps it
-// open, follow-up answers not_applied, review keeps it open" has completed.
-// This is the shape of the history only; whether the reasons were the same is
-// for the agents to judge.
-function disputeRounds(workflow) {
-  const rounds = new Map();
-  const state = new Map();
-  const entries = [
-    ...workflow.reviews.map((record) => ({ kind: "review", record })),
-    ...workflow.followups.map((record) => ({ kind: "followup", record })),
-  ].sort((a, b) => byTime(a.record.event, b.record.event));
-  for (const { kind, record } of entries) {
-    for (const { id, status } of parseStatusList(record.data.finding_statuses)) {
-      const previous = state.get(id) ?? { open: false, answer: null };
-      if (kind === "followup") {
-        state.set(id, { ...previous, answer: status });
-      } else if (status === "open") {
-        if (previous.open && previous.answer === "not_applied") {
-          rounds.set(id, (rounds.get(id) ?? 0) + 1);
-        } else if (previous.answer !== null) {
-          rounds.set(id, 0);
-        }
-        state.set(id, { open: true, answer: null });
-      } else {
-        rounds.set(id, 0);
-        state.set(id, { open: false, answer: null });
-      }
-    }
-  }
-  return rounds;
-}
-
-export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false } } = {}) {
-  const head = snapshot.pr.head_sha;
+// Reads every post in time order. A record is used only when its post is
+// trusted, holds exactly one record, and that record is known and well formed.
+// Everything else is reported in `diagnostics`.
+function readRecords(snapshot) {
   const diagnostics = [];
   const records = [];
   const events = [...snapshot.events].sort(byTime).map((event) => {
@@ -138,48 +108,31 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
+  return { events, records, diagnostics };
+}
 
+// Whether the pull request itself can be trusted: not from a fork, and by an
+// author who can push and is not a bot.
+function pullRequestTrust(snapshot) {
   const authorPush = snapshot.pr.author ? snapshot.permissions[snapshot.pr.author] : null;
-  const prReasons = [];
+  const reasons = [];
   if (snapshot.pr.is_cross_repository) {
-    prReasons.push("fork");
+    reasons.push("fork");
   }
   if (authorPush === false) {
-    prReasons.push("author_no_push_permission");
+    reasons.push("author_no_push_permission");
   } else if (authorPush !== true) {
-    prReasons.push("author_permission_unverified");
+    reasons.push("author_permission_unverified");
   }
   if (snapshot.pr.author_type === "Bot") {
-    prReasons.push("author_is_bot");
+    reasons.push("author_is_bot");
   }
+  return { trusted: reasons.length === 0, reasons };
+}
 
-  const result = {
-    schema: SCHEMA,
-    target: {
-      kind: "pr",
-      repository: snapshot.repository,
-      number: snapshot.number,
-      url: snapshot.pr.url,
-      state: snapshot.pr.state,
-      draft: snapshot.pr.draft,
-      base_ref: snapshot.pr.base_ref,
-      base_sha: snapshot.base_sha,
-      head_ref: snapshot.pr.head_ref,
-      head_sha: head,
-    },
-    pr_trust: { trusted: prReasons.length === 0, reasons: prReasons },
-    state: null,
-    state_reasons: [],
-    next: null,
-    project_chat: projectChat,
-  };
-
-  const of = (type) => records.filter((record) => record.type === type);
-  const reviews = of("review");
-  const followups = of("followup");
-
-  // Review workflows. A workflow that is not finished is the one to continue,
-  // even when another workflow was approved before it started.
+// Picks the review workflow to continue, its latest review, and the follow-up
+// that answers that review.
+function selectWorkflow(reviews, followups, head, diagnostics) {
   const workflows = new Map();
   for (const record of [...reviews, ...followups]) {
     const id = record.data.workflow_id;
@@ -188,6 +141,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     }
     workflows.get(id)[record.type === "review" ? "reviews" : "followups"].push(record);
   }
+  // A workflow that is not finished is the one to continue, even when another
+  // workflow was approved before it started.
   const unfinished = [...workflows.values()].filter((workflow) => {
     const last = workflow.reviews.at(-1);
     return !last || last.data.decision === "changes_requested" || last.data.decision === "commented";
@@ -207,28 +162,35 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     }
   }
   const answer = matching.at(-1) ?? null;
-  const answerIsCurrent = Boolean(answer && answer.data.result_head_sha === head);
+  return {
+    workflow,
+    ambiguous: unfinished.length > 1,
+    latestReview,
+    answer,
+    answerIsCurrent: Boolean(answer && answer.data.result_head_sha === head),
+    // The record that later posts are measured against.
+    anchor: latestReview ?? reviews.at(-1) ?? null,
+  };
+}
 
-  // Posts after the latest review record that carry no record of their own.
-  // The agents read these; the helper only lists them.
-  const anchor = latestReview ?? reviews.at(-1) ?? null;
-  const later = events
-    .filter(({ event, summary, markers }) => summary.trusted && markers.length === 0 && (!anchor || byTime(event, anchor.event) > 0));
-  // A formal review that still requests changes on this head. A reviewer's
-  // later approval or a dismissal replaces their earlier request.
+// The formal review that still requests changes on this head, if any. A
+// reviewer's later approval or a dismissal replaces their earlier request.
+function blockingFormalReview(later, head) {
   const formal = new Map();
   for (const { event } of later) {
     if (event.kind === "pull_review" && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(event.review_state)) {
       formal.set(event.author, event);
     }
   }
-  const blockingReview = [...formal.values()]
+  return [...formal.values()]
     .filter((event) => event.review_state === "CHANGES_REQUESTED" && event.commit_id === head)
     .at(-1) ?? null;
+}
 
-  // Cleanup. Only records after the user's latest revision request count.
-  const boundary = of("revision-request").at(-1) ?? null;
-  const cleanupRecord = of("cleanup").filter((record) => !boundary || after(record, boundary)).at(-1) ?? null;
+// Whether this round's cleanup is done. `compare` lists the SHAs whose place
+// in the history of the head still has to be looked up.
+function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
+  const head = snapshot.pr.head_sha;
   const paths = snapshot.files.paths;
   const docsOnly = paths.length > 0 && snapshot.files.complete === true && paths.every(isDocument);
   const cleanup = {
@@ -239,7 +201,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     pending_items: [],
     round_started_by: boundary ? boundary.event.id : null,
   };
-  const needs = { compare: [] };
+  const compare = [];
   if (cleanupRecord) {
     cleanup.pending_items = parseStatusList(cleanupRecord.data.cleanup_items)
       .filter((item) => item.status === "deferred" || item.status === "needs_decision" || item.status === "blocked");
@@ -254,7 +216,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     const sha = cleanupRecord.data.after_head_sha;
     const relation = sha === head ? "identical" : ancestry[sha];
     if (relation === undefined) {
-      needs.compare.push(sha);
+      compare.push(sha);
       cleanup.reason = "history_not_checked";
     } else if (relation === "identical" || relation === "ahead") {
       cleanup.done = true;
@@ -264,14 +226,16 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       cleanup.reason = "not_in_current_history";
     }
   }
+  return { cleanup, compare };
+}
 
-  // Consistency check by the project chat. Valid only for this head and for
-  // the current tip of the base branch.
-  const consistencyRecord = of("consistency-review").at(-1) ?? null;
+// The consistency check by the project chat is valid only for this head and
+// for the current tip of the base branch.
+function consistencyState(snapshot, consistencyRecord) {
   const consistency = { valid: false, reason: null, record: reference(consistencyRecord) };
   if (!consistencyRecord) {
     consistency.reason = "no_record";
-  } else if (consistencyRecord.data.head_sha !== head) {
+  } else if (consistencyRecord.data.head_sha !== snapshot.pr.head_sha) {
     consistency.reason = "head_changed";
   } else if (!snapshot.base_sha) {
     consistency.reason = "base_unknown";
@@ -280,10 +244,13 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   } else {
     consistency.valid = true;
   }
+  return consistency;
+}
 
-  // Requests to the user. A result is a later record with the same request id.
+// Requests to the user. A result is a later record with the same request id.
+function userRequestStates(requestRecords, diagnostics) {
   const requests = new Map();
-  for (const record of of("user-request")) {
+  for (const record of requestRecords) {
     const id = record.data.request_id;
     if (record.data.state === "waiting") {
       if (requests.has(id)) {
@@ -297,8 +264,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       diagnostics.push({ event: record.event.id, problem: "user_request_result_without_request" });
     }
   }
-  const userRequests = [...requests.values()].map(({ request, result: outcome }) => {
-    const state = outcome ? outcome.data.state : "waiting";
+  return [...requests.values()].map(({ request, result }) => {
+    const state = result ? result.data.state : "waiting";
     const required = request.data.required === "yes";
     return {
       request_id: request.data.request_id,
@@ -309,51 +276,67 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       state,
       blocking: required && (state === "waiting" || state === "declined"),
       request_event: request.event.id,
-      result_event: outcome ? outcome.event.id : null,
+      result_event: result ? result.event.id : null,
     };
   });
+}
 
-  // Findings of the latest review, with the implementer's latest answer.
-  const rounds = workflow ? disputeRounds(workflow) : new Map();
-  const answers = new Map(answer ? parseStatusList(answer.data.finding_statuses).map((item) => [item.id, item.status]) : []);
-  const findings = latestReview
-    ? parseStatusList(latestReview.data.finding_statuses).map((item) => ({
-        id: item.id,
-        status: item.status,
-        followup: answers.get(item.id) ?? null,
-        unchanged_dispute_rounds: rounds.get(item.id) ?? 0,
-      }))
-    : [];
-
-  Object.assign(result, {
-    review: {
-      workflow_id: workflow ? workflow.id : null,
-      latest: reference(latestReview),
-      for_current_head: Boolean(latestReview && latestReview.data.head_sha === head),
-      findings,
-    },
-    followup: { latest: reference(answer), for_current_head: answerIsCurrent },
-    cleanup,
-    consistency,
-    user_requests: userRequests,
-    later_feedback: later.map(({ event }) => event.id),
-    events: events.map(({ summary }) => summary),
-    diagnostics,
-  });
-
-  if (snapshot.pr.state !== "open") {
-    result.state = snapshot.pr.state === "merged" ? "merged" : "closed";
-    result.next = NEXT[result.state];
-    return result;
+// Counts, per finding, how many times in a row the sequence "review keeps it
+// open, follow-up answers not_applied, review keeps it open" has completed.
+// This is the shape of the history only; whether the reasons were the same is
+// for the agents to judge.
+function disputeRounds(workflow) {
+  const rounds = new Map();
+  const state = new Map();
+  const entries = [
+    ...workflow.reviews.map((record) => ({ kind: "review", record })),
+    ...workflow.followups.map((record) => ({ kind: "followup", record })),
+  ].sort((a, b) => byTime(a.record.event, b.record.event));
+  for (const { kind, record } of entries) {
+    for (const { id, status } of parseStatusList(record.data.finding_statuses)) {
+      const previous = state.get(id) ?? { open: false, answer: null };
+      if (kind === "followup") {
+        state.set(id, { ...previous, answer: status });
+      } else if (status === "open") {
+        if (previous.open && previous.answer === "not_applied") {
+          rounds.set(id, (rounds.get(id) ?? 0) + 1);
+        } else if (previous.answer !== null) {
+          rounds.set(id, 0);
+        }
+        state.set(id, { open: true, answer: null });
+      } else {
+        rounds.set(id, 0);
+        state.set(id, { open: false, answer: null });
+      }
+    }
   }
+  return rounds;
+}
 
-  // Conditions that stop the flow until the user acts.
+// Findings of the latest review, with the implementer's latest answer.
+function findingStates({ workflow, latestReview, answer }) {
+  if (!latestReview) {
+    return [];
+  }
+  const rounds = disputeRounds(workflow);
+  const answers = new Map(answer ? parseStatusList(answer.data.finding_statuses).map((item) => [item.id, item.status]) : []);
+  return parseStatusList(latestReview.data.finding_statuses).map((item) => ({
+    id: item.id,
+    status: item.status,
+    followup: answers.get(item.id) ?? null,
+    unchanged_dispute_rounds: rounds.get(item.id) ?? 0,
+  }));
+}
+
+// Conditions that stop the flow until the user acts.
+function stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests }) {
+  const { latestReview, answer, answerIsCurrent } = selection;
   const stops = [];
   if (snapshot.events_truncated) {
     // Later records may be missing, so nothing can be decided from the rest.
     stops.push("events_incomplete");
   }
-  if (unfinished.length > 1) {
+  if (selection.ambiguous) {
     stops.push("ambiguous_workflow");
   }
   if (latestReview && latestReview.data.decision === "blocked") {
@@ -374,8 +357,120 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   if (userRequests.some((request) => request.blocking && request.state === "declined")) {
     stops.push("user_request_declined");
   }
+  return stops;
+}
 
-  const [state, reason] = flow();
+// The state the records lead to when nothing stops the flow, with its reason.
+function flowState({ head, selection, later, blockingReview, boundary, cleanup, consistency, consistencyRecord }) {
+  const { latestReview, answer, answerIsCurrent } = selection;
+  if (!latestReview) {
+    return ["waiting_review", answer ? "followup_awaiting_review" : "no_review_record"];
+  }
+  const decision = latestReview.data.decision;
+  if (decision === "changes_requested" || decision === "commented") {
+    if (answer) {
+      return ["waiting_review", answerIsCurrent ? "followup_recorded" : "head_changed_after_followup"];
+    }
+    if (latestReview.data.head_sha !== head) {
+      // The review is about an older head. The current head has no review,
+      // so going back to fix the older one would be the wrong next step.
+      return ["waiting_review", "head_changed_without_followup"];
+    }
+    if (decision === "changes_requested") {
+      return ["waiting_fix", "findings_open"];
+    }
+    const replied = later.some(({ event }) => event.kind === "issue_comment");
+    return replied ? ["waiting_review", "answer_recorded"] : ["waiting_fix", "question_open"];
+  }
+  if (decision === "blocked") {
+    return ["waiting_review", "review_blocked"];
+  }
+  if (latestReview.data.head_sha !== head) {
+    return ["waiting_review", "head_changed_after_approval"];
+  }
+  if (blockingReview) {
+    return ["waiting_fix", "formal_review_requests_changes"];
+  }
+  if (boundary && boundary.data.head_sha === head && after(boundary, latestReview)) {
+    return ["waiting_fix", "user_revision_requested"];
+  }
+  if (!cleanup.done) {
+    return ["approved_waiting_cleanup", cleanup.reason];
+  }
+  if (consistency.valid && consistencyRecord.data.decision === "approved") {
+    return ["ready", "approved_cleaned_and_consistent"];
+  }
+  if (consistency.valid && consistencyRecord.data.decision === "changes_requested") {
+    return ["waiting_fix", "consistency_findings"];
+  }
+  return ["waiting_consistency", consistency.reason];
+}
+
+export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false } } = {}) {
+  const head = snapshot.pr.head_sha;
+  const { events, records, diagnostics } = readRecords(snapshot);
+  const of = (type) => records.filter((record) => record.type === type);
+
+  const selection = selectWorkflow(of("review"), of("followup"), head, diagnostics);
+  const { workflow, latestReview, answer, answerIsCurrent, anchor } = selection;
+
+  // Posts after the latest review record that carry no record of their own.
+  // The agents read these; the helper only lists them.
+  const later = events
+    .filter(({ event, summary, markers }) => summary.trusted && markers.length === 0 && (!anchor || byTime(event, anchor.event) > 0));
+  const blockingReview = blockingFormalReview(later, head);
+
+  // Cleanup. Only records after the user's latest revision request count.
+  const boundary = of("revision-request").at(-1) ?? null;
+  const cleanupRecord = of("cleanup").filter((record) => !boundary || after(record, boundary)).at(-1) ?? null;
+  const { cleanup, compare } = cleanupState(snapshot, cleanupRecord, boundary, ancestry);
+
+  const consistencyRecord = of("consistency-review").at(-1) ?? null;
+  const consistency = consistencyState(snapshot, consistencyRecord);
+  const userRequests = userRequestStates(of("user-request"), diagnostics);
+
+  const result = {
+    schema: SCHEMA,
+    target: {
+      kind: "pr",
+      repository: snapshot.repository,
+      number: snapshot.number,
+      url: snapshot.pr.url,
+      state: snapshot.pr.state,
+      draft: snapshot.pr.draft,
+      base_ref: snapshot.pr.base_ref,
+      base_sha: snapshot.base_sha,
+      head_ref: snapshot.pr.head_ref,
+      head_sha: head,
+    },
+    pr_trust: pullRequestTrust(snapshot),
+    state: null,
+    state_reasons: [],
+    next: null,
+    project_chat: projectChat,
+    review: {
+      workflow_id: workflow ? workflow.id : null,
+      latest: reference(latestReview),
+      for_current_head: Boolean(latestReview && latestReview.data.head_sha === head),
+      findings: findingStates(selection),
+    },
+    followup: { latest: reference(answer), for_current_head: answerIsCurrent },
+    cleanup,
+    consistency,
+    user_requests: userRequests,
+    later_feedback: later.map(({ event }) => event.id),
+    events: events.map(({ summary }) => summary),
+    diagnostics,
+  };
+
+  if (snapshot.pr.state !== "open") {
+    result.state = snapshot.pr.state === "merged" ? "merged" : "closed";
+    result.next = NEXT[result.state];
+    return result;
+  }
+
+  const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests });
+  const [state, reason] = flowState({ head, selection, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
   if (stops.length > 0) {
     result.state = "stopped";
     result.state_reasons = stops;
@@ -393,52 +488,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     // choice belongs to the entry Skill, not to the helper.
     result.ready_if_consistency_is_skipped = true;
   }
-  if (needs.compare.length > 0) {
-    result.needs = needs;
+  if (compare.length > 0) {
+    result.needs = { compare };
   }
   return result;
-
-  function flow() {
-    if (!latestReview) {
-      return ["waiting_review", answer ? "followup_awaiting_review" : "no_review_record"];
-    }
-    const decision = latestReview.data.decision;
-    if (decision === "changes_requested" || decision === "commented") {
-      if (answer) {
-        return ["waiting_review", answerIsCurrent ? "followup_recorded" : "head_changed_after_followup"];
-      }
-      if (latestReview.data.head_sha !== head) {
-        // The review is about an older head. The current head has no review,
-        // so going back to fix the older one would be the wrong next step.
-        return ["waiting_review", "head_changed_without_followup"];
-      }
-      if (decision === "changes_requested") {
-        return ["waiting_fix", "findings_open"];
-      }
-      const replied = later.some(({ event }) => event.kind === "issue_comment");
-      return replied ? ["waiting_review", "answer_recorded"] : ["waiting_fix", "question_open"];
-    }
-    if (decision === "blocked") {
-      return ["waiting_review", "review_blocked"];
-    }
-    if (latestReview.data.head_sha !== head) {
-      return ["waiting_review", "head_changed_after_approval"];
-    }
-    if (blockingReview) {
-      return ["waiting_fix", "formal_review_requests_changes"];
-    }
-    if (boundary && boundary.data.head_sha === head && after(boundary, latestReview)) {
-      return ["waiting_fix", "user_revision_requested"];
-    }
-    if (!cleanup.done) {
-      return ["approved_waiting_cleanup", cleanup.reason];
-    }
-    if (consistency.valid && consistencyRecord.data.decision === "approved") {
-      return ["ready", "approved_cleaned_and_consistent"];
-    }
-    if (consistency.valid && consistencyRecord.data.decision === "changes_requested") {
-      return ["waiting_fix", "consistency_findings"];
-    }
-    return ["waiting_consistency", consistency.reason];
-  }
 }

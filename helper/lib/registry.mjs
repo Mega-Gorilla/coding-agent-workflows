@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export function bridgeHome(env = process.env) {
+function bridgeHome(env = process.env) {
   return env.CODING_AGENT_BRIDGE_HOME || join(homedir(), ".coding-agent-bridge");
 }
 

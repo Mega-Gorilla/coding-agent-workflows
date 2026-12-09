@@ -5,12 +5,11 @@
 import { spawn } from "node:child_process";
 
 export class GhError extends Error {
-  constructor(message, { status = null, stderr = "" } = {}) {
+  constructor(message, { status = null } = {}) {
     super(message);
     this.name = "GhError";
     this.code = "github";
     this.status = status;
-    this.stderr = stderr;
   }
 }
 
@@ -37,7 +36,7 @@ function failure(result, what) {
   const match = /HTTP (\d{3})/.exec(result.stderr);
   const status = match ? Number(match[1]) : null;
   const detail = result.stderr.trim().split("\n")[0] || `exit code ${result.code}`;
-  return new GhError(`${what} failed: ${detail}`, { status, stderr: result.stderr });
+  return new GhError(`${what} failed: ${detail}`, { status });
 }
 
 function parse(text, what) {
