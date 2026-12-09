@@ -1,0 +1,82 @@
+// Builders for synthetic GitHub records. Nothing here talks to GitHub.
+
+export const HEAD = "a".repeat(40);
+export const OLD = "b".repeat(40);
+export const NEWER = "c".repeat(40);
+export const BASE = "d".repeat(40);
+export const BASE2 = "e".repeat(40);
+export const WF = "11111111-1111-4111-8111-111111111111";
+export const WF2 = "22222222-2222-4222-8222-222222222222";
+export const REQ = "33333333-3333-4333-8333-333333333333";
+
+export function marker(type, fields) {
+  const lines = Object.entries(fields).map(([key, value]) => `${key}: ${value}`);
+  return `<!-- coding-agent-${type}:v1\n${lines.join("\n")}\n-->`;
+}
+
+export const review = (decision, findings = "none", extra = {}) =>
+  marker("review", { workflow_id: WF, origin_event_id: "none", decision, head_sha: HEAD, finding_statuses: findings, ...extra });
+
+export const followup = (status, findings = "none", extra = {}) =>
+  marker("followup", {
+    workflow_id: WF,
+    origin_event_id: "none",
+    status,
+    reviewed_head_sha: OLD,
+    result_head_sha: HEAD,
+    finding_statuses: findings,
+    ...extra,
+  });
+
+export const cleanup = (status, extra = {}) =>
+  marker("cleanup", { status, before_head_sha: HEAD, after_head_sha: HEAD, cleanup_items: "none", ...extra });
+
+export const consistency = (decision, extra = {}) =>
+  marker("consistency-review", { workflow_id: WF, decision, head_sha: HEAD, base_sha: BASE, finding_statuses: "none", ...extra });
+
+export const userRequest = (state, extra = {}) =>
+  marker("user-request", { workflow_id: WF, request_id: REQ, head_sha: HEAD, items: "none", required: "yes", state, ...extra });
+
+export const revisionRequest = (extra = {}) => marker("revision-request", { head_sha: HEAD, ...extra });
+
+// A snapshot of an open pull request with code changes and no records.
+// `comments` is a list of bodies or of { body, ...event overrides }, in order.
+export function snapshot(comments = [], overrides = {}) {
+  const events = comments.map((entry, index) => {
+    const item = typeof entry === "string" ? { body: entry } : entry;
+    return {
+      id: `issue_comment:${100 + index}`,
+      kind: "issue_comment",
+      rest_id: 100 + index,
+      node_id: `node${index}`,
+      author: "maintainer",
+      author_type: "User",
+      created_at: `2026-01-01T00:${String(index).padStart(2, "0")}:00Z`,
+      updated_at: `2026-01-01T00:${String(index).padStart(2, "0")}:00Z`,
+      edited: false,
+      ...item,
+    };
+  });
+  return {
+    repository: "example/project",
+    number: 7,
+    pr: {
+      url: "https://github.com/example/project/pull/7",
+      state: "open",
+      draft: false,
+      base_ref: "main",
+      head_ref: "feature",
+      head_sha: HEAD,
+      is_cross_repository: false,
+      author: "maintainer",
+      author_type: "User",
+    },
+    base_sha: BASE,
+    files: { paths: ["src/app.js", "README.md"], complete: true },
+    events,
+    events_truncated: false,
+    permissions: { maintainer: true, outsider: false, stranger: null, "helper[bot]": true },
+    edit_source: "graphql",
+    ...overrides,
+  };
+}

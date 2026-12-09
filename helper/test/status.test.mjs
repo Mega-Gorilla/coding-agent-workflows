@@ -1,0 +1,337 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { computeStatus } from "../lib/status.mjs";
+import {
+  BASE2,
+  HEAD,
+  NEWER,
+  OLD,
+  REQ,
+  WF,
+  WF2,
+  cleanup,
+  consistency,
+  followup,
+  review,
+  revisionRequest,
+  snapshot,
+  userRequest,
+} from "./fixtures.mjs";
+
+const state = (comments, overrides, options) => computeStatus(snapshot(comments, overrides), options);
+const docs = { files: { paths: ["docs/guide.md", "README.md"], complete: true } };
+
+test("a pull request with no record waits for review", () => {
+  const result = state([]);
+  assert.equal(result.state, "waiting_review");
+  assert.equal(result.next, "review");
+  assert.equal(result.target.head_sha, HEAD);
+});
+
+test("an approval of an older head is not an approval of the current head", () => {
+  const result = state([review("approved", "none", { head_sha: OLD })]);
+  assert.equal(result.state, "waiting_review");
+  assert.deepEqual(result.state_reasons, ["head_changed_after_approval"]);
+  assert.equal(result.review.for_current_head, false);
+});
+
+test("records from an edited comment, an author without push, a bot, or an unverified author are not used", () => {
+  for (const override of [
+    { edited: true },
+    { edited: null },
+    { author: "outsider" },
+    { author: "stranger" },
+    { author: "helper[bot]", author_type: "Bot" },
+    { author: null },
+  ]) {
+    const result = state([{ body: review("approved"), ...override }]);
+    assert.equal(result.state, "waiting_review", JSON.stringify(override));
+    assert.equal(result.events[0].trusted, false);
+    assert.equal(result.events[0].used, false);
+    assert.equal(result.diagnostics[0].problem, "untrusted_record");
+  }
+});
+
+test("a later untrusted approval does not replace a trusted request for changes", () => {
+  const result = state([review("changes_requested", "F1=open"), { body: review("approved"), author: "outsider" }]);
+  assert.equal(result.state, "waiting_fix");
+  assert.equal(result.review.latest.decision, "changes_requested");
+});
+
+test("open findings wait for a fix, and a follow-up record returns the turn to the reviewer", () => {
+  const waiting = state([review("changes_requested", "F1=open,F2=open")]);
+  assert.equal(waiting.state, "waiting_fix");
+  assert.equal(waiting.next, "followup");
+  const answered = state([review("changes_requested", "F1=open,F2=open", { head_sha: OLD }), followup("partially_applied", "F1=applied,F2=not_applied")]);
+  assert.equal(answered.state, "waiting_review");
+  assert.deepEqual(answered.review.findings.map((f) => [f.id, f.followup]), [["F1", "applied"], ["F2", "not_applied"]]);
+});
+
+test("a follow-up of another workflow does not answer the review", () => {
+  const result = state([review("changes_requested", "F1=open"), followup("applied", "F1=applied", { workflow_id: WF2 })]);
+  assert.equal(result.state, "stopped");
+  assert.deepEqual(result.state_reasons, ["ambiguous_workflow"]);
+});
+
+test("a question waits for an answer, and a trusted reply returns the turn to the reviewer", () => {
+  const asked = state([review("commented")]);
+  assert.equal(asked.state, "waiting_fix");
+  assert.equal(asked.next, "answer");
+  assert.equal(state([review("commented"), "The answer is yes."]).state, "waiting_review");
+  assert.equal(state([review("commented"), { body: "Yes.", author: "outsider" }]).state, "waiting_fix");
+});
+
+test("an approved code change waits for cleanup", () => {
+  const result = state([review("approved")]);
+  assert.equal(result.state, "approved_waiting_cleanup");
+  assert.equal(result.next, "cleanup");
+  assert.equal(result.cleanup.reason, "no_record");
+});
+
+test("a documentation-only change skips cleanup", () => {
+  const result = state([review("approved")], docs);
+  assert.equal(result.state, "waiting_consistency");
+  assert.equal(result.cleanup.exempt, "docs_only");
+  assert.equal(result.ready_if_consistency_is_skipped, true);
+});
+
+test("a file list that may be incomplete is not treated as documentation only", () => {
+  const result = state([review("approved")], { files: { paths: ["README.md"], complete: false } });
+  assert.equal(result.state, "approved_waiting_cleanup");
+  assert.equal(result.cleanup.exempt, null);
+});
+
+test("an incomplete list of posts stops the flow, whatever the visible records say", () => {
+  const comments = [review("approved"), cleanup("clean"), consistency("approved")];
+  assert.equal(state(comments).state, "ready");
+  const result = state(comments, { events_truncated: true });
+  assert.equal(result.state, "stopped");
+  assert.deepEqual(result.state_reasons, ["events_incomplete"]);
+  assert.equal(result.next, "user");
+});
+
+test("a review of an older head does not send the work back to that head", () => {
+  const findings = state([review("changes_requested", "F1=open", { head_sha: OLD })]);
+  assert.equal(findings.state, "waiting_review");
+  assert.deepEqual(findings.state_reasons, ["head_changed_without_followup"]);
+  assert.equal(findings.review.for_current_head, false);
+  const question = state([review("commented", "none", { head_sha: OLD })]);
+  assert.equal(question.state, "waiting_review");
+  assert.deepEqual(question.state_reasons, ["head_changed_without_followup"]);
+});
+
+test("a follow-up about another head does not answer the review and cannot stop the flow", () => {
+  const other = followup("blocked", "F1=blocked", { reviewed_head_sha: OLD });
+  const result = state([review("changes_requested", "F1=open"), other]);
+  assert.equal(result.state, "waiting_fix");
+  assert.equal(result.followup.latest, null);
+  assert.equal(result.review.findings[0].followup, null);
+  assert.deepEqual(result.diagnostics.map((item) => item.problem), ["followup_for_another_head"]);
+});
+
+test("a follow-up whose result is no longer the head leaves the new head waiting for review", () => {
+  const base = [review("changes_requested", "F1=open", { head_sha: OLD })];
+  const moved = state([...base, followup("applied", "F1=applied", { result_head_sha: NEWER })]);
+  assert.equal(moved.state, "waiting_review");
+  assert.deepEqual(moved.state_reasons, ["head_changed_after_followup"]);
+  assert.equal(moved.followup.for_current_head, false);
+  const blocked = state([...base, followup("blocked", "F1=blocked", { result_head_sha: NEWER })]);
+  assert.equal(blocked.state, "waiting_review");
+});
+
+test("a workflow that started after an approval and has no review yet is not overtaken by that approval", () => {
+  const done = [review("approved"), cleanup("clean"), consistency("approved")];
+  assert.equal(state(done).state, "ready");
+  const feedback = "One more thing: the retry limit looks wrong.";
+  const answer = followup("already_resolved", "none", { workflow_id: WF2, origin_event_id: "issue_comment:103", reviewed_head_sha: HEAD });
+  const pending = state([...done, feedback, answer]);
+  assert.equal(pending.state, "waiting_review");
+  assert.deepEqual(pending.state_reasons, ["followup_awaiting_review"]);
+  assert.equal(pending.review.workflow_id, WF2);
+  assert.equal(pending.review.latest, null);
+  const reviewed = state([...done, feedback, answer, review("approved", "none", { workflow_id: WF2, origin_event_id: "issue_comment:103" })]);
+  assert.equal(reviewed.state, "ready");
+  const refused = state([...done, feedback, answer, review("changes_requested", "F1=open", { workflow_id: WF2, origin_event_id: "issue_comment:103" })]);
+  assert.equal(refused.state, "waiting_fix");
+});
+
+test("a clean cleanup keeps the approval", () => {
+  assert.equal(state([review("approved"), cleanup("clean")]).state, "waiting_consistency");
+});
+
+test("a cleanup that pushed needs an approval of the new head", () => {
+  const cleaned = cleanup("cleaned", { before_head_sha: OLD, after_head_sha: HEAD, cleanup_items: "C1=cleaned" });
+  const before = state([review("approved", "none", { head_sha: OLD }), cleaned]);
+  assert.equal(before.state, "waiting_review");
+  const afterReview = state([review("approved", "none", { head_sha: OLD }), cleaned, review("approved", "none", { workflow_id: WF2 })]);
+  assert.equal(afterReview.state, "waiting_consistency");
+});
+
+test("cleanup is not repeated after a fix that follows the cleanup review", () => {
+  const cleaned = cleanup("cleaned", { before_head_sha: OLD, after_head_sha: NEWER, cleanup_items: "C1=cleaned" });
+  const comments = [review("approved", "none", { head_sha: OLD }), cleaned, review("approved", "none", { workflow_id: WF2 })];
+  const unchecked = state(comments);
+  assert.deepEqual(unchecked.needs, { compare: [NEWER] });
+  assert.equal(state(comments, {}, { ancestry: { [NEWER]: "ahead" } }).state, "waiting_consistency");
+  for (const relation of ["diverged", "behind", "unknown"]) {
+    assert.equal(state(comments, {}, { ancestry: { [NEWER]: relation } }).state, "approved_waiting_cleanup", relation);
+  }
+});
+
+test("a blocked cleanup stops the flow", () => {
+  const result = state([review("approved"), cleanup("blocked", { cleanup_items: "C1=blocked" })]);
+  assert.equal(result.state, "stopped");
+  assert.deepEqual(result.state_reasons, ["cleanup_blocked"]);
+  assert.equal(result.next, "user");
+});
+
+test("items left for a decision are listed", () => {
+  const result = state([review("approved"), cleanup("needs_decision", { cleanup_items: "C1=cleaned,C2=needs_decision,C3=deferred" })]);
+  assert.equal(result.state, "waiting_consistency");
+  assert.deepEqual(result.cleanup.pending_items.map((item) => item.id), ["C2", "C3"]);
+});
+
+test("a cleanup from before the user's revision request does not count", () => {
+  const result = state([cleanup("clean"), revisionRequest({ head_sha: OLD }), review("approved")]);
+  assert.equal(result.state, "approved_waiting_cleanup");
+  assert.equal(result.cleanup.round_started_by, "issue_comment:101");
+  assert.equal(state([revisionRequest({ head_sha: OLD }), review("approved"), cleanup("clean")]).state, "waiting_consistency");
+});
+
+test("a consistency check for this head and this base makes the pull request ready", () => {
+  const result = state([review("approved"), cleanup("clean"), consistency("approved")]);
+  assert.equal(result.state, "ready");
+  assert.equal(result.next, "final_confirmation");
+});
+
+test("a consistency check is void after the base branch moves or the head changes", () => {
+  const comments = [review("approved"), cleanup("clean"), consistency("approved")];
+  const moved = state(comments, { base_sha: BASE2 });
+  assert.equal(moved.state, "waiting_consistency");
+  assert.deepEqual(moved.state_reasons, ["base_advanced"]);
+  const unknown = state(comments, { base_sha: null });
+  assert.deepEqual(unknown.state_reasons, ["base_unknown"]);
+  const stale = state([review("approved"), cleanup("clean"), consistency("approved", { head_sha: OLD })]);
+  assert.deepEqual(stale.state_reasons, ["head_changed"]);
+});
+
+test("consistency findings wait for a fix, and a decision for the user stops", () => {
+  const findings = state([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]);
+  assert.equal(findings.state, "waiting_fix");
+  const decision = state([review("approved"), cleanup("clean"), consistency("needs_user_decision")]);
+  assert.equal(decision.state, "stopped");
+  assert.deepEqual(decision.state_reasons, ["consistency_needs_user_decision"]);
+});
+
+test("a required user request stops until it is answered or withdrawn", () => {
+  const base = [review("changes_requested", "F9=open")];
+  const waiting = state([...base, userRequest("waiting", { items: "F9" })]);
+  assert.equal(waiting.state, "stopped");
+  assert.deepEqual(waiting.state_reasons, ["user_request_waiting"]);
+  assert.equal(waiting.state_without_stop, "waiting_fix");
+  assert.equal(waiting.review.latest.decision, "changes_requested");
+  assert.equal(state([...base, userRequest("waiting"), userRequest("answered")]).state, "waiting_fix");
+  assert.equal(state([...base, userRequest("waiting"), userRequest("withdrawn")]).state, "waiting_fix");
+});
+
+test("a declined required request keeps the stop, also after the head moves", () => {
+  const comments = [review("changes_requested", "F9=open"), userRequest("waiting", { head_sha: OLD }), userRequest("declined", { head_sha: OLD })];
+  const declined = state(comments);
+  assert.equal(declined.state, "stopped");
+  assert.deepEqual(declined.state_reasons, ["user_request_declined"]);
+  assert.equal(state([...comments, userRequest("answered", { head_sha: OLD })]).state, "waiting_fix");
+});
+
+test("an optional request, an untrusted result, and a result without a request do not change the stop", () => {
+  const optional = state([review("approved"), userRequest("waiting", { required: "no" })]);
+  assert.equal(optional.state, "approved_waiting_cleanup");
+  assert.equal(optional.user_requests[0].blocking, false);
+  const untrusted = state([userRequest("waiting"), { body: userRequest("answered"), author: "outsider" }]);
+  assert.equal(untrusted.state, "stopped");
+  const orphan = state([userRequest("answered")]);
+  assert.equal(orphan.state, "waiting_review");
+  assert.equal(orphan.diagnostics[0].problem, "user_request_result_without_request");
+  assert.equal(untrusted.user_requests[0].request_id, REQ);
+});
+
+test("a blocked review or follow-up stops", () => {
+  assert.deepEqual(state([review("blocked")]).state_reasons, ["review_blocked"]);
+  const blocked = state([review("changes_requested", "F1=open"), followup("blocked", "F1=blocked", { reviewed_head_sha: HEAD })]);
+  assert.deepEqual(blocked.state_reasons, ["followup_blocked"]);
+  const resumed = state([review("blocked"), review("changes_requested", "F1=open")]);
+  assert.equal(resumed.state, "waiting_fix");
+});
+
+test("a formal review that requests changes on the approved head is not ignored", () => {
+  const formal = {
+    id: "pull_review:900",
+    kind: "pull_review",
+    rest_id: 900,
+    node_id: "review900",
+    author: "maintainer",
+    author_type: "User",
+    created_at: "2026-01-01T01:00:00Z",
+    updated_at: null,
+    edited: false,
+    body: "Please change this.",
+    review_state: "CHANGES_REQUESTED",
+    commit_id: HEAD,
+  };
+  const base = snapshot([review("approved"), cleanup("clean")]);
+  const result = computeStatus({ ...base, events: [...base.events, formal] });
+  assert.equal(result.state, "waiting_fix");
+  assert.deepEqual(result.state_reasons, ["formal_review_requests_changes"]);
+  assert.deepEqual(result.later_feedback, ["pull_review:900"]);
+  const old = computeStatus({ ...base, events: [...base.events, { ...formal, commit_id: OLD }] });
+  assert.equal(old.state, "waiting_consistency");
+  const approvedLater = { ...formal, id: "pull_review:901", rest_id: 901, created_at: "2026-01-01T02:00:00Z", review_state: "APPROVED" };
+  const withdrawn = computeStatus({ ...base, events: [...base.events, formal, approvedLater] });
+  assert.equal(withdrawn.state, "waiting_consistency");
+  const outsider = computeStatus({ ...base, events: [...base.events, { ...formal, author: "outsider" }] });
+  assert.equal(outsider.state, "waiting_consistency");
+});
+
+test("the user's revision request waits for the fix before anything else", () => {
+  const result = state([review("approved"), cleanup("clean"), consistency("approved"), revisionRequest()]);
+  assert.equal(result.state, "waiting_fix");
+  assert.deepEqual(result.state_reasons, ["user_revision_requested"]);
+  const pushed = state([review("approved", "none", { head_sha: OLD }), revisionRequest({ head_sha: OLD })]);
+  assert.equal(pushed.state, "waiting_review");
+});
+
+test("a comment with two records, a malformed record, and an unknown record are reported and not used", () => {
+  const result = state([`${review("approved")}\n\n${cleanup("clean")}`, review("approved", "none", { head_sha: "short" }), review("approved").replace(":v1", ":v9")]);
+  assert.equal(result.state, "waiting_review");
+  assert.deepEqual(result.diagnostics.map((item) => item.problem), ["multiple_records", "malformed_record", "unknown_record"]);
+});
+
+test("counts completed unchanged dispute rounds per finding", () => {
+  const open = (extra) => review("changes_requested", "F1=open,F2=open", extra);
+  const refuse = followup("not_applied", "F1=not_applied,F2=applied", { reviewed_head_sha: HEAD });
+  const result = state([open(), refuse, open(), refuse, open()]);
+  const rounds = Object.fromEntries(result.review.findings.map((f) => [f.id, f.unchanged_dispute_rounds]));
+  assert.deepEqual(rounds, { F1: 2, F2: 0 });
+});
+
+test("a merged or closed pull request needs nothing", () => {
+  const merged = state([review("approved")], { pr: { ...snapshot().pr, state: "merged" } });
+  assert.equal(merged.state, "merged");
+  assert.equal(merged.next, "none");
+  assert.equal(state([], { pr: { ...snapshot().pr, state: "closed" } }).state, "closed");
+});
+
+test("a fork or an author without push makes the pull request untrusted", () => {
+  const fork = state([], { pr: { ...snapshot().pr, is_cross_repository: true, author: "outsider" } });
+  assert.equal(fork.pr_trust.trusted, false);
+  assert.deepEqual(fork.pr_trust.reasons, ["fork", "author_no_push_permission"]);
+  assert.equal(state([]).pr_trust.trusted, true);
+});
+
+test("the same records give the same answer, in any input order", () => {
+  const comments = [review("changes_requested", "F1=open", { head_sha: OLD }), followup("applied", "F1=applied"), review("approved", "F1=resolved"), cleanup("clean"), consistency("approved")];
+  const first = snapshot(comments);
+  const shuffled = { ...first, events: [...first.events].reverse() };
+  assert.deepEqual(computeStatus(shuffled), computeStatus(first));
+  assert.equal(computeStatus(first).state, "ready");
+  assert.equal(computeStatus(first).review.workflow_id, WF);
+});

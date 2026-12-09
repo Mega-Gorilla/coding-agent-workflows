@@ -6,14 +6,32 @@ This file provides guidance to Claude Code when working in this repository.
 
 This repository packages GitHub-centric agent workflows for Claude Code and Codex. The primary artifacts are cross-agent Skills, not application code.
 
-The workflow intentionally has no execution runtime. PR resolution, GitHub reads, polling, deadlines, trust and HEAD checks, review decisions, follow-up decisions, and convergence control are described in `SKILL.md` and `references/` and executed with existing `gh` and `git` tools. Do not add `runtime/` or `scripts/runtime/` without documented repeated failures from cross-repository watch/loop pilots described in Issue #1.
+Judgment stays in the Skills and the agents. PR resolution, polling, deadlines, review decisions, follow-up decisions, and convergence control of the existing Skills are described in `SKILL.md` and `references/` and executed with existing `gh` and `git` tools.
 
-The installers are an explicit exception: they use deterministic code for file backup, migration, hashing, manifests, and restoration safety.
+Deterministic code is allowed in two places only:
+
+- The installers, for file backup, migration, hashing, manifests, and restoration safety.
+- The bridge helper in `helper/`, for the Claude-implements / Codex-reviews workflow planned in `docs/plans/2026-12-09-claude-codex-bridge/` (Issue #16). It exists because re-reading GitHub records, checking trust, edits, and SHAs, starting Codex with fixed permissions, and posting exactly once must behave the same way every time.
+
+The helper is kept small by these rules. Changing them needs a plan update first.
+
+- Node.js with no external dependencies. No `package.json` dependencies, no build step.
+- It never runs as a daemon and never polls. Monitoring belongs to the agents' own features.
+- It makes no review or fix decisions, and never rewrites, summarizes, or re-asks an agent's output.
+- It does not compose the request text sent to Codex.
+- It stores no decisions locally. Validity is recomputed from GitHub records and the current SHAs on every call. Local files are limited to run logs and chat notes, and losing them must not block the workflow.
+- It does not pin model names or reasoning effort.
+- Arguments go to `gh` and other programs as arrays, never through a shell.
+- Add a command only after checking that a Skill or an existing CLI feature cannot do the job.
+- `status` is read-only: it must not write to GitHub or start Codex.
+
+Do not add any other runtime, generated script, or committed state file.
 
 ## Layout
 
 - `skills/<kebab-name>/SKILL.md`: primary Claude Code and Codex workflow.
 - `skills/<name>/references/`: protocol and examples loaded by that Skill.
+- `helper/`: the bridge helper (`bridge.mjs`, `lib/`, `test/`). It is not installed yet; it moves into the entry Skill's folder when that Skill ships, because the installers copy every folder under `skills/`.
 - `legacy/claude-commands/`: historical Claude Code command prompts; not installed normally.
 - `docs/migration.md`: migration and restore instructions.
 - `docs/plans/`: current plan documents, named `YYYY-MM-DD-<topic>.md`, or a folder `YYYY-MM-DD-<topic>/` with a `README.md` when a plan is split into several files. Child Issues are created from the plan.
@@ -86,5 +104,6 @@ Test installers only against scratch roots. Never test destructive migration aga
 - Parse PowerShell and POSIX installers before running them.
 - Exercise fresh install, repeat install, modified-file protection, dry-run legacy detection, explicit backup migration, force update, Windows PowerShell 5.1, and PowerShell/POSIX manifest alternation in scratch roots.
 - Verify that `-WhatIf` / `--dry-run` leaves every scratch agent root byte-identical, including with migration requested, and that a newer -> older -> newer package sequence refuses the downgrade, keeps the manifest unchanged, and still updates the newer Skills afterward. Also cover an existing manifest with a missing, empty, or invalid-JSON `packageVersion`, a manifest whose `packageVersion` line is readable but whose JSON is truncated, has appended garbage, or has an inserted unknown line, cross-acceptance of manifests written by every installer (with and without migrations), a second and third `--migrate-legacy` run by every writer order followed by a normal run of every installer, an invalid package `VERSION` on a fresh root, and version grammar boundaries (4 vs 5 components, 9 vs 10 digits) with identical exit codes in both installers.
-- Confirm `.md` and `.sh` use LF and `.ps1` uses CRLF according to `.gitattributes`.
+- Confirm `.md`, `.sh`, and `.mjs` use LF and `.ps1` uses CRLF according to `.gitattributes`.
+- Run `node --test "helper/test/*.test.mjs"` after any change under `helper/`. The tests use synthetic records only; they must not call GitHub, start Codex, or read real credentials. When a state rule changes, update `helper/README.md` and the plan in the same change.
 - Verify that the three protocol references (`pr-review`, `pr-followup`, `pr-cleanup`) have the same SHA-256, and that `pr-cleanup` documents the same status set, item outcomes, deletion safety rules, and `coding-agent-cleanup:v1` fields in `SKILL.md`, `references/cleanup.md`, `references/examples.md`, and README.
