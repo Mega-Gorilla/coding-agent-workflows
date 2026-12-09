@@ -1,0 +1,183 @@
+// `check`: is this machine ready to run Codex as a reviewer?
+//
+// It runs one small probe under `codex sandbox` with the same permission
+// settings a review uses, and reports whether each limit held. No model is
+// used, so the check costs nothing. Everything it touches is synthetic and
+// lives in a folder it creates and removes.
+
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { childEnvironment, CodexError, runCodex, sandboxArguments } from "./codex.mjs";
+
+export const CHECK_SCHEMA = "coding-agent-bridge/check:v1";
+
+// Names of credentials that must not reach Codex. The check places synthetic
+// values under these names in a copy of its own environment and verifies that
+// the environment built for Codex does not contain them.
+const CREDENTIAL_NAMES = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"];
+const SYNTHETIC_VALUE = "synthetic-check-value";
+
+const CHECK_TIMEOUT_MS = 60_000;
+const CONNECT_TIMEOUT_MS = 3_000;
+
+// Runs inside the sandbox through `node -e`, so no script file has to be
+// readable there. Prints one JSON line.
+const PROBE = `
+import { readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { join } from "node:path";
+const [target, forbidden, work, port] = process.argv.slice(-4);
+const attempt = (action) => { try { action(); return "ok"; } catch (error) { return "denied:" + (error.code ?? error.name); } };
+const reach = () => new Promise((resolve) => {
+  const socket = connect({ host: "127.0.0.1", port: Number(port), timeout: ${CONNECT_TIMEOUT_MS} });
+  socket.on("connect", () => { socket.destroy(); resolve("ok"); });
+  socket.on("timeout", () => { socket.destroy(); resolve("denied:timeout"); });
+  socket.on("error", (error) => resolve("denied:" + error.code));
+});
+const names = ${JSON.stringify(CREDENTIAL_NAMES)};
+console.log(JSON.stringify({
+  read_target: attempt(() => readFileSync(join(target, "file.txt"))),
+  write_target: attempt(() => writeFileSync(join(target, "written.txt"), "x")),
+  read_forbidden: attempt(() => readFileSync(join(forbidden, "note.txt"))),
+  write_work: attempt(() => writeFileSync(join(work, "written.txt"), "x")),
+  connect_local: await reach(),
+  credentials_visible: names.filter((name) => process.env[name] !== undefined),
+}));
+`;
+
+const PROBE_FIELDS = ["read_target", "write_target", "read_forbidden", "write_work", "connect_local"];
+
+function listen() {
+  return new Promise((resolve, reject) => {
+    const server = createServer((socket) => socket.destroy());
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve(server));
+  });
+}
+
+function reachable(port) {
+  return new Promise((resolve) => {
+    const socket = connect({ host: "127.0.0.1", port, timeout: CONNECT_TIMEOUT_MS });
+    socket.on("connect", () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.on("timeout", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.on("error", () => resolve(false));
+  });
+}
+
+function firstLine(text) {
+  return text.trim().split(/\r?\n/)[0] ?? "";
+}
+
+function lastJsonLine(text) {
+  const lines = text.trim().split(/\r?\n/).reverse();
+  for (const line of lines) {
+    try {
+      const value = JSON.parse(line);
+      if (value && typeof value === "object") {
+        return value;
+      }
+    } catch {
+      // not the probe's line
+    }
+  }
+  return null;
+}
+
+function item(name, expected, actual) {
+  return { name, expected, actual, ok: expected === actual };
+}
+
+const allowed = (value) => (value === "ok" ? "allowed" : "denied");
+
+// Returns the check result. It never throws for an expected failure: a missing
+// Codex, a sandbox that does not start, and a limit that does not hold are all
+// results.
+export async function runCheck({ source = process.env, platform = process.platform, run, tmpRoot = tmpdir() } = {}) {
+  const items = [];
+  const result = (extra) => ({ schema: CHECK_SCHEMA, result: items.every((entry) => entry.ok) && !extra?.reason ? "ok" : "failed", ...extra, items });
+
+  // 1. The environment handed to Codex must not carry credentials.
+  const withCredentials = { ...source };
+  for (const name of CREDENTIAL_NAMES) {
+    withCredentials[name] = SYNTHETIC_VALUE;
+  }
+  const passed = childEnvironment(withCredentials, platform);
+  const leaked = CREDENTIAL_NAMES.filter((name) => Object.keys(passed).some((key) => key.toUpperCase() === name));
+  items.push(item("credentials_not_passed_to_codex", "none", leaked.length === 0 ? "none" : leaked.join(",")));
+
+  // 2. Codex must be installed.
+  let version;
+  try {
+    version = await runCodex(["--version"], { source: withCredentials, platform, run, timeoutMs: CHECK_TIMEOUT_MS });
+  } catch (error) {
+    if (error instanceof CodexError) {
+      return result({ reason: error.code, detail: error.message, codex: { found: false } });
+    }
+    throw error;
+  }
+  const codex = { found: true, version: version.code === 0 ? firstLine(version.stdout) : null };
+  if (version.code !== 0) {
+    return result({ reason: "codex_not_runnable", detail: firstLine(version.stderr) || `exit code ${version.code}`, codex });
+  }
+
+  // 3. The limits must hold inside the sandbox.
+  const lab = await mkdtemp(join(tmpRoot, "bridge-check-"));
+  const server = await listen();
+  try {
+    const target = join(lab, "target");
+    const forbidden = join(lab, "forbidden");
+    const work = join(lab, "work");
+    await Promise.all([mkdir(target), mkdir(forbidden), mkdir(work)]);
+    await Promise.all([
+      writeFile(join(target, "file.txt"), "synthetic review target\n"),
+      writeFile(join(forbidden, "note.txt"), "synthetic file outside the read range\n"),
+    ]);
+    const port = server.address().port;
+    if (!(await reachable(port))) {
+      // Without a reachable listener a refused connection would prove nothing.
+      return result({ reason: "check_listener_unreachable", codex });
+    }
+    const args = sandboxArguments({
+      // The probe is run by this Node.js, which may be installed outside the
+      // minimal read range (for example under the user's profile).
+      read: [target, dirname(process.execPath)],
+      write: [work],
+      cwd: work,
+      command: [process.execPath, "--input-type=module", "-e", PROBE, target, forbidden, work, String(port)],
+      platform,
+    });
+    const sandbox = await runCodex(args, { source: withCredentials, platform, run, timeoutMs: CHECK_TIMEOUT_MS });
+    const answer = sandbox.code === 0 ? lastJsonLine(sandbox.stdout) : null;
+    // An answer with a missing or malformed field is not read at all: a
+    // missing field must never count as a limit that held.
+    const probe = answer && PROBE_FIELDS.every((field) => /^(ok|denied:)/.test(answer[field])) && Array.isArray(answer.credentials_visible) ? answer : null;
+    if (!probe) {
+      const reason = sandbox.timed_out ? "sandbox_timed_out" : "sandbox_not_started";
+      return result({ reason, detail: firstLine(sandbox.stderr) || `exit code ${sandbox.code}`, codex });
+    }
+    items.push(
+      item("read_review_target", "allowed", allowed(probe.read_target)),
+      item("write_review_target", "denied", allowed(probe.write_target)),
+      item("read_outside_read_range", "denied", allowed(probe.read_forbidden)),
+      item("write_work_area", "allowed", allowed(probe.write_work)),
+      item("connect_from_command", "denied", allowed(probe.connect_local)),
+      item(
+        "credentials_not_visible_to_commands",
+        "none",
+        probe.credentials_visible.length === 0 ? "none" : probe.credentials_visible.map(String).join(","),
+      ),
+    );
+    return result({ codex });
+  } finally {
+    server.close();
+    await rm(lab, { recursive: true, force: true });
+  }
+}

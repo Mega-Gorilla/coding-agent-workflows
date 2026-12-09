@@ -3,12 +3,16 @@
 // Commands print one JSON object on standard output.
 //
 //   node bridge.mjs status <target> [--repo owner/name]
+//   node bridge.mjs check
+//   node bridge.mjs project-chat [<chat-id>] [--repo owner/name]
 //
-// Exit codes: 0 the command ran (read `state`), 1 it could not run, 2 usage.
+// Exit codes: 0 the command ran (read `state` or `result`), 1 it could not
+// run, 2 usage.
 
 import { pathToFileURL } from "node:url";
+import { runCheck } from "./lib/check.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
-import { readProjectChat } from "./lib/registry.mjs";
+import { isChatId, readProjectChat, RegistryError, writeProjectChat } from "./lib/registry.mjs";
 import { ChangedWhileReadingError, collectAncestry, collectIssueKind, collectSnapshot, collectVersion, sameVersion } from "./lib/snapshot.mjs";
 import { computeStatus, SCHEMA } from "./lib/status.mjs";
 import { parseRepository, parseTarget, UsageError } from "./lib/target.mjs";
@@ -17,14 +21,20 @@ import { parseRepository, parseTarget, UsageError } from "./lib/target.mjs";
 // moved during a read.
 const READ_ATTEMPTS = 3;
 
-const USAGE = "usage: node bridge.mjs status <target> [--repo owner/name]";
+export const PROJECT_CHAT_SCHEMA = "coding-agent-bridge/project-chat:v1";
 
-function parseArguments(argv) {
-  const [command, ...rest] = argv;
-  if (command !== "status") {
-    throw new UsageError(command ? `unknown command: ${command}` : "missing command");
-  }
-  let target = null;
+const USAGE = [
+  "usage: node bridge.mjs status <target> [--repo owner/name]",
+  "       node bridge.mjs check",
+  "       node bridge.mjs project-chat [<chat-id>] [--repo owner/name]",
+].join("\n");
+
+const COMMANDS = ["status", "check", "project-chat"];
+
+// Splits the arguments after the command into positional values and the
+// `--repo` option. No other option exists yet.
+function splitArguments(rest) {
+  const positional = [];
   let repository = null;
   for (let index = 0; index < rest.length; index += 1) {
     const value = rest[index];
@@ -36,16 +46,54 @@ function parseArguments(argv) {
       repository = parseRepository(rest[index]);
     } else if (value.startsWith("--")) {
       throw new UsageError(`unknown option: ${value}`);
-    } else if (target === null) {
-      target = parseTarget(value);
     } else {
-      throw new UsageError("only one target is accepted");
+      positional.push(value);
     }
   }
-  if (target === null) {
-    throw new UsageError("missing target");
+  return { positional, repository };
+}
+
+function parseArguments(argv) {
+  const [command, ...rest] = argv;
+  if (!COMMANDS.includes(command)) {
+    throw new UsageError(command ? `unknown command: ${command}` : "missing command");
   }
-  return { target, repository };
+  const { positional, repository } = splitArguments(rest);
+  if (command === "status") {
+    if (positional.length > 1) {
+      throw new UsageError("only one target is accepted");
+    }
+    if (positional.length === 0) {
+      throw new UsageError("missing target");
+    }
+    return { command, target: parseTarget(positional[0]), repository };
+  }
+  if (command === "check") {
+    if (positional.length > 0 || repository) {
+      throw new UsageError("check takes no arguments");
+    }
+    return { command };
+  }
+  if (positional.length > 1) {
+    throw new UsageError("only one chat id is accepted");
+  }
+  if (positional.length === 1 && !isChatId(positional[0])) {
+    throw new UsageError("invalid chat id: expected the UUID that Codex prints");
+  }
+  return { command, chatId: positional[0] ?? null, repository };
+}
+
+// Registers the project chat of a repository, or reports whether one is
+// registered. Whether the chat can be resumed is only known when it is used,
+// because finding that out needs a model run.
+export async function projectChat(gh, { chatId, repository }, { read = readProjectChat, write = writeProjectChat } = {}) {
+  const { owner, repo } = repository ?? parseRepository(await currentRepository(gh));
+  const name = `${owner}/${repo}`;
+  if (chatId === null) {
+    return { schema: PROJECT_CHAT_SCHEMA, repository: name, ...(await read(name)), changed: false };
+  }
+  const { changed } = await write(name, chatId);
+  return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered: true, changed };
 }
 
 export async function status(gh, { target, repository }, { projectChat = readProjectChat } = {}) {
@@ -87,9 +135,19 @@ export async function status(gh, { target, repository }, { projectChat = readPro
   throw new ChangedWhileReadingError(`the head or the base branch of the pull request changed during each of ${READ_ATTEMPTS} reads; run status again`);
 }
 
+async function run(gh, parsed) {
+  if (parsed.command === "check") {
+    return runCheck();
+  }
+  if (parsed.command === "project-chat") {
+    return projectChat(gh, parsed);
+  }
+  return status(gh, parsed);
+}
+
 export async function main(argv, { gh = createGh(), write = (text) => process.stdout.write(text) } = {}) {
   try {
-    const result = await status(gh, parseArguments(argv));
+    const result = await run(gh, parseArguments(argv));
     write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   } catch (error) {
@@ -97,7 +155,7 @@ export async function main(argv, { gh = createGh(), write = (text) => process.st
       write(`${JSON.stringify({ error: { code: "usage", message: error.message, usage: USAGE } }, null, 2)}\n`);
       return 2;
     }
-    if (error instanceof ChangedWhileReadingError) {
+    if (error instanceof ChangedWhileReadingError || error instanceof RegistryError) {
       write(`${JSON.stringify({ error: { code: error.code, message: error.message } }, null, 2)}\n`);
       return 1;
     }
