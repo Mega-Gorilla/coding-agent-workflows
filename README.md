@@ -2,7 +2,7 @@
 
 **Claude CodeとCodexで、PRのcleanup・レビュー・修正・再レビュー・承認までを安全に進めるGitHubワークフロー集です。**
 
-[MIT License](LICENSE) · [ワークフロー設計](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/1) · [次期計画](docs/plans/2026-12-09-claude-codex-bridge.md) · [移行ガイド](docs/migration.md)
+[MIT License](LICENSE) · [ワークフロー設計](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/1) · [次期計画](docs/plans/2026-12-09-claude-codex-bridge/README.md) · [移行ガイド](docs/migration.md)
 
 単発のレビューだけでなく、次の更新を待つwatch、承認まで反復するloop、PRが新しく持ち込んだ技術負債を整理するcleanupを提供します。Claude CodeとCodexで同じSkill名とPR指定方法を利用できます。
 

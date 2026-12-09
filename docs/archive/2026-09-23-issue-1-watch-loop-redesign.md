@@ -2,7 +2,7 @@
 
 > [!NOTE]
 > この文書は旧計画の保存用の写しです。今後は更新しません。
-> 現在の計画は [Claude–Codex 橋渡し計画](../plans/2026-12-09-claude-codex-bridge.md) を参照してください。
+> 現在の計画は [Claude–Codex 橋渡し計画](../plans/2026-12-09-claude-codex-bridge/README.md) を参照してください。
 
 | 項目 | 内容 |
 | --- | --- |
