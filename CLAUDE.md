@@ -16,6 +16,8 @@ The installers are an explicit exception: they use deterministic code for file b
 - `skills/<name>/references/`: protocol and examples loaded by that Skill.
 - `legacy/claude-commands/`: historical Claude Code command prompts; not installed normally.
 - `docs/migration.md`: migration and restore instructions.
+- `docs/plans/`: current plan documents, named `YYYY-MM-DD-<topic>.md`. Child Issues are created from the plan.
+- `docs/archive/`: superseded plans and pilot records. Do not update them; add new records to `docs/plans/` or a child Issue.
 - `install.ps1` and `install.sh`: feature-equivalent installers.
 - `VERSION`: package version recorded in install manifests.
 
