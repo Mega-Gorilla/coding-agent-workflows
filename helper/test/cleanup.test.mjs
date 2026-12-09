@@ -116,76 +116,92 @@ test("cleanup finds nothing to do when no run was cut short", windowsOnly, async
     assert.deepEqual(await cleanup({ tmpRoot, list }), {
       schema: "coding-agent-bridge/cleanup:v1",
       result: "clean",
-      folders: { removed: [], not_removed: [], in_use: 1 },
-      processes: { listed: null, stopped: [], not_stopped: [] },
+      folders: { removed: [], kept: [], not_removed: [], in_use: 1 },
+      programs: { listed: null, found: [] },
     });
     assert.equal((await readdir(tmpRoot)).length, 4);
     await scratch.remove();
   });
 });
 
-test("after a run is killed, its direct programs end with it, and cleanup removes the rest", windowsOnly, async () => {
+test("after a run is killed, cleanup reports what still runs, stops nothing, and removes the folder once it can", windowsOnly, async () => {
   await withTmpRoot(async (tmpRoot, started) => {
     const killed = await startRun(tmpRoot, started);
     const going = await startRun(tmpRoot, started);
     assert.deepEqual(await cleanup({ tmpRoot }), {
       schema: "coding-agent-bridge/cleanup:v1",
       result: "clean",
-      folders: { removed: [], not_removed: [], in_use: 2 },
-      processes: { listed: null, stopped: [], not_stopped: [] },
+      folders: { removed: [], kept: [], not_removed: [], in_use: 2 },
+      programs: { listed: null, found: [] },
     });
 
     // The run is ended from outside: it gets no chance to tidy up.
     killed.child.kill();
     await until(() => !alive(killed.run) && !alive(killed.middle), "the run and what it started directly to end");
     // What Windows does not end: the command behind the middle program, and
-    // the folder.
+    // the folder. Nothing tells that command from a program of the user's
+    // that names the folder, so it is left alone, and so is the folder.
     assert.equal(alive(killed.command), true);
-    assert.deepEqual((await readdir(tmpRoot)).filter((name) => SCRATCH_NAME.test(name)).sort(), [killed.name, going.name].sort());
+    for (const attempt of ["first", "second"]) {
+      const result = await cleanup({ tmpRoot });
+      assert.deepEqual([result.result, result.reason], ["partial", "programs_running"], attempt);
+      assert.deepEqual(result.folders, { removed: [], kept: [killed.name], not_removed: [], in_use: 1 });
+      assert.deepEqual(result.programs.listed, true);
+      assert.deepEqual(result.programs.found.map(({ pid, folder }) => [pid, folder]), [[killed.command, killed.name]]);
+      assert.ok(!JSON.stringify(result).includes(JSON.stringify(tmpRoot).slice(1, -1)), "paths and command lines are not returned");
+      assert.equal(alive(killed.command), true);
+    }
 
+    // Once the program has ended, the same command removes the folder.
+    process.kill(killed.command);
+    await until(() => !alive(killed.command), "the command to end");
     const result = await cleanup({ tmpRoot });
-    assert.equal(result.result, "cleaned");
-    assert.deepEqual(result.folders, { removed: [killed.name], not_removed: [], in_use: 1 });
-    assert.deepEqual(result.processes.stopped.map((entry) => entry.pid), [killed.command]);
-    assert.deepEqual([result.processes.listed, result.processes.not_stopped], [true, []]);
-    assert.ok(!JSON.stringify(result).includes(tmpRoot), "paths and command lines are not returned");
-    await until(() => !alive(killed.command), "the command that was left behind to end");
+    assert.deepEqual([result.result, result.folders], ["cleaned", { removed: [killed.name], kept: [], not_removed: [], in_use: 1 }]);
+    assert.deepEqual(result.programs, { listed: true, found: [] });
 
     // The run that is still going was left alone.
     assert.deepEqual([alive(going.run), alive(going.middle), alive(going.command)], [true, true, true]);
     assert.deepEqual((await readdir(tmpRoot)).filter((name) => SCRATCH_NAME.test(name)), [going.name]);
-    // Running it again changes nothing.
     assert.equal((await cleanup({ tmpRoot })).result, "clean");
   });
 });
 
-test("cleanup says so when it could not confirm that nothing is running", windowsOnly, async () => {
+test("a folder is kept, for a later cleanup to find, while it is not known to be free", windowsOnly, async () => {
   await withTmpRoot(async (tmpRoot) => {
     const name = "bridge-check-0123456789ab";
+    const other = "bridge-review-ba9876543210";
     await mkdir(join(tmpRoot, name, "work"), { recursive: true });
-    const unlisted = await cleanup({ tmpRoot, list: async () => null });
-    assert.deepEqual([unlisted.result, unlisted.reason], ["partial", "processes_not_listed"]);
-    assert.deepEqual(unlisted.folders, { removed: [name], not_removed: [], in_use: 0 });
-
-    // A program that cannot be stopped is reported, and never this process
-    // or the ones that started it, whatever their command lines say.
-    await mkdir(join(tmpRoot, name));
-    const path = join(tmpRoot, name).toUpperCase();
-    const list = async () => [
-      { pid: 4242, parent: 1, name: "stubborn.exe", commandLine: `stubborn.exe "${path}\\work"` },
-      { pid: process.pid, parent: 99, name: "node.exe", commandLine: `node ${path}` },
-      { pid: 99, parent: 1, name: "shell.exe", commandLine: `shell ${path}` },
-      { pid: 7, parent: 1, name: "other.exe", commandLine: "other.exe" },
-    ];
-    const calls = [];
-    const run = async (command, args) => {
-      calls.push([command, ...args]);
-      return { code: 1, signal: null, stdout: "", stderr: "", timed_out: false };
+    await mkdir(join(tmpRoot, other));
+    const started = [];
+    const run = async (command) => {
+      started.push(command);
+      return { code: 0, signal: null, stdout: "", stderr: "", timed_out: false };
     };
-    const stubborn = await cleanup({ tmpRoot, list, run });
-    assert.equal(stubborn.result, "partial");
-    assert.deepEqual(stubborn.processes, { listed: true, stopped: [], not_stopped: [{ pid: 4242, name: "stubborn.exe" }] });
-    assert.deepEqual(calls, [["taskkill", "/PID", "4242", "/T", "/F"]]);
+    // The processes cannot be listed: nothing is removed, however often it
+    // is tried, and it is never reported as clean.
+    for (const attempt of ["first", "second"]) {
+      const unlisted = await cleanup({ tmpRoot, run, list: async () => null });
+      assert.deepEqual([unlisted.result, unlisted.reason], ["partial", "processes_not_listed"], attempt);
+      assert.deepEqual(unlisted.folders, { removed: [], kept: [name, other], not_removed: [], in_use: 0 });
+    }
+    // An editor that has nothing to do with the helper names one folder. It
+    // is reported and not stopped; the other folder is removed. This
+    // process and the ones that started it do not count.
+    const list = async () => [
+      { pid: 4242, parent: 1, name: "editor.exe", commandLine: `editor.exe "${join(tmpRoot, name).toUpperCase()}\\work\\note.txt"` },
+      { pid: process.pid, parent: 99, name: "node.exe", commandLine: `node ${other}` },
+      { pid: 99, parent: 1, name: "shell.exe", commandLine: `shell ${other}` },
+      { pid: 7, parent: 1, name: "hidden.exe", commandLine: "" },
+    ];
+    const result = await cleanup({ tmpRoot, run, list });
+    assert.deepEqual([result.result, result.reason], ["partial", "programs_running"]);
+    assert.deepEqual(result.folders, { removed: [other], kept: [name], not_removed: [], in_use: 0 });
+    assert.deepEqual(result.programs, { listed: true, found: [{ pid: 4242, name: "editor.exe", folder: name }] });
+    assert.deepEqual(started, [], "cleanup starts nothing that could stop a program");
+    assert.deepEqual(await readdir(tmpRoot), [name]);
+    // The editor is closed.
+    assert.equal((await cleanup({ tmpRoot, run, list: async () => [] })).result, "cleaned");
+    assert.deepEqual(await readdir(tmpRoot), []);
   });
 });
 

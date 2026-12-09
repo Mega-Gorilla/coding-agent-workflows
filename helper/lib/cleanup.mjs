@@ -1,6 +1,13 @@
-// `cleanup`: removes what a run left behind when it was killed before it
-// could tidy up: its scratch folder, and programs that are still running
-// with that folder in their command line.
+// `cleanup`: removes the scratch folders that runs left behind because they
+// were killed before they could tidy up.
+//
+// It stops no program. After the helper is killed, what can still be running
+// is a command in Codex's sandbox, and by then the programs that started it
+// are gone: nothing shows that the helper is where it came from. Its command
+// line may name the folder, but so may that of an editor in which the user
+// opened a file from there. So a program that names a folder is reported,
+// and the folder is kept, until the program has ended by itself or the user
+// has ended it. A later `cleanup` then finds the folder and removes it.
 //
 // A run that ends in the ordinary way, is stopped at its time limit, or is
 // cancelled removes its own folder and stops what it started. This command
@@ -18,7 +25,6 @@ import { holdScratch, removeFolder, SCRATCH_NAME } from "./scratch.mjs";
 export const CLEANUP_SCHEMA = "coding-agent-bridge/cleanup:v1";
 
 const LIST_TIMEOUT_MS = 60_000;
-const STOP_TIMEOUT_MS = 30_000;
 
 // Every process with its parent and its command line, in UTF-8, so that a
 // path with other than ASCII characters can be compared.
@@ -58,23 +64,19 @@ function ownLine(processes, pid) {
   return line;
 }
 
-// Stops one process with everything it started. Returns whether it is gone.
-async function stopTree(pid, { env, run }) {
-  const result = await run("taskkill", ["/PID", String(pid), "/T", "/F"], { env, timeoutMs: STOP_TIMEOUT_MS });
-  // 128: there is no such process any more, which is what was wanted.
-  return !result.timed_out && (result.code === 0 || result.code === 128);
-}
-
 // Returns what was found and done:
 //   result     `clean` (nothing was left behind), `cleaned`, or `partial`
-//   folders    { removed: [names], not_removed: [names], in_use: n }
-//   processes  { listed, stopped: [{ pid, name }], not_stopped: [{ pid, name }] }
+//   reason     with `partial`: why something is left
+//   folders    { removed: [names], kept: [names], not_removed: [names], in_use: n }
+//              `kept`: a program may be using it; `not_removed`: it could
+//              not be removed; `in_use`: a run is using it
+//   programs   { listed, found: [{ pid, name, folder }] }
 // Command lines are not returned: they can hold paths and other text that
 // the helper has no reason to pass on.
 export async function cleanup({ tmpRoot = tmpdir(), env = process.env, platform = process.platform, run = runProcess, list = listProcesses, pid = process.pid } = {}) {
-  const folders = { removed: [], not_removed: [], in_use: 0 };
-  const processes = { listed: null, stopped: [], not_stopped: [] };
-  const answer = (result, extra = {}) => ({ schema: CLEANUP_SCHEMA, result, ...extra, folders, processes });
+  const folders = { removed: [], kept: [], not_removed: [], in_use: 0 };
+  const programs = { listed: null, found: [] };
+  const answer = (result, extra = {}) => ({ schema: CLEANUP_SCHEMA, result, ...extra, folders, programs });
   if (platform !== "win32") {
     return answer("unsupported", { reason: "windows_only" });
   }
@@ -111,24 +113,29 @@ export async function cleanup({ tmpRoot = tmpdir(), env = process.env, platform 
       return answer("clean");
     }
 
-    // Programs first: a folder cannot be removed while a program works in it.
+    // The names are random, so a command line with one in it means that
+    // folder. While that is unknown, or a program does name the folder, the
+    // folder stays: it is what a later run finds the rest by.
     const all = await list({ env, run });
-    processes.listed = all !== null;
-    if (all !== null) {
-      const own = ownLine(all, pid);
-      const needles = left.map((folder) => folder.path.toLowerCase());
-      const found = all.filter((entry) => !own.has(entry.pid) && needles.some((needle) => entry.commandLine.toLowerCase().includes(needle)));
-      for (const entry of found) {
-        const stopped = await stopTree(entry.pid, { env, run });
-        (stopped ? processes.stopped : processes.not_stopped).push({ pid: entry.pid, name: entry.name });
-      }
-    }
+    programs.listed = all !== null;
+    const own = ownLine(all ?? [], pid);
     for (const folder of left) {
-      ((await removeFolder(folder.path)) ? folders.removed : folders.not_removed).push(folder.name);
+      const users = (all ?? []).filter((entry) => !own.has(entry.pid) && entry.commandLine.toLowerCase().includes(folder.name));
+      programs.found.push(...users.map((entry) => ({ pid: entry.pid, name: entry.name, folder: folder.name })));
+      if (all === null || users.length > 0) {
+        folders.kept.push(folder.name);
+      } else {
+        ((await removeFolder(folder.path)) ? folders.removed : folders.not_removed).push(folder.name);
+      }
     }
   } finally {
     await Promise.all(left.map((folder) => folder.release()));
   }
-  const complete = folders.not_removed.length === 0 && processes.not_stopped.length === 0 && processes.listed;
-  return answer(complete ? "cleaned" : "partial", processes.listed ? {} : { reason: "processes_not_listed" });
+  if (!programs.listed) {
+    return answer("partial", { reason: "processes_not_listed" });
+  }
+  if (folders.kept.length > 0) {
+    return answer("partial", { reason: "programs_running" });
+  }
+  return folders.not_removed.length > 0 ? answer("partial", { reason: "folders_not_removed" }) : answer("cleaned");
 }
