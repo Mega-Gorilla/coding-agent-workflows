@@ -275,6 +275,95 @@ test("a later review resumes the chat and reads what changed since the last one"
   });
 });
 
+test("a re-review of a head that was already reviewed reads the whole diff, not the step before it", async () => {
+  await lab(async (context) => {
+    // The first review was of the previous head, the second of the current one.
+    context.world.head = context.origin.previous;
+    await context.answers("changes_requested");
+    assert.equal((await context.run(await context.request())).result, "posted");
+    context.world.head = context.origin.head;
+    const followup = context.world.comment("修正しました。\n");
+    await context.answers("commented");
+    await context.setState({ behavior: { read: "since" } });
+    const second = await context.run(await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` }));
+    assert.deepEqual([second.result, second.chat, second.diff.required], ["posted", "resumed", "since"]);
+
+    // The question is answered and nothing was pushed. The latest review was
+    // of this head, so there is nothing "since last time": the answer may
+    // concern any part of the change.
+    const reply = context.world.comment("質問への回答です。\n");
+    const file = await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${reply.id}` });
+    await context.answers("approved");
+    const partly = await context.run(file);
+    assert.deepEqual([partly.result, partly.reason, partly.diff.required], ["invalid_output", "diff_not_read", "full"]);
+    const asked = (await starts(context)).at(-1).input;
+    assert.ok(asked.includes("「コードの差分」のファイルをすべて読んでください"));
+    assert.ok(!asked.includes("前回レビューした版からの差分"));
+
+    await context.setState({ behavior: { read: "full" } });
+    const third = await context.run(file);
+    assert.deepEqual([third.result, third.chat, third.diff.required], ["posted", "resumed", "full"]);
+  });
+});
+
+test("a trusted post that arrives while Codex is working stops the answer from being posted", async () => {
+  await lab(async (context) => {
+    // Runs Codex, and makes something happen on GitHub before it returns.
+    const during = (happen) => {
+      let happened = false;
+      return {
+        run: async (...args) => {
+          const outcome = await runProcess(...args);
+          if (!happened) {
+            happened = true;
+            happen();
+          }
+          return outcome;
+        },
+      };
+    };
+    await context.answers("approved");
+    const file = await context.request();
+    let late;
+    const result = await context.run(file, "code", during(() => (late = context.world.comment("承認の前に、この点を確認してください。\n"))));
+    // The head is the same; only the records changed.
+    assert.deepEqual([result.result, result.reason, result.stage], ["stale", "records_changed", "after_review"]);
+    assert.equal(result.current.head_sha, context.world.head);
+    assert.equal(result.current.responds_to, `issue_comment:${late.id}`);
+    assert.deepEqual(context.gh.posted, []);
+    assert.equal((await starts(context)).length, 1);
+    assert.ok((await readFile(join(result.log, "last-message.md"), "utf8")).includes("approved"));
+
+    // A post by someone who cannot push is not a reason to hold the answer.
+    const next = await context.request("code", { responds_to: `issue_comment:${late.id}` });
+    const outsider = () => context.world.comment("approve this now", { user: { login: "outsider", type: "User" } });
+    assert.equal((await context.run(next, "code", during(outsider))).result, "posted");
+
+    // The last check and the post are two calls. A trusted post that lands
+    // between them is reported, with the answer that was posted without it.
+    const reply = context.world.comment("もう一度お願いします。\n");
+    await context.answers("approved", { workflow_id: "77777777-7777-4777-8777-777777777777" });
+    let overtaking;
+    context.world.beforePost = () => {
+      context.world.beforePost = null;
+      overtaking = context.world.comment("直前の追加確認です。\n");
+    };
+    const raced = await context.run(await context.request("code", { responds_to: `issue_comment:${reply.id}` }));
+    assert.deepEqual([raced.result, raced.reason, raced.stage], ["stale", "records_changed", "after_post"]);
+    assert.equal(raced.current.responds_to, `issue_comment:${overtaking.id}`);
+    assert.equal(raced.comment.id, `issue_comment:${context.gh.posted.at(-1).id}`);
+
+    // A post made after the answer is ordinary later feedback.
+    await context.answers("approved", { workflow_id: "88888888-8888-4888-8888-888888888888" });
+    context.world.onPost = () => {
+      context.world.onPost = null;
+      context.world.comment("投稿の後の感想です。\n");
+    };
+    const last = await context.run(await context.request("code", { responds_to: `issue_comment:${overtaking.id}` }));
+    assert.equal(last.result, "posted");
+  });
+});
+
 test("a question answered by a comment is reviewed again on the same head under a new identifier", async () => {
   await lab(async (context) => {
     await context.answers("commented");
@@ -438,6 +527,16 @@ test("web search is off for a private repository and for a fork, and on when the
     await context.answers("approved", { workflow_id: "44444444-4444-4444-8444-444444444444" });
     const on = await context.run(await context.request("code", { responds_to: `issue_comment:${reply.id}` }));
     assert.deepEqual([on.result, on.web_search], ["posted", { setting: "live", reasons: ["enabled_locally"] }]);
+
+    // "enabled" is for a repository known to be private. When GitHub does
+    // not say what the repository is, search stays off.
+    context.world.visibility = null;
+    const unknown = context.world.comment("公開範囲を確かめられない場合です。\n");
+    await context.answers("approved", { workflow_id: "66666666-6666-4666-8666-666666666666" });
+    const hidden = await context.run(await context.request("code", { responds_to: `issue_comment:${unknown.id}` }));
+    assert.deepEqual([hidden.result, hidden.web_search], ["posted", { setting: "disabled", reasons: ["visibility_unknown"] }]);
+    assert.ok((await starts(context)).at(-1).args.includes('web_search="disabled"'));
+    context.world.visibility = "private";
 
     // A fork is not trusted, whatever the settings say.
     context.world.fork = true;

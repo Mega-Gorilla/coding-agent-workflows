@@ -127,6 +127,11 @@ test("web search is on only when every condition holds", () => {
     [{ visibility: "private" }, ["repository_not_public"]],
     [{ visibility: "internal" }, ["repository_not_public"]],
     [{ visibility: null }, ["visibility_unknown"]],
+    // "enabled" is for a repository that is known to be private.
+    [{ visibility: null, choice: "enabled" }, ["visibility_unknown"]],
+    [{ visibility: undefined, choice: "enabled" }, ["visibility_unknown"]],
+    [{ visibility: "secret", choice: "enabled" }, ["visibility_unknown"]],
+    [{ visibility: null, choice: "disabled" }, ["disabled_locally", "visibility_unknown"]],
     [{ problem: "settings_unreadable" }, ["settings_unreadable"]],
     [{ visibility: "private", choice: "enabled", trusted: false }, ["untrusted_target"]],
     [{ visibility: "private", choice: "disabled" }, ["disabled_locally", "repository_not_public"]],
@@ -139,6 +144,7 @@ test("web search is on only when every condition holds", () => {
   assert.deepEqual(computeStatus(snapshot([])).web_search, { setting: "disabled", reasons: ["visibility_unknown"] });
   assert.deepEqual(computeStatus(snapshot([], { pr: { ...snapshot().pr, visibility: "public", is_cross_repository: true } })).web_search.reasons, ["untrusted_target"]);
   assert.deepEqual(computeStatus(snapshot([], { pr: { ...snapshot().pr, visibility: "private" } }), { search: { choice: "enabled" } }).web_search.setting, "live");
+  assert.deepEqual(computeStatus(snapshot([]), { search: { choice: "enabled" } }).web_search, { setting: "disabled", reasons: ["visibility_unknown"] });
 });
 
 test("the local search setting is read from the bridge home only", async () => {

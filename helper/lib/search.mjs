@@ -58,8 +58,11 @@ export async function readSearchChoice(repository, { home = bridgeHome() } = {})
 
 // Returns { setting: "live" | "disabled", reasons }. Search is on only when
 // every condition holds: the kind of request may search, the target is
-// trusted, the user has not turned it off, and the repository is public or
-// the user has turned search on for it.
+// trusted, the user has not turned it off, and the repository is public, or
+// is known to be private or internal and the user has turned search on for
+// it. A repository whose visibility GitHub did not say is never searched
+// for, whatever the user set: "enabled" is a choice about a repository that
+// is known to be private.
 export function decideSearch({ kind, trusted, visibility, choice = null, problem = null }) {
   const against = [];
   if (!SEARCHING_KINDS.includes(kind)) {
@@ -75,8 +78,10 @@ export function decideSearch({ kind, trusted, visibility, choice = null, problem
     against.push("disabled_locally");
   }
   const isPublic = visibility === "public";
-  if (!isPublic && choice !== "enabled") {
-    against.push(["private", "internal"].includes(visibility) ? "repository_not_public" : "visibility_unknown");
+  if (!isPublic && !["private", "internal"].includes(visibility)) {
+    against.push("visibility_unknown");
+  } else if (!isPublic && choice !== "enabled") {
+    against.push("repository_not_public");
   }
   if (against.length > 0) {
     return { setting: "disabled", reasons: against };

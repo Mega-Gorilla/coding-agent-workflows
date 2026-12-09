@@ -21,7 +21,7 @@ import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./re
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
-import { collectIssueKind, collectSnapshot, collectVersion } from "./snapshot.mjs";
+import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
 import { answerTo, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
@@ -160,21 +160,25 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return answer("no_project_chat", { reason: projectChat.problem ?? "not_registered" });
   }
 
-  const steps = async () => {
-    const { snapshot, status } = await readPullRequest(gh, fixed, { projectChat, search: await readSearchChoice(name, { home }) });
+  // Compares the request with what GitHub says now: the versions, and the
+  // records the request was written from. Returns null while the request
+  // still fits, or the result to give instead. It is asked twice, before
+  // Codex is started and again before its answer is posted, because a push
+  // or a trusted post can arrive while Codex is working.
+  const mismatch = ({ snapshot, status }, stage) => {
     const current = { head_sha: snapshot.pr.head_sha, base_sha: snapshot.base_sha };
     if (snapshot.pr.state !== "open") {
-      return answer("failed", { reason: "pull_request_not_open", current });
+      return ["failed", { reason: "pull_request_not_open", current }];
     }
     if (request.head_sha !== current.head_sha) {
-      return answer("stale", { reason: "head_changed", stage: "before_review", current });
+      return ["stale", { reason: "head_changed", stage, current }];
     }
     if (kind === "consistency" && request.base_sha !== current.base_sha) {
-      return answer("stale", { reason: current.base_sha ? "base_changed" : "base_unknown", stage: "before_review", current });
+      return ["stale", { reason: current.base_sha ? "base_changed" : "base_unknown", stage, current }];
     }
     const existing = answerTo(snapshot, id);
     if (existing && existing.type === KINDS[kind].record) {
-      return answer("duplicate", described(existing));
+      return ["duplicate", described(existing)];
     }
     // The header must say what GitHub says now. Otherwise the request was
     // written before something changed: a review arrived, or a trusted post.
@@ -182,7 +186,18 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const workflows = expected ? [expected.workflow_id, ...(expected.resumable_workflow_id ? [expected.resumable_workflow_id] : [])] : [];
     if (!workflows.includes(request.workflow_id) || request.responds_to !== status.request.responds_to) {
       const reason = expected ? "records_changed" : kind === "consistency" ? "head_not_approved" : "workflow_unclear";
-      return answer("stale", { reason, stage: "before_review", current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null } });
+      return ["stale", { reason, stage, current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null } }];
+    }
+    return null;
+  };
+
+  const steps = async () => {
+    const choice = await readSearchChoice(name, { home });
+    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice });
+    const { snapshot, status } = await read();
+    const early = mismatch({ snapshot, status }, "before_review");
+    if (early) {
+      return answer(...early);
     }
     const search = status.web_search;
     const source = fetchFrom ?? snapshot.pr.clone_url;
@@ -194,24 +209,27 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, source, root });
+      finished = await run({ snapshot, search, source, root, read });
     } finally {
       removed = await removeScratch(root);
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, source, root }) => {
+  const run = async ({ snapshot, search, source, root, read }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
       return answer("failed", { reason: "base_unknown", web_search: search });
     }
-    // The head of the latest earlier review, for the diff "since last time".
-    const earlier = usedRecords(snapshot).filter((record) => record.type === "review").map((record) => record.data.head_sha).findLast((sha) => sha !== headSha) ?? null;
+    // The head the latest review was of, for the diff "since last time".
+    // When that review was of this same head, nothing changed since: the
+    // whole diff is read again, not the step before it.
+    const lastReviewed = usedRecords(snapshot).findLast((record) => record.type === "review")?.data.head_sha ?? null;
+    const previousSha = kind === "code" && lastReviewed !== headSha ? lastReviewed : null;
     let prepared;
     try {
-      prepared = await prepare({ root, source, headSha, baseSha, previousSha: kind === "code" ? earlier : null, withDiff: kind === "code" });
+      prepared = await prepare({ root, source, headSha, baseSha, previousSha, withDiff: kind === "code" });
     } catch (error) {
       if (error instanceof InputError) {
         return answer("failed", { reason: error.code, detail: error.message, web_search: search });
@@ -300,26 +318,21 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return done("unsafe_output", { reason: "secret_like_text", shapes });
     }
 
-    // The versions are read once more: an answer about a version that is no
-    // longer current is not posted.
-    let after;
+    // Everything is read once more. An answer is not posted when the version
+    // is no longer current, or when a trusted post arrived that the request
+    // did not know about: the answer would become the newest decision
+    // without having seen it.
+    let late;
     try {
-      after = await collectVersion(gh, fixed);
+      late = mismatch(await read(), "after_review");
     } catch (error) {
-      if (error instanceof GhError) {
+      if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
         return done("failed", { reason: "versions_not_confirmed", detail: error.message });
       }
       throw error;
     }
-    const current = { head_sha: after.pr.head_sha, base_sha: after.base_sha };
-    if (after.pr.state !== "open") {
-      return done("failed", { reason: "pull_request_not_open", current });
-    }
-    if (current.head_sha !== headSha) {
-      return done("stale", { reason: "head_changed", stage: "after_review", current });
-    }
-    if (kind === "consistency" && current.base_sha !== baseSha) {
-      return done("stale", { reason: "base_changed", stage: "after_review", current });
+    if (late) {
+      return done(...late);
     }
 
     const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${requestIdLine(id)}\n`;
@@ -338,13 +351,18 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let first;
     let stored;
     let latest;
+    let overtaken;
     try {
-      const again = await collectSnapshot(gh, fixed);
-      first = answerTo(again, id);
-      stored = again.events.find((event) => event.id === mine.id) ?? null;
-      latest = { head_sha: again.pr.head_sha, base_sha: again.base_sha };
+      const again = await read();
+      first = answerTo(again.snapshot, id);
+      stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
+      latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, responds_to: again.status.request.responds_to };
+      // A trusted post that the request did not know about, and that was
+      // made before this answer.
+      const order = again.status.events.map((event) => event.id);
+      overtaken = latest.responds_to !== request.responds_to && order.includes(latest.responds_to) && order.indexOf(latest.responds_to) < order.indexOf(mine.id);
     } catch (error) {
-      if (error instanceof GhError) {
+      if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
         return done("failed", { reason: "post_not_verified", detail: error.message, comment: mine });
       }
       throw error;
@@ -356,14 +374,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return done("failed", { reason: "post_not_verified", comment: mine });
     }
     // GitHub cannot be told to accept a comment only for one commit, so a
-    // push can still arrive between the last check and the post. The
-    // comment is then about an older version: it stays, and `status` does
-    // not count it for the new one.
-    if (latest.head_sha !== headSha) {
-      return done("stale", { reason: "head_changed", stage: "after_post", current: latest, ...described(first), comment: mine });
-    }
-    if (kind === "consistency" && latest.base_sha !== baseSha) {
-      return done("stale", { reason: "base_changed", stage: "after_post", current: latest, ...described(first), comment: mine });
+    // push or a post can still arrive between the last check and the post.
+    // The comment stays. For a push, `status` does not count it for the new
+    // version. For a post, the caller is told that the answer did not see it.
+    const outdated = latest.head_sha !== headSha ? "head_changed" : kind === "consistency" && latest.base_sha !== baseSha ? "base_changed" : overtaken ? "records_changed" : null;
+    if (outdated) {
+      return done("stale", { reason: outdated, stage: "after_post", current: latest, ...described(first), comment: mine });
     }
     return done("posted", { ...described(first), comment: mine });
   };

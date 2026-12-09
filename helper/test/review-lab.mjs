@@ -71,6 +71,7 @@ function github(world) {
       if (path !== `${API}/issues/7/comments`) {
         return { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
       }
+      world.beforePost?.();
       const added = world.comment(JSON.parse(input).body, { user: user(world.poster) });
       posted.push(added);
       world.onPost?.();
@@ -140,6 +141,7 @@ export async function lab(test) {
       edited: [],
       reads: 0,
       onRead: null,
+      beforePost: null,
       onPost: null,
       nextId: 500,
       // Adds a comment as GitHub would store it and returns it.
