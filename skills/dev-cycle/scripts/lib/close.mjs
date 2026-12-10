@@ -9,6 +9,7 @@ import { readFile } from "node:fs/promises";
 import { askProjectChat, deleteNotedChat, keepInNote, withPullRequestLock } from "./chats.mjs";
 import { api, currentRepository } from "./gh.mjs";
 import { bridgeHome, readPullRequestChat } from "./registry.mjs";
+import { readModelChoice } from "./settings.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const CLOSE_SCHEMA = "coding-agent-bridge/close:v1";
@@ -25,8 +26,14 @@ async function report({ name, number, text, home, now, launch, ask }) {
     // The step could not be kept, so it would be repeated on every run.
     return { result: "failed", reason: problem, detail: "the note of temporary chats exists but cannot be read" };
   }
+  // The project chat keeps to one model: moving it to another one for a
+  // report could make Codex shorten what the chat remembers.
+  const choice = await readModelChoice({ home });
+  if (choice.problem) {
+    return { result: "failed", reason: choice.problem, detail: "the local settings file cannot be read, or what it says about codex is not understood" };
+  }
   // A report never needs web search, whatever the local settings say.
-  const outcome = await ask({ ...launch, repository: name, request: text, search: "disabled", home, timeoutMs: REPORT_TIMEOUT_MS });
+  const outcome = await ask({ ...launch, repository: name, request: text, search: "disabled", model: choice.model, reasoningEffort: choice.reasoning_effort, home, timeoutMs: REPORT_TIMEOUT_MS });
   if (outcome.result !== "ok") {
     return { result: "failed", reason: outcome.reason, detail: outcome.detail };
   }

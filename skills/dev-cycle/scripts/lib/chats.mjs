@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
-import { codexHome, shownToModel } from "./record.mjs";
+import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
 import { bridgeHome, isChatId, isProjectChat, readProjectChatId, readPullRequestChat, updatePullRequestChat } from "./registry.mjs";
 
@@ -30,8 +30,9 @@ export function searchNotice(search) {
 
 // Arguments for `codex exec`, for a new chat or for resuming `resumeId`. The
 // request is read from standard input. `search` has no default on purpose:
-// the caller must decide, and Codex's own default is never relied on.
-export function execArguments({ read = [], cwd, search, resumeId = null, outputFile, platform = process.platform }) {
+// the caller must decide, and Codex's own default is never relied on. A
+// model or a reasoning effort is passed on only when the user chose one.
+export function execArguments({ read = [], cwd, search, model = null, reasoningEffort = null, resumeId = null, outputFile, platform = process.platform }) {
   if (!SEARCH_SETTINGS.includes(search)) {
     throw new TypeError("the web search setting must be given as live or disabled");
   }
@@ -46,6 +47,8 @@ export function execArguments({ read = [], cwd, search, resumeId = null, outputF
     `default_permissions=${tomlString(PERMISSION_PROFILE)}`,
     "-c",
     `web_search=${tomlString(search)}`,
+    ...(model === null ? [] : ["-c", `model=${tomlString(model)}`]),
+    ...(reasoningEffort === null ? [] : ["-c", `model_reasoning_effort=${tomlString(reasoningEffort)}`]),
     "-C",
     cwd,
     "--skip-git-repo-check",
@@ -57,29 +60,47 @@ export function execArguments({ read = [], cwd, search, resumeId = null, outputF
   ];
 }
 
-// The id in the `thread.started` event of the JSON output, or null.
-function startedChat(stdout) {
+// The events in the JSON output whose line contains `text`, oldest first.
+function eventsWith(stdout, text) {
+  const found = [];
   for (const line of stdout.split(/\r?\n/)) {
-    if (!line.includes('"thread.started"')) {
+    if (!line.includes(text)) {
       continue;
     }
     try {
-      const event = JSON.parse(line);
-      if (event?.type === "thread.started" && isChatId(event.thread_id)) {
-        return event.thread_id.toLowerCase();
-      }
+      found.push(JSON.parse(line));
     } catch {
       // not an event line
     }
   }
-  return null;
+  return found;
+}
+
+// The id in the `thread.started` event of the JSON output, or null.
+function startedChat(stdout) {
+  const started = eventsWith(stdout, '"thread.started"').find((event) => event?.type === "thread.started" && isChatId(event.thread_id));
+  return started ? started.thread_id.toLowerCase() : null;
+}
+
+// Why the run failed, as Codex says it in its events, or null. A model that
+// cannot be used is told there, not on standard error.
+function eventFailure(stdout) {
+  const failures = eventsWith(stdout, '"error"').map((event) => (event?.type === "turn.failed" ? event.error?.message : event?.type === "error" ? event.message : null));
+  return failures.findLast((message) => typeof message === "string" && message.trim() !== "")?.replace(/\s+/g, " ").trim() ?? null;
+}
+
+// The model Codex says it moved the run to, or null when it stayed where it
+// was started.
+function movedTo(stdout) {
+  const moves = eventsWith(stdout, "model rerouted: ").map((event) => (event?.item?.type === "error" ? /^model rerouted: \S+ -> (\S+)/.exec(event.item.message)?.[1] : undefined));
+  return moves.findLast(Boolean) ?? null;
 }
 
 const CHAT_ID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
-// The first line of what Codex said on failure, with chat ids removed.
+// What Codex said on failure, in one line, with chat ids removed.
 function detail(result) {
-  const line = (result.cancelled ? "stopped because the run was cancelled" : result.stderr.trim().split(/\r?\n/)[0]) || (result.timed_out ? "stopped for taking too long" : result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
+  const line = (result.cancelled ? "stopped because the run was cancelled" : eventFailure(result.stdout) ?? result.stderr.trim().split(/\r?\n/)[0]) || (result.timed_out ? "stopped for taking too long" : result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
   return line.replace(CHAT_ID_TEXT, "<chat>").slice(0, 300);
 }
 
@@ -125,11 +146,13 @@ function eventLog(stdout, chatId) {
 // { ok: false, chat_id, reason, detail, events }. `chat_id` is for the
 // caller's note only: the chat Codex reported, or null. `events` is what
 // Codex printed about the run, for the run log. With `record`, a run that
-// ended well also returns `shown`: what the record of the chat says the
-// model was given as tool output ({ texts } or { problem }).
-async function runChat({ request, read, cwd, search, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+// ended well also returns what the record of the chat says: `shown`, what
+// the model was given as tool output ({ texts } or { problem }), and `used`,
+// the model that answered ({ model, reasoning_effort }, or null when the
+// record does not say).
+async function runChat({ request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
-  const args = execArguments({ read, cwd, search, resumeId, outputFile, platform });
+  const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
   let result;
   try {
     result = await runCodex(args, { source, extra: environment, cwd, input: `${request.trimEnd()}\n\n${searchNotice(search)}\n`, timeoutMs, platform, run });
@@ -164,17 +187,21 @@ async function runChat({ request, read, cwd, search, resumeId = null, environmen
   }
   const outcome = { ok: true, chat_id: chatId, last_message: lastMessage, events };
   if (record) {
+    let kept;
     try {
-      outcome.shown = await shownToModel(chatId, { home: codexHome(source ?? process.env) });
+      kept = await readChatRecord(chatId, { home: codexHome(source ?? process.env) });
     } catch {
-      outcome.shown = { problem: "record_unreadable" };
+      kept = { problem: "record_unreadable" };
     }
+    outcome.shown = kept.problem ? { problem: kept.problem } : { texts: kept.texts };
+    const moved = movedTo(result.stdout);
+    outcome.used = moved === null ? (kept.model ?? null) : { model: moved, reasoning_effort: kept.model?.reasoning_effort ?? null };
   }
   return outcome;
 }
 
 // What a run that ended well gives back to the caller of a chat function.
-const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_message: outcome.last_message, events: outcome.events, ...(outcome.shown ? { shown: outcome.shown } : {}) });
+const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_message: outcome.last_message, events: outcome.events, ...(outcome.shown ? { shown: outcome.shown, used: outcome.used } : {}) });
 
 const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...extra });
 
@@ -182,7 +209,8 @@ const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.rea
 // to a project chat are made one at a time. The working root is a scratch
 // folder that is removed afterwards.
 // Returns { result: "ok", last_message, events } or
-// { result: "failed", reason, detail, events }.
+// { result: "failed", reason, detail, events }. With `record: true`, an "ok"
+// result also has `shown` and `used` (see runChat).
 export async function askProjectChat({ repository, request, search, read = [], home = bridgeHome(), tmpRoot = tmpdir(), lock = {}, ...launch }) {
   const chatId = await readProjectChatId(repository, { home });
   if (chatId === null) {
@@ -222,7 +250,7 @@ export async function keepInNote(repository, number, change, { home }) {
 // request are made one at a time.
 // Returns { result: "ok", mode, last_message, events } or
 // { result: "failed", mode, reason, detail, events }. With `record: true`,
-// an "ok" result also has `shown` (see runChat).
+// an "ok" result also has `shown` and `used` (see runChat).
 export async function askPullRequestChat({ repository, number, home = bridgeHome(), lock = {}, ...rest }) {
   const locked = await withPullRequestLock(repository, number, () => askNotedChat({ repository, number, home, ...rest }), { home, lock });
   if (locked.busy) {

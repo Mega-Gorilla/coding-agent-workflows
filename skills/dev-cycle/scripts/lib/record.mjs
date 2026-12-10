@@ -1,5 +1,5 @@
-// What Codex gave to the model as the output of its tools, read from the
-// record Codex keeps of a chat.
+// What Codex gave to the model as the output of its tools, and which model
+// that was, read from the record Codex keeps of a chat.
 //
 // The event log of `codex exec --json` holds everything a command printed.
 // The model does not always get all of it: Codex shortens long output before
@@ -48,10 +48,12 @@ function outputText(output) {
   return gather(output);
 }
 
-// Every tool output in the record of the chat `chatId`, oldest first.
-// Returns { texts } or { problem }: `record_not_found`, `record_ambiguous`
-// (more than one file carries the id) or `record_unreadable`.
-export async function shownToModel(chatId, { home = codexHome() } = {}) {
+// Every tool output in the record of the chat `chatId`, oldest first, and
+// the model of its latest turn. Returns { texts, model } or { problem }:
+// `record_not_found`, `record_ambiguous` (more than one file carries the id)
+// or `record_unreadable`. `model` is { model, reasoning_effort }, or null
+// when the record does not say; an effort it does not say is null.
+export async function readChatRecord(chatId, { home = codexHome() } = {}) {
   if (!isChatId(chatId)) {
     throw new TypeError("a chat record is read only by the id of the chat");
   }
@@ -77,6 +79,7 @@ export async function shownToModel(chatId, { home = codexHome() } = {}) {
     return { problem: "record_unreadable" };
   }
   const texts = [];
+  let model = null;
   let parsed = 0;
   for (const line of text.split(/\r?\n/)) {
     if (line.trim() === "") {
@@ -93,6 +96,10 @@ export async function shownToModel(chatId, { home = codexHome() } = {}) {
     if (entry?.type === "response_item" && typeof payload?.type === "string" && payload.type.endsWith("_output")) {
       texts.push(outputText(payload.output));
     }
+    if (entry?.type === "turn_context") {
+      const named = (value) => (typeof value === "string" && value !== "" ? value : null);
+      model = named(payload?.model) === null ? null : { model: payload.model, reasoning_effort: named(payload.effort) };
+    }
   }
-  return parsed === 0 ? { problem: "record_unreadable" } : { texts };
+  return parsed === 0 ? { problem: "record_unreadable" } : { texts, model };
 }
