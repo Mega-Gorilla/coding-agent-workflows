@@ -9,7 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString } from "./codex.mjs";
+import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
@@ -33,7 +33,9 @@ export function searchNotice(search) {
 // the caller must decide, and Codex's own default is never relied on. A
 // model or a reasoning effort is passed on only when the user chose one.
 // Codex never asks to leave its limits: nobody is there to answer, and what
-// it does without this setting differs between its versions.
+// it does without this setting differs between its versions. The rules the
+// user keeps for commands are left out, because a command that they allow
+// runs outside the sandbox.
 export function execArguments({ read = [], cwd, search, model = null, reasoningEffort = null, resumeId = null, outputFile, platform = process.platform }) {
   if (!SEARCH_SETTINGS.includes(search)) {
     throw new TypeError("the web search setting must be given as live or disabled");
@@ -44,6 +46,8 @@ export function execArguments({ read = [], cwd, search, model = null, reasoningE
   return [
     "exec",
     "--ignore-user-config",
+    "--ignore-rules",
+    ...withoutOutsideTools(),
     ...permissionOptions({ read, write: [cwd], platform }),
     "-c",
     `default_permissions=${tomlString(PERMISSION_PROFILE)}`,
@@ -98,6 +102,17 @@ function eventFailure(stdout) {
 function movedTo(stdout) {
   const moves = eventsWith(stdout, "model rerouted: ").map((event) => (event?.item?.type === "error" ? /^model rerouted: \S+ -> (\S+)/.exec(event.item.message)?.[1] : undefined));
   return moves.findLast(Boolean) ?? null;
+}
+
+// The first tool of another program or service that the run used, or null.
+// Codex is started without any. This finds one that a version of Codex
+// offers all the same.
+function outsideTool(stdout) {
+  const call = eventsWith(stdout, '"mcp_tool_call"').find((event) => event?.item?.type === "mcp_tool_call");
+  if (call === undefined) {
+    return null;
+  }
+  return [call.item.server, call.item.tool].filter((name) => typeof name === "string" && name !== "").join("/") || "unnamed";
 }
 
 const CHAT_ID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -203,6 +218,12 @@ async function runChat({ request, read, cwd, search, model = null, reasoningEffo
     // chat, the answer counts only when Codex names the chat that was asked.
     const what = resumeId === null ? "the id of the new chat" : "which chat it resumed";
     return { ok: false, chat_id: null, reason: "no_chat_id", detail: `Codex did not report ${what}`, events };
+  }
+  const outside = outsideTool(result.stdout);
+  if (outside !== null) {
+    // The permission settings did not hold for that tool, so the answer may
+    // contain something no reviewer was meant to see.
+    return { ok: false, chat_id: chatId, reason: "outside_tool_used", detail: `Codex used a tool outside its limits: ${outside}`.slice(0, 300), events };
   }
   let lastMessage;
   try {

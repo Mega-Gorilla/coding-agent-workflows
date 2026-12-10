@@ -128,6 +128,19 @@ export function permissionOptions({ read = [], write = [], platform = process.pl
   return [...(platform === "win32" ? ["-c", "windows.sandbox=mxc"] : []), "-c", profile];
 }
 
+// What lets Codex act outside the permission profile. The profile holds for
+// the commands a reviewer runs and for nothing else: the connectors to other
+// services, the tools of plugins, and hooks run without it. Codex gives them
+// to every signed-in user unless it is told not to, and leaving out the
+// user's own settings does not tell it.
+export const OUTSIDE_FEATURES = ["apps", "plugins", "hooks"];
+
+// The options that turn them off. Codex does not start with a name it does
+// not know, so a version that renames one is noticed, not trusted.
+export function withoutOutsideTools() {
+  return OUTSIDE_FEATURES.flatMap((name) => ["--disable", name]);
+}
+
 // Arguments for `codex sandbox`: run one command under the permission profile
 // without using a model.
 export function sandboxArguments({ read, write, cwd, command, platform = process.platform }) {

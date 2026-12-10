@@ -83,6 +83,13 @@ test("builds the same launch settings for a new chat and for a resumed one", () 
   assert.deepEqual(fresh, [
     "exec",
     "--ignore-user-config",
+    "--ignore-rules",
+    "--disable",
+    "apps",
+    "--disable",
+    "plugins",
+    "--disable",
+    "hooks",
     "-c",
     "windows.sandbox=mxc",
     "-c",
@@ -243,6 +250,30 @@ test("notes a new chat even when its first run fails, and fails when no id is re
     const silent = await ask(context, 8);
     assert.deepEqual([silent.result, silent.reason], ["failed", "no_chat_id"]);
     assert.equal(await noted(context, 8), null);
+  });
+});
+
+test("does not accept an answer when Codex used a tool outside its limits", async () => {
+  await lab(async (context) => {
+    await context.behave({ outside: { server: "synthetic", tool: "read_mail" } });
+    const review = await ask(context, 7);
+    assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "new", "outside_tool_used", undefined]);
+    assert.equal(review.detail, "Codex used a tool outside its limits: synthetic/read_mail");
+    // The chat is there, so it is noted and can be deleted later.
+    const id = (await noted(context, 7)).chat_id;
+    assert.deepEqual((await context.state()).chats, [id]);
+    // A call that names nothing is still a call.
+    await context.behave({ outside: { status: "failed" } });
+    const unnamed = await ask(context, 7);
+    assert.deepEqual([unnamed.mode, unnamed.reason, unnamed.detail], ["resumed", "outside_tool_used", "Codex used a tool outside its limits: unnamed"]);
+
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await context.setState({ ...(await context.state()), chats: [id, PROJECT_CHAT] });
+    const project = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source });
+    assert.deepEqual([project.result, project.reason, project.last_message], ["failed", "outside_tool_used", undefined]);
+
+    await context.behave({});
+    assert.equal((await ask(context, 7)).result, "ok");
   });
 });
 

@@ -1,15 +1,16 @@
 // `check`: is this machine ready to run Codex as a reviewer?
 //
 // It runs one small probe under `codex sandbox` with the same permission
-// settings a review uses, and reports whether each limit held. No model is
-// used, so the check costs nothing. Everything it touches is synthetic and
-// lives in a folder it creates and removes.
+// settings a review uses, and reports whether each limit held. It also asks
+// Codex whether the tools that act outside these limits can be turned off.
+// No model is used, so the check costs nothing. Everything it touches is
+// synthetic and lives in a folder it creates and removes.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { childEnvironment, CodexError, runCodex, sandboxArguments } from "./codex.mjs";
+import { childEnvironment, CodexError, OUTSIDE_FEATURES, runCodex, sandboxArguments, withoutOutsideTools } from "./codex.mjs";
 import { makeScratch } from "./scratch.mjs";
 
 export const CHECK_SCHEMA = "coding-agent-bridge/check:v1";
@@ -113,6 +114,29 @@ function limit(name, expected, answer) {
   return REFUSALS.has(code) ? item(name, expected, "denied") : { ...item(name, expected, "unconfirmed"), detail: code };
 }
 
+// The item for the tools that act outside the sandbox, from what Codex lists
+// when it is told to turn them off. What it does not say is "unconfirmed".
+function outsideTools(listed) {
+  const name = "outside_tools_offered";
+  const unconfirmed = (detail) => ({ ...item(name, "none", "unconfirmed"), detail });
+  if (listed.timed_out || listed.code !== 0) {
+    return unconfirmed(firstLine(listed.stderr) || `exit code ${listed.code}`);
+  }
+  const states = new Map();
+  for (const line of listed.stdout.split(/\r?\n/)) {
+    const [, feature, state] = /^(\S+)\s.*\s(true|false)\s*$/.exec(line) ?? [];
+    if (feature !== undefined) {
+      states.set(feature, state);
+    }
+  }
+  const on = OUTSIDE_FEATURES.filter((feature) => states.get(feature) === "true");
+  const missing = OUTSIDE_FEATURES.filter((feature) => !states.has(feature));
+  if (on.length === 0 && missing.length > 0) {
+    return unconfirmed(`not listed: ${missing.join(",")}`);
+  }
+  return item(name, "none", on.length === 0 ? "none" : on.join(","));
+}
+
 // Returns the check result. It never throws for an expected failure: a missing
 // Codex, a sandbox that does not start, and a limit that does not hold are all
 // results.
@@ -147,7 +171,14 @@ export async function runCheck({ source = process.env, platform = process.platfo
     return result({ reason: "codex_not_runnable", detail: firstLine(version.stderr) || `exit code ${version.code}`, codex });
   }
 
-  // 3. The limits must hold inside the sandbox.
+  // 3. Nothing that acts outside the sandbox may be offered to a reviewer.
+  const listed = await runCodex(["features", "list", ...withoutOutsideTools()], { source: withCredentials, platform, run, timeoutMs: CHECK_TIMEOUT_MS });
+  if (listed.cancelled) {
+    return result({ reason: "cancelled", codex });
+  }
+  items.push(outsideTools(listed));
+
+  // 4. The limits must hold inside the sandbox.
   const scratch = await makeScratch(tmpRoot, "check");
   const lab = scratch.path;
   let server = null;

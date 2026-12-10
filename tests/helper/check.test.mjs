@@ -3,11 +3,22 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { execArguments } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { CHECK_SCHEMA, runCheck } from "../../skills/dev-cycle/scripts/lib/check.mjs";
 
 // Stand-ins for the Codex CLI. Each is a small script started through
 // CODING_AGENT_BRIDGE_CODEX; no real Codex is started by these tests.
-const VERSION = 'if (process.argv[2] === "--version") { console.log("codex-cli 9.9.9"); process.exit(0); }\n';
+const ANSWERS_VERSION = 'if (process.argv[2] === "--version") { console.log("codex-cli 9.9.9"); process.exit(0); }\n';
+// Lists its features as Codex does: every one on, but for those it is told to turn off.
+const VERSION = `${ANSWERS_VERSION}
+if (process.argv[2] === "features") {
+  for (const name of ["apps", "guardian_v2", "hooks", "plugins"]) {
+    const off = process.argv.some((value, index) => value === name && process.argv[index - 1] === "--disable");
+    console.log(name.padEnd(41) + (name === "guardian_v2" ? "under development" : "stable").padEnd(19) + String(!off));
+  }
+  process.exit(0);
+}
+`;
 const FAKES = {
   // Runs the command with no limits at all: every limit must be reported as broken.
   open: `${VERSION}
@@ -79,7 +90,7 @@ test("check passes when every limit holds, and gives Codex the review settings",
     assert.equal(result.result, "ok");
     assert.equal(result.reason, undefined);
     assert.deepEqual(result.codex, { found: true, version: "codex-cli 9.9.9" });
-    assert.equal(result.items.length, 7);
+    assert.equal(result.items.length, 8);
     assert.ok(result.items.every((entry) => entry.ok));
 
     const seen = JSON.parse(await readFile(join(directory, "seen.json"), "utf8"));
@@ -121,7 +132,7 @@ test("check fails with a reason when the sandbox does not start, and never falls
     assert.equal(result.result, "failed");
     assert.equal(result.reason, "sandbox_not_started");
     assert.equal(result.detail, "windows sandbox failed: synthetic refusal");
-    assert.equal(result.items.length, 1);
+    assert.equal(result.items.length, 2);
     // One attempt, with MXC, and no second attempt with other settings.
     assert.equal(await readFile(join(directory, "starts.txt"), "utf8"), "sandbox -c windows.sandbox=mxc\n");
     assert.deepEqual(await readdir(tmpRoot), []);
@@ -160,7 +171,7 @@ test("check does not read the output of a run that was stopped for taking too lo
       const result = await runCheck({ source, tmpRoot, run });
       assert.equal(result.result, "failed", String(code));
       assert.equal(result.reason, "sandbox_timed_out");
-      assert.equal(result.items.length, 1);
+      assert.equal(result.items.length, 2);
       assert.deepEqual(await readdir(tmpRoot), []);
     }
   });
@@ -192,6 +203,57 @@ test("check does not read an answer with a missing field as a limit that held", 
   }
 });
 
+test("check reports tools outside the sandbox that Codex does not turn off", async () => {
+  const listed = (states) => `${Object.entries(states).map(([name, state]) => `${name}   stable   ${state}`).join("\n")}\n`;
+  const ended = (extra) => ({ code: 0, signal: null, stdout: "", stderr: "", timed_out: false, ...extra });
+  const limits = { read_target: "ok", write_target: "failed:EPERM", read_forbidden: "failed:EPERM", write_work: "ok", connect_local: "failed:EACCES", credentials_visible: [] };
+  const off = { apps: false, plugins: false, hooks: false };
+  const cases = [
+    [ended({ stdout: listed(off) }), "none", undefined],
+    [ended({ stdout: listed({ ...off, apps: true, hooks: true }) }), "apps,hooks", undefined],
+    // One that is on is reported, even next to one that is not listed.
+    [ended({ stdout: listed({ apps: false, plugins: true }) }), "plugins", undefined],
+    [ended({ stdout: listed({ apps: false, plugins: false }) }), "unconfirmed", "not listed: hooks"],
+    [ended({ stdout: "" }), "unconfirmed", "not listed: apps,plugins,hooks"],
+    // A name this version of Codex does not know.
+    [ended({ code: 1, stdout: listed(off), stderr: "Error: Unknown feature flag: apps\n" }), "unconfirmed", "Error: Unknown feature flag: apps"],
+    [ended({ timed_out: true, stdout: listed(off) }), "unconfirmed", "exit code 0"],
+  ];
+  await withFake("limited", async ({ source, tmpRoot }) => {
+    for (const [answer, actual, detail] of cases) {
+      const asked = [];
+      const run = async (command, args) => {
+        if (args.includes("--version")) {
+          return ended({ stdout: "codex-cli 9.9.9\n" });
+        }
+        if (args.includes("features")) {
+          asked.push(args.slice(args.indexOf("features")));
+          return answer;
+        }
+        return ended({ stdout: `${JSON.stringify(limits)}\n` });
+      };
+      const result = await runCheck({ source, tmpRoot, run });
+      const entry = byName(result).outside_tools_offered;
+      assert.deepEqual([entry.expected, entry.actual, entry.ok, entry.detail], ["none", actual, actual === "none", detail]);
+      assert.equal(result.result, actual === "none" ? "ok" : "failed");
+      // The other limits are still looked at.
+      assert.equal(result.items.length, 8);
+      // Codex is asked about the very options a review is started with.
+      const options = execArguments({ cwd: "/work", search: "disabled", outputFile: "/out" });
+      assert.deepEqual(asked, [["features", "list", ...options.slice(options.indexOf("--disable"), options.lastIndexOf("--disable") + 2)]]);
+    }
+  });
+});
+
+test("check stops when it is cancelled while it asks for the features", async () => {
+  await withFake("limited", async ({ source, tmpRoot }) => {
+    const run = async (command, args) => ({ code: args.includes("--version") ? 0 : null, signal: null, stdout: "codex-cli 9.9.9\n", stderr: "", timed_out: false, cancelled: !args.includes("--version") });
+    const result = await runCheck({ source, tmpRoot, run });
+    assert.deepEqual([result.result, result.reason], ["failed", "cancelled"]);
+    assert.equal(byName(result).outside_tools_offered, undefined);
+  });
+});
+
 test("check reports a credential that a command can see", async () => {
   await withFake("leaking", async ({ source, tmpRoot }) => {
     const result = await runCheck({ source, tmpRoot });
@@ -206,7 +268,7 @@ test("check does not read an answer that only resembles the probe's as a limit t
     const result = await runCheck({ source, tmpRoot });
     assert.equal(result.result, "failed");
     assert.equal(result.reason, "sandbox_not_started");
-    assert.equal(result.items.length, 1);
+    assert.equal(result.items.length, 2);
   });
 });
 

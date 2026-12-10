@@ -2,7 +2,7 @@
 // CODING_AGENT_BRIDGE_CODEX. It keeps its chats in files beside itself, so
 // each test copies it into its own scratch folder. It never calls a model.
 //
-//   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved? }, answers: n, answer? }
+//   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved?, outside? }, answers: n, answer? }
 //   calls.jsonl    one line per start: arguments, variable names, input, cwd
 //   hanging.jsonl  one line per program of a run that does not end (`exec: "hang"`)
 //
@@ -20,6 +20,7 @@
 // The record also names the model of each turn: the one it was started with,
 // or `behavior.model`. `behavior.moved` is a model it says, in an event, that
 // the run was moved to. `exec: "refused"` is a model it cannot use.
+// `behavior.outside` is the event of a tool outside its limits that it uses.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -205,6 +206,9 @@ if (args[0] === "exec") {
   keepModel(id);
   if (state.behavior.moved) {
     console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "error", message: `model rerouted: ${option("model")} -> ${state.behavior.moved} (HighRiskCyberActivity)` } }));
+  }
+  if (state.behavior.outside) {
+    console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "mcp_tool_call", status: "completed", ...state.behavior.outside } }));
   }
   readDiff(state.behavior.read ?? "all", id);
   console.log(JSON.stringify({ type: "turn.completed" }));

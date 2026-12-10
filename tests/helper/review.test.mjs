@@ -624,6 +624,24 @@ test("a diff file that changed during the run stops the post", async () => {
   });
 });
 
+test("an answer is not posted when Codex used a tool outside its limits", async () => {
+  await lab(async (context) => {
+    const outside = { server: "synthetic", tool: "read_mail" };
+    await context.answers();
+    await context.setState({ behavior: { outside } });
+    const code = await context.run(await context.request());
+    assert.deepEqual([code.result, code.reason, code.detail], ["failed", "outside_tool_used", "Codex used a tool outside its limits: synthetic/read_mail"]);
+    assert.deepEqual(context.gh.posted, []);
+
+    context.world.comment(`${reviewRecord(context)}\n`);
+    await context.answers("approved", {}, "consistency-review");
+    await context.setState({ behavior: { outside } });
+    const consistency = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([consistency.result, consistency.reason], ["failed", "outside_tool_used"]);
+    assert.deepEqual(context.gh.posted, []);
+  });
+});
+
 test("an answer with something shaped like a secret is not posted", async () => {
   await lab(async (context) => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
