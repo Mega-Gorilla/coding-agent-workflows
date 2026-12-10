@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { codexHome, shownToModel } from "../lib/record.mjs";
+import { codexHome, shownToModel } from "../../skills/dev-cycle/scripts/lib/record.mjs";
 
 const CHAT = "0199aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee";
 const OTHER = "0199aaaa-bbbb-7ccc-8ddd-ffffffffffff";

@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { main, PROJECT_CHAT_SCHEMA, projectChat, status } from "../bridge.mjs";
-import { readProjectChat, RegistryError, writeProjectChat } from "../lib/registry.mjs";
-import { parseTarget, UsageError } from "../lib/target.mjs";
+import { fileURLToPath } from "node:url";
+import { main, PROJECT_CHAT_SCHEMA, projectChat, status } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { readProjectChat, RegistryError, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { parseTarget, UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { BASE, BASE2, HEAD, NEWER, OLD, WF2, cleanup, consistency, review } from "./fixtures.mjs";
 
 const REPO = "repos/example/project";
@@ -338,5 +340,21 @@ test("the project-chat command prints no chat id", async () => {
       process.env.CODING_AGENT_BRIDGE_HOME = previous;
     }
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the helper runs when its folder is reached through a link", async () => {
+  const root = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    const linked = join(root, "linked");
+    await symlink(fileURLToPath(new URL("../../skills/dev-cycle/scripts", import.meta.url)), linked, "junction");
+    const out = execFileSync(process.execPath, [join(linked, "bridge.mjs"), "project-chat", "--repo", "example/project"], {
+      encoding: "utf8",
+      env: { ...process.env, CODING_AGENT_BRIDGE_HOME: join(root, "home") },
+    });
+    assert.equal(JSON.parse(out).registered, false);
+  } finally {
+    await rm(join(root, "linked"), { force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

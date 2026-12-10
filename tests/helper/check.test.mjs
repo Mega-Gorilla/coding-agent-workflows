@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { CHECK_SCHEMA, runCheck } from "../lib/check.mjs";
+import { CHECK_SCHEMA, runCheck } from "../../skills/dev-cycle/scripts/lib/check.mjs";
 
 // Stand-ins for the Codex CLI. Each is a small script started through
 // CODING_AGENT_BRIDGE_CODEX; no real Codex is started by these tests.

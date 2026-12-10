@@ -4,8 +4,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { buildParts, commandOutputs, missingParts, PART_MAX_BYTES, PART_MAX_LINES, splitLines, unreadParts } from "../lib/diff.mjs";
-import { inputIntact, InputError, prepareInput } from "../lib/input.mjs";
+import { buildParts, commandOutputs, missingParts, PART_MAX_BYTES, PART_MAX_LINES, splitLines, unreadParts } from "../../skills/dev-cycle/scripts/lib/diff.mjs";
+import { inputIntact, InputError, prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);

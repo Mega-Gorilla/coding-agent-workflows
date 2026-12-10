@@ -1,15 +1,15 @@
 # 橋渡しヘルパー
 
-Claude Code が実装し、Codex がレビューする流れのための小さなヘルパーです。設計は[計画](../docs/plans/2026-12-09-claude-codex-bridge/README.md)にあります。
+Claude Code が実装し、Codex がレビューする流れのための小さなヘルパーです。設計は[計画](plans/2026-12-09-claude-codex-bridge/README.md)にあります。
 
-いま使えるコマンドは、`status`、`check`、`project-chat`、`review`、`close`、`cleanup` です。Node.js だけで動き、外部のライブラリは使いません。動作の対象は、ネイティブ Windows だけです（計画の決定事項 15）。このフォルダーは、まだインストーラーの配布の対象ではありません。
+いま使えるコマンドは、`status`、`check`、`project-chat`、`review`、`close`、`cleanup` です。Node.js だけで動き、外部のライブラリは使いません。動作の対象は、ネイティブ Windows だけです（計画の決定事項 15）。コードは Skill [`dev-cycle`](../skills/dev-cycle/SKILL.md) のフォルダー（`skills/dev-cycle/scripts/`）にあり、インストーラーが Skill と一緒に配ります。試験は `tests/helper/` にあり、配りません。下の例は、このリポジトリの中で実行する場合の書き方です。
 
 ## `status`
 
 対象の PR について、GitHub の記録を読み直し、現在の状態を JSON で返します。読み取りだけを行います。GitHub への書き込みも、Codex の起動もしません。手元には何も保存しません。GitHub に書き込むコマンドは、`review` だけです。
 
 ```text
-node helper/bridge.mjs status <対象> [--repo owner/name]
+node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 ```
 
 | 対象の書き方 | 意味 |
@@ -37,7 +37,7 @@ node helper/bridge.mjs status <対象> [--repo owner/name]
 | `merged`、`closed` | PR が開いていない | `none` |
 | `unsupported` | 対象が Issue である（事前レビューは、まだ作っていない） | `none` |
 
-`stopped` のときは、止まっていなければどの状態かを `state_without_stop` に出します。`waiting_consistency` のときは、`ready_if_consistency_is_skipped` が `true` になります。規模が小さい変更で整合性の確認を省くかどうかは、入口の Skill が決めます。
+`stopped` のときは、止まっていなければどの状態かを `state_without_stop` に出します。`waiting_consistency` のときは、整合性の確認を省けるかどうかを `ready_if_consistency_is_skipped` に出します。最新の整合性の確認が `approved` 以外で終わっている場合は、指摘を残したまま進まないように、`false` になります。規模が小さい変更で実際に省くかどうかは、入口の Skill が決めます。
 
 ### 出力の主な項目
 
@@ -48,7 +48,7 @@ node helper/bridge.mjs status <対象> [--repo owner/name]
 | `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、指摘ごとの状態 |
 | `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
 | `cleanup` | 整理が済んだか、対象外か、判断待ちの項目 |
-| `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ） |
+| `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ）。最新の記録の、指摘ごとの状態（`findings`）と、それに対する対応記録（`followup`） |
 | `user_requests` | ユーザーへの依頼と、その結果 |
 | `later_feedback` | 最新のレビュー記録より後の、記録を持たない信頼できる投稿。内容はエージェントが読む |
 | `events` | 投稿ごとに、信頼できるかどうかと理由 |
@@ -70,6 +70,7 @@ node helper/bridge.mjs status <対象> [--repo owner/name]
 - **整理** — ユーザーの修正の依頼の記録より後の、最も新しい整理の記録を使います。整理後の SHA が、現在の `HEAD` と同じか、その祖先であることを確かめます。
 - **ユーザーの修正の依頼** — 修正の依頼の記録が現在の `HEAD` を対象にしていて、その後にレビュー記録がない間は、`waiting_fix` を返します。修正を push すると、`waiting_review` に戻ります。
 - **整合性の確認** — 記録の `head_sha` と `base_sha` が、現在の値と一致するときだけ有効です。base ブランチの先頭は、ブランチの情報から取得します。
+- **整合性の指摘への対応** — 指摘が残っていて、対応の記録がない間は、`waiting_fix`（`consistency_findings`）を返します。修正を push すると、`waiting_review` に戻ります。push しないで対応を記録した場合（反論など）は、`waiting_consistency`（`consistency_answered`）を返します。対応の記録として扱うのは、確認の記録より後にあり、`workflow_id` が同じで、`reviewed_head_sha` が確認の記録の `head_sha` と、`result_head_sha` が現在の `HEAD` と一致するものだけです。
 - **同じ依頼への答え** — ヘルパーが投稿した答えには、依頼識別子の行があります。同じ依頼識別子の答えが複数ある場合は、最初の 1 件だけを使います。後の答えは、`diagnostics` に `repeated_request` として出します。
 - **追い越された答え** — 依頼識別子は、依頼が応えた投稿の ID を含めて計算した値です。`status` は、答えより前にある最も新しい信頼できる投稿から、同じ計算をやり直します。値が合わない答えは、その投稿を知らない依頼への答えなので、使いません（`diagnostics` に `outdated_request` として出します）。判定は、その前のレビューのままになり、追い越した投稿は `later_feedback` と `request.responds_to` に残ります。記録の `HEAD`、base、`workflow_id`、種類と合わない依頼識別子も、同じ扱いです。依頼識別子の行がない記録（ヘルパーを通さずに投稿されたレビュー）は、これまでどおりに読みます。
 - **停止** — レビュー、対応、整理のいずれかが `blocked` の場合、必須のユーザーへの依頼に結果がないか、最新の結果が `declined` の場合、完了していない流れが複数ある場合に、停止を返します。投稿の一覧を最後まで取得できなかった場合も、見えている記録からは判定せず、停止を返します（`events_incomplete`）。
@@ -84,14 +85,14 @@ node helper/bridge.mjs status <対象> [--repo owner/name]
 ### できないこと
 
 - 自由な文章の内容は判断しません。記録のないコメントを、承認や指摘として扱いません。正式なレビューで、現在の `HEAD` に「変更を求める」が付いた場合だけ、承認の後でも `waiting_fix` を返します。
-- 同じ指摘の対立が何往復したかは、記録の並びから数えるだけです（`unchanged_dispute_rounds`）。同じ理由の繰り返しかどうかは、判断しません。
+- 同じ指摘の対立が何往復したかは、コードレビューと整合性の確認のそれぞれについて、記録の並びから数えるだけです（`unchanged_dispute_rounds`）。数えるのは、同じ `workflow_id` の中だけです。同じ理由の繰り返しかどうかは、判断しません。
 - プロジェクトのチャットについては、手元の控えに登録があるかどうかだけを返します。そのチャットを実際に使えるかどうかは、確かめません。控えの場所と形式は仮のものです。
 - Issue を対象にした状態は、返しません。
 
 ## 試験
 
 ```text
-node --test "helper/test/*.test.mjs"
+node --test "tests/helper/*.test.mjs"
 ```
 
 試験は、合成した記録だけを使います。GitHub には接続せず、実際の Codex も起動しません。`review` の試験は、一時フォルダーに作った Git リポジトリから取得するので、Git が必要です。
@@ -103,7 +104,7 @@ node --test "helper/test/*.test.mjs"
 Codex をレビュアーとして使える環境かどうかを確かめます。モデルは使わないので、費用はかかりません。
 
 ```text
-node helper/bridge.mjs check
+node skills/dev-cycle/scripts/bridge.mjs check
 ```
 
 確かめ方は、次のとおりです。
@@ -146,7 +147,7 @@ node helper/bridge.mjs check
 作業リポジトリに対応する、Codex のプロジェクトのチャットを登録します。ID を省くと、登録されているかどうかだけを返します。
 
 ```text
-node helper/bridge.mjs project-chat [<チャットの ID>] [--repo owner/name]
+node skills/dev-cycle/scripts/bridge.mjs project-chat [<チャットの ID>] [--repo owner/name]
 ```
 
 - ID は、Codex が表示する UUID です。名前やタイトルでは登録できません。
@@ -171,7 +172,7 @@ Codex は、必ず `lib/codex.mjs` を通して起動します。毎回、同じ
 Codex にレビューを 1 件依頼し、答えを確かめて、PR に 1 回だけ投稿します。レビューの内容が妥当かどうかは、判断しません。
 
 ```text
-node helper/bridge.mjs review <PR> --kind <code|consistency> --request <ファイル> [--repo owner/name]
+node skills/dev-cycle/scripts/bridge.mjs review <PR> --kind <code|consistency> --request <ファイル> [--repo owner/name]
 ```
 
 | `--kind` | 使う場面 | 使うチャット | 答えに必要な記録 |
@@ -301,7 +302,7 @@ responds_to: issue_comment:123
 - **取得する範囲** — `HEAD` と base ブランチの先頭を、履歴ごと取得します。merge base を求めるためと、Codex が履歴を調べられるようにするためです。実行のたびに取得し直すので、大きなリポジトリでは時間がかかります。取得は 10 分で打ち切ります。フォークからの PR の `HEAD` も、向け先のリポジトリから取得できます。
 - **取得したファイルの扱い** — 取得の後は、空の Git の設定で Git を実行します。利用者のフィルター、フック、別名を、PR が決められるファイルに適用しないためです。ファイルは、改行を変換せずに取り出します。
 - **履歴** — Codex は、`git --git-dir <チェックアウト>/.git --work-tree <チェックアウト>` の形で、履歴と差分を読めます。サンドボックスの中では、利用者の Git の設定を読めないので、空の設定ファイルを指定します。作業ツリーの状態を調べるコマンド（`git status`）は、動きません。
-- **場所の案内** — 依頼文の後ろに、チェックアウトの場所、Git の使い方、差分のファイルの場所、判定の前に読むファイルを書いた案内を加えます。
+- **場所の案内** — 依頼文の後ろに、チェックアウトの場所、Git の使い方、差分のファイルの場所、判定の前に読むファイル、ファイルを表示するコマンドの例を書いた案内を加えます。コマンドの例は、文字コードを指定したものです。サンドボックスの中では、Windows PowerShell 5.1 でも PowerShell 7 でも、既定のままだと日本語が文字化けし、行がつながることもあるためです。
 
 ### 差分を読んだことの確認
 
@@ -312,7 +313,7 @@ responds_to: issue_comment:123
 | 実行の記録（`codex exec --json` の出力） | コマンドが何を表示したか |
 | Codex のチャットの記録（Codex が自分のフォルダーに残すファイル） | 道具の出力として、モデルに何が渡ったか |
 
-この 2 つは、同じではありません。Codex は、長い出力を、途中を省いてからモデルに渡します。モデルが道具を呼ぶときの書き方によっても、渡る内容が変わります。実行の記録には全文が残り、モデルには途中が欠けた出力が渡る、ということが、実際のモデルで確かめられています（[検証の記録](../docs/plans/2026-12-09-claude-codex-bridge/verification-log.md#子-c-のレビューでの実際のモデルを使った確認2026-12-09)）。そのため、実行の記録だけでは、読んだことの証拠にしません。
+この 2 つは、同じではありません。Codex は、長い出力を、途中を省いてからモデルに渡します。モデルが道具を呼ぶときの書き方によっても、渡る内容が変わります。実行の記録には全文が残り、モデルには途中が欠けた出力が渡る、ということが、実際のモデルで確かめられています（[検証の記録](plans/2026-12-09-claude-codex-bridge/verification-log.md#子-c-のレビューでの実際のモデルを使った確認2026-12-09)）。そのため、実行の記録だけでは、読んだことの証拠にしません。
 
 - **差分** — merge base から `HEAD` までの差分を、Git で作ります。前に信頼できるレビュー記録があり、その対象が現在の `HEAD` と違う場合は、その版から `HEAD` までの差分も作ります。Git が正常に終わったことで、差分を途中で打ち切らずに取得したことを確かめます。
 - **ファイルに分ける** — 差分を、150 行以下、8,000 バイト以下のファイルに分けます。道具が出力を省略しない大きさにするためです。
@@ -371,10 +372,10 @@ Codex を起動した実行は、`~/.coding-agent-bridge/logs/` に、実行ご�
 
 ### まだ確かめていないこと
 
-- 実際のモデルを使った `review` は、この PR のレビューの中で、レビュアーが確かめました（新しい起動、再開、先頭だけを表示した場合、モデルに渡る出力が省略された場合）。確かめたのは、`codex-cli 0.160.0` です。結果は、[検証の記録](../docs/plans/2026-12-09-claude-codex-bridge/verification-log.md#子-c-のレビューでの実際のモデルを使った確認2026-12-09)にあります。
+- 実際のモデルを使った `review` は、この PR のレビューの中で、レビュアーが確かめました（新しい起動、再開、先頭だけを表示した場合、モデルに渡る出力が省略された場合）。確かめたのは、`codex-cli 0.160.0` です。結果は、[検証の記録](plans/2026-12-09-claude-codex-bridge/verification-log.md#子-c-のレビューでの実際のモデルを使った確認2026-12-09)にあります。
 - Codex のほかの版では、確かめていません。チャットの記録の形が変わって読めない場合は、投稿されません。
 - `codex exec` が終わった時点で、その実行の記録がファイルに書き終わっていることは、仕様としては確かめていません。書き終わっていない場合は、差分が見つからず、投稿されません。
-- Windows PowerShell 5.1 の既定の読み取りでは、日本語を含む差分が正しく表示されないことがあります。その場合は、投稿されません（`diff_not_read`）。
+- Codex が、案内と違う方法で差分を表示した場合は、日本語が文字化けして、行がつながることがあります。その場合は、投稿されません（`diff_not_read`）。
 - 利用者が Codex の設定で道具の出力の上限を小さくしている場合は、8,000 バイトのファイルでも省略されることがあります。その場合は、投稿されません（`diff_not_delivered`）。ヘルパーは、この上限を変えません。
 
 ## `close`
@@ -382,7 +383,7 @@ Codex を起動した実行は、`~/.coding-agent-bridge/logs/` に、実行ご�
 マージ後の処理を行います。プロジェクトのチャットにマージの結果を報告し、その PR の一時チャットを削除します。
 
 ```text
-node helper/bridge.mjs close <PR> --report <ファイル> [--repo owner/name]
+node skills/dev-cycle/scripts/bridge.mjs close <PR> --report <ファイル> [--repo owner/name]
 ```
 
 - **前提** — GitHub で、PR がマージ済みであることを確かめます。マージ済みでなければ、何もせずに `result` を `not_merged` で返します。
@@ -439,7 +440,7 @@ Codex のレビューは、長いと 30 分かかります。その間に実行�
 
 ### 強制終了された場合に残るもの
 
-Windows と Node.js の動きとして、次のことを確かめました（[検証の記録](../docs/plans/2026-12-09-claude-codex-bridge/verification-log.md#子-c-での中断と片付けの確認2026-12-10)）。
+Windows と Node.js の動きとして、次のことを確かめました（[検証の記録](plans/2026-12-09-claude-codex-bridge/verification-log.md#子-c-での中断と片付けの確認2026-12-10)）。
 
 | 何が残るか | 結果 |
 | --- | --- |
@@ -456,7 +457,7 @@ Claude Code の背景のタスクを止めた場合は、ヘルパーが起動�
 強制終了された実行が残した一時フォルダーを片付けます。
 
 ```text
-node helper/bridge.mjs cleanup
+node skills/dev-cycle/scripts/bridge.mjs cleanup
 ```
 
 - **この PC の中だけで動きます。** GitHub を読まず、Codex を起動しません。チャット、控え、実行のログには触れません。

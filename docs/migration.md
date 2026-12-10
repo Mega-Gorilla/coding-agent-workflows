@@ -19,6 +19,8 @@ Codexの旧custom promptsは`/prompts:pr_review`のように呼び出されま�
 
 `pr-cleanup`にも旧形式はなく、package 0.4.0以降の通常更新で他のSkillと同様に追加されます。移行対象の旧ファイルはありません。
 
+`dev-cycle`にも旧形式はなく、package 0.5.0以降の通常更新で追加されます。移行対象の旧ファイルはありません。
+
 Claude Codeの`/review`は組み込みの`code-review` aliasが優先されるため、新しいSkill名には採用しません。
 
 ## 移行対象
@@ -107,6 +109,31 @@ coding-agent-workflows/install-manifest.json
 `-LegacyClaudeCommands` / `--legacy-claude-commands`はdeprecatedですが、履歴検証用に残しています。このmodeは旧commandsのみをClaude Codeへ導入し、新しいClaude Code workflow Skillsとは併用しません。
 
 通常利用では新Skillsへ移行してください。
+
+## 既存のSkillから`dev-cycle`への移行
+
+package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを、`dev-cycle`から進められるようになりました。ネイティブWindowsのClaude Codeで使います。まだ試験版で、1段階ごとに止まって、ユーザーの合図を待ちます（[理由](../README.md#dev-cycle)）。既存のSkillは、これまでと同じ名前で使えます。
+
+| これまで | `dev-cycle` |
+| --- | --- |
+| Claude Codeで`/pr-followup-loop 32`、Codexで`$pr-review-loop 32`を、別々に開いて待つ | Claude Codeで`/dev-cycle 32`だけを実行する。Codexは自動で起動される |
+| 承認の後に、`pr-cleanup`と再レビューを手動で依頼する | 承認の後に1回、流れの中で行う |
+| 同じPRに、watch／loopと併用する | 併用しない。同じレビューに二重に対応するため |
+
+進行中のPRも、そのまま`dev-cycle`で続けられます。GitHubに残っている記録を読むためです。
+
+最初に行うこと:
+
+1. 通常の更新を実行し、新しいagent sessionを開始します。
+2. `/dev-cycle <PR>`を実行します。Node.jsとCodex CLIを使えるかどうかが確かめられます。
+3. プロジェクトのチャットを登録します。登録がない場合は、チャットのIDを聞かれます。IDは手元（`~/.coding-agent-bridge/`）にだけ保存され、GitHubには載りません。
+
+ほかの変更点:
+
+- `pr-cleanup`は、整理するものがなかった場合も、短い記録（`status: clean`）をPRに投稿します。以前は投稿しませんでした。
+- `pr-review`、`pr-followup`、`pr-cleanup`は、Web検索で確かめた場合に、根拠のURLを記録に書きます。
+
+watch／loopの4つのSkillは、`dev-cycle`が試験版でなくなるときに削除する予定です。それまでは、これまでどおり使えます。
 
 ## 公式資料
 

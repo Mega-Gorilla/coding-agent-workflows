@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { main } from "../bridge.mjs";
-import { askProjectChat, askPullRequestChat, deletePullRequestChat, execArguments, searchNotice, withPullRequestLock } from "../lib/chats.mjs";
-import { close, CLOSE_SCHEMA } from "../lib/close.mjs";
-import { readPullRequestChat, RegistryError, writeProjectChat } from "../lib/registry.mjs";
+import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { askProjectChat, askPullRequestChat, deletePullRequestChat, execArguments, searchNotice, withPullRequestLock } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
+import { close, CLOSE_SCHEMA } from "../../skills/dev-cycle/scripts/lib/close.mjs";
+import { readPullRequestChat, RegistryError, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 
 const REPOSITORY = "example/project";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -459,7 +459,7 @@ const ASK_IN_PROCESS = `
   const result = await askPullRequestChat({ repository: "example/project", number: Number(number), request: "review", search: "disabled", cwd, home, source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex }, lock: { pollMs: 10 } });
   if (result.result !== "ok") { console.error(JSON.stringify(result)); process.exit(3); }
 `;
-const chatsUrl = new URL("../lib/chats.mjs", import.meta.url).href;
+const chatsUrl = new URL("../../skills/dev-cycle/scripts/lib/chats.mjs", import.meta.url).href;
 
 test("first reviews of one pull request made at the same time share one chat", async () => {
   await lab(async (context) => {

@@ -338,16 +338,30 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
 }
 
 // The consistency check by the project chat is valid only for this head and
-// for the current tip of the base branch.
-function consistencyState(snapshot, consistencyRecord) {
-  const consistency = { valid: false, reason: null, record: reference(consistencyRecord) };
-  if (!consistencyRecord) {
+// for the current tip of the base branch. Its findings are followed the same
+// way as those of a code review: the implementer's answer is a follow-up of
+// the same workflow, posted later and written about the same head.
+function consistencyState(snapshot, reviews, followups) {
+  const head = snapshot.pr.head_sha;
+  const latestReview = reviews.at(-1) ?? null;
+  const consistency = { valid: false, reason: null, record: reference(latestReview), findings: [], followup: null };
+  if (!latestReview) {
     consistency.reason = "no_record";
-  } else if (consistencyRecord.data.head_sha !== snapshot.pr.head_sha) {
+    return consistency;
+  }
+  const { workflow_id, head_sha, base_sha } = latestReview.data;
+  const same = (record) => record.data.workflow_id === workflow_id;
+  const workflow = { reviews: reviews.filter(same), followups: followups.filter(same) };
+  const answer = workflow.followups
+    .filter((record) => after(record, latestReview) && record.data.reviewed_head_sha === head_sha && record.data.result_head_sha === head)
+    .at(-1) ?? null;
+  consistency.findings = findingStates({ workflow, latestReview, answer });
+  consistency.followup = reference(answer);
+  if (head_sha !== head) {
     consistency.reason = "head_changed";
   } else if (!snapshot.base_sha) {
     consistency.reason = "base_unknown";
-  } else if (consistencyRecord.data.base_sha !== snapshot.base_sha) {
+  } else if (base_sha !== snapshot.base_sha) {
     consistency.reason = "base_advanced";
   } else {
     consistency.valid = true;
@@ -509,7 +523,10 @@ function flowState({ head, selection, later, blockingReview, boundary, cleanup, 
     return ["ready", "approved_cleaned_and_consistent"];
   }
   if (consistency.valid && consistencyRecord.data.decision === "changes_requested") {
-    return ["waiting_fix", "consistency_findings"];
+    // Answered without a push: the head is the same, so the project chat
+    // has to look at the answer. Going back to a fix would ask for the same
+    // answer again.
+    return consistency.followup ? ["waiting_consistency", "consistency_answered"] : ["waiting_fix", "consistency_findings"];
   }
   return ["waiting_consistency", consistency.reason];
 }
@@ -533,8 +550,9 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const cleanupRecord = of("cleanup").filter((record) => !boundary || after(record, boundary)).at(-1) ?? null;
   const { cleanup, compare } = cleanupState(snapshot, cleanupRecord, boundary, ancestry);
 
-  const consistencyRecord = of("consistency-review").at(-1) ?? null;
-  const consistency = consistencyState(snapshot, consistencyRecord);
+  const consistencyReviews = of("consistency-review");
+  const consistencyRecord = consistencyReviews.at(-1) ?? null;
+  const consistency = consistencyState(snapshot, consistencyReviews, of("followup"));
   const userRequests = userRequestStates(of("user-request"), diagnostics);
 
   const result = {
@@ -597,8 +615,9 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   }
   if (result.state === "waiting_consistency") {
     // Everything else is in place. A small change may skip this check; that
-    // choice belongs to the entry Skill, not to the helper.
-    result.ready_if_consistency_is_skipped = true;
+    // choice belongs to the entry Skill, not to the helper. Once a check has
+    // raised something, skipping would drop it, so that is not offered.
+    result.ready_if_consistency_is_skipped = !consistencyRecord || consistencyRecord.data.decision === "approved";
   }
   if (compare.length > 0) {
     result.needs = { compare };

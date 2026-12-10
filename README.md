@@ -4,7 +4,7 @@
 
 [MIT License](LICENSE) · [ワークフロー設計](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/1) · [次期計画](docs/plans/2026-12-09-claude-codex-bridge/README.md) · [移行ガイド](docs/migration.md)
 
-単発のレビューだけでなく、次の更新を待つwatch、承認まで反復するloop、PRが新しく持ち込んだ技術負債を整理するcleanupを提供します。Claude CodeとCodexで同じSkill名とPR指定方法を利用できます。
+Claude Codeが実装し、Codexがレビューする一連の流れを`dev-cycle`で進められます（試験版、Windowsのみ）。単発のレビューだけでなく、次の更新を待つwatch、承認まで反復するloop、PRが新しく持ち込んだ技術負債を整理するcleanupを提供します。Claude CodeとCodexで同じSkill名とPR指定方法を利用できます。
 
 ```text
 Claude Code: /pr-cleanup 32  → /pr-review-loop 32
@@ -63,6 +63,7 @@ sequenceDiagram
 
 | Skill | 用途 |
 | --- | --- |
+| `dev-cycle` | Claude Codeが実装、Codexがレビューを担当し、PRのレビュー・修正・cleanup・整合性の確認までを、1段階ずつ進める（試験版） |
 | `pr-cleanup` | PRが新しく導入した技術負債を確認し、安全な範囲でcleanup／refactorする |
 | `pr-review` | 現在のHEADを一度レビューする |
 | `pr-review-watch` | 次のレビュー対象を待ち、最大1回レビューする |
@@ -77,6 +78,7 @@ sequenceDiagram
 
 | 操作 | Claude Code | Codex |
 | --- | --- | --- |
+| PR #32をCodexのレビューで最後まで進める | `/dev-cycle 32` | — |
 | PR #32をcleanup | `/pr-cleanup 32` | `$pr-cleanup 32` |
 | PR #32を一度レビュー | `/pr-review 32` | `$pr-review 32` |
 | 次の変更を一度レビュー | `/pr-review-watch 32` | `$pr-review-watch 32` |
@@ -98,6 +100,35 @@ https://github.com/owner/repository/pull/32
 
 > Claude Codeの`/review`は組み込みaliasと衝突するため、共通名の`pr-review`を使用してください。
 
+## `dev-cycle`
+
+Claude Codeで実行します。小さなヘルパーがCodexをレビュアーとして起動し、結果をPRに投稿します。2つのセッションを開いて待つ必要はありません。
+
+> **試験版です。** 1段階（レビュー、修正など）ごとに結果を報告して止まり、ユーザーの合図を待ちます。続けて自動で進めるのは、Claude Codeの許可の画面がWindowsで表示され、許可と拒否の両方が元の作業に伝わることを、使う起動方法（デスクトップアプリ、ターミナルなど）で確かめた後です。この確認は、まだ済んでいません。
+
+```mermaid
+flowchart LR
+    A["Codexのレビュー"] --> B{"判定"}
+    B -- "指摘あり" --> C["Claudeが修正"] --> A
+    B -- "承認" --> D["pr-cleanup<br/>（1回）"]
+    D -- "変更あり" --> A
+    D -- "変更なし" --> E["整合性の確認"]
+    E --> F["ユーザーの判断<br/>（マージ）"]
+```
+
+| 必要なもの | 内容 |
+| --- | --- |
+| OS | ネイティブWindows（ほかのOSは対象外） |
+| プログラム | Node.js、Git、GitHub CLI、Codex CLI（ログイン済み） |
+| プロジェクトのチャット | 全体の整合性を見るCodexのチャット。リポジトリごとに1回、チャットのIDを登録する（最初の実行で案内） |
+
+- Codexは、対象のコードを読み取り専用で確かめます。GitHubの認証情報は渡しません。
+- レビューのたびに、Codexの利用枠を使います。1回に最大30分ほどかかります。
+- 状態はGitHubの記録から読み直すので、途中で止まっても`/dev-cycle 32`で続けられます。
+- マージはしません。完了すると、判断に必要な情報を報告して止まります。
+
+ヘルパーの詳細は[docs/helper.md](docs/helper.md)にあります。
+
 ## watch／loop
 
 - 開始直後に状態を確認し、変更がない間は既定60秒間隔でpollします。
@@ -108,7 +139,7 @@ https://github.com/owner/repository/pull/32
 
 ## `pr-cleanup`
 
-`pr-cleanup`は、PRが新しく導入した技術負債を最終レビュー前に整理します。
+`pr-cleanup`は、PRが新しく導入した技術負債を、承認の後、または最終レビューの前に整理します。`dev-cycle`では、承認の後に1回実行されます。
 
 - 不要ファイル、debug出力、使われていないfixture
 - 未使用関数、import、branch、古いcommentやTODO
@@ -117,7 +148,7 @@ https://github.com/owner/repository/pull/32
 
 変更は対象PRとbehavior-preservingな範囲に限定します。所有者が不明なfile、大規模なarchitecture変更、公開contractの変更は自動実行せず、ユーザー判断へ返します。cleanup後のHEADは独立した`pr-review`で確認します。
 
-結果は`cleaned`、`partially_cleaned`、`needs_decision`、`blocked`として、別種の`coding-agent-cleanup:v1` markerに記録します。このmarkerはreview／follow-upのworkflowを進めず、承認にもなりません。cleanup不要（`clean`）の場合は、commitもコメント投稿も行いません。
+結果は`clean`、`cleaned`、`partially_cleaned`、`needs_decision`、`blocked`として、別種の`coding-agent-cleanup:v1` markerに記録します。このmarkerはreview／follow-upのworkflowを進めず、承認にもなりません。cleanup不要（`clean`）の場合は、commitせず、済んだことを示す短い記録だけを投稿します。
 
 ## 安全性
 
@@ -133,6 +164,7 @@ https://github.com/owner/repository/pull/32
 - [GitHub CLI (`gh`)](https://cli.github.com/)
 - `git`
 - GitHub CLIの認証（`gh auth login`）
+- `dev-cycle`を使う場合は、[上の表](#dev-cycle)のもの
 
 ## インストール
 

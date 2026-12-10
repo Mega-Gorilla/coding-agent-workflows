@@ -8,9 +8,9 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeProjectChat } from "../lib/registry.mjs";
-import { status as readStatus } from "../bridge.mjs";
-import { review } from "../lib/review.mjs";
+import { writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { review } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { marker } from "./fixtures.mjs";
 
 export const REPOSITORY = "example/project";

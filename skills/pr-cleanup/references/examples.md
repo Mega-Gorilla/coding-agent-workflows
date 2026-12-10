@@ -69,4 +69,22 @@ cleanup_items: C1=cleaned,C2=deferred
 
 ## Clean
 
-When no cleanup candidate exists, do not commit and do not post. Report to the user only, for example: "PR #32で新たに導入された技術負債は見つかりませんでした（確認範囲: …）。"
+When no cleanup candidate exists, do not commit. When posting is authorized, post a short record:
+
+```markdown
+## PRクリーンアップ結果
+
+対象: PR #32、HEAD `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
+確認範囲: `origin/main...HEAD` の差分（5ファイル）と作業ツリー
+
+このPRで新たに導入された技術負債は見つかりませんでした。変更はありません。
+
+<!-- coding-agent-cleanup:v1
+status: clean
+before_head_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+after_head_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+cleanup_items: none
+-->
+
+by.Scotty
+```

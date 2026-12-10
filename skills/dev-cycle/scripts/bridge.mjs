@@ -15,6 +15,7 @@
 // Ctrl+C, Ctrl+Break, or closing the console cancels the run: what it started
 // is stopped, what it made is removed, and it starts nothing else.
 
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { runCheck } from "./lib/check.mjs";
 import { cleanup } from "./lib/cleanup.mjs";
@@ -252,6 +253,17 @@ export async function main(argv, { stopper = createStopper(), gh = createGh({ st
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// The Skill folder may be reached through a link, and Node.js resolves links in
+// the module's own address but not in argv. Without this, such a run would do
+// nothing and still end normally.
+function startedDirectly() {
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+
+if (process.argv[1] && startedDirectly()) {
   process.exitCode = await main(process.argv.slice(2));
 }
