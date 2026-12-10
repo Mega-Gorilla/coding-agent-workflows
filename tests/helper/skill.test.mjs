@@ -108,7 +108,7 @@ test("tests the sandbox kept from running are no finding by themselves, and neve
   const [code] = await templates();
   const line = (text, start) => text.split("\n").find((found) => found.startsWith(start));
   const rule = line(code, "- **動かなかったテスト**");
-  for (const part of ["「確かめられなかったこと」に書いてください", "指摘にはしないでください", "自分で確かめたことにはしないでください", "実行結果が書かれていない場合", "疑う具体的な理由"]) {
+  for (const part of ["「確かめられなかったこと」に書いてください", "そのテストが対象の HEAD で成功した", "指摘にはしないでください", "自分で確かめたことにはしないでください", "そのテストの実行結果が書かれていない場合", "ほかのテストだけのもの", "疑う具体的な理由"]) {
     assert.ok(rule.includes(part), part);
   }
   // The rule it falls back to comes right before it.
