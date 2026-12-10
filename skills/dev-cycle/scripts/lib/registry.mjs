@@ -1,7 +1,7 @@
 // Local notes of which Codex chat belongs to what: the project chat of a
 // repository, and the temporary chat of a pull request. A third note lists
-// the chats that must not be asked again. The notes are a
-// convenience, not a record of decisions: losing them only means the user
+// the chats that must not be asked again, and those that are being asked. The
+// notes are a convenience, not a record of decisions: losing them only means the user
 // registers the project chat again and the next review starts a new temporary
 // chat. They live outside every working tree and are never committed. No
 // command prints a chat id.
@@ -138,8 +138,9 @@ export async function isProjectChat(chatId, { home = bridgeHome() } = {}) {
 
 // Registers `chatId` as the project chat of `repository`. Returns { changed }.
 // A chat that is noted as the temporary chat of a pull request is refused:
-// it would be deleted after that pull request is merged. So is a chat that
-// must not be asked again.
+// it would be deleted after that pull request is merged. So is a chat in which
+// a tool outside the limits was used. A chat whose last run was never settled
+// is accepted: registering it is how the user says to go on with it.
 export async function writeProjectChat(repository, chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
   if (!isChatId(chatId)) {
     throw new RegistryError("invalid_chat_id", "the chat id must be a UUID, as Codex prints it");
@@ -149,10 +150,18 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
     const key = repository.toLowerCase();
     const next = { version: 1, ...note, repositories: { ...note?.repositories } };
     const normalized = chatId.toLowerCase();
-    if (stoppedChats(await readNoteForChange(home, STOPPED_NOTE)).includes(normalized)) {
-      throw new RegistryError("chat_saw_outside_tool", "a tool outside Codex's limits was used in this chat, so it cannot be the project chat; register a new one");
+    const chats = stoppedChats(await readNoteForChange(home, STOPPED_NOTE));
+    const why = whyStopped(chats, normalized);
+    if (why === "chat_saw_outside_tool") {
+      throw new RegistryError(why, "a tool outside Codex's limits was used in this chat, so it cannot be the project chat; register a new one");
     }
+    const settled = async () => {
+      if (why !== null) {
+        await writeStoppedChats(home, chats, normalized, null);
+      }
+    };
     if (next.repositories[key]?.chat_id === normalized) {
+      await settled();
       return { changed: false };
     }
     const temporary = await readNoteForChange(home, PULL_REQUEST_NOTE);
@@ -160,42 +169,90 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
       throw new RegistryError("chat_is_temporary", "this chat is noted as the temporary chat of a pull request and cannot be the project chat");
     }
     next.repositories[key] = { chat_id: normalized, registered_at: now().toISOString() };
+    await settled();
     await writeNote(home, PROJECT_NOTE, next);
     return { changed: true };
   });
 }
 
-// The ids in the note of the chats that must not be asked again. A note that
-// does not have the form this file gives it counts as one that cannot be read.
+// The entries in the note of the chats that must not be asked again. A note
+// that does not have the form this file gives it counts as one that cannot be
+// read.
 function stoppedChats(note) {
   const chats = note === null ? {} : note.chats;
   if (chats === null || typeof chats !== "object" || Array.isArray(chats)) {
     throw new RegistryError("unreadable_note", `the note ${STOPPED_NOTE} exists but cannot be read; fix or remove it, then try again`);
   }
-  return Object.keys(chats);
+  return chats;
 }
 
-// Whether `chatId` must not be asked again. Returns { stopped, problem }:
-// when the note cannot be read the answer is unknown, and the chat must not
-// be resumed either.
-export async function isStoppedChat(chatId, { home = bridgeHome() } = {}) {
+// Why a chat must not be asked, or null. `chat_unsettled`: a run asked it,
+// and nothing says that the run ended without a tool outside the limits.
+// Anything else in the note, also what is not understood, is taken for
+// `chat_saw_outside_tool`.
+function whyStopped(chats, chatId) {
+  if (!Object.hasOwn(chats, chatId)) {
+    return null;
+  }
+  const entry = chats[chatId];
+  return typeof entry?.asked_at === "string" && entry.stopped_at === undefined ? "chat_unsettled" : "chat_saw_outside_tool";
+}
+
+// Writes the note with another entry for `chatId`, or with none.
+function writeStoppedChats(home, chats, chatId, entry) {
+  const { [chatId]: _, ...others } = chats;
+  return writeNote(home, STOPPED_NOTE, { version: 1, chats: entry === null ? others : { ...others, [chatId]: entry } });
+}
+
+// Replaces the entry of `chatId` with `change(why)`, where `why` is what
+// `whyStopped` says. Nothing is written when that is undefined.
+async function changeStoppedChat(chatId, change, { home }) {
+  const id = chatId.toLowerCase();
+  await changeNotes(home, async () => {
+    const chats = stoppedChats(await readNoteForChange(home, STOPPED_NOTE));
+    const entry = change(whyStopped(chats, id));
+    if (entry !== undefined) {
+      await writeStoppedChats(home, chats, id, entry);
+    }
+  });
+}
+
+// Why `chatId` must not be asked, or null: `chat_unsettled`,
+// `chat_saw_outside_tool`, or `unreadable_note`. In the last case nothing is
+// known about the chat, so it must not be asked either.
+export async function whyNotToAsk(chatId, { home = bridgeHome() } = {}) {
   try {
-    return { stopped: stoppedChats(await readNoteForChange(home, STOPPED_NOTE)).includes(chatId.toLowerCase()) };
+    return whyStopped(stoppedChats(await readNoteForChange(home, STOPPED_NOTE)), chatId.toLowerCase());
   } catch (error) {
     if (error instanceof RegistryError) {
-      return { stopped: true, problem: error.code };
+      return error.code;
     }
     throw error;
   }
 }
 
-// Notes that `chatId` must not be asked again.
+// Notes that `chatId` is being asked. This is written before the run, so that
+// a run whose end cannot be noted, or that is killed, leaves a chat that is
+// not asked again: what was used in it is not known.
+export async function noteAsking(chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
+  const change = (why) => {
+    if (why === "chat_saw_outside_tool") {
+      throw new RegistryError(why, "a tool outside Codex's limits was used in this chat before");
+    }
+    return { asked_at: now().toISOString() };
+  };
+  await changeStoppedChat(chatId, change, { home });
+}
+
+// Notes that a run on `chatId` ended without a tool outside the limits, so
+// that the chat can be asked again.
+export async function noteSettled(chatId, { home = bridgeHome() } = {}) {
+  await changeStoppedChat(chatId, (why) => (why === "chat_unsettled" ? null : undefined), { home });
+}
+
+// Notes that `chatId` must never be asked again.
 export async function stopChat(chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
-  await changeNotes(home, async () => {
-    const note = await readNoteForChange(home, STOPPED_NOTE);
-    stoppedChats(note);
-    await writeNote(home, STOPPED_NOTE, { version: 1, ...note, chats: { ...note?.chats, [chatId.toLowerCase()]: { stopped_at: now().toISOString() } } });
-  });
+  await changeStoppedChat(chatId, () => ({ stopped_at: now().toISOString() }), { home });
 }
 
 // The note entry of one pull request, or null. Returns { entry, problem }.

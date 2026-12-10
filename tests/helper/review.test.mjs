@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
-import { isChatId, readPullRequestChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { isChatId, noteAsking, readPullRequestChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
@@ -22,9 +22,9 @@ const leftovers = (context) => readdir(context.tmpRoot);
 const during = (happen) => {
   let happened = false;
   return {
-    run: async (command, ...rest) => {
-      const outcome = await runProcess(command, ...rest);
-      if (!happened && command !== "git") {
+    run: async (command, args, options) => {
+      const outcome = await runProcess(command, args, options);
+      if (!happened && args.includes("exec")) {
         happened = true;
         happen();
       }
@@ -654,6 +654,42 @@ test("an answer is not posted when Codex used a tool outside its limits", async 
   });
 });
 
+test("a review starts no model with tools outside the limits, and goes on in another chat when nothing says how the last run ended", async () => {
+  await lab(async (context) => {
+    // The chat of the pull request is there; nothing was posted.
+    await context.setState({ behavior: { exec: "no_answer" } });
+    assert.equal((await context.run(await context.request())).reason, "no_answer");
+    const chat = async () => (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+    const temporary = await chat();
+
+    // Sends a request, with a server that was set for the computer since then.
+    const refused = async (kind) => {
+      const before = (await starts(context)).length;
+      await context.setState({ behavior: { servers: ["mail"] } });
+      const result = await context.run(await context.request(kind), kind);
+      await context.setState({ behavior: {} });
+      assert.deepEqual([result.result, result.reason, result.detail], ["failed", "outside_tools_not_ruled_out", "outside_servers_configured: mail"]);
+      assert.equal((await starts(context)).length, before);
+    };
+    await context.answers();
+    await refused("code");
+    assert.equal(await chat(), temporary);
+
+    // The last run on the chat was killed.
+    await noteAsking(temporary, { home: context.home });
+    const code = await context.run(await context.request());
+    assert.deepEqual([code.result, code.chat, code.diff.required], ["posted", "replaced", "full"]);
+    assert.notEqual(await chat(), temporary);
+
+    await context.answers("approved", {}, "consistency-review");
+    await refused("consistency");
+    await noteAsking(PROJECT_CHAT, { home: context.home });
+    const consistency = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([consistency.result, consistency.reason], ["no_project_chat", "chat_unsettled"]);
+    assert.equal(context.gh.posted.length, 1);
+  });
+});
+
 test("an answer with something shaped like a secret is not posted", async () => {
   await lab(async (context) => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
@@ -669,10 +705,10 @@ test("an answer with something shaped like a secret is not posted", async () => 
 test("a run that is stopped for taking too long posts nothing, whatever it left behind", async () => {
   await lab(async (context) => {
     await context.answers();
-    // Git prepares the files as usual; it is the run of Codex that is stopped.
-    const run = async (command, ...rest) => {
-      const result = await runProcess(command, ...rest);
-      return command === "git" ? result : { ...result, timed_out: true };
+    // What comes before goes as usual; it is the run of the model that is stopped.
+    const run = async (command, args, options) => {
+      const result = await runProcess(command, args, options);
+      return args.includes("exec") ? { ...result, timed_out: true } : result;
     };
     const result = await context.run(await context.request(), "code", { run });
     assert.equal(result.result, "timeout");
