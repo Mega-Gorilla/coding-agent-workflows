@@ -198,6 +198,15 @@ export function answerTo(snapshot, requestId) {
   return usedRecords(snapshot).find((record) => record.request_id === requestId) ?? null;
 }
 
+const EDIT_REASONS = ["edited", "edit_status_unknown"];
+
+// Whether the helper posted a code review on the pull request before, used
+// or not. A temporary chat wrote it. An edit makes a post unfit to decide
+// anything, but the chat was there all the same.
+export function hasPostedCodeReview(snapshot) {
+  return readRecords(snapshot).events.some(({ event, summary }) => summary.reasons.every((reason) => EDIT_REASONS.includes(reason)) && summary.records.includes("review") && postedRequestId(event.body) !== null);
+}
+
 // Every workflow id that appears in a record on the pull request, whether
 // the record is used or not. A review that starts a new workflow must not
 // take one of these.
