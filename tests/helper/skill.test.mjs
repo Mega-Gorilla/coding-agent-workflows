@@ -94,6 +94,31 @@ test("the Skill names the reasons that need more than the next step", async () =
   assert.ok(skill.includes("`unexpected_decisions`") && "unexpected_decisions" in computeStatus(snapshot()));
 });
 
+test("each stop of the trial version says how the user can go on", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const trial = /\n## Trial version\n([\s\S]*?)\n## /.exec(skill)[1];
+  const ways = trial.split("\n").find((line) => line.includes("two ways to go on"));
+  assert.deepEqual(ways.match(/「[^」]+」/g), ["「次の段階だけ進める」", "「確認なしで最後まで続ける」"]);
+  // Going on without asking keeps every limit it had.
+  assert.ok(ways.includes("never merges") && ways.includes("Offer only the first"));
+  assert.ok(trial.includes("Go on without asking only when both hold"));
+});
+
+test("tests the sandbox kept from running are no finding by themselves, and never count as checked", async () => {
+  const [code] = await templates();
+  const line = (text, start) => text.split("\n").find((found) => found.startsWith(start));
+  const rule = line(code, "- **動かなかったテスト**");
+  for (const part of ["「確かめられなかったこと」に書いてください", "指摘にはしないでください", "自分で確かめたことにはしないでください", "実行結果が書かれていない場合", "疑う具体的な理由"]) {
+    assert.ok(rule.includes(part), part);
+  }
+  // The rule it falls back to comes right before it.
+  const rules = code.split("\n");
+  assert.ok(rules[rules.indexOf(rule) - 1].startsWith("- **権限を広げません。**"));
+  // The result it relies on has its place in a request, also after a cleanup.
+  const request = await read("skills/dev-cycle/references/request.md");
+  assert.equal(request.match(/この HEAD で実行した検証（コマンドと結果）/g).length, 2);
+});
+
 test("a request carries every finding that is still open, with its answer", async () => {
   const text = await read("skills/dev-cycle/references/request.md");
   const section = /\n## Findings that are still open\n([\s\S]*?)\n## /.exec(text)[1];
