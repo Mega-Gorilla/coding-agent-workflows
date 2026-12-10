@@ -727,16 +727,26 @@ test("a note lost after the approval, with only a consistency check left, is rep
   });
 });
 
-test("a note lost after a run that posted nothing is reported by the close", async () => {
-  await lab(async (context) => {
-    await context.setState({ answer: "記録のない答えです。\n" });
-    assert.equal((await context.run(await context.request())).result, "invalid_output");
-    const lost = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
-    assert.ok(isChatId(lost));
-    await rm(join(context.home, "pr-chats.json"));
-    assert.deepEqual((await afterMerge(context)).temporary_chat, { result: "none_noted", earlier_chat_may_remain: true });
-    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT, lost]);
-  });
+test("a note lost after a run that posted nothing is reported by the close, or left open after another review", async () => {
+  for (const again of [false, true]) {
+    await lab(async (context) => {
+      await context.setState({ answer: "記録のない答えです。\n" });
+      assert.equal((await context.run(await context.request())).result, "invalid_output");
+      const lost = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+      assert.ok(isChatId(lost));
+      await rm(join(context.home, "pr-chats.json"));
+      if (again) {
+        // To GitHub this is the first review, so nothing tells of the chat
+        // before it. The close does not say that none remains.
+        await context.answers("approved");
+        const result = await context.run(await context.request());
+        assert.deepEqual([result.result, result.chat], ["posted", "new"]);
+      }
+      const expected = again ? { result: "deleted", earlier_chat_may_remain: null } : { result: "none_noted", earlier_chat_may_remain: true };
+      assert.deepEqual((await afterMerge(context)).temporary_chat, expected);
+      assert.deepEqual((await context.state()).chats, [PROJECT_CHAT, lost]);
+    });
+  }
 });
 
 test("a chat that nothing notes is neither resumed nor deleted", async () => {
@@ -746,7 +756,7 @@ test("a chat that nothing notes is neither resumed nor deleted", async () => {
     await context.answers();
     const result = await context.run(await context.request());
     assert.deepEqual([result.result, result.chat], ["posted", "new"]);
-    assert.deepEqual((await afterMerge(context)).temporary_chat, { result: "deleted", earlier_chat_may_remain: false });
+    assert.deepEqual((await afterMerge(context)).temporary_chat, { result: "deleted", earlier_chat_may_remain: null });
     assert.deepEqual((await context.state()).chats, [PROJECT_CHAT, other]);
     assert.ok(!JSON.stringify(await context.calls()).includes(other));
   });

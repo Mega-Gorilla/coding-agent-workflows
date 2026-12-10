@@ -320,6 +320,11 @@ export async function askNotedChat({ repository, number, request, search, read =
   }
 }
 
+// Whether an older chat of the pull request may remain: true when something
+// says so, and null when nothing does. Never false: a chat whose run posted
+// nothing and whose note was lost left no trace, so none can be ruled out.
+const earlierChat = (entry) => (entry?.earlier_chat_may_remain ? true : null);
+
 // Deletes the temporary chat noted for a pull request, and nothing else.
 // Returns { result, earlier_chat_may_remain } where result is `deleted`,
 // `already_deleted`, `none_noted`, or `not_deleted` with a reason.
@@ -327,7 +332,7 @@ export async function deletePullRequestChat({ repository, number, home = bridgeH
   const locked = await withPullRequestLock(repository, number, () => deleteNotedChat({ repository, number, home, ...rest }), { home, lock });
   if (locked.busy) {
     const { entry } = await readPullRequestChat(repository, number, { home });
-    return { result: "not_deleted", reason: "chat_busy", detail: "another helper run is still working on this pull request", earlier_chat_may_remain: Boolean(entry?.earlier_chat_may_remain) };
+    return { result: "not_deleted", reason: "chat_busy", detail: "another helper run is still working on this pull request", earlier_chat_may_remain: earlierChat(entry) };
   }
   return locked.value;
 }
@@ -335,7 +340,7 @@ export async function deletePullRequestChat({ repository, number, home = bridgeH
 // The same, for a caller that already holds the lock of the pull request.
 export async function deleteNotedChat({ repository, number, home = bridgeHome(), now = () => new Date(), source, platform, run, timeoutMs = DELETE_TIMEOUT_MS }) {
   const { entry, problem } = await readPullRequestChat(repository, number, { home });
-  const remains = Boolean(entry?.earlier_chat_may_remain);
+  const remains = earlierChat(entry);
   if (entry?.deleted_at) {
     return { result: "already_deleted", earlier_chat_may_remain: remains };
   }

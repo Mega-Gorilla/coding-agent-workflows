@@ -267,14 +267,14 @@ test("deletes only the chat noted for the pull request", async () => {
     await ask(context, 8);
     const other = (await noted(context, 8)).chat_id;
 
-    assert.deepEqual(await remove(context, 7), { result: "deleted", earlier_chat_may_remain: false });
+    assert.deepEqual(await remove(context, 7), { result: "deleted", earlier_chat_may_remain: null });
     assert.deepEqual((await context.state()).chats, [other]);
     const entry = await noted(context, 7);
     assert.equal(entry.chat_id, null);
     assert.ok(entry.deleted_at);
     // Running again does not ask Codex again.
     const before = (await context.calls()).length;
-    assert.deepEqual(await remove(context, 7), { result: "already_deleted", earlier_chat_may_remain: false });
+    assert.deepEqual(await remove(context, 7), { result: "already_deleted", earlier_chat_may_remain: null });
     assert.equal((await context.calls()).length, before);
   });
 });
@@ -285,7 +285,7 @@ test("reports a chat it could not delete and keeps its note", async () => {
     const id = (await noted(context, 7)).chat_id;
     await context.behave({ delete: "fail" });
     const result = await remove(context, 7);
-    assert.deepEqual(result, { result: "not_deleted", reason: "delete_failed", detail: "Error: failed to delete session", earlier_chat_may_remain: false });
+    assert.deepEqual(result, { result: "not_deleted", reason: "delete_failed", detail: "Error: failed to delete session", earlier_chat_may_remain: null });
     assert.equal((await noted(context, 7)).chat_id, id);
   });
 });
@@ -351,6 +351,8 @@ test("close does nothing for a pull request that is not merged", async () => {
 test("close reports to the project chat, deletes the temporary chat, and repeats neither", async () => {
   await lab(async (context) => {
     const { temporary, run } = await merged(context);
+    // That the user turned search on is for reviews, not for a report.
+    await writeFile(join(context.home, "settings.json"), JSON.stringify({ repositories: { [REPOSITORY]: { review_web_search: "enabled" } } }));
 
     const first = await run();
     assert.deepEqual(first, {
@@ -358,7 +360,7 @@ test("close reports to the project chat, deletes the temporary chat, and repeats
       target: { repository: REPOSITORY, number: 7, merged: true, merge_commit_sha: "a".repeat(40) },
       result: "done",
       report: { result: "sent" },
-      temporary_chat: { result: "deleted", earlier_chat_may_remain: false },
+      temporary_chat: { result: "deleted", earlier_chat_may_remain: null },
     });
     // The project chat is never deleted.
     assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
@@ -366,7 +368,7 @@ test("close reports to the project chat, deletes the temporary chat, and repeats
     const report = calls.at(-2);
     assert.deepEqual(report.args.slice(-3), ["resume", PROJECT_CHAT, "-"]);
     // A report never searches, and carries no credential.
-    assert.ok(report.args.includes('web_search="disabled"'));
+    assert.deepEqual(report.args.filter((value) => value.startsWith("web_search=")), ['web_search="disabled"']);
     assert.equal(report.input, `merged 7\n\n${searchNotice("disabled")}\n`);
     assert.ok(!report.env.map((name) => name.toUpperCase()).includes("GH_TOKEN"));
     assert.deepEqual(calls.at(-1).args, ["delete", temporary, "--force"]);
@@ -517,10 +519,10 @@ test("never deletes a chat that is registered as a project chat", async () => {
     await writeFile(path, JSON.stringify(note));
     await context.setState({ chats: [PROJECT_CHAT] });
 
-    assert.deepEqual(await remove(context, 7), { result: "not_deleted", reason: "is_project_chat", earlier_chat_may_remain: false });
+    assert.deepEqual(await remove(context, 7), { result: "not_deleted", reason: "is_project_chat", earlier_chat_may_remain: null });
     // When the registrations cannot be read, nothing is deleted either.
     await writeFile(join(context.home, "project-chats.json"), "{ not json");
-    assert.deepEqual(await remove(context, 7), { result: "not_deleted", reason: "unreadable_note", earlier_chat_may_remain: false });
+    assert.deepEqual(await remove(context, 7), { result: "not_deleted", reason: "unreadable_note", earlier_chat_may_remain: null });
     assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
     assert.ok(!(await context.calls()).some((call) => call.args[0] === "delete"));
   });
@@ -552,7 +554,7 @@ test("close finishes both steps and says so when neither can be noted", async ()
     await blockNoteWrites(context);
     const result = await run();
     assert.deepEqual(result.report, { result: "sent", noted: false });
-    assert.deepEqual(result.temporary_chat, { result: "deleted", noted: false, earlier_chat_may_remain: false });
+    assert.deepEqual(result.temporary_chat, { result: "deleted", noted: false, earlier_chat_may_remain: null });
     assert.equal(result.result, "done");
     assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
   });
@@ -609,7 +611,7 @@ test("close and delete do nothing while another run holds the pull request, and 
           ["partial", "failed", "chat_busy", "not_deleted", "chat_busy"],
         );
         const removed = await deletePullRequestChat({ repository: REPOSITORY, number: 7, home: context.home, source: context.source, lock: { waitMs: 0 } });
-        assert.deepEqual(removed, { result: "not_deleted", reason: "chat_busy", detail: "another helper run is still working on this pull request", earlier_chat_may_remain: false });
+        assert.deepEqual(removed, { result: "not_deleted", reason: "chat_busy", detail: "another helper run is still working on this pull request", earlier_chat_may_remain: null });
       },
       { home: context.home },
     );
