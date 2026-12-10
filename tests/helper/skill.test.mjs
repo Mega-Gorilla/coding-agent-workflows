@@ -77,9 +77,9 @@ test("the records of a request to the user are ones the helper accepts, and stop
   assert.deepEqual(reasons(asked, filled(result, { state: "declined" })), ["user_request_declined"]);
   assert.deepEqual(reasons(asked, filled(result, { state: "declined" }), filled(result, { state: "answered" })), ["findings_open"]);
   assert.deepEqual(reasons(asked, filled(result, { state: "withdrawn" })), ["findings_open"]);
-  // The result cannot turn a required request into an optional one, and an
-  // optional request stops nothing.
-  assert.deepEqual(reasons(asked, filled(result, { state: "declined", required: "no" })), ["user_request_declined"]);
+  // A result that repeats something else is not used, and an optional
+  // request stops nothing.
+  assert.deepEqual(reasons(asked, filled(result, { state: "answered", required: "no" })), ["user_request_waiting"]);
   assert.deepEqual(reasons(filled(request, { required: "no" })), ["findings_open"]);
 });
 
@@ -92,6 +92,19 @@ test("the Skill names the reasons that need more than the next step", async () =
   }
   assert.ok(skill.includes("`outside_decision`") && reviewing.includes('reason: "outside_decision"'));
   assert.ok(skill.includes("`unexpected_decisions`") && "unexpected_decisions" in computeStatus(snapshot()));
+});
+
+test("a request carries every finding that is still open, with its answer", async () => {
+  const text = await read("skills/dev-cycle/references/request.md");
+  const section = /\n## Findings that are still open\n([\s\S]*?)\n## /.exec(text)[1];
+  for (const field of ["review.findings", "review.passed_over", "review.latest", "followup.latest", "consistency.findings", "consistency.passed_over", "consistency.record", "consistency.followup"]) {
+    assert.ok(section.includes(`\`${field}\``), field);
+  }
+  // What the section calls the fields of one passed-over finding.
+  const [finding] = computeStatus(snapshot([review("changes_requested", "F1=open"), review("approved")])).review.passed_over;
+  for (const field of ["event", "followup"]) {
+    assert.ok(section.includes(`\`${field}\``) && field in finding, field);
+  }
 });
 
 test("the Skill says what to do for every next step and every review result", async () => {

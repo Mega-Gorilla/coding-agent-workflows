@@ -29,7 +29,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | `state` | 意味 | `next` |
 | --- | --- | --- |
 | `waiting_review` | 現在の `HEAD` を対象にした、信頼できるレビューの判定がない | `review` |
-| `waiting_fix` | 現在の `HEAD` を対象にしたレビューに指摘か質問が残っていて、対応の記録がない | `followup`、質問の場合は `answer` |
+| `waiting_fix` | 現在の `HEAD` を対象にしたレビューに指摘か質問が残っていて、対応の記録がない。または、後の承認に読み飛ばされた指摘が残っている | `followup`、質問の場合は `answer` |
 | `approved_waiting_cleanup` | 現在の `HEAD` が承認されたが、この周の整理が済んでいない | `cleanup` |
 | `waiting_consistency` | 承認と整理は済んだが、整合性の確認が、現在の `HEAD` と base ブランチの現在の先頭に対して済んでいない | `consistency` |
 | `ready` | ユーザーの最終確認に進める | `final_confirmation` |
@@ -48,7 +48,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、指摘ごとの状態、読み飛ばされた指摘（`passed_over`） |
 | `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
 | `cleanup` | 整理が済んだか、対象外か、判断待ちの項目 |
-| `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ）。最新の記録の、指摘ごとの状態（`findings`）と、それに対する対応記録（`followup`）。読み飛ばされた指摘（`passed_over`） |
+| `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ）。最新の記録の、指摘ごとの状態（`findings`）と、それに対する対応記録（`followup`）、その対応の結果が現在の `HEAD` かどうか（`followup_for_current_head`）。読み飛ばされた指摘（`passed_over`） |
 | `user_requests` | ユーザーへの依頼と、その結果 |
 | `later_feedback` | 最新のレビュー記録より後の、記録を持たない信頼できる投稿。内容はエージェントが読む |
 | `unexpected_decisions` | ヘルパーが最後に答えた後に、ヘルパーの外から投稿された判定。ヘルパーがまだ一度も答えを投稿していない PR では、空になる |
@@ -75,7 +75,10 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 - **同じ依頼への答え** — ヘルパーが投稿した答えには、依頼識別子の行があります。同じ依頼識別子の答えが複数ある場合は、最初の 1 件だけを使います。後の答えは、`diagnostics` に `repeated_request` として出します。
 - **追い越された答え** — 依頼識別子は、依頼が応えた投稿の ID を含めて計算した値です。`status` は、答えより前にある最も新しい信頼できる投稿と、外からの判定から、同じ計算をやり直します。値が合わない答えは、その投稿か判定を知らない依頼への答えなので、使いません（`diagnostics` に `outdated_request` として出します）。判定は、その前のもののままになり、追い越した投稿は `later_feedback` と `request.responds_to` に、追い越した判定は `request.outside_decision` に残ります。記録の `HEAD`、base、`workflow_id`、種類と合わない依頼識別子も、同じ扱いです。依頼識別子の行がない記録（ヘルパーを通さずに投稿されたレビュー）は、これまでどおりに読みます。
 - **外からの判定** — ヘルパーを通さずに投稿された、レビュー記録と整合性の確認の記録です。記録の形が正しくないものも含みます。判定としては、これまでどおりに使います。最も新しいものの ID を、`request.outside_decision` に出します。この判定が加わる前に書かれた依頼への答えは、「追い越された答え」になります。
-- **読み飛ばされた指摘** — 同じ版への判定が 2 か所から投稿されると、先の判定の指摘に触れないまま、後の判定が承認を出すことがあります。この場合は、承認があっても先に進まず、`waiting_fix`（コードレビューでは `passed_over_findings`、整合性の確認では `passed_over_consistency_findings`）を返します。対応を記録すると、もう一度判定を求める状態（`passed_over_findings_answered`）になります。次のどちらかなら、読み飛ばされたとはしません。後の判定が、同じ流れの記録で、その指摘の ID に触れている。または、その指摘への対応記録の後に、後の判定が投稿されている。だれが投稿した判定でも、決め方は同じです。
+- **読み飛ばされた指摘** — 判定が 2 か所から投稿されると、先の判定の指摘に触れないまま、後の判定が承認を出すことがあります。この場合は、承認があっても先に進まず、`waiting_fix`（コードレビューでは `passed_over_findings`、整合性の確認では `passed_over_consistency_findings`）を返します。対応を記録すると、もう一度判定を求める状態（`passed_over_findings_answered`。版が進んでいる場合は、その理由）になります。
+  - 次のどちらかなら、読み飛ばされたとはしません。後の判定が、同じ流れの記録で、その指摘の ID に触れている。または、その指摘の ID を挙げた対応記録の後に、後の判定が投稿されている。だれが投稿した判定でも、決め方は同じです。
+  - 指摘ごとに確かめます。一部の指摘だけを挙げた対応記録では、残りの指摘は解消しません。`blocked` とした指摘は、対応していないものとして扱います。
+  - `HEAD` や base が進んでも、解消しません。`passed_over` に、元の判定（`event`）と対応記録（`followup`）の投稿の ID を返し続けます。次の依頼に入れるためです。
 - **停止** — レビュー、対応、整理のいずれかが `blocked` の場合、必須のユーザーへの依頼に結果がないか、最新の結果が `declined` の場合、完了していない流れが複数ある場合に、停止を返します。流れが複数ある場合は、片方を始めた側がその流れを終わらせるか、ユーザーがその投稿を削除すると、解消します。投稿の一覧を最後まで取得できなかった場合も、見えている記録からは判定せず、停止を返します（`events_incomplete`）。
 
 ### ユーザーへの依頼の記録
@@ -84,8 +87,8 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 - 依頼（`state: waiting`）には、`workflow_id`、`request_id`、`head_sha`、`items`（待っている指摘の ID）、`required` を書きます。レビューがまだない PR では、`workflow_id` を `none` とします。
 - 結果の `state` は、`answered`、`declined`、`withdrawn` のどれかです。複数ある場合は、最も新しいものを使います。
-- 必須かどうか（`required`）、対象の流れ、指摘の ID は、依頼の値を使います。結果に違う値があっても、変わりません。
-- 同じ `request_id` の 2 件目の依頼（`repeated_user_request`）と、依頼のない結果（`user_request_result_without_request`）は使わず、`diagnostics` に出します。
+- 結果は、依頼と同じ `workflow_id`、`items`、`required` を繰り返します。違う結果（`user_request_result_mismatch`）は使わず、依頼は未回答のままにします。`head_sha` は、違っていてもかまいません。
+- 同じ `request_id` の 2 件目の依頼（`repeated_user_request`）と、依頼のない結果（`user_request_result_without_request`）も使わず、`diagnostics` に出します。
 
 ### まだ案の形で読んでいる記録
 

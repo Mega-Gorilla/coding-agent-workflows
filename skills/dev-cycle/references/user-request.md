@@ -56,11 +56,12 @@ by.Scotty
 | `request_id` | A new UUID for each request, from a command such as `[guid]::NewGuid()`. The result repeats it; that is what ties the two together |
 | `head_sha` | `target.head_sha` at the time of posting |
 | `items` | The findings that wait for it, such as `F2,F4`, or `none`. The result repeats it |
-| `required` | `yes` if an acceptance criterion cannot be met or judged without the step. Only `yes` stops the flow. The result repeats it, and cannot change it |
+| `required` | `yes` if an acceptance criterion cannot be met or judged without the step. Only `yes` stops the flow. The result repeats it |
 | `state` | `waiting` in the request. In the result: `answered`, the user gave what was asked; `declined`, the user said no; `withdrawn`, the user said that the requirement changed, and the body says what it is now |
 
 - Put in no secrets, and nothing from behind a login beyond the point that matters.
 - The newest result counts, so a request that was declined can still be answered.
+- A result whose `workflow_id`, `items`, or `required` differs from the request is not used, and the request keeps waiting. `diagnostics` lists it as `user_request_result_mismatch`.
 - Work that does not depend on the answer may go on, but push nothing and post no follow-up until the result is recorded: the follow-up covers every finding of the review.
 - After `answered` or `withdrawn`, take the result into the follow-up and into 「ユーザーが確認した結果」 of the next request to Codex. The reviewer then judges the finding again.
 - After `declined`, a required step stays a stop: no approval, no merge.

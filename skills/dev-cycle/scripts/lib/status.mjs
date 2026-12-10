@@ -272,23 +272,30 @@ function unexpectedDecisions(decisions) {
 
 // Findings that one decision left open and that later decisions passed over.
 // A later decision deals with a finding when it names it in the same
-// workflow, or when it came after the follow-up that answered the finding.
+// workflow, or when it came after a follow-up that answered that finding.
 // Otherwise nothing shows that it ever saw the finding, as when two sessions
-// post decisions side by side, and an approval must not hide it. `current`
-// is the decision in effect; its own findings are handled as usual.
+// post decisions side by side, and an approval must not hide it. That the
+// head or the base branch moved since does not show it either. `current` is
+// the decision in effect; its own findings are handled as usual.
 function passedOver(decisions, followups, current) {
   const found = [];
   for (const record of decisions) {
     const { workflow_id, head_sha } = record.data;
     const later = decisions.filter((other) => after(other, record));
-    const answer = followups.find((other) => after(other, record) && other.data.workflow_id === workflow_id && other.data.reviewed_head_sha === head_sha) ?? null;
-    if (record === current || later.length === 0 || (answer && later.some((other) => after(other, answer)))) {
+    if (record === current || later.length === 0) {
       continue;
     }
     const named = new Set(later.filter((other) => other.data.workflow_id === workflow_id).flatMap((other) => parseStatusList(other.data.finding_statuses)).map((item) => item.id));
+    const replies = followups.filter((other) => after(other, record) && other.data.workflow_id === workflow_id && other.data.reviewed_head_sha === head_sha);
     for (const { id, status } of parseStatusList(record.data.finding_statuses)) {
-      if (status === "open" && !named.has(id)) {
-        found.push({ id, event: record.event.id, workflow_id, head_sha, followup: answer ? answer.event.id : null });
+      if (status !== "open" || named.has(id)) {
+        continue;
+      }
+      // A follow-up answers only the findings it names, and one that it
+      // calls blocked has no answer yet.
+      const answers = replies.filter((other) => parseStatusList(other.data.finding_statuses).some((item) => item.id === id && item.status !== "blocked"));
+      if (!answers.some((answer) => later.some((other) => after(other, answer)))) {
+        found.push({ id, event: record.event.id, workflow_id, head_sha, followup: answers.at(-1)?.event.id ?? null });
       }
     }
   }
@@ -397,11 +404,13 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
 // The consistency check by the project chat is valid only for this head and
 // for the current tip of the base branch. Its findings are followed the same
 // way as those of a code review: the implementer's answer is a follow-up of
-// the same workflow, posted later and written about the same head.
+// the same workflow, posted later and written about the same head. It stays
+// with the findings when the head moves on, because the next check needs it,
+// but only while its result is the current head does it decide the state.
 function consistencyState(snapshot, reviews, followups) {
   const head = snapshot.pr.head_sha;
   const latestReview = reviews.at(-1) ?? null;
-  const consistency = { valid: false, reason: null, record: reference(latestReview), findings: [], followup: null, passed_over: [] };
+  const consistency = { valid: false, reason: null, record: reference(latestReview), findings: [], followup: null, followup_for_current_head: false, passed_over: [] };
   if (!latestReview) {
     consistency.reason = "no_record";
     return consistency;
@@ -410,15 +419,12 @@ function consistencyState(snapshot, reviews, followups) {
   const same = (record) => record.data.workflow_id === workflow_id;
   const workflow = { reviews: reviews.filter(same), followups: followups.filter(same) };
   const answer = workflow.followups
-    .filter((record) => after(record, latestReview) && record.data.reviewed_head_sha === head_sha && record.data.result_head_sha === head)
+    .filter((record) => after(record, latestReview) && record.data.reviewed_head_sha === head_sha)
     .at(-1) ?? null;
   consistency.findings = findingStates({ workflow, latestReview, answer });
   consistency.followup = reference(answer);
-  consistency.passed_over = passedOver(
-    reviews.filter((record) => record.data.head_sha === head && record.data.base_sha === snapshot.base_sha),
-    followups,
-    latestReview,
-  );
+  consistency.followup_for_current_head = Boolean(answer && answer.data.result_head_sha === head);
+  consistency.passed_over = passedOver(reviews, followups, latestReview);
   if (head_sha !== head) {
     consistency.reason = "head_changed";
   } else if (!snapshot.base_sha) {
@@ -431,8 +437,11 @@ function consistencyState(snapshot, reviews, followups) {
   return consistency;
 }
 
-// Requests to the user. A result is a later record with the same request id.
+// Requests to the user. A result is a later record with the same request id
+// that repeats what was asked: a result about something else answers
+// nothing. The head may have moved on since.
 function userRequestStates(requestRecords, diagnostics) {
+  const subject = ({ data }) => [data.workflow_id, data.required, ...data.items.split(",").sort()].join(" ");
   const requests = new Map();
   for (const record of requestRecords) {
     const id = record.data.request_id;
@@ -442,10 +451,12 @@ function userRequestStates(requestRecords, diagnostics) {
       } else {
         requests.set(id, { request: record, result: null });
       }
-    } else if (requests.has(id)) {
-      requests.get(id).result = record;
-    } else {
+    } else if (!requests.has(id)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_without_request" });
+    } else if (subject(record) !== subject(requests.get(id).request)) {
+      diagnostics.push({ event: record.event.id, problem: "user_request_result_mismatch" });
+    } else {
+      requests.get(id).result = record;
     }
   }
   return [...requests.values()].map(({ request, result }) => {
@@ -526,7 +537,7 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
   if (latestReview && latestReview.data.decision === "blocked") {
     stops.push("review_blocked");
   }
-  if ((answerIsCurrent && answer.data.status === "blocked") || consistency.followup?.status === "blocked") {
+  if ((answerIsCurrent && answer.data.status === "blocked") || (consistency.followup_for_current_head && consistency.followup.status === "blocked")) {
     stops.push("followup_blocked");
   }
   if (cleanupRecord && cleanupRecord.data.status === "blocked") {
@@ -547,6 +558,7 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
 // The state the records lead to when nothing stops the flow, with its reason.
 function flowState({ head, selection, skipped, later, blockingReview, boundary, cleanup, consistency, consistencyRecord }) {
   const { latestReview, answer, answerIsCurrent } = selection;
+  const unanswered = (findings) => findings.some((finding) => !finding.followup);
   if (!latestReview) {
     return ["waiting_review", answer ? "followup_awaiting_review" : "no_review_record"];
   }
@@ -569,6 +581,11 @@ function flowState({ head, selection, skipped, later, blockingReview, boundary, 
   if (decision === "blocked") {
     return ["waiting_review", "review_blocked"];
   }
+  // This approval does not cover findings it passed over. They are answered
+  // first, so that the next decision sees the answers.
+  if (unanswered(skipped)) {
+    return ["waiting_fix", "passed_over_findings"];
+  }
   if (latestReview.data.head_sha !== head) {
     return ["waiting_review", "head_changed_after_approval"];
   }
@@ -579,24 +596,26 @@ function flowState({ head, selection, skipped, later, blockingReview, boundary, 
     return ["waiting_fix", "user_revision_requested"];
   }
   if (skipped.length > 0) {
-    // Answered, but no decision has been made since: this approval does not
-    // cover the findings.
-    return skipped.every((finding) => finding.followup) ? ["waiting_review", "passed_over_findings_answered"] : ["waiting_fix", "passed_over_findings"];
+    return ["waiting_review", "passed_over_findings_answered"];
   }
   if (!cleanup.done) {
     return ["approved_waiting_cleanup", cleanup.reason];
   }
-  if (consistency.valid && consistencyRecord.data.decision === "approved") {
-    if (consistency.passed_over.length > 0) {
-      return consistency.passed_over.every((finding) => finding.followup) ? ["waiting_consistency", "passed_over_findings_answered"] : ["waiting_fix", "passed_over_consistency_findings"];
-    }
-    return ["ready", "approved_cleaned_and_consistent"];
+  const raised = consistency.valid && consistencyRecord.data.decision === "changes_requested";
+  if (raised && !consistency.followup_for_current_head) {
+    return ["waiting_fix", "consistency_findings"];
   }
-  if (consistency.valid && consistencyRecord.data.decision === "changes_requested") {
+  if (unanswered(consistency.passed_over)) {
+    return ["waiting_fix", "passed_over_consistency_findings"];
+  }
+  if (raised) {
     // Answered without a push: the head is the same, so the project chat
     // has to look at the answer. Going back to a fix would ask for the same
     // answer again.
-    return consistency.followup ? ["waiting_consistency", "consistency_answered"] : ["waiting_fix", "consistency_findings"];
+    return ["waiting_consistency", "consistency_answered"];
+  }
+  if (consistency.valid && consistencyRecord.data.decision === "approved") {
+    return consistency.passed_over.length > 0 ? ["waiting_consistency", "passed_over_findings_answered"] : ["ready", "approved_cleaned_and_consistent"];
   }
   return ["waiting_consistency", consistency.reason];
 }
@@ -613,7 +632,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const codeFollowups = of("followup").filter((record) => inWorkflow(of("review"))(record) || !inWorkflow(consistencyReviews)(record));
   const selection = selectWorkflow(of("review"), codeFollowups, head, diagnostics);
   const { workflow, latestReview, answer, answerIsCurrent, anchor } = selection;
-  const skipped = passedOver(of("review").filter((record) => record.data.head_sha === head), of("followup"), latestReview);
+  const skipped = passedOver(of("review"), of("followup"), latestReview);
 
   // Posts after the latest review record that carry no record of their own.
   // The agents read these; the helper only lists them.
@@ -695,7 +714,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     // choice belongs to the entry Skill, not to the helper. Once a check has
     // raised something, skipping would drop it, so that is not offered, for
     // whichever version it was raised.
-    result.ready_if_consistency_is_skipped = (!consistencyRecord || consistencyRecord.data.decision === "approved") && passedOver(consistencyReviews, of("followup"), consistencyRecord).length === 0;
+    result.ready_if_consistency_is_skipped = (!consistencyRecord || consistencyRecord.data.decision === "approved") && consistency.passed_over.length === 0;
   }
   if (compare.length > 0) {
     result.needs = { compare };
