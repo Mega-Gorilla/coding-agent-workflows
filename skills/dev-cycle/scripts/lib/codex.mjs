@@ -206,7 +206,10 @@ export function createStopper() {
 // everything it started, and the call returns even when something keeps the
 // output open. With a `stopper`, the same happens when the run is cancelled,
 // and the result has `cancelled: true`; after that, nothing is started.
-export function runProcess(command, args, { env, cwd, input = "", timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform, stopper = null } = {}) {
+// The input ends once it is written. With `endInputWhen`, a function of the
+// output so far, it ends when that returns true: some programs leave what
+// they were asked unanswered when their input ends before they answer.
+export function runProcess(command, args, { env, cwd, input = "", endInputWhen = null, timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform, stopper = null } = {}) {
   return new Promise((resolve) => {
     if (stopper?.cancelled) {
       resolve({ code: null, signal: null, stdout: "", stderr: "not started: the run was cancelled", timed_out: false, cancelled: true });
@@ -265,12 +268,23 @@ export function runProcess(command, args, { env, cwd, input = "", timeoutMs, gra
     if (stopper) {
       forget = stopper.add(stop);
     }
-    child.stdout.on("data", (chunk) => out.push(chunk));
+    let inputOpen = endInputWhen !== null;
+    child.stdout.on("data", (chunk) => {
+      out.push(chunk);
+      if (inputOpen && endInputWhen(Buffer.concat(out).toString("utf8"))) {
+        inputOpen = false;
+        child.stdin.end();
+      }
+    });
     child.stderr.on("data", (chunk) => err.push(chunk));
     child.on("error", (error) => settle(null, null, error));
     child.on("close", (code, signal) => settle(code, signal));
     child.stdin.on("error", () => {});
-    child.stdin.end(input);
+    if (inputOpen) {
+      child.stdin.write(input);
+    } else {
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -278,7 +292,7 @@ export function runProcess(command, args, { env, cwd, input = "", timeoutMs, gra
 // environment; only the listed variables are passed on. `extra` holds
 // variables the helper sets itself, such as the place of the empty Git
 // configuration; nothing from the caller's environment comes in through it.
-export async function runCodex(args, { source = process.env, extra = {}, cwd, input, timeoutMs, platform = process.platform, run = runProcess } = {}) {
+export async function runCodex(args, { source = process.env, extra = {}, cwd, input, endInputWhen, timeoutMs, platform = process.platform, run = runProcess } = {}) {
   const { command, prefix } = await resolveCodex({ env: source, platform });
-  return run(command, [...prefix, ...args], { env: { ...childEnvironment(source, platform), ...extra }, cwd, input, timeoutMs, platform });
+  return run(command, [...prefix, ...args], { env: { ...childEnvironment(source, platform), ...extra }, cwd, input, endInputWhen, timeoutMs, platform });
 }

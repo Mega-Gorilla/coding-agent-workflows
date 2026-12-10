@@ -291,9 +291,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       };
       asked = await ask(Boolean(entry && isChatId(entry.chat_id)));
       chat = asked.mode;
-      if (asked.result === "failed" && asked.mode === "resumed" && asked.reason === "chat_not_found") {
-        // The temporary chat is gone. A request is written so that it can be
-        // read without the memory of the chat, so a new chat takes it over.
+      if (asked.result === "failed" && asked.mode === "resumed" && ["chat_not_found", "chat_saw_outside_tool"].includes(asked.reason)) {
+        // The temporary chat is gone, or must not be asked again. A request
+        // is written so that it can be read without the memory of the chat,
+        // so a new chat takes it over.
         asked = await ask(false, { replace: true });
         chat = "replaced";
       }
@@ -326,8 +327,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (asked.reason === "cancelled") {
         return done("cancelled", { detail: asked.detail });
       }
-      if (kind === "consistency" && ["no_project_chat", "chat_not_found"].includes(asked.reason)) {
-        return done("no_project_chat", { reason: asked.reason === "chat_not_found" ? "chat_not_found" : "not_registered" });
+      if (kind === "consistency" && ["no_project_chat", "chat_not_found", "chat_saw_outside_tool"].includes(asked.reason)) {
+        return done("no_project_chat", { reason: asked.reason === "no_project_chat" ? "not_registered" : asked.reason });
       }
       return done("failed", { reason: asked.reason, detail: asked.detail });
     }

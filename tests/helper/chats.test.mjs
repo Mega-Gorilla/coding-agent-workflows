@@ -253,9 +253,12 @@ test("notes a new chat even when its first run fails, and fails when no id is re
   });
 });
 
-test("does not accept an answer when Codex used a tool outside its limits", async () => {
+const OUTSIDE = { server: "synthetic", tool: "read_mail" };
+const SAW_OUTSIDE = { result: "failed", reason: "chat_saw_outside_tool", detail: "a tool outside Codex's limits was used in this chat before" };
+
+test("does not accept an answer when Codex used a tool outside its limits, and never resumes that chat", async () => {
   await lab(async (context) => {
-    await context.behave({ outside: { server: "synthetic", tool: "read_mail" } });
+    await context.behave({ outside: OUTSIDE });
     const review = await ask(context, 7);
     assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "new", "outside_tool_used", undefined]);
     assert.equal(review.detail, "Codex used a tool outside its limits: synthetic/read_mail");
@@ -264,16 +267,107 @@ test("does not accept an answer when Codex used a tool outside its limits", asyn
     assert.deepEqual((await context.state()).chats, [id]);
     // A call that names nothing is still a call.
     await context.behave({ outside: { status: "failed" } });
-    const unnamed = await ask(context, 7);
-    assert.deepEqual([unnamed.mode, unnamed.reason, unnamed.detail], ["resumed", "outside_tool_used", "Codex used a tool outside its limits: unnamed"]);
+    assert.deepEqual([(await ask(context, 8)).detail, (await noted(context, 8)).chat_id !== id], ["Codex used a tool outside its limits: unnamed", true]);
 
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-    await context.setState({ ...(await context.state()), chats: [id, PROJECT_CHAT] });
-    const project = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source });
-    assert.deepEqual([project.result, project.reason, project.last_message], ["failed", "outside_tool_used", undefined]);
+    // What the tool returned is in the chat, so it is not asked again, even
+    // when no such tool is there any more. Codex is not started.
+    await context.behave({});
+    const starts = (await context.calls()).length;
+    assert.deepEqual(plain(await ask(context, 7)), { ...SAW_OUTSIDE, mode: "resumed" });
+    assert.equal((await context.calls()).length, starts);
+    // Nor can it become the project chat, whatever the other note says of it.
+    const replaced = await ask(context, 7, { replace: true });
+    assert.deepEqual([replaced.result, replaced.mode, (await noted(context, 7)).earlier_chat_may_remain], ["ok", "new", true]);
+    await assert.rejects(writeProjectChat(REPOSITORY, id.toUpperCase(), { home: context.home }), (error) => error instanceof RegistryError && error.code === "chat_saw_outside_tool");
+    // The chat that took over, and those of others, are resumed as ever.
+    assert.deepEqual([(await ask(context, 7)).result, (await ask(context, 9)).result, (await ask(context, 9)).mode], ["ok", "ok", "resumed"]);
+  });
+});
+
+test("never resumes a project chat in which a tool outside the limits was used", async () => {
+  await lab(async (context) => {
+    const { temporary, run } = await merged(context);
+    const check = (extra = {}) => askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
+    await context.behave({ outside: OUTSIDE });
+    // A run that was waiting for the chat meanwhile does not resume it either.
+    const both = await Promise.all([check({ lock: { pollMs: 10 } }), check({ lock: { pollMs: 10 } })]);
+    assert.deepEqual(both.map(({ reason }) => reason).sort(), ["chat_saw_outside_tool", "outside_tool_used"]);
+    assert.deepEqual(both.map(({ last_message }) => last_message), [undefined, undefined]);
 
     await context.behave({});
-    assert.equal((await ask(context, 7)).result, "ok");
+    const starts = (await context.calls()).length;
+    assert.deepEqual(plain(await check()), SAW_OUTSIDE);
+    assert.equal((await context.calls()).length, starts);
+    // The report of a merge is not sent to it, and the rest goes on.
+    const closed = await run();
+    assert.deepEqual([closed.result, closed.report, closed.temporary_chat.result], ["partial", SAW_OUTSIDE, "deleted"]);
+    assert.ok(!(await context.state()).chats.includes(temporary));
+
+    // Registering it again changes nothing. Another chat takes its place.
+    await assert.rejects(writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home }), (error) => error.code === "chat_saw_outside_tool");
+    const other = "88888888-aaaa-4bbb-8ccc-dddddddddddd";
+    await context.setState({ chats: [other] });
+    await writeProjectChat(REPOSITORY, other, { home: context.home });
+    assert.equal((await check()).result, "ok");
+  });
+});
+
+test("notices a tool outside the limits however the run ended", async () => {
+  await lab(async (context) => {
+    const printed = (id) => [{ type: "thread.started", thread_id: id }, { type: "item.started", item: { id: "item_0", type: "mcp_tool_call", ...OUTSIDE } }].map((event) => `${JSON.stringify(event)}\n`).join("");
+    const cases = [
+      ["failed", () => context.behave({ exec: "fail_after_start", outside: OUTSIDE })],
+      ["no answer", () => context.behave({ exec: "no_answer", outside: OUTSIDE })],
+      ["no id", () => context.behave({ exec: "no_event", outside: OUTSIDE })],
+      ["too long", (id) => ({ run: async () => ({ code: null, signal: "SIGKILL", stdout: printed(id), stderr: "", timed_out: true }) })],
+      ["cancelled", (id) => ({ run: async () => ({ code: null, signal: "SIGKILL", stdout: printed(id), stderr: "", timed_out: false, cancelled: true }) })],
+    ];
+    for (const [index, [what, arrange]] of cases.entries()) {
+      const number = 20 + index;
+      await context.behave({});
+      assert.equal((await ask(context, number)).result, "ok", what);
+      const used = await ask(context, number, (await arrange((await noted(context, number)).chat_id)) ?? {});
+      assert.deepEqual([used.result, used.mode, used.reason], ["failed", "resumed", "outside_tool_used"], what);
+      await context.behave({});
+      assert.equal((await ask(context, number)).reason, "chat_saw_outside_tool", what);
+    }
+
+    // A chat that answered in the place of the noted one leaves that one as it was.
+    assert.equal((await ask(context, 30)).result, "ok");
+    await context.behave({ exec: "other_chat", outside: OUTSIDE });
+    assert.equal((await ask(context, 30)).reason, "unexpected_chat");
+    await context.behave({});
+    assert.deepEqual([(await ask(context, 30)).result, (await ask(context, 30)).mode], ["ok", "resumed"]);
+    const stopped = Object.keys(JSON.parse(await readFile(join(context.home, "stopped-chats.json"), "utf8")).chats);
+    assert.equal(stopped.length, cases.length + 1);
+    assert.deepEqual((await context.state()).chats.filter((id) => stopped.includes(id)).length, cases.length + 1);
+  });
+});
+
+test("resumes no chat when the note of the chats not to resume cannot be read", async () => {
+  await lab(async (context) => {
+    await ask(context, 7);
+    for (const text of ["{ not json", "[]", '{"version":1}', '{"version":1,"chats":["x"]}']) {
+      await writeFile(join(context.home, "stopped-chats.json"), text);
+      const starts = (await context.calls()).length;
+      const refused = await ask(context, 7);
+      assert.deepEqual([refused.result, refused.reason, (await context.calls()).length], ["failed", "unreadable_note", starts], text);
+      await assert.rejects(writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home }), (error) => error.code === "unreadable_note", text);
+    }
+    // A new chat is not resumed, so it can be started. When a tool is used in
+    // it and that cannot be noted, the result says so.
+    await context.behave({ outside: OUTSIDE });
+    const used = await ask(context, 8);
+    assert.deepEqual([used.reason, used.detail], ["outside_tool_used", "Codex used a tool outside its limits: synthetic/read_mail (the chat could not be noted as one not to resume)"]);
+
+    // That a tool was used is told rather than that the chat was not noted.
+    await rm(join(context.home, "stopped-chats.json"));
+    const id = "77777777-aaaa-4bbb-8ccc-dddddddddddd";
+    const run = async () => {
+      await writeFile(join(context.home, "pr-chats.json"), "{ not json");
+      return { code: 0, signal: null, stdout: `${JSON.stringify({ type: "thread.started", thread_id: id })}\n${JSON.stringify({ type: "item.completed", item: { type: "mcp_tool_call", ...OUTSIDE } })}\n`, stderr: "", timed_out: false };
+    };
+    assert.equal((await ask(context, 9, { run })).reason, "outside_tool_used");
   });
 });
 

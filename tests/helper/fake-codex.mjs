@@ -180,6 +180,9 @@ if (args[0] === "exec") {
   if (behavior !== "no_event") {
     console.log(JSON.stringify({ type: "thread.started", thread_id: id }));
   }
+  if (state.behavior.outside) {
+    console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "mcp_tool_call", status: "completed", ...state.behavior.outside } }));
+  }
   if (behavior === "refused") {
     // Told as codex-cli 0.160.0 tells an error of the service: in its events,
     // with a message that is JSON itself. Standard error has only a log line.
@@ -206,9 +209,6 @@ if (args[0] === "exec") {
   keepModel(id);
   if (state.behavior.moved) {
     console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "error", message: `model rerouted: ${option("model")} -> ${state.behavior.moved} (HighRiskCyberActivity)` } }));
-  }
-  if (state.behavior.outside) {
-    console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "mcp_tool_call", status: "completed", ...state.behavior.outside } }));
   }
   readDiff(state.behavior.read ?? "all", id);
   console.log(JSON.stringify({ type: "turn.completed" }));

@@ -633,12 +633,24 @@ test("an answer is not posted when Codex used a tool outside its limits", async 
     assert.deepEqual([code.result, code.reason, code.detail], ["failed", "outside_tool_used", "Codex used a tool outside its limits: synthetic/read_mail"]);
     assert.deepEqual(context.gh.posted, []);
 
-    context.world.comment(`${reviewRecord(context)}\n`);
+    // The next review does not go on in that chat: a new one reads it all.
+    const left = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+    await context.setState({ behavior: {} });
+    const again = await context.run(await context.request());
+    assert.deepEqual([again.result, again.chat, again.diff.required], ["posted", "replaced", "full"]);
+    const entry = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry;
+    assert.deepEqual([entry.chat_id === left, entry.earlier_chat_may_remain], [false, true]);
+    assert.equal(context.gh.posted.length, 1);
+
     await context.answers("approved", {}, "consistency-review");
     await context.setState({ behavior: { outside } });
     const consistency = await context.run(await context.request("consistency"), "consistency");
     assert.deepEqual([consistency.result, consistency.reason], ["failed", "outside_tool_used"]);
-    assert.deepEqual(context.gh.posted, []);
+    // The user has to register another project chat.
+    await context.setState({ behavior: {} });
+    const later = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([later.result, later.reason], ["no_project_chat", "chat_saw_outside_tool"]);
+    assert.equal(context.gh.posted.length, 1);
   });
 });
 

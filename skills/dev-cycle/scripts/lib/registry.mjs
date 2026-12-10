@@ -1,5 +1,6 @@
 // Local notes of which Codex chat belongs to what: the project chat of a
-// repository, and the temporary chat of a pull request. The notes are a
+// repository, and the temporary chat of a pull request. A third note lists
+// the chats that must not be asked again. The notes are a
 // convenience, not a record of decisions: losing them only means the user
 // registers the project chat again and the next review starts a new temporary
 // chat. They live outside every working tree and are never committed. No
@@ -12,6 +13,7 @@ import { withLock } from "./lock.mjs";
 
 const PROJECT_NOTE = "project-chats.json";
 const PULL_REQUEST_NOTE = "pr-chats.json";
+const STOPPED_NOTE = "stopped-chats.json";
 const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const NOTE_LOCK_WAIT_MS = 10_000;
@@ -136,7 +138,8 @@ export async function isProjectChat(chatId, { home = bridgeHome() } = {}) {
 
 // Registers `chatId` as the project chat of `repository`. Returns { changed }.
 // A chat that is noted as the temporary chat of a pull request is refused:
-// it would be deleted after that pull request is merged.
+// it would be deleted after that pull request is merged. So is a chat that
+// must not be asked again.
 export async function writeProjectChat(repository, chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
   if (!isChatId(chatId)) {
     throw new RegistryError("invalid_chat_id", "the chat id must be a UUID, as Codex prints it");
@@ -146,6 +149,9 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
     const key = repository.toLowerCase();
     const next = { version: 1, ...note, repositories: { ...note?.repositories } };
     const normalized = chatId.toLowerCase();
+    if (stoppedChats(await readNoteForChange(home, STOPPED_NOTE)).includes(normalized)) {
+      throw new RegistryError("chat_saw_outside_tool", "a tool outside Codex's limits was used in this chat, so it cannot be the project chat; register a new one");
+    }
     if (next.repositories[key]?.chat_id === normalized) {
       return { changed: false };
     }
@@ -156,6 +162,39 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
     next.repositories[key] = { chat_id: normalized, registered_at: now().toISOString() };
     await writeNote(home, PROJECT_NOTE, next);
     return { changed: true };
+  });
+}
+
+// The ids in the note of the chats that must not be asked again. A note that
+// does not have the form this file gives it counts as one that cannot be read.
+function stoppedChats(note) {
+  const chats = note === null ? {} : note.chats;
+  if (chats === null || typeof chats !== "object" || Array.isArray(chats)) {
+    throw new RegistryError("unreadable_note", `the note ${STOPPED_NOTE} exists but cannot be read; fix or remove it, then try again`);
+  }
+  return Object.keys(chats);
+}
+
+// Whether `chatId` must not be asked again. Returns { stopped, problem }:
+// when the note cannot be read the answer is unknown, and the chat must not
+// be resumed either.
+export async function isStoppedChat(chatId, { home = bridgeHome() } = {}) {
+  try {
+    return { stopped: stoppedChats(await readNoteForChange(home, STOPPED_NOTE)).includes(chatId.toLowerCase()) };
+  } catch (error) {
+    if (error instanceof RegistryError) {
+      return { stopped: true, problem: error.code };
+    }
+    throw error;
+  }
+}
+
+// Notes that `chatId` must not be asked again.
+export async function stopChat(chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
+  await changeNotes(home, async () => {
+    const note = await readNoteForChange(home, STOPPED_NOTE);
+    stoppedChats(note);
+    await writeNote(home, STOPPED_NOTE, { version: 1, ...note, chats: { ...note?.chats, [chatId.toLowerCase()]: { stopped_at: now().toISOString() } } });
   });
 }
 

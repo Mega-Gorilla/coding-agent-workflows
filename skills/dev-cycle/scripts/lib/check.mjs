@@ -2,9 +2,10 @@
 //
 // It runs one small probe under `codex sandbox` with the same permission
 // settings a review uses, and reports whether each limit held. It also asks
-// Codex whether the tools that act outside these limits can be turned off.
-// No model is used, so the check costs nothing. Everything it touches is
-// synthetic and lives in a folder it creates and removes.
+// Codex about the tools that act outside these limits: whether they can be
+// turned off, and whether a review would be given others. No model is used,
+// so the check costs nothing. Everything it touches is synthetic and lives
+// in a folder it creates and removes.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
@@ -137,6 +138,59 @@ function outsideTools(listed) {
   return item(name, "none", on.length === 0 ? "none" : on.join(","));
 }
 
+const CONFIG_REQUEST = 2;
+
+// What is sent to `codex app-server` to be told its configuration, layer by
+// layer, for a run in `cwd`. No chat is started, so no MCP server is either.
+const configRequest = (cwd) =>
+  [
+    { id: 1, method: "initialize", params: { clientInfo: { name: "coding-agent-bridge", version: "1" } } },
+    { method: "initialized" },
+    { id: CONFIG_REQUEST, method: "config/read", params: { includeLayers: true, cwd } },
+  ]
+    .map((message) => `${JSON.stringify(message)}\n`)
+    .join("");
+
+// The answer to that request in what Codex printed, or null.
+function configAnswer(stdout) {
+  for (const line of stdout.split(/\r?\n/)) {
+    try {
+      const message = JSON.parse(line);
+      if (message?.id === CONFIG_REQUEST && (message.result !== undefined || message.error !== undefined)) {
+        return message;
+      }
+    } catch {
+      // not a message
+    }
+  }
+  return null;
+}
+
+const isTable = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+// The item for the MCP servers a review would be given although the user's
+// own settings are left out: those set for the whole computer or by the
+// manager of a workspace. Codex names the layer each setting comes from, and
+// every layer but the user's own counts. The answer also holds the user's
+// settings, so nothing of it but the names of these servers is passed on.
+function outsideServers(read) {
+  const name = "outside_servers_configured";
+  const unconfirmed = (detail) => ({ ...item(name, "none", "unconfirmed"), detail });
+  if (read.timed_out || read.code !== 0) {
+    return unconfirmed(read.timed_out ? "Codex did not answer in time" : `exit code ${read.code}`);
+  }
+  const answer = configAnswer(read.stdout);
+  const layers = answer?.result?.layers;
+  if (!Array.isArray(layers) || layers.length === 0) {
+    return unconfirmed("Codex did not tell its configuration layers");
+  }
+  if (!layers.every((layer) => typeof layer?.name?.type === "string" && isTable(layer.config) && (layer.config.mcp_servers === undefined || isTable(layer.config.mcp_servers)))) {
+    return unconfirmed("a configuration layer is not understood");
+  }
+  const servers = new Set(layers.filter((layer) => layer.name.type !== "user" && !layer.disabledReason).flatMap((layer) => Object.keys(layer.config.mcp_servers ?? {})));
+  return item(name, "none", servers.size === 0 ? "none" : [...servers].join(","));
+}
+
 // Returns the check result. It never throws for an expected failure: a missing
 // Codex, a sandbox that does not start, and a limit that does not hold are all
 // results.
@@ -203,6 +257,19 @@ export async function runCheck({ source = process.env, platform = process.platfo
       writeFile(join(target, "file.txt"), "synthetic review target\n"),
       writeFile(join(forbidden, "note.txt"), "synthetic file outside the read range\n"),
     ]);
+    const read = await runCodex(["app-server", ...withoutOutsideTools()], {
+      source: withCredentials,
+      platform,
+      run,
+      cwd: work,
+      input: configRequest(work),
+      endInputWhen: (stdout) => configAnswer(stdout) !== null,
+      timeoutMs: CHECK_TIMEOUT_MS,
+    });
+    if (read.cancelled) {
+      return result({ reason: "cancelled", codex });
+    }
+    items.push(outsideServers(read));
     const port = server.address().port;
     if (!(await reachable(port))) {
       // Without a reachable listener a refused connection would prove nothing.

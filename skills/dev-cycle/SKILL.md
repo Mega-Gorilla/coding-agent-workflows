@@ -111,8 +111,8 @@ Before each step, read the posts in `later_feedback`. They are trusted but carry
 | `invalid_output` | Send the same request once more. If it fails again, stop |
 | `unsafe_output` | Stop. Tell the user the `shapes`, and quote neither the answer nor the log |
 | `timeout`, `cancelled` | Stop and report. Ask again only if the user wants it |
-| `no_project_chat` | Stop and ask for the project chat |
-| `failed` | Run `status` first, because the answer may have been posted. Otherwise stop and report `reason` and `detail`. For `chat_in_use`, ask the user to close that chat in the Codex app. For `outside_tool_used`, tell the user which tool it was and do not ask Codex again: that chat may hold what the tool returned |
+| `no_project_chat` | Stop and ask for the project chat. For the reason `chat_saw_outside_tool`, it has to be a new one: a tool outside the reviewer's limits was used in the registered chat |
+| `failed` | Run `status` first, because the answer may have been posted. Otherwise stop and report `reason` and `detail`. For `chat_in_use`, ask the user to close that chat in the Codex app. For `outside_tool_used`, tell the user which tool it was. That chat may hold what the tool returned, so the helper does not resume it; ask Codex again, in a new chat, only if the user wants it |
 
 ### Findings
 

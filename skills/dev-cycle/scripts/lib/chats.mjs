@@ -13,7 +13,7 @@ import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString
 import { withLock } from "./lock.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
-import { bridgeHome, isChatId, isProjectChat, readProjectChatId, readPullRequestChat, updatePullRequestChat } from "./registry.mjs";
+import { bridgeHome, isChatId, isProjectChat, isStoppedChat, readProjectChatId, readPullRequestChat, stopChat, updatePullRequestChat } from "./registry.mjs";
 
 export const SEARCH_SETTINGS = ["live", "disabled"];
 
@@ -189,7 +189,14 @@ function modelOfRun(before, after) {
 // the model was given as tool output ({ texts } or { problem }), and `used`,
 // the model that answered ({ model, reasoning_effort }, or null when the
 // record does not say so for this run).
-async function runChat({ request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+// A chat in which a tool outside the limits was used holds what the tool
+// returned, so it is never resumed, whether or not that run ended well.
+async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+  const { stopped, problem } = resumeId === null ? { stopped: false } : await isStoppedChat(resumeId, { home });
+  if (stopped) {
+    const why = problem ? "the note of chats that must not be asked again exists but cannot be read" : "a tool outside Codex's limits was used in this chat before";
+    return { ok: false, chat_id: null, reason: problem ?? "chat_saw_outside_tool", detail: why, events: "" };
+  }
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
   const before = record && resumeId !== null ? await chatRecord(resumeId, source) : { turns: [] };
@@ -204,9 +211,17 @@ async function runChat({ request, read, cwd, search, model = null, reasoningEffo
   }
   const chatId = startedChat(result.stdout);
   const events = eventLog(result.stdout, chatId);
+  const outside = outsideTool(result.stdout);
+  const noted = outside === null || (await keepStopped(chatId ?? resumeId, { home, now }));
   if (resumeId !== null && chatId !== null && chatId !== resumeId.toLowerCase()) {
     // Codex answered in another chat than the one that was asked for.
     return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat", events };
+  }
+  if (outside !== null) {
+    // The permission settings did not hold for that tool, so the answer may
+    // contain something no reviewer was meant to see.
+    const detail = `Codex used a tool outside its limits: ${outside.slice(0, 200)}${noted ? "" : " (the chat could not be noted as one not to resume)"}`;
+    return { ok: false, chat_id: chatId, reason: "outside_tool_used", detail, events };
   }
   if (result.cancelled || result.timed_out || result.code !== 0) {
     // A run that was stopped, for taking too long or on request, failed,
@@ -218,12 +233,6 @@ async function runChat({ request, read, cwd, search, model = null, reasoningEffo
     // chat, the answer counts only when Codex names the chat that was asked.
     const what = resumeId === null ? "the id of the new chat" : "which chat it resumed";
     return { ok: false, chat_id: null, reason: "no_chat_id", detail: `Codex did not report ${what}`, events };
-  }
-  const outside = outsideTool(result.stdout);
-  if (outside !== null) {
-    // The permission settings did not hold for that tool, so the answer may
-    // contain something no reviewer was meant to see.
-    return { ok: false, chat_id: chatId, reason: "outside_tool_used", detail: `Codex used a tool outside its limits: ${outside}`.slice(0, 300), events };
   }
   let lastMessage;
   try {
@@ -240,6 +249,19 @@ async function runChat({ request, read, cwd, search, model = null, reasoningEffo
     outcome.used = moved === null ? ranWith : { model: moved, reasoning_effort: ranWith?.reasoning_effort ?? null };
   }
   return outcome;
+}
+
+// Notes that a chat must not be resumed. Returns false when that could not be
+// written. A run that names no chat leaves none that could be resumed.
+async function keepStopped(chatId, options) {
+  try {
+    if (chatId !== null) {
+      await stopChat(chatId, options);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // What a run that ended well gives back to the caller of a chat function.
@@ -260,7 +282,7 @@ export async function askProjectChat({ repository, request, search, read = [], h
   }
   const scratch = await makeScratch(tmpRoot, "chat");
   try {
-    const locked = await withLock(home, lockName("project-chat", chatId), () => runChat({ ...launch, request, read, cwd: scratch.path, search, resumeId: chatId }), lock);
+    const locked = await withLock(home, lockName("project-chat", chatId), () => runChat({ ...launch, home, request, read, cwd: scratch.path, search, resumeId: chatId }), lock);
     if (locked.busy) {
       return { result: "failed", reason: "project_chat_busy", detail: "another helper run is still using the project chat" };
     }
@@ -311,7 +333,7 @@ export async function askNotedChat({ repository, number, request, search, read =
     }
     const noted = entry && isChatId(entry.chat_id) ? entry.chat_id : null;
     if (noted !== null && !replace) {
-      const outcome = await runChat({ ...launch, request, read, cwd, search, resumeId: noted });
+      const outcome = await runChat({ ...launch, home, now, request, read, cwd, search, resumeId: noted });
       if (outcome.reason === "unexpected_chat") {
         // Codex started another chat instead. It is not used, and the note
         // says that a chat the helper does not track may remain.
@@ -319,7 +341,7 @@ export async function askNotedChat({ repository, number, request, search, read =
       }
       return outcome.ok ? answered(outcome, { mode: "resumed" }) : failed(outcome, { mode: "resumed" });
     }
-    const outcome = await runChat({ ...launch, request, read, cwd, search });
+    const outcome = await runChat({ ...launch, home, now, request, read, cwd, search });
     if (outcome.chat_id !== null) {
       // Noted even when the run failed, so that the chat can be resumed or
       // deleted later instead of being left behind unknown.
@@ -333,7 +355,7 @@ export async function askNotedChat({ repository, number, request, search, read =
         }),
         { home },
       );
-      if (!kept) {
+      if (!kept && outcome.reason !== "outside_tool_used") {
         return { result: "failed", mode: "new", reason: "chat_not_noted", detail: "a new chat was started but its id could not be written to the note" };
       }
     }
