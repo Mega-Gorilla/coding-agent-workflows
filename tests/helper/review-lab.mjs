@@ -8,10 +8,11 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { readProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { review } from "../../skills/dev-cycle/scripts/lib/review.mjs";
+import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { marker } from "./fixtures.mjs";
 
 export const REPOSITORY = "example/project";
@@ -88,10 +89,10 @@ function github(world) {
         return ok({
           html_url: "https://github.com/example/project/pull/7",
           state: world.state,
-          merged: false,
+          merged: world.merged,
           draft: false,
           changed_files: 2,
-          user: user("maintainer"),
+          user: user(world.author),
           base: { ref: "main", repo: { full_name: REPOSITORY, clone_url: "https://github.com/example/project.git", visibility: world.visibility, private: world.visibility !== "public" } },
           head: { ref: "feature", sha: world.head, repo: { full_name: world.fork ? "outsider/project" : REPOSITORY } },
         });
@@ -130,6 +131,8 @@ export async function lab(test) {
       head: origin.head,
       base: origin.base,
       state: "open",
+      merged: false,
+      author: "maintainer",
       visibility: "public",
       fork: false,
       isIssue: false,
@@ -190,9 +193,9 @@ export async function lab(test) {
     };
     const run = (requestFile, kind = "code", { through = gh, ...extra } = {}) =>
       review(through, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });
-    // What `status` says, read from the records alone.
-    const status = () => readStatus(gh, { target: { number: 7 }, repository: null }, { projectChat: async () => ({ registered: true }), searchChoice: async () => ({ choice: null }) });
-    return await test({ directory, home, tmpRoot, origin, world, gh, source, state, setState, calls, request, answers, run, status });
+    // What `status` says, with the notes and the settings of this bridge home.
+    const status = () => readStatus(gh, { target: { number: 7 }, repository: null }, { projectChat: (name) => readProjectChat(name, { home }), searchChoice: (name) => readSearchChoice(name, { home }) });
+    return await test({ directory, home, tmpRoot, codexHome, origin, world, gh, source, state, setState, calls, request, answers, run, status });
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

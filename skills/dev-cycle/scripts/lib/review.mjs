@@ -22,7 +22,7 @@ import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, knownWorkflowIds, usedRecords } from "./status.mjs";
+import { answerTo, hasPostedCodeReview, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -261,6 +261,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let chat;
     if (kind === "code") {
       const { entry } = await readPullRequestChat(name, target.number, { home });
+      const noted = Boolean(entry && isChatId(entry.chat_id));
       const ask = (resuming, extra = {}) => {
         // A chat that already saw this pull request reads what changed since
         // then. A new chat has seen nothing and reads the whole diff.
@@ -280,7 +281,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           ...extra,
         });
       };
-      asked = await ask(Boolean(entry && isChatId(entry.chat_id)));
+      // No chat is noted, but the helper posted a review here before: the
+      // note was lost, and the chat of that review may still exist.
+      asked = await ask(noted, { earlierChatMayRemain: !noted && hasPostedCodeReview(snapshot) });
       chat = asked.mode;
       if (asked.result === "failed" && asked.mode === "resumed" && asked.reason === "chat_not_found") {
         // The temporary chat is gone. A request is written so that it can be
