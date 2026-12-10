@@ -22,6 +22,7 @@
 // or `behavior.model`. `behavior.moved` is a model it says, in an event, that
 // the run was moved to. `exec: "refused"` is a model it cannot use.
 // `behavior.outside` is the event of a tool outside its limits that it uses.
+// `exec: "no_end"` leaves an answer but not the end of its turn.
 //
 // Asked about its settings, it names the features in `behavior.on` as on
 // although it is told to turn them off, and the MCP servers in
@@ -245,7 +246,9 @@ if (args[0] === "exec") {
     console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "error", message: `model rerouted: ${option("model")} -> ${state.behavior.moved} (HighRiskCyberActivity)` } }));
   }
   readDiff(state.behavior.read ?? "all", id);
-  console.log(JSON.stringify({ type: "turn.completed" }));
+  if (behavior !== "no_end") {
+    console.log(JSON.stringify({ type: "turn.completed" }));
+  }
   if (behavior !== "no_answer") {
     writeFileSync(args[args.indexOf("-o") + 1], state.answer ?? `answer ${state.answers}`);
   }

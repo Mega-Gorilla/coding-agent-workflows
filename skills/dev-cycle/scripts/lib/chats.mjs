@@ -116,6 +116,23 @@ function outsideTool(stdout) {
   return [call.item.server, call.item.tool].filter((name) => typeof name === "string" && name !== "").join("/") || "unnamed";
 }
 
+// Whether the event log of a run is whole, so that what it does not show did
+// not happen. Codex ends the log with the end of its turn, and ends by itself
+// with a code that agrees with it. Or it ends by itself with nothing in the
+// log: it names the chat before it asks the model, so it asked no model. The
+// log of a run that was stopped may be cut off at any place.
+function ranToItsEnd(result) {
+  if (result.cancelled || result.timed_out || result.code === null) {
+    return false;
+  }
+  const log = result.stdout.trim();
+  if (log === "") {
+    return result.code !== 0;
+  }
+  const [end] = eventsWith(log.split(/\r?\n/).at(-1), '"turn.');
+  return end?.type === (result.code === 0 ? "turn.completed" : "turn.failed");
+}
+
 const CHAT_ID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 // What Codex said on failure, in one line, with chat ids removed.
@@ -149,7 +166,7 @@ function failureReason(result) {
 // Why a noted chat is not asked, in words.
 const NOT_ASKED = {
   chat_saw_outside_tool: "a tool outside Codex's limits was used in this chat before",
-  chat_unsettled: "nothing says how the last run on this chat ended, so a tool outside Codex's limits may have been used in it",
+  chat_unsettled: "the last run on this chat is not known to have ended, so a tool outside Codex's limits may have been used in it",
   unreadable_note: "the note of chats that must not be asked again exists but cannot be read",
 };
 
@@ -211,10 +228,11 @@ function modelOfRun(before, after) {
 // A chat in which a tool outside the limits was used holds what the tool
 // returned, so it is never resumed, whether or not that run ended well. A chat
 // that is resumed is noted first, and that note is taken back only when the
-// run ended without such a tool. So a chat is not resumed either when the end
-// of its last run could not be noted. A new chat has no such note before its
-// id is known; `stopped: false` then says that it must not be noted as one to
-// resume.
+// whole log of the run shows no such tool. So a chat is not resumed either when
+// its last run was stopped, or when the end of that run could not be noted. A
+// new chat is noted after its run, because its id is not known before;
+// `unnoted: true` says that it must not be resumed and that this could not be
+// noted.
 async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const notStarted = (reason, why) => ({ ok: false, chat_id: null, reason, detail: why, events: "" });
   const why = resumeId === null ? null : await whyNotToAsk(resumeId, { home });
@@ -243,15 +261,16 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   const chatId = startedChat(result.stdout);
   const events = eventLog(result.stdout, chatId);
   const outside = outsideTool(result.stdout);
-  let stopped = false;
+  const whole = ranToItsEnd(result);
+  let unnoted = false;
   if (outside !== null) {
     const chats = [...new Set([resumeId?.toLowerCase(), chatId])].filter(isChatId);
-    const kept = [];
     for (const id of chats) {
-      kept.push(await written(stopChat(id, { home, now })));
+      unnoted = !(await written(stopChat(id, { home, now }))) || unnoted;
     }
-    stopped = kept.every(Boolean);
-  } else if (resumeId !== null) {
+  } else if (resumeId === null) {
+    unnoted = chatId !== null && !whole && !(await written(noteAsking(chatId, { home, now })));
+  } else if (whole && (chatId === resumeId.toLowerCase() || result.stdout.trim() === "")) {
     await written(noteSettled(resumeId, { home }));
   }
   if (resumeId !== null && chatId !== null && chatId !== resumeId.toLowerCase()) {
@@ -261,19 +280,23 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   if (outside !== null) {
     // The permission settings did not hold for that tool, so the answer may
     // contain something no reviewer was meant to see.
-    const detail = `Codex used a tool outside its limits: ${outside.slice(0, 200)}${stopped ? "" : " (this could not be noted: do not register the chat again)"}`;
-    return { ok: false, chat_id: chatId, stopped, reason: "outside_tool_used", detail, events };
+    const detail = `Codex used a tool outside its limits: ${outside.slice(0, 200)}${unnoted ? " (this could not be noted: do not register the chat again)" : ""}`;
+    return { ok: false, chat_id: chatId, unnoted, reason: "outside_tool_used", detail, events };
   }
   if (result.cancelled || result.timed_out || result.code !== 0) {
     // A run that was stopped, for taking too long or on request, failed,
     // however it ended and whatever it left behind.
-    return { ok: false, chat_id: chatId, reason: failureReason(result), detail: detail(result), events };
+    return { ok: false, chat_id: chatId, unnoted, reason: failureReason(result), detail: detail(result), events };
   }
   if (chatId === null) {
     // Without the id there is no telling which chat answered. For a resumed
     // chat, the answer counts only when Codex names the chat that was asked.
     const what = resumeId === null ? "the id of the new chat" : "which chat it resumed";
     return { ok: false, chat_id: null, reason: "no_chat_id", detail: `Codex did not report ${what}`, events };
+  }
+  if (!whole) {
+    // What the log does not show may be a tool outside the limits.
+    return { ok: false, chat_id: chatId, unnoted, reason: "no_turn_end", detail: "Codex did not report the end of its turn", events };
   }
   let lastMessage;
   try {
@@ -385,7 +408,7 @@ export async function askNotedChat({ repository, number, request, search, read =
       // deleted later instead of being left behind unknown. The one exception
       // is a chat that must not be resumed and could not be noted as such:
       // its id is dropped, and only that a chat may remain is noted.
-      const droppedId = outcome.stopped === false;
+      const droppedId = outcome.unnoted === true;
       const kept = await keepInNote(
         repository,
         number,

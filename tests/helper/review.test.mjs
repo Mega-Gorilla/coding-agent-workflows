@@ -714,6 +714,16 @@ test("a run that is stopped for taking too long posts nothing, whatever it left 
     assert.equal(result.result, "timeout");
     assert.deepEqual(context.gh.posted, []);
     assert.deepEqual(await leftovers(context), []);
+
+    // What was used in that chat is not known, so the next review is made in
+    // a new one.
+    const chat = async () => (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry;
+    const { chat_id: first } = await chat();
+    const next = await context.run(await context.request());
+    assert.deepEqual([next.result, next.chat, next.diff.required], ["posted", "replaced", "full"]);
+    const { chat_id: second, earlier_chat_may_remain: remains } = await chat();
+    assert.deepEqual([second !== first, remains], [true, true]);
+    assert.deepEqual((await starts(context)).map(({ args }) => args.includes("resume")), [false, false]);
   });
 });
 

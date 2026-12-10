@@ -110,8 +110,8 @@ Before each step, read the posts in `later_feedback`. They are trusted but carry
 | `stale` | Something changed, so do not act on the answer, even if it was posted. For the reason `outside_decision`, see One poster. Otherwise run `status` and write a new request. Stop after three in a row |
 | `invalid_output` | Send the same request once more. If it fails again, stop |
 | `unsafe_output` | Stop. Tell the user the `shapes`, and quote neither the answer nor the log |
-| `timeout`, `cancelled` | Stop and report. Ask again only if the user wants it |
-| `no_project_chat` | Stop and ask for the project chat. For the reason `chat_saw_outside_tool`, it has to be a new one: a tool outside the reviewer's limits was used in the registered chat. For `chat_unsettled`, nothing says how the last run on it ended, so such a tool may have been used: the user may give the same ID again, unless the last result was `outside_tool_used`, or a new one |
+| `timeout`, `cancelled` | Stop and report. Ask again only if the user wants it. What was used in that chat is not known, so the helper does not resume it: a code review starts a new one, and a consistency check returns `no_project_chat` |
+| `no_project_chat` | Stop and ask for the project chat. For the reason `chat_saw_outside_tool`, it has to be a new one: a tool outside the reviewer's limits was used in the registered chat. For `chat_unsettled`, the last run on it is not known to have ended, so such a tool may have been used: the user may give the same ID again, unless the last result was `outside_tool_used`, or a new one |
 | `failed` | Run `status` first, because the answer may have been posted. Otherwise stop and report `reason` and `detail`. For `chat_in_use`, ask the user to close that chat in the Codex app. For `outside_tool_used`, tell the user which tool it was. That chat may hold what the tool returned, so the helper does not resume it; ask Codex again, in a new chat, only if the user wants it. For `outside_tools_not_ruled_out`, no model was started: tell the user the `detail`, and change no setting yourself |
 
 ### Findings

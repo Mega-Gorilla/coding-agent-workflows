@@ -187,7 +187,7 @@ function stoppedChats(note) {
 }
 
 // Why a chat must not be asked, or null. `chat_unsettled`: a run asked it,
-// and nothing says that the run ended without a tool outside the limits.
+// and nothing says that it ran to its end without a tool outside the limits.
 // Anything else in the note, also what is not understood, is taken for
 // `chat_saw_outside_tool`.
 function whyStopped(chats, chatId) {
@@ -233,7 +233,8 @@ export async function whyNotToAsk(chatId, { home = bridgeHome() } = {}) {
 
 // Notes that `chatId` is being asked. This is written before the run, so that
 // a run whose end cannot be noted, or that is killed, leaves a chat that is
-// not asked again: what was used in it is not known.
+// not asked again: what was used in it is not known. The id of a new chat is
+// not known before its run, so for one that was stopped it is written after it.
 export async function noteAsking(chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
   const change = (why) => {
     if (why === "chat_saw_outside_tool") {
@@ -244,8 +245,8 @@ export async function noteAsking(chatId, { home = bridgeHome(), now = () => new 
   await changeStoppedChat(chatId, change, { home });
 }
 
-// Notes that a run on `chatId` ended without a tool outside the limits, so
-// that the chat can be asked again.
+// Notes that a run on `chatId` ran to its end without a tool outside the
+// limits, so that the chat can be asked again.
 export async function noteSettled(chatId, { home = bridgeHome() } = {}) {
   await changeStoppedChat(chatId, (why) => (why === "chat_unsettled" ? null : undefined), { home });
 }
