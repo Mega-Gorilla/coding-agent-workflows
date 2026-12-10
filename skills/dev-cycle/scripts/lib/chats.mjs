@@ -217,6 +217,32 @@ function modelOfRun(before, after) {
   return turn === undefined || before.turns.some(({ id }) => id === turn.id) ? null : turn.model;
 }
 
+// Notes after a run whether its chat may be asked again. A chat in which a tool
+// outside the limits was used holds what the tool returned, so it is never
+// resumed, whether or not that run ended well. A chat that is resumed is noted
+// before its run, and that note is taken back here only when the whole log of
+// the run shows no such tool. So a chat is not resumed either when its last run
+// was stopped, or when the end of that run could not be noted. A new chat is
+// noted here, because its id is not known before. Returns true when the chat
+// must not be resumed and that could not be noted.
+async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home, now }) {
+  if (outside !== null) {
+    const chats = [...new Set([resumeId?.toLowerCase(), chatId])].filter(isChatId);
+    let unnoted = false;
+    for (const id of chats) {
+      unnoted = !(await written(stopChat(id, { home, now }))) || unnoted;
+    }
+    return unnoted;
+  }
+  if (resumeId === null) {
+    return chatId !== null && !whole && !(await written(noteAsking(chatId, { home, now })));
+  }
+  if (whole && (chatId === resumeId.toLowerCase() || result.stdout.trim() === "")) {
+    await written(noteSettled(resumeId, { home }));
+  }
+  return false;
+}
+
 // One run of Codex in `cwd`. Returns { ok, chat_id, last_message, events } or
 // { ok: false, chat_id, reason, detail, events }. `chat_id` is for the
 // caller's note only: the chat Codex reported, or null. `events` is what
@@ -224,15 +250,8 @@ function modelOfRun(before, after) {
 // ended well also returns what the record of the chat says: `shown`, what
 // the model was given as tool output ({ texts } or { problem }), and `used`,
 // the model that answered ({ model, reasoning_effort }, or null when the
-// record does not say so for this run).
-// A chat in which a tool outside the limits was used holds what the tool
-// returned, so it is never resumed, whether or not that run ended well. A chat
-// that is resumed is noted first, and that note is taken back only when the
-// whole log of the run shows no such tool. So a chat is not resumed either when
-// its last run was stopped, or when the end of that run could not be noted. A
-// new chat is noted after its run, because its id is not known before;
-// `unnoted: true` says that it must not be resumed and that this could not be
-// noted.
+// record does not say so for this run). `unnoted: true` is what
+// `noteAfterRun` returns.
 async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const notStarted = (reason, why) => ({ ok: false, chat_id: null, reason, detail: why, events: "" });
   const why = resumeId === null ? null : await whyNotToAsk(resumeId, { home });
@@ -262,17 +281,7 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   const events = eventLog(result.stdout, chatId);
   const outside = outsideTool(result.stdout);
   const whole = ranToItsEnd(result);
-  let unnoted = false;
-  if (outside !== null) {
-    const chats = [...new Set([resumeId?.toLowerCase(), chatId])].filter(isChatId);
-    for (const id of chats) {
-      unnoted = !(await written(stopChat(id, { home, now }))) || unnoted;
-    }
-  } else if (resumeId === null) {
-    unnoted = chatId !== null && !whole && !(await written(noteAsking(chatId, { home, now })));
-  } else if (whole && (chatId === resumeId.toLowerCase() || result.stdout.trim() === "")) {
-    await written(noteSettled(resumeId, { home }));
-  }
+  const unnoted = await noteAfterRun({ result, resumeId, chatId, outside, whole }, { home, now });
   if (resumeId !== null && chatId !== null && chatId !== resumeId.toLowerCase()) {
     // Codex answered in another chat than the one that was asked for.
     return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat", events };

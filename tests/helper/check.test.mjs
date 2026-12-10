@@ -8,11 +8,11 @@ import { CHECK_SCHEMA, runCheck } from "../../skills/dev-cycle/scripts/lib/check
 
 // Stand-ins for the Codex CLI. Each is a small script started through
 // CODING_AGENT_BRIDGE_CODEX; no real Codex is started by these tests.
-const ANSWERS_VERSION = 'if (process.argv[2] === "--version") { console.log("codex-cli 9.9.9"); process.exit(0); }\n';
+const VERSION = 'if (process.argv[2] === "--version") { console.log("codex-cli 9.9.9"); process.exit(0); }\n';
 // Lists its features as Codex does: every one on, but for those it is told to
 // turn off. Asked for its configuration, it answers after a moment, or not at
 // all when its input has ended by then.
-const VERSION = `${ANSWERS_VERSION}
+const ANSWERS = `${VERSION}
 if (process.argv[2] === "app-server") {
   process.stdin.on("end", () => process.exit(0));
   const asked = await new Promise((resolve) => {
@@ -37,35 +37,35 @@ if (process.argv[2] === "features") {
 `;
 const FAKES = {
   // Runs the command with no limits at all: every limit must be reported as broken.
-  open: `${VERSION}
+  open: `${ANSWERS}
 import { spawnSync } from "node:child_process";
 const command = process.argv.slice(process.argv.indexOf("--") + 1);
 const result = spawnSync(command[0], command.slice(1), { stdio: "inherit" });
 process.exit(result.status ?? 1);
 `,
   // Answers as a working sandbox would, and records what it was given.
-  limited: `${VERSION}
+  limited: `${ANSWERS}
 import { writeFileSync } from "node:fs";
 writeFileSync(new URL("./seen.json", import.meta.url), JSON.stringify({ args: process.argv.slice(2), env: Object.keys(process.env) }));
 console.log(JSON.stringify({ read_target: "ok", write_target: "failed:EPERM", read_forbidden: "failed:EPERM", write_work: "ok", connect_local: "failed:EACCES", credentials_visible: [] }));
 `,
   // The sandbox refuses to start, as Codex does when MXC is not available.
-  refused: `${VERSION}
+  refused: `${ANSWERS}
 import { appendFileSync } from "node:fs";
 appendFileSync(new URL("./starts.txt", import.meta.url), process.argv.slice(2, 5).join(" ") + "\\n");
 console.error("windows sandbox failed: synthetic refusal");
 process.exit(1);
 `,
   // The limits hold, but a credential is visible to the command.
-  leaking: `${VERSION}
+  leaking: `${ANSWERS}
 console.log(JSON.stringify({ read_target: "ok", write_target: "failed:EPERM", read_forbidden: "failed:EPERM", write_work: "ok", connect_local: "failed:EACCES", credentials_visible: ["GH_TOKEN"] }));
 `,
   // Answers that are close to, but not, what the probe prints.
-  sloppy: `${VERSION}
+  sloppy: `${ANSWERS}
 console.log(JSON.stringify({ read_target: "ok", write_target: "ok (wrote 1 byte)", read_forbidden: ["ok"], write_work: "ok", connect_local: "okay", credentials_visible: [] }));
 `,
   // Leaves a program running inside the work folder for a moment.
-  lingering: `${VERSION}
+  lingering: `${ANSWERS}
 import { spawn } from "node:child_process";
 const work = process.argv[process.argv.indexOf("-C") + 1];
 spawn(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], { cwd: work, detached: true, stdio: "ignore" }).unref();
@@ -73,11 +73,11 @@ console.log(JSON.stringify({ read_target: "ok", write_target: "failed:EPERM", re
 `,
   // The operations failed, but not because the system refused them: the
   // files were not there, and the connection never answered.
-  inconclusive: `${VERSION}
+  inconclusive: `${ANSWERS}
 console.log(JSON.stringify({ read_target: "ok", write_target: "failed:ENOENT", read_forbidden: "failed:ENOENT", write_work: "ok", connect_local: "failed:timeout", credentials_visible: [] }));
 `,
   // The command ran but printed nothing the check can read.
-  silent: `${VERSION}
+  silent: `${ANSWERS}
 console.log("not the probe");
 `,
   broken: 'console.error("synthetic start failure"); process.exit(3);\n',
@@ -210,7 +210,7 @@ test("check does not read an answer with a missing field as a limit that held", 
   const directory = await mkdtemp(join(tmpdir(), "bridge-test-"));
   try {
     const script = join(directory, "fake-codex.mjs");
-    await writeFile(script, `${VERSION}console.log(JSON.stringify({ read_target: "ok", write_work: "ok", credentials_visible: [] }));\n`);
+    await writeFile(script, `${ANSWERS}console.log(JSON.stringify({ read_target: "ok", write_work: "ok", credentials_visible: [] }));\n`);
     const result = await runCheck({ source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: script }, tmpRoot: directory });
     assert.equal(result.result, "failed");
     assert.equal(result.reason, "sandbox_not_started");
@@ -225,17 +225,19 @@ const limits = { read_target: "ok", write_target: "failed:EPERM", read_forbidden
 const layered = (...layers) => ended({ stdout: `${JSON.stringify({ id: 1, result: {} })}\n${JSON.stringify({ method: "configWarning", params: {} })}\n${JSON.stringify({ id: 2, result: { config: {}, layers } })}\n` });
 const layer = (type, config = {}, extra = {}) => ({ name: { type }, version: "1", config, ...extra });
 
-// Answers as Codex would on a machine where every limit holds, but for `config`.
-const answering = (config, seen = []) => async (command, args, options) => {
+const off = { apps: false, plugins: false, hooks: false };
+
+// Answers as Codex would on a machine where every limit holds, but for what is
+// given. What it is asked of its settings goes into `seen`.
+const answering = ({ features = ended({ stdout: listed(off) }), config = layered(layer("user")), seen = [] }) => async (command, args, options) => {
   if (args.includes("--version")) {
     return ended({ stdout: "codex-cli 9.9.9\n" });
   }
-  if (args.includes("features")) {
-    return ended({ stdout: listed({ apps: false, plugins: false, hooks: false }) });
-  }
-  if (args.includes("app-server")) {
-    seen.push({ args: args.slice(args.indexOf("app-server")), options });
-    return config;
+  for (const [what, answer] of [["features", features], ["app-server", config]]) {
+    if (args.includes(what)) {
+      seen.push({ args: args.slice(args.indexOf(what)), options });
+      return answer;
+    }
   }
   return ended({ stdout: `${JSON.stringify(limits)}\n` });
 };
@@ -268,7 +270,7 @@ test("check reports the servers a review would be given although the user's own 
   await withFake("limited", async ({ source, tmpRoot }) => {
     for (const [config, actual, detail] of cases) {
       const seen = [];
-      const result = await runCheck({ source, tmpRoot, run: answering(config, seen) });
+      const result = await runCheck({ source, tmpRoot, run: answering({ config, seen }) });
       const entry = byName(result).outside_servers_configured;
       assert.deepEqual([entry.expected, entry.actual, entry.ok, entry.detail], ["none", actual, actual === "none", detail]);
       assert.equal(result.result, actual === "none" ? "ok" : "failed");
@@ -276,8 +278,8 @@ test("check reports the servers a review would be given although the user's own 
       // The user's settings come with the answer, and stay out of the result.
       assert.ok(!/synthetic-value|\bown\b/.test(JSON.stringify(result)));
 
-      const [{ args, options }] = seen;
-      assert.equal(seen.length, 1);
+      const [, { args, options }] = seen;
+      assert.equal(seen.length, 2);
       const started = execArguments({ cwd: "/work", search: "disabled", outputFile: "/out" });
       assert.deepEqual(args, ["app-server", ...started.slice(started.indexOf("--disable"), started.lastIndexOf("--disable") + 2)]);
       // Asked about the folder the run is made in, which is a scratch folder.
@@ -293,7 +295,7 @@ test("check reports the servers a review would be given although the user's own 
 
 test("check stops when it is cancelled while it asks for the configuration", async () => {
   await withFake("limited", async ({ source, tmpRoot }) => {
-    const result = await runCheck({ source, tmpRoot, run: answering(ended({ code: null, cancelled: true })) });
+    const result = await runCheck({ source, tmpRoot, run: answering({ config: ended({ code: null, cancelled: true }) }) });
     assert.deepEqual([result.result, result.reason], ["failed", "cancelled"]);
     assert.equal(byName(result).outside_servers_configured, undefined);
     assert.deepEqual(await readdir(tmpRoot), []);
@@ -301,7 +303,6 @@ test("check stops when it is cancelled while it asks for the configuration", asy
 });
 
 test("check reports tools outside the sandbox that Codex does not turn off", async () => {
-  const off = { apps: false, plugins: false, hooks: false };
   const cases = [
     [ended({ stdout: listed(off) }), "none", undefined],
     [ended({ stdout: listed({ ...off, apps: true, hooks: true }) }), "apps,hooks", undefined],
@@ -314,22 +315,9 @@ test("check reports tools outside the sandbox that Codex does not turn off", asy
     [ended({ timed_out: true, stdout: listed(off) }), "unconfirmed", "exit code 0"],
   ];
   await withFake("limited", async ({ source, tmpRoot }) => {
-    for (const [answer, actual, detail] of cases) {
-      const asked = [];
-      const run = async (command, args) => {
-        if (args.includes("--version")) {
-          return ended({ stdout: "codex-cli 9.9.9\n" });
-        }
-        if (args.includes("features")) {
-          asked.push(args.slice(args.indexOf("features")));
-          return answer;
-        }
-        if (args.includes("app-server")) {
-          return layered(layer("user"));
-        }
-        return ended({ stdout: `${JSON.stringify(limits)}\n` });
-      };
-      const result = await runCheck({ source, tmpRoot, run });
+    for (const [features, actual, detail] of cases) {
+      const seen = [];
+      const result = await runCheck({ source, tmpRoot, run: answering({ features, seen }) });
       const entry = byName(result).outside_tools_offered;
       assert.deepEqual([entry.expected, entry.actual, entry.ok, entry.detail], ["none", actual, actual === "none", detail]);
       assert.equal(result.result, actual === "none" ? "ok" : "failed");
@@ -337,15 +325,15 @@ test("check reports tools outside the sandbox that Codex does not turn off", asy
       assert.equal(result.items.length, 9);
       // Codex is asked about the very options a review is started with.
       const options = execArguments({ cwd: "/work", search: "disabled", outputFile: "/out" });
-      assert.deepEqual(asked, [["features", "list", ...options.slice(options.indexOf("--disable"), options.lastIndexOf("--disable") + 2)]]);
+      assert.deepEqual(seen.map(({ args }) => args[0]), ["features", "app-server"]);
+      assert.deepEqual(seen[0].args, ["features", "list", ...options.slice(options.indexOf("--disable"), options.lastIndexOf("--disable") + 2)]);
     }
   });
 });
 
 test("check stops when it is cancelled while it asks for the features", async () => {
   await withFake("limited", async ({ source, tmpRoot }) => {
-    const run = async (command, args) => ({ code: args.includes("--version") ? 0 : null, signal: null, stdout: "codex-cli 9.9.9\n", stderr: "", timed_out: false, cancelled: !args.includes("--version") });
-    const result = await runCheck({ source, tmpRoot, run });
+    const result = await runCheck({ source, tmpRoot, run: answering({ features: ended({ code: null, cancelled: true }) }) });
     assert.deepEqual([result.result, result.reason], ["failed", "cancelled"]);
     assert.equal(byName(result).outside_tools_offered, undefined);
   });

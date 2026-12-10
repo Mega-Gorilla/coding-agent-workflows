@@ -43,6 +43,8 @@ async function lab(run) {
 
 const ask = (context, number, extra = {}) =>
   askPullRequestChat({ repository: REPOSITORY, number, request: `review ${number}`, search: "disabled", read: ["/target"], cwd: context.cwd, home: context.home, source: context.source, platform: "win32", ...extra });
+const askProject = (context, extra = {}) =>
+  askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
 const remove = (context, number) => deletePullRequestChat({ repository: REPOSITORY, number, home: context.home, source: context.source });
 const noted = async (context, number) => (await readPullRequestChat(REPOSITORY, number, { home: context.home })).entry;
 // Puts `run` in the place of a run of a model. What Codex is asked before it
@@ -307,7 +309,7 @@ test("does not accept an answer when Codex used a tool outside its limits, and n
 test("never resumes a project chat in which a tool outside the limits was used", async () => {
   await lab(async (context) => {
     const { temporary, run } = await merged(context);
-    const check = (extra = {}) => askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
+    const check = (extra) => askProject(context, extra);
     await context.behave({ outside: OUTSIDE });
     // A run that was waiting for the chat meanwhile does not resume it either.
     const both = await Promise.all([check({ lock: { pollMs: 10 } }), check({ lock: { pollMs: 10 } })]);
@@ -446,7 +448,7 @@ test("asks a chat again only when its last run told its end", async () => {
       const { temporary } = await merged(context);
       const fresh = "77777777-aaaa-4bbb-8ccc-dddddddddddd";
       await context.setState({ chats: [temporary, PROJECT_CHAT, fresh, "66666666-aaaa-4bbb-8ccc-dddddddddddd"] });
-      const check = (extra = {}) => askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
+      const check = (extra) => askProject(context, extra);
       // A new chat, one that is resumed, and the project chat.
       for (const [id, send] of [[fresh, (extra) => ask(context, 8, extra)], [temporary, (extra) => ask(context, 7, extra)], [PROJECT_CHAT, check]]) {
         const end = { code: 0, signal: null, stdout: "", stderr: "", timed_out: false, ...left(id) };
@@ -488,7 +490,6 @@ test("does not accept an answer when Codex does not say that its turn ended", as
 });
 
 test("does not resume a chat when the end of its last run could not be noted", async () => {
-  const checkProject = (context, extra = {}) => askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
   // The note can be written before the run, but not after it.
   const blocking = (context) => {
     const held = {};
@@ -507,7 +508,7 @@ test("does not resume a chat when the end of its last run could not be noted", a
         if (Object.keys(before).length > 0) {
           await writeFile(join(context.home, "stopped-chats.json"), JSON.stringify({ version: 1, chats: before }));
         }
-        for (const [chat, send] of [[temporary, (extra) => ask(context, 7, extra)], [PROJECT_CHAT, (extra) => checkProject(context, extra)]]) {
+        for (const [chat, send] of [[temporary, (extra) => ask(context, 7, extra)], [PROJECT_CHAT, (extra) => askProject(context, extra)]]) {
           await context.behave({ outside });
           const held = blocking(context);
           const result = await send({ run: held.run });
@@ -593,7 +594,7 @@ test("does not resume a chat that cannot be noted first, and leaves it as it was
 test("does not resume a chat after a run on it that was killed, until the user registers it again", async () => {
   await lab(async (context) => {
     const { temporary } = await merged(context);
-    const check = (extra = {}) => askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
+    const check = (extra) => askProject(context, extra);
     // Nothing after the start of the run is reached.
     const killed = { run: inPlaceOfRun(async () => { throw new Error("killed"); }) };
     await assert.rejects(ask(context, 7, killed), /killed/);
@@ -621,7 +622,7 @@ test("does not resume a chat after a run on it that was killed, until the user r
 test("starts no model unless Codex says that it would give no tool outside its limits", async () => {
   await lab(async (context) => {
     const { temporary, run } = await merged(context);
-    const check = () => askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source });
+    const check = () => askProject(context);
     const cases = [
       [{ servers: ["mail", "wiki"] }, "outside_servers_configured: mail,wiki"],
       [{ on: ["apps"] }, "outside_tools_offered: apps"],

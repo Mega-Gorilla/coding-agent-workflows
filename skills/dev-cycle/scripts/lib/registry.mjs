@@ -1,10 +1,11 @@
 // Local notes of which Codex chat belongs to what: the project chat of a
-// repository, and the temporary chat of a pull request. A third note lists
-// the chats that must not be asked again, and those that are being asked. The
-// notes are a convenience, not a record of decisions: losing them only means the user
+// repository, and the temporary chat of a pull request. They are a
+// convenience, not a record of decisions: losing them only means that the user
 // registers the project chat again and the next review starts a new temporary
-// chat. They live outside every working tree and are never committed. No
-// command prints a chat id.
+// chat. A third note lists the chats that must not be asked again, and those
+// that are being asked. Losing that one alone means that such a chat may be
+// asked again. The notes live outside every working tree and are never
+// committed. No command prints a chat id.
 
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -234,7 +235,8 @@ export async function whyNotToAsk(chatId, { home = bridgeHome() } = {}) {
 // Notes that `chatId` is being asked. This is written before the run, so that
 // a run whose end cannot be noted, or that is killed, leaves a chat that is
 // not asked again: what was used in it is not known. The id of a new chat is
-// not known before its run, so for one that was stopped it is written after it.
+// not known before its run, so for one that is not known to have run to its end
+// it is written after it.
 export async function noteAsking(chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
   const change = (why) => {
     if (why === "chat_saw_outside_tool") {

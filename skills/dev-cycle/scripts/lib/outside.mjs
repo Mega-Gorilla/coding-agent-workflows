@@ -96,8 +96,8 @@ function configured(read) {
 // Asks Codex what a run in `cwd` would be given. Returns { items }, one item
 // for each of the two ways such a tool can come in, or { cancelled: true }.
 // Throws a CodexError when Codex is not there.
-export async function outsideTools({ cwd, timeoutMs = ASK_TIMEOUT_MS, ...launch }) {
-  const listed = await runCodex(["features", "list", ...withoutOutsideTools()], { ...launch, cwd, timeoutMs });
+export async function outsideTools({ cwd, ...launch }) {
+  const listed = await runCodex(["features", "list", ...withoutOutsideTools()], { ...launch, cwd, timeoutMs: ASK_TIMEOUT_MS });
   if (listed.cancelled) {
     return { cancelled: true };
   }
@@ -106,7 +106,7 @@ export async function outsideTools({ cwd, timeoutMs = ASK_TIMEOUT_MS, ...launch 
     cwd,
     input: configRequest(cwd),
     endInputWhen: (stdout) => configAnswer(stdout) !== null,
-    timeoutMs,
+    timeoutMs: ASK_TIMEOUT_MS,
   });
   return read.cancelled ? { cancelled: true } : { items: [offered(listed), configured(read)] };
 }
