@@ -272,12 +272,13 @@ function unexpectedDecisions(decisions) {
 
 // Findings that one decision left open and that later decisions passed over.
 // A later decision deals with a finding when it names it in the same
-// workflow, or when it came after a follow-up that answered that finding.
-// Otherwise nothing shows that it ever saw the finding, as when two sessions
-// post decisions side by side, and an approval must not hide it. That the
-// head or the base branch moved since does not show it either. `current` is
-// the decision in effect; its own findings are handled as usual.
-function passedOver(decisions, followups, current) {
+// workflow, or when it came after a follow-up that answered that finding and
+// is about a version with that answer. Otherwise nothing shows that it ever
+// saw the finding, as when two sessions post decisions side by side, and an
+// approval must not hide it. That the head or the base branch moved since
+// does not show it either. `current` is the decision in effect; its own
+// findings are handled as usual.
+function passedOver(decisions, followups, current, head) {
   const found = [];
   for (const record of decisions) {
     const { workflow_id, head_sha } = record.data;
@@ -286,7 +287,10 @@ function passedOver(decisions, followups, current) {
       continue;
     }
     const named = new Set(later.filter((other) => other.data.workflow_id === workflow_id).flatMap((other) => parseStatusList(other.data.finding_statuses)).map((item) => item.id));
-    const replies = followups.filter((other) => after(other, record) && other.data.workflow_id === workflow_id && other.data.reviewed_head_sha === head_sha);
+    // An answer that led to another head counts only once the head moved.
+    const replies = followups.filter(
+      (other) => after(other, record) && other.data.workflow_id === workflow_id && other.data.reviewed_head_sha === head_sha && (other.data.result_head_sha === head || head_sha !== head),
+    );
     for (const { id, status } of parseStatusList(record.data.finding_statuses)) {
       if (status !== "open" || named.has(id)) {
         continue;
@@ -294,7 +298,10 @@ function passedOver(decisions, followups, current) {
       // A follow-up answers only the findings it names, and one that it
       // calls blocked has no answer yet.
       const answers = replies.filter((other) => parseStatusList(other.data.finding_statuses).some((item) => item.id === id && item.status !== "blocked"));
-      if (!answers.some((answer) => later.some((other) => after(other, answer)))) {
+      // The version with the answer is its result or what the head is now.
+      // A late decision about the version before the fix did not see it.
+      const seen = (answer) => later.some((other) => after(other, answer) && [answer.data.result_head_sha, head].includes(other.data.head_sha));
+      if (!answers.some(seen)) {
         found.push({ id, event: record.event.id, workflow_id, head_sha, followup: answers.at(-1)?.event.id ?? null });
       }
     }
@@ -424,7 +431,7 @@ function consistencyState(snapshot, reviews, followups) {
   consistency.findings = findingStates({ workflow, latestReview, answer });
   consistency.followup = reference(answer);
   consistency.followup_for_current_head = Boolean(answer && answer.data.result_head_sha === head);
-  consistency.passed_over = passedOver(reviews, followups, latestReview);
+  consistency.passed_over = passedOver(reviews, followups, latestReview, head);
   if (head_sha !== head) {
     consistency.reason = "head_changed";
   } else if (!snapshot.base_sha) {
@@ -632,7 +639,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const codeFollowups = of("followup").filter((record) => inWorkflow(of("review"))(record) || !inWorkflow(consistencyReviews)(record));
   const selection = selectWorkflow(of("review"), codeFollowups, head, diagnostics);
   const { workflow, latestReview, answer, answerIsCurrent, anchor } = selection;
-  const skipped = passedOver(of("review"), of("followup"), latestReview);
+  const skipped = passedOver(of("review"), of("followup"), latestReview, head);
 
   // Posts after the latest review record that carry no record of their own.
   // The agents read these; the helper only lists them.

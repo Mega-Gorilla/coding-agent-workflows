@@ -336,6 +336,41 @@ test("a finding that was passed over stays when the head moves", () => {
   assert.deepEqual([seen.state, seen.review.passed_over], ["approved_waiting_cleanup", []]);
 });
 
+test("a late decision about the version before the fix settles nothing", () => {
+  const LATER = "f".repeat(40);
+  const at = (sha, extra = docs) => ({ ...extra, pr: { ...snapshot().pr, head_sha: sha } });
+  const answer = followup("applied", "F1=applied", { reviewed_head_sha: HEAD, result_head_sha: NEWER });
+  const left = (findings) => findings.map((finding) => [finding.id, finding.followup]);
+
+  // A consistency check: the finding is fixed and pushed, and then an
+  // approval of the old head arrives. The check of the new head still has to
+  // carry the finding and cannot be skipped.
+  const check = (decision, sha, findings = "none") => consistency(decision, { head_sha: sha, finding_statuses: findings });
+  const fixed = review("approved", "none", { workflow_id: WF2, head_sha: NEWER });
+  for (const raised of [[check("changes_requested", HEAD, "F1=open")], [check("changes_requested", HEAD, "F1=open"), check("approved", HEAD)]]) {
+    const history = [review("approved"), ...raised, answer, fixed, check("approved", HEAD)];
+    const due = state(history, at(NEWER));
+    assert.deepEqual([due.state, due.state_reasons, due.ready_if_consistency_is_skipped], ["waiting_consistency", ["head_changed"], false]);
+    assert.deepEqual(left(due.consistency.passed_over), [["F1", `issue_comment:${101 + raised.length}`]]);
+    assert.equal(state([...history, check("approved", NEWER)], at(NEWER)).state, "ready");
+  }
+
+  // A code review: the same.
+  const code = [review("changes_requested", "F1=open"), review("approved"), answer, review("approved", "none", { workflow_id: WF2 })];
+  const waiting = state(code, at(NEWER));
+  assert.deepEqual([waiting.state, waiting.state_reasons], ["waiting_review", ["head_changed_after_approval"]]);
+  assert.deepEqual(left(waiting.review.passed_over), [["F1", "issue_comment:102"]]);
+  // What settles it is a decision about the result of the answer, also when
+  // the head moves on afterwards, or about the head that came after it.
+  for (const sha of [NEWER, LATER]) {
+    assert.deepEqual(state([...code, review("approved", "none", { workflow_id: WF2, head_sha: sha })], at(LATER)).review.passed_over, []);
+  }
+  // While the head is still the one the finding is about, an answer whose
+  // result is another one does not count.
+  const back = state(code, at(HEAD));
+  assert.deepEqual([back.state, back.state_reasons, left(back.review.passed_over)], ["waiting_fix", ["passed_over_findings"], [["F1", null]]]);
+});
+
 test("a consistency approval does not hide findings that it passed over", () => {
   const before = [review("approved"), cleanup("clean")];
   const raised = consistency("changes_requested", { workflow_id: WF2, finding_statuses: "F1=open" });
