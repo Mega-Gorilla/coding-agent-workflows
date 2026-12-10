@@ -5,12 +5,9 @@
 // Search terms leave the machine before anything is posted, so a wrong "yes"
 // cannot be taken back. Whatever cannot be confirmed therefore counts as no.
 
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { bridgeHome } from "./registry.mjs";
-import { withoutByteOrderMark } from "./request.mjs";
+import { readSettings } from "./settings.mjs";
 
-const SETTINGS = "settings.json";
 const CHOICES = ["enabled", "disabled"];
 
 // The kinds of request that may search at all. A report after a merge never
@@ -18,25 +15,13 @@ const CHOICES = ["enabled", "disabled"];
 const SEARCHING_KINDS = ["code", "consistency", "plan"];
 
 // What the user set for this repository in the local settings file:
-// { choice: "enabled" | "disabled" | null, problem? }. The file lives in the
-// bridge home, outside every working tree and outside what Codex can read or
-// write, so that neither a pull request nor Codex can put a choice there.
-//
-//   { "repositories": { "owner/name": { "review_web_search": "enabled" } } }
+// { choice: "enabled" | "disabled" | null, problem? }.
 export async function readSearchChoice(repository, { home = bridgeHome() } = {}) {
-  let text;
-  try {
-    text = await readFile(join(home, SETTINGS), "utf8");
-  } catch (error) {
-    return error.code === "ENOENT" ? { choice: null } : { choice: null, problem: "settings_unreadable" };
+  const { settings, problem } = await readSettings({ home });
+  if (problem) {
+    return { choice: null, problem };
   }
-  let settings;
-  try {
-    settings = JSON.parse(withoutByteOrderMark(text));
-  } catch {
-    return { choice: null, problem: "settings_unreadable" };
-  }
-  const repositories = settings?.repositories;
+  const { repositories } = settings;
   if (repositories === undefined) {
     return { choice: null };
   }

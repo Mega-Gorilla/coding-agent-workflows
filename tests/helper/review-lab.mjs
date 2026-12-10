@@ -155,6 +155,10 @@ export async function lab(test) {
     const codexHome = join(directory, "codex-home");
     await mkdir(codexHome);
     await writeFile(join(codexHome, "synthetic-codex-home"), "");
+    // The project chat was started before the test, so its record is there.
+    const records = join(codexHome, "sessions", "2026", "01", "01");
+    await mkdir(records, { recursive: true });
+    await writeFile(join(records, `rollout-2026-01-01T00-00-00-${PROJECT_CHAT}.jsonl`), `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id: PROJECT_CHAT } })}\n`);
     const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: script, CODEX_HOME: codexHome, GH_TOKEN: "synthetic", GITHUB_TOKEN: "synthetic" };
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home });
     const state = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8").catch(() => '{"chats":[]}'));

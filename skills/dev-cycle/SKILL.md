@@ -54,6 +54,7 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 
 - It prints one JSON object. Exit code 0: read `state` or `result`. Exit code 1: it could not run; try once more, then report `error`. Exit code 2: the call was wrong; correct it.
 - `review` can take 45 minutes. Run it where no command time limit can stop it, and wait for its end without polling. Until then, do not push to the branch, post on the pull request, or start another review of it.
+- Codex uses the model and the reasoning effort the user chose in `~/.coding-agent-bridge/settings.json`, or its own default. Never change that choice yourself. When you report a review to the user, name the model in `model.used`.
 - Never show a chat ID or the content of a run log on GitHub.
 - It works on native Windows only.
 
@@ -111,7 +112,7 @@ Before each step, read the posts in `later_feedback`. They are trusted but carry
 | `unsafe_output` | Stop. Tell the user the `shapes`, and quote neither the answer nor the log |
 | `timeout`, `cancelled` | Stop and report. Ask again only if the user wants it |
 | `no_project_chat` | Stop and ask for the project chat |
-| `failed` | Run `status` first, because the answer may have been posted. Otherwise stop and report `reason`. For `chat_in_use`, ask the user to close that chat in the Codex app |
+| `failed` | Run `status` first, because the answer may have been posted. Otherwise stop and report `reason` and `detail`. For `chat_in_use`, ask the user to close that chat in the Codex app |
 
 ### Findings
 
