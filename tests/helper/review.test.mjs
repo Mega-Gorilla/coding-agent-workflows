@@ -9,7 +9,7 @@ import { searchNotice } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
-import { isChatId, readPullRequestChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { isChatId, noteAsking, readPullRequestChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
@@ -24,9 +24,9 @@ const leftovers = (context) => readdir(context.tmpRoot);
 const during = (happen) => {
   let happened = false;
   return {
-    run: async (command, ...rest) => {
-      const outcome = await runProcess(command, ...rest);
-      if (!happened && command !== "git") {
+    run: async (command, args, options) => {
+      const outcome = await runProcess(command, args, options);
+      if (!happened && args.includes("exec")) {
         happened = true;
         happen();
       }
@@ -815,6 +815,72 @@ test("a diff file that changed during the run stops the post", async () => {
   });
 });
 
+test("an answer is not posted when Codex used a tool outside its limits", async () => {
+  await lab(async (context) => {
+    const outside = { server: "synthetic", tool: "read_mail" };
+    await context.answers();
+    await context.setState({ behavior: { outside } });
+    const code = await context.run(await context.request());
+    assert.deepEqual([code.result, code.reason, code.detail], ["failed", "outside_tool_used", "Codex used a tool outside its limits: synthetic/read_mail"]);
+    assert.deepEqual(context.gh.posted, []);
+
+    // The next review does not go on in that chat: a new one reads it all.
+    const left = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+    await context.setState({ behavior: {} });
+    const again = await context.run(await context.request());
+    assert.deepEqual([again.result, again.chat, again.diff.required], ["posted", "replaced", "full"]);
+    const entry = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry;
+    assert.deepEqual([entry.chat_id === left, entry.earlier_chat_may_remain], [false, true]);
+    assert.equal(context.gh.posted.length, 1);
+
+    await context.answers("approved", {}, "consistency-review");
+    await context.setState({ behavior: { outside } });
+    const consistency = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([consistency.result, consistency.reason], ["failed", "outside_tool_used"]);
+    // The user has to register another project chat.
+    await context.setState({ behavior: {} });
+    const later = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([later.result, later.reason], ["no_project_chat", "chat_saw_outside_tool"]);
+    assert.equal(context.gh.posted.length, 1);
+  });
+});
+
+test("a review starts no model with tools outside the limits, and goes on in another chat when nothing says how the last run ended", async () => {
+  await lab(async (context) => {
+    // The chat of the pull request is there; nothing was posted.
+    await context.setState({ behavior: { exec: "no_answer" } });
+    assert.equal((await context.run(await context.request())).reason, "no_answer");
+    const chat = async () => (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+    const temporary = await chat();
+
+    // Sends a request, with a server that was set for the computer since then.
+    const refused = async (kind) => {
+      const before = (await starts(context)).length;
+      await context.setState({ behavior: { servers: ["mail"] } });
+      const result = await context.run(await context.request(kind), kind);
+      await context.setState({ behavior: {} });
+      assert.deepEqual([result.result, result.reason, result.detail], ["failed", "outside_tools_not_ruled_out", "outside_servers_configured: mail"]);
+      assert.equal((await starts(context)).length, before);
+    };
+    await context.answers();
+    await refused("code");
+    assert.equal(await chat(), temporary);
+
+    // The last run on the chat was killed.
+    await noteAsking(temporary, { home: context.home });
+    const code = await context.run(await context.request());
+    assert.deepEqual([code.result, code.chat, code.diff.required], ["posted", "replaced", "full"]);
+    assert.notEqual(await chat(), temporary);
+
+    await context.answers("approved", {}, "consistency-review");
+    await refused("consistency");
+    await noteAsking(PROJECT_CHAT, { home: context.home });
+    const consistency = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([consistency.result, consistency.reason], ["no_project_chat", "chat_unsettled"]);
+    assert.equal(context.gh.posted.length, 1);
+  });
+});
+
 test("an answer with something shaped like a secret is not posted", async () => {
   await lab(async (context) => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
@@ -830,15 +896,25 @@ test("an answer with something shaped like a secret is not posted", async () => 
 test("a run that is stopped for taking too long posts nothing, whatever it left behind", async () => {
   await lab(async (context) => {
     await context.answers();
-    // Git prepares the files as usual; it is the run of Codex that is stopped.
-    const run = async (command, ...rest) => {
-      const result = await runProcess(command, ...rest);
-      return command === "git" ? result : { ...result, timed_out: true };
+    // What comes before goes as usual; it is the run of the model that is stopped.
+    const run = async (command, args, options) => {
+      const result = await runProcess(command, args, options);
+      return args.includes("exec") ? { ...result, timed_out: true } : result;
     };
     const result = await context.run(await context.request(), "code", { run });
     assert.equal(result.result, "timeout");
     assert.deepEqual(context.gh.posted, []);
     assert.deepEqual(await leftovers(context), []);
+
+    // What was used in that chat is not known, so the next review is made in
+    // a new one.
+    const chat = async () => (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry;
+    const { chat_id: first } = await chat();
+    const next = await context.run(await context.request());
+    assert.deepEqual([next.result, next.chat, next.diff.required], ["posted", "replaced", "full"]);
+    const { chat_id: second, earlier_chat_may_remain: remains } = await chat();
+    assert.deepEqual([second !== first, remains], [true, true]);
+    assert.deepEqual((await starts(context)).map(({ args }) => args.includes("resume")), [false, false]);
   });
 });
 

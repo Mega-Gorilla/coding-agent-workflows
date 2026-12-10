@@ -108,6 +108,17 @@ test("stops a program that runs past its time limit", async () => {
   assert.notEqual(result.code, 0);
 });
 
+test("keeps the input open until the output says that it may end", async () => {
+  // Answers after a moment, but not when its input has ended by then.
+  const source = 'process.stdin.once("data", (text) => setTimeout(() => console.log("answer to " + text), 200)); process.stdin.on("end", () => process.exit(0));';
+  const ask = (options) => runProcess(process.execPath, ["-e", source], { env: process.env, input: "question", timeoutMs: 20000, ...options });
+  const heard = await ask({ endInputWhen: (stdout) => stdout.includes("answer to question") });
+  assert.deepEqual([heard.code, heard.stdout.trim(), heard.timed_out], [0, "answer to question", false]);
+  assert.equal((await ask({})).stdout, "");
+  // An output that never says so does not keep the program past its time limit.
+  assert.equal((await ask({ endInputWhen: () => false, timeoutMs: 1500 })).timed_out, true);
+});
+
 test("reports a program that cannot be started instead of throwing", async () => {
   const result = await runProcess(join(tmpdir(), "bridge-test-no-such-program"), [], { env: process.env });
   assert.equal(result.code, null);

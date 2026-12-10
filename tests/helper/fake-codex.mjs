@@ -2,8 +2,9 @@
 // CODING_AGENT_BRIDGE_CODEX. It keeps its chats in files beside itself, so
 // each test copies it into its own scratch folder. It never calls a model.
 //
-//   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved? }, answers: n, answer? }
+//   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved?, outside?, on?, servers?, mute? }, answers: n, answer? }
 //   calls.jsonl    one line per start: arguments, variable names, input, cwd
+//   asked.jsonl    one line per question about its settings: arguments, cwd
 //   hanging.jsonl  one line per program of a run that does not end (`exec: "hang"`)
 //
 // When the folder next to the working folder holds diff files (as in a
@@ -20,6 +21,13 @@
 // The record also names the model of each turn: the one it was started with,
 // or `behavior.model`. `behavior.moved` is a model it says, in an event, that
 // the run was moved to. `exec: "refused"` is a model it cannot use.
+// `behavior.outside` is the event of a tool outside its limits that it uses.
+// `exec: "no_end"` leaves an answer but not the end of its turn.
+//
+// Asked about its settings, it names the features in `behavior.on` as on
+// although it is told to turn them off, and the MCP servers in
+// `behavior.servers` as set for the whole computer. With `behavior.mute` it
+// does not tell its settings.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -44,6 +52,34 @@ state.chats ??= [];
 state.behavior ??= {};
 state.answers ??= 0;
 const save = () => writeFileSync(here("state.json"), JSON.stringify(state));
+if (args[0] === "features" || args[0] === "app-server") {
+  appendFileSync(here("asked.jsonl"), `${JSON.stringify({ args, cwd: process.cwd() })}\n`);
+}
+if (args[0] === "features") {
+  for (const name of ["apps", "hooks", "plugins"]) {
+    const off = args.some((value, index) => value === name && args[index - 1] === "--disable");
+    console.log(`${name}   stable   ${!off || (state.behavior.on ?? []).includes(name)}`);
+  }
+  process.exit(0);
+}
+if (args[0] === "app-server") {
+  if (state.behavior.mute) {
+    process.exit(3);
+  }
+  // Like Codex, it goes on until its input ends.
+  process.stdin.on("end", () => process.exit(0));
+  let text = "";
+  for await (const chunk of process.stdin) {
+    text += chunk;
+    const question = text.split("\n").find((line) => line.includes('"config/read"'));
+    if (question) {
+      text = "";
+      const set = Object.fromEntries((state.behavior.servers ?? []).map((name) => [name, {}]));
+      const layers = [{ name: { type: "user", file: "x" }, version: "1", config: { mcp_servers: { own: {} } } }, { name: { type: "system", file: "y" }, version: "1", config: { mcp_servers: set } }];
+      console.log(JSON.stringify({ id: JSON.parse(question).id, result: { config: {}, origins: {}, layers } }));
+    }
+  }
+}
 const input = readFileSync(0, "utf8");
 appendFileSync(here("calls.jsonl"), `${JSON.stringify({ args, env: Object.keys(process.env), git_config: process.env.GIT_CONFIG_GLOBAL ?? null, input, cwd: process.cwd() })}\n`);
 
@@ -179,6 +215,9 @@ if (args[0] === "exec") {
   if (behavior !== "no_event") {
     console.log(JSON.stringify({ type: "thread.started", thread_id: id }));
   }
+  if (state.behavior.outside) {
+    console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "mcp_tool_call", status: "completed", ...state.behavior.outside } }));
+  }
   if (behavior === "refused") {
     // Told as codex-cli 0.160.0 tells an error of the service: in its events,
     // with a message that is JSON itself. Standard error has only a log line.
@@ -207,7 +246,9 @@ if (args[0] === "exec") {
     console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "error", message: `model rerouted: ${option("model")} -> ${state.behavior.moved} (HighRiskCyberActivity)` } }));
   }
   readDiff(state.behavior.read ?? "all", id);
-  console.log(JSON.stringify({ type: "turn.completed" }));
+  if (behavior !== "no_end") {
+    console.log(JSON.stringify({ type: "turn.completed" }));
+  }
   if (behavior !== "no_answer") {
     writeFileSync(args[args.indexOf("-o") + 1], state.answer ?? `answer ${state.answers}`);
   }

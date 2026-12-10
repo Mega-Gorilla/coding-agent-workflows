@@ -31,6 +31,10 @@ export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
 const comparable = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trimEnd();
 const eventId = (restId) => `issue_comment:${restId}`;
 
+// Why a chat that is noted cannot be asked any more: it is gone, or the helper
+// must not ask it again.
+const LOST_CHAT = ["chat_not_found", "chat_saw_outside_tool", "chat_unsettled"];
+
 // The command that shows a UTF-8 file unchanged in both Windows PowerShell 5.1
 // and PowerShell 7. With their defaults, Japanese text is garbled in the sandbox
 // and lines can run together, so the file would not count as read.
@@ -294,9 +298,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // note was lost, and the chat of that review may still exist.
       asked = await ask(noted, { earlierChatMayRemain: !noted && hasPostedCodeReview(snapshot) });
       chat = asked.mode;
-      if (asked.result === "failed" && asked.mode === "resumed" && asked.reason === "chat_not_found") {
-        // The temporary chat is gone. A request is written so that it can be
-        // read without the memory of the chat, so a new chat takes it over.
+      if (asked.result === "failed" && asked.mode === "resumed" && LOST_CHAT.includes(asked.reason)) {
+        // The temporary chat is gone, or must not be asked again. A request
+        // is written so that it can be read without the memory of the chat,
+        // so a new chat takes it over.
         asked = await ask(false, { replace: true });
         chat = "replaced";
       }
@@ -329,8 +334,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (asked.reason === "cancelled") {
         return done("cancelled", { detail: asked.detail });
       }
-      if (kind === "consistency" && ["no_project_chat", "chat_not_found"].includes(asked.reason)) {
-        return done("no_project_chat", { reason: asked.reason === "chat_not_found" ? "chat_not_found" : "not_registered" });
+      if (kind === "consistency" && ["no_project_chat", ...LOST_CHAT].includes(asked.reason)) {
+        return done("no_project_chat", { reason: asked.reason === "no_project_chat" ? "not_registered" : asked.reason });
       }
       return done("failed", { reason: asked.reason, detail: asked.detail });
     }

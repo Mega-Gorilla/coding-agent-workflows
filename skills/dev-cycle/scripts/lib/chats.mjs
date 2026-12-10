@@ -9,11 +9,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString } from "./codex.mjs";
+import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
+import { outsideTools } from "./outside.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
-import { bridgeHome, isChatId, isProjectChat, readProjectChatId, readPullRequestChat, updatePullRequestChat } from "./registry.mjs";
+import { bridgeHome, isChatId, isProjectChat, noteAsking, noteSettled, readProjectChatId, readPullRequestChat, stopChat, updatePullRequestChat, whyNotToAsk } from "./registry.mjs";
 
 export const SEARCH_SETTINGS = ["live", "disabled"];
 
@@ -33,7 +34,9 @@ export function searchNotice(search) {
 // the caller must decide, and Codex's own default is never relied on. A
 // model or a reasoning effort is passed on only when the user chose one.
 // Codex never asks to leave its limits: nobody is there to answer, and what
-// it does without this setting differs between its versions.
+// it does without this setting differs between its versions. The rules the
+// user keeps for commands are left out, because a command that they allow
+// runs outside the sandbox.
 export function execArguments({ read = [], cwd, search, model = null, reasoningEffort = null, resumeId = null, outputFile, platform = process.platform }) {
   if (!SEARCH_SETTINGS.includes(search)) {
     throw new TypeError("the web search setting must be given as live or disabled");
@@ -44,6 +47,8 @@ export function execArguments({ read = [], cwd, search, model = null, reasoningE
   return [
     "exec",
     "--ignore-user-config",
+    "--ignore-rules",
+    ...withoutOutsideTools(),
     ...permissionOptions({ read, write: [cwd], platform }),
     "-c",
     `default_permissions=${tomlString(PERMISSION_PROFILE)}`,
@@ -100,6 +105,34 @@ function movedTo(stdout) {
   return moves.findLast(Boolean) ?? null;
 }
 
+// The first tool of another program or service that the run used, or null.
+// Codex is started without any, and only when it says that it would give
+// none. This finds one that it gives all the same.
+function outsideTool(stdout) {
+  const call = eventsWith(stdout, '"mcp_tool_call"').find((event) => event?.item?.type === "mcp_tool_call");
+  if (call === undefined) {
+    return null;
+  }
+  return [call.item.server, call.item.tool].filter((name) => typeof name === "string" && name !== "").join("/") || "unnamed";
+}
+
+// Whether the event log of a run is whole, so that what it does not show did
+// not happen. Codex ends the log with the end of its turn, and ends by itself
+// with a code that agrees with it. Or it ends by itself with nothing in the
+// log: it names the chat before it asks the model, so it asked no model. The
+// log of a run that was stopped may be cut off at any place.
+function ranToItsEnd(result) {
+  if (result.cancelled || result.timed_out || result.code === null) {
+    return false;
+  }
+  const log = result.stdout.trim();
+  if (log === "") {
+    return result.code !== 0;
+  }
+  const [end] = eventsWith(log.split(/\r?\n/).at(-1), '"turn.');
+  return end?.type === (result.code === 0 ? "turn.completed" : "turn.failed");
+}
+
 const CHAT_ID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 // What Codex said on failure, in one line, with chat ids removed.
@@ -128,6 +161,24 @@ function failureReason(result) {
     return "chat_not_found";
   }
   return "codex_failed";
+}
+
+// Why a noted chat is not asked, in words.
+const NOT_ASKED = {
+  chat_saw_outside_tool: "a tool outside Codex's limits was used in this chat before",
+  chat_unsettled: "the last run on this chat is not known to have ended, so a tool outside Codex's limits may have been used in it",
+  unreadable_note: "the note of chats that must not be asked again exists but cannot be read",
+};
+
+// Why no model may be started in `cwd`, as { reason, detail }, or null: a tool
+// outside the limits would be given to it, or that cannot be ruled out.
+async function cannotStart(launch) {
+  const { cancelled, items } = await outsideTools(launch);
+  if (cancelled) {
+    return { reason: "cancelled", detail: "stopped because the run was cancelled" };
+  }
+  const open = items.filter(({ ok }) => !ok).map((found) => `${found.name}: ${found.actual}${found.detail ? ` (${found.detail})` : ""}`);
+  return open.length === 0 ? null : { reason: "outside_tools_not_ruled_out", detail: open.join("; ").slice(0, 300) };
 }
 
 const lockName = (kind, text) => `${kind}-${createHash("sha256").update(text).digest("hex").slice(0, 16)}`;
@@ -166,6 +217,32 @@ function modelOfRun(before, after) {
   return turn === undefined || before.turns.some(({ id }) => id === turn.id) ? null : turn.model;
 }
 
+// Notes after a run whether its chat may be asked again. A chat in which a tool
+// outside the limits was used holds what the tool returned, so it is never
+// resumed, whether or not that run ended well. A chat that is resumed is noted
+// before its run, and that note is taken back here only when the whole log of
+// the run shows no such tool. So a chat is not resumed either when its last run
+// was stopped, or when the end of that run could not be noted. A new chat is
+// noted here, because its id is not known before. Returns true when the chat
+// must not be resumed and that could not be noted.
+async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home, now }) {
+  if (outside !== null) {
+    const chats = [...new Set([resumeId?.toLowerCase(), chatId])].filter(isChatId);
+    let unnoted = false;
+    for (const id of chats) {
+      unnoted = !(await written(stopChat(id, { home, now }))) || unnoted;
+    }
+    return unnoted;
+  }
+  if (resumeId === null) {
+    return chatId !== null && !whole && !(await written(noteAsking(chatId, { home, now })));
+  }
+  if (whole && (chatId === resumeId.toLowerCase() || result.stdout.trim() === "")) {
+    await written(noteSettled(resumeId, { home }));
+  }
+  return false;
+}
+
 // One run of Codex in `cwd`. Returns { ok, chat_id, last_message, events } or
 // { ok: false, chat_id, reason, detail, events }. `chat_id` is for the
 // caller's note only: the chat Codex reported, or null. `events` is what
@@ -173,36 +250,62 @@ function modelOfRun(before, after) {
 // ended well also returns what the record of the chat says: `shown`, what
 // the model was given as tool output ({ texts } or { problem }), and `used`,
 // the model that answered ({ model, reasoning_effort }, or null when the
-// record does not say so for this run).
-async function runChat({ request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+// record does not say so for this run). `unnoted: true` is what
+// `noteAfterRun` returns.
+async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+  const notStarted = (reason, why) => ({ ok: false, chat_id: null, reason, detail: why, events: "" });
+  const why = resumeId === null ? null : await whyNotToAsk(resumeId, { home });
+  if (why !== null) {
+    return notStarted(why, NOT_ASKED[why]);
+  }
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
   const before = record && resumeId !== null ? await chatRecord(resumeId, source) : { turns: [] };
   let result;
   try {
+    const refusal = await cannotStart({ cwd, source, platform, run });
+    if (refusal !== null) {
+      return notStarted(refusal.reason, refusal.detail);
+    }
+    if (resumeId !== null && !(await written(noteAsking(resumeId, { home, now })))) {
+      return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
+    }
     result = await runCodex(args, { source, extra: environment, cwd, input: `${request.trimEnd()}\n\n${searchNotice(search)}\n`, timeoutMs, platform, run });
   } catch (error) {
     if (error instanceof CodexError) {
-      return { ok: false, chat_id: null, reason: error.code, detail: error.message, events: "" };
+      return notStarted(error.code, error.message);
     }
     throw error;
   }
   const chatId = startedChat(result.stdout);
   const events = eventLog(result.stdout, chatId);
+  const outside = outsideTool(result.stdout);
+  const whole = ranToItsEnd(result);
+  const unnoted = await noteAfterRun({ result, resumeId, chatId, outside, whole }, { home, now });
   if (resumeId !== null && chatId !== null && chatId !== resumeId.toLowerCase()) {
     // Codex answered in another chat than the one that was asked for.
     return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat", events };
   }
+  if (outside !== null) {
+    // The permission settings did not hold for that tool, so the answer may
+    // contain something no reviewer was meant to see.
+    const detail = `Codex used a tool outside its limits: ${outside.slice(0, 200)}${unnoted ? " (this could not be noted: do not register the chat again)" : ""}`;
+    return { ok: false, chat_id: chatId, unnoted, reason: "outside_tool_used", detail, events };
+  }
   if (result.cancelled || result.timed_out || result.code !== 0) {
     // A run that was stopped, for taking too long or on request, failed,
     // however it ended and whatever it left behind.
-    return { ok: false, chat_id: chatId, reason: failureReason(result), detail: detail(result), events };
+    return { ok: false, chat_id: chatId, unnoted, reason: failureReason(result), detail: detail(result), events };
   }
   if (chatId === null) {
     // Without the id there is no telling which chat answered. For a resumed
     // chat, the answer counts only when Codex names the chat that was asked.
     const what = resumeId === null ? "the id of the new chat" : "which chat it resumed";
     return { ok: false, chat_id: null, reason: "no_chat_id", detail: `Codex did not report ${what}`, events };
+  }
+  if (!whole) {
+    // What the log does not show may be a tool outside the limits.
+    return { ok: false, chat_id: chatId, unnoted, reason: "no_turn_end", detail: "Codex did not report the end of its turn", events };
   }
   let lastMessage;
   try {
@@ -219,6 +322,16 @@ async function runChat({ request, read, cwd, search, model = null, reasoningEffo
     outcome.used = moved === null ? ranWith : { model: moved, reasoning_effort: ranWith?.reasoning_effort ?? null };
   }
   return outcome;
+}
+
+// Waits for a change to a note. Returns false when it could not be written.
+async function written(change) {
+  try {
+    await change;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // What a run that ended well gives back to the caller of a chat function.
@@ -239,7 +352,7 @@ export async function askProjectChat({ repository, request, search, read = [], h
   }
   const scratch = await makeScratch(tmpRoot, "chat");
   try {
-    const locked = await withLock(home, lockName("project-chat", chatId), () => runChat({ ...launch, request, read, cwd: scratch.path, search, resumeId: chatId }), lock);
+    const locked = await withLock(home, lockName("project-chat", chatId), () => runChat({ ...launch, home, request, read, cwd: scratch.path, search, resumeId: chatId }), lock);
     if (locked.busy) {
       return { result: "failed", reason: "project_chat_busy", detail: "another helper run is still using the project chat" };
     }
@@ -290,7 +403,7 @@ export async function askNotedChat({ repository, number, request, search, read =
     }
     const noted = entry && isChatId(entry.chat_id) ? entry.chat_id : null;
     if (noted !== null && !replace) {
-      const outcome = await runChat({ ...launch, request, read, cwd, search, resumeId: noted });
+      const outcome = await runChat({ ...launch, home, now, request, read, cwd, search, resumeId: noted });
       if (outcome.reason === "unexpected_chat") {
         // Codex started another chat instead. It is not used, and the note
         // says that a chat the helper does not track may remain.
@@ -298,21 +411,24 @@ export async function askNotedChat({ repository, number, request, search, read =
       }
       return outcome.ok ? answered(outcome, { mode: "resumed" }) : failed(outcome, { mode: "resumed" });
     }
-    const outcome = await runChat({ ...launch, request, read, cwd, search });
+    const outcome = await runChat({ ...launch, home, now, request, read, cwd, search });
     if (outcome.chat_id !== null) {
       // Noted even when the run failed, so that the chat can be resumed or
-      // deleted later instead of being left behind unknown.
+      // deleted later instead of being left behind unknown. The one exception
+      // is a chat that must not be resumed and could not be noted as such:
+      // its id is dropped, and only that a chat may remain is noted.
+      const droppedId = outcome.unnoted === true;
       const kept = await keepInNote(
         repository,
         number,
         (current) => ({
-          chat_id: outcome.chat_id,
+          chat_id: droppedId ? null : outcome.chat_id,
           created_at: now().toISOString(),
-          earlier_chat_may_remain: Boolean(earlierChatMayRemain || isChatId(current?.chat_id) || current?.earlier_chat_may_remain),
+          earlier_chat_may_remain: Boolean(droppedId || earlierChatMayRemain || isChatId(current?.chat_id) || current?.earlier_chat_may_remain),
         }),
         { home },
       );
-      if (!kept) {
+      if (!kept && outcome.reason !== "outside_tool_used") {
         return { result: "failed", mode: "new", reason: "chat_not_noted", detail: "a new chat was started but its id could not be written to the note" };
       }
     }

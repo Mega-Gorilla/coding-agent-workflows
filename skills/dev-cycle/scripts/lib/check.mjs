@@ -1,15 +1,18 @@
 // `check`: is this machine ready to run Codex as a reviewer?
 //
 // It runs one small probe under `codex sandbox` with the same permission
-// settings a review uses, and reports whether each limit held. No model is
-// used, so the check costs nothing. Everything it touches is synthetic and
-// lives in a folder it creates and removes.
+// settings a review uses, and reports whether each limit held. It also asks
+// Codex about the tools that act outside these limits: whether they can be
+// turned off, and whether a review would be given others. No model is used,
+// so the check costs nothing. Everything it touches is synthetic and lives
+// in a folder it creates and removes.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { childEnvironment, CodexError, runCodex, sandboxArguments } from "./codex.mjs";
+import { firstLine, item, outsideTools } from "./outside.mjs";
 import { makeScratch } from "./scratch.mjs";
 
 export const CHECK_SCHEMA = "coding-agent-bridge/check:v1";
@@ -73,10 +76,6 @@ function reachable(port) {
   });
 }
 
-function firstLine(text) {
-  return text.trim().split(/\r?\n/)[0] ?? "";
-}
-
 function lastJsonLine(text) {
   const lines = text.trim().split(/\r?\n/).reverse();
   for (const line of lines) {
@@ -90,10 +89,6 @@ function lastJsonLine(text) {
     }
   }
   return null;
-}
-
-function item(name, expected, actual) {
-  return { name, expected, actual, ok: expected === actual };
 }
 
 // The only answers the probe gives for an operation.
@@ -147,7 +142,8 @@ export async function runCheck({ source = process.env, platform = process.platfo
     return result({ reason: "codex_not_runnable", detail: firstLine(version.stderr) || `exit code ${version.code}`, codex });
   }
 
-  // 3. The limits must hold inside the sandbox.
+  // 3. Nothing that acts outside the sandbox may be given to a reviewer, and
+  // the limits must hold inside it.
   const scratch = await makeScratch(tmpRoot, "check");
   const lab = scratch.path;
   let server = null;
@@ -172,6 +168,11 @@ export async function runCheck({ source = process.env, platform = process.platfo
       writeFile(join(target, "file.txt"), "synthetic review target\n"),
       writeFile(join(forbidden, "note.txt"), "synthetic file outside the read range\n"),
     ]);
+    const outside = await outsideTools({ cwd: work, source: withCredentials, platform, run });
+    if (outside.cancelled) {
+      return result({ reason: "cancelled", codex });
+    }
+    items.push(...outside.items);
     const port = server.address().port;
     if (!(await reachable(port))) {
       // Without a reachable listener a refused connection would prove nothing.
