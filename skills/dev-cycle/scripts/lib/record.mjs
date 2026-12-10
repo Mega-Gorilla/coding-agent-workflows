@@ -1,5 +1,5 @@
-// What Codex gave to the model as the output of its tools, read from the
-// record Codex keeps of a chat.
+// What Codex gave to the model as the output of its tools, and which model
+// took each turn, read from the record Codex keeps of a chat.
 //
 // The event log of `codex exec --json` holds everything a command printed.
 // The model does not always get all of it: Codex shortens long output before
@@ -11,6 +11,9 @@
 // The record is a file of Codex, in a form Codex does not promise to keep.
 // Nothing is guessed here: when the file cannot be found or read, the caller
 // is told so and must treat the text as not delivered.
+//
+// A chat that is resumed keeps one record for all its runs. What is returned
+// here covers all of them: telling them apart is up to the caller.
 
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -48,10 +51,12 @@ function outputText(output) {
   return gather(output);
 }
 
-// Every tool output in the record of the chat `chatId`, oldest first.
-// Returns { texts } or { problem }: `record_not_found`, `record_ambiguous`
-// (more than one file carries the id) or `record_unreadable`.
-export async function shownToModel(chatId, { home = codexHome() } = {}) {
+// Every tool output in the record of the chat `chatId`, and every turn, each
+// oldest first. Returns { texts, turns } or { problem }: `record_not_found`,
+// `record_ambiguous` (more than one file carries the id) or
+// `record_unreadable`. A turn is { id, model }, and its `model` is
+// { model, reasoning_effort }. What the record does not say is null.
+export async function readChatRecord(chatId, { home = codexHome() } = {}) {
   if (!isChatId(chatId)) {
     throw new TypeError("a chat record is read only by the id of the chat");
   }
@@ -76,7 +81,9 @@ export async function shownToModel(chatId, { home = codexHome() } = {}) {
   } catch {
     return { problem: "record_unreadable" };
   }
+  const named = (value) => (typeof value === "string" && value !== "" ? value : null);
   const texts = [];
+  const turns = [];
   let parsed = 0;
   for (const line of text.split(/\r?\n/)) {
     if (line.trim() === "") {
@@ -93,6 +100,10 @@ export async function shownToModel(chatId, { home = codexHome() } = {}) {
     if (entry?.type === "response_item" && typeof payload?.type === "string" && payload.type.endsWith("_output")) {
       texts.push(outputText(payload.output));
     }
+    if (entry?.type === "turn_context") {
+      const model = named(payload?.model);
+      turns.push({ id: named(payload?.turn_id), model: model === null ? null : { model, reasoning_effort: named(payload.effort) } });
+    }
   }
-  return parsed === 0 ? { problem: "record_unreadable" } : { texts };
+  return parsed === 0 ? { problem: "record_unreadable" } : { texts, turns };
 }
