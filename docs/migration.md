@@ -133,7 +133,7 @@ package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを
 - `pr-cleanup`は、整理するものがなかった場合も、短い記録（`status: clean`）をPRに投稿します。以前は投稿しませんでした。
 - `pr-review`、`pr-followup`、`pr-cleanup`は、Web検索で確かめた場合に、根拠のURLを記録に書きます。
 
-watch／loopの4つのSkillは、今後の版で削除する予定です。
+watch／loopの4つのSkillは、`dev-cycle`が試験版でなくなるときに削除する予定です。それまでは、これまでどおり使えます。
 
 ## 公式資料
 
