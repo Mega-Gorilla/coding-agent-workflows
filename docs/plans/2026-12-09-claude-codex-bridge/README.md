@@ -173,7 +173,7 @@ flowchart LR
 | 確かめること | 何の条件か | いまの結果 |
 | --- | --- | --- |
 | Codex 側の権限（[4.2](permissions.md#42-実現方法の案最初に実証する)） | 試験版を使う条件 | 合成のファイルを使った試験で、すべて満たした。実際のリポジトリでは、動かないテストがある（4.2 の「実際の PR から分かったこと」） |
-| Claude 側の許可の画面（[10.5](chats-and-sessions.md#105-claude-側のセッション)） | 合図なしに続ける条件 | まだ確かめていない |
+| Claude 側の許可の画面（[10.5](chats-and-sessions.md#105-claude-側のセッション)） | 合図なしに続ける条件 | デスクトップアプリの自動モードで、条件 1〜4 を満たした（下の「確かめた組み合わせ」） |
 
 **3 つの使い方**
 
@@ -203,7 +203,15 @@ flowchart LR
 
 「必須」の決め方と、依頼のしかたは、[5.5](flow.md#55-ユーザーの対応が必要になったとき) に従う。条件 1〜4 を満たせない組み合わせと、確かめていない組み合わせでは、試験版のまま使う。
 
-Skill `dev-cycle` と、リポジトリの `README.md` の説明は、許可の画面が出る場合だけを書いている。子 C の残りで、この条件にそろえる。それまでは、Skill の説明に従う。
+**確かめた組み合わせ**
+
+| 起動の方式 | 権限モード | 結果 |
+| --- | --- | --- |
+| デスクトップアプリ | 自動（Auto） | 条件 1〜4 を満たした。会話での続行に使える |
+| デスクトップアプリ | 手動（Manual） | 条件 1、2、4 を満たした。条件 3 は、拒否されて止まるところまで確かめた。必須の操作として依頼し直すところは確かめていないので、試験版のまま使う |
+| ほか | — | 確かめていないので、試験版のまま使う |
+
+記録は、[検証の記録](verification-log.md#子-c-での許可されなかった操作の確認2026-12-10) にある。`dev-cycle` は、この表にある「使える」組み合わせを Skill の文面に持つ。表を変えるときは、Skill とリポジトリの `README.md` も一緒に直す。
 
 **これからの順番**
 
@@ -211,7 +219,7 @@ Skill `dev-cycle` と、リポジトリの `README.md` の説明は、許可の�
 
 | 順 | 行うこと | Issue |
 | --- | --- | --- |
-| 1 | 条件 1〜4 を、実際に使う起動の方式と権限モードで確かめる（ユーザーの操作が要る） | [#19](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/19)、[#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
+| 1 | 条件 1〜4 を、実際に使う起動の方式と権限モードで確かめる（ユーザーの操作が要る）。デスクトップアプリの自動モードは、済み | [#19](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/19)、[#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
 | 2 | 子 C の残り。1 の結果、ユーザーの対応が必要になったときの扱い（[5.5](flow.md#55-ユーザーの対応が必要になったとき)）、判定を投稿する側の決まり（[5.2](flow.md#52-流れ)）を、ヘルパーと Skill に反映する | [#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
 | 3 | 子 H。ユーザーの最終確認とマージ | [#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23) |
 | 4 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す。試験版か、会話での続行で行う | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |

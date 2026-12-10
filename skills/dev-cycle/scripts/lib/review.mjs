@@ -181,14 +181,22 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (snapshot.pr.state !== "open") {
       return ["failed", { reason: "pull_request_not_open", current }];
     }
+    const found = answerTo(snapshot, id);
+    const existing = found && found.type === KINDS[kind].record ? found : null;
+    // Only one side posts decisions on a pull request. When another one did
+    // after this request was written, whatever it says, the caller has to
+    // find out who goes on, so this comes before any other reason.
+    const outside = status.request.outside_decision;
+    if (!existing && request.outside_decision !== outside) {
+      return ["stale", { reason: "outside_decision", stage, current: { ...current, outside_decision: outside } }];
+    }
     if (request.head_sha !== current.head_sha) {
       return ["stale", { reason: "head_changed", stage, current }];
     }
     if (kind === "consistency" && request.base_sha !== current.base_sha) {
       return ["stale", { reason: current.base_sha ? "base_changed" : "base_unknown", stage, current }];
     }
-    const existing = answerTo(snapshot, id);
-    if (existing && existing.type === KINDS[kind].record) {
+    if (existing) {
       return ["duplicate", described(existing)];
     }
     // The header must say what GitHub says now. Otherwise the request was
@@ -384,11 +392,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let stored;
     let latest;
     let overtaken;
+    let outside;
     try {
       const again = await read();
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
-      latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, responds_to: again.status.request.responds_to };
+      latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
+      outside = request.outside_decision !== latest.outside_decision;
       // A trusted post that the request did not know about was made before
       // this answer. `status` sees that from the records alone, and does
       // not use the answer.
@@ -411,6 +421,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // use it: a record for another version is not the decision for this
     // one, and an answer that a trusted post overtook is set aside.
     const outcome = { ...described({ event: { id: mine.id }, data: checked.record }), comment: mine };
+    if (outside) {
+      return done("stale", { reason: "outside_decision", stage: "after_post", current: latest, ...outcome });
+    }
     if (overtaken) {
       return done("stale", { reason: "records_changed", stage: "after_post", current: latest, ...outcome });
     }

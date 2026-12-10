@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { review } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { marker } from "./fixtures.mjs";
@@ -164,10 +165,15 @@ export async function lab(test) {
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line));
+    // The newest decision there is now that the helper did not post.
+    const outsideDecision = () => {
+      const found = world.comments.findLast((item) => item.user.login === "maintainer" && /^<!-- coding-agent-(?:consistency-)?review:v1$/m.test(item.body) && postedRequestId(item.body) === null);
+      return found ? `issue_comment:${found.id}` : "none";
+    };
     let files = 0;
     // Writes a request file. `fields` replaces header fields.
     const request = async (kind = "code", fields = {}, text = "この PR をレビューしてください。\n") => {
-      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : {}), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", ...fields };
+      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : {}), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", outside_decision: outsideDecision(), ...fields };
       files += 1;
       const file = join(directory, `request-${files}.md`);
       const lines = Object.entries(header).map(([key, value]) => `${key}: ${value}`);

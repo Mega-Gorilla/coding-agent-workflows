@@ -14,13 +14,26 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 | Placeholder | Where it comes from |
 | --- | --- |
-| header of a code review | `target.head_sha`, `request.code.workflow_id`, `request.responds_to` |
-| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to` |
+| header of a code review | `target.head_sha`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision` |
+| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision` |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
-| next finding ID | One above the highest ID ever used in that workflow. `F1` for a new one |
+| next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
 | acceptance criteria | The linked Issue and the decisions recorded there |
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
+
+## Findings that are still open
+
+The reviewer judges only what the request names. So put every finding that is still open into the table of earlier findings, also one that was raised on an older head or base:
+
+| Request | Findings | Where they and your answers are |
+| --- | --- | --- |
+| code review | the `open` ones in `review.findings`, and all in `review.passed_over` | `review.latest` and `followup.latest` |
+| consistency check | the `open` ones in `consistency.findings`, and all in `consistency.passed_over` | `consistency.record` and `consistency.followup` |
+
+- An entry of `passed_over` names its own posts instead: `event` holds the finding, `followup` your answer. When `followup` is null, answer it before you ask (Findings in the Skill).
+- Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.
+- The ID of a finding from another workflow than the one in the header means nothing in this one. Give it the next free ID, and name the post it came from in 「根拠」.
 
 ## Code review
 
@@ -32,6 +45,7 @@ kind: code
 head_sha: <head_sha>
 workflow_id: <new か ID>
 responds_to: <responds_to>
+outside_decision: <outside_decision>
 -->
 
 # コードレビューの依頼
@@ -69,7 +83,7 @@ responds_to: <responds_to>
 1. 判定の前に、末尾の案内にある差分のファイルを、案内のとおりにすべて読んでください。前に見た部分も、変更があれば読み直してください。以前のやり取りの記憶と違うときは、この依頼文と実際のコードに従ってください。
 2. 変更の周りのコードも、チェックアウトで読んでください。日本語を含むファイルは、差分と同じ方法で表示してください。動作テストは、作業フォルダーで実行できます。
 3. 次を確かめてください。受け入れ条件を満たすか。正しさ、境界の条件、失敗したときの動き、安全性、性能、保守のしやすさ、テスト、文書との一致。仕様に書かれていない動きは、使う人が普通に期待するかどうかで判断してください。
-4. 前回までの指摘は、1 つずつ、いまのコードで確かめてください。反論に根拠があれば、受け入れてください。
+4. これまでの指摘は、1 つずつ、いまのコードで確かめてください。反論に根拠があれば、受け入れてください。
 
 ## 決まり
 
@@ -114,7 +128,7 @@ by.Spock
 ````
 
 - In the record, fill in `workflow_id`, `origin_event_id`, and `head_sha` yourself, and leave the rest to the reviewer. For `workflow_id: new`, tell the reviewer to create a UUID with a command such as `[guid]::NewGuid()`.
-- For the first review, remove step 4 of 進め方.
+- When no finding is open, remove step 4 of 進め方.
 
 ### After a cleanup
 
@@ -149,6 +163,7 @@ head_sha: <head_sha>
 base_sha: <base_sha>
 workflow_id: <workflow_id>
 responds_to: <responds_to>
+outside_decision: <outside_decision>
 -->
 
 # 整合性の確認の依頼
@@ -177,7 +192,7 @@ responds_to: <responds_to>
 
 - #<番号> <題名>: <関わり>
 
-## 前回の整合性の確認での指摘と対応
+## これまでの整合性の確認での指摘と対応
 
 | ID | 指摘の要点 | 実装側の対応 | 根拠 |
 | --- | --- | --- | --- |
@@ -189,7 +204,7 @@ responds_to: <responds_to>
 
 1. Issue の意図とずれていないか、ほかの Issue や PR と競合しないか、過去の決定や計画の文書と矛盾しないかを確かめてください。コードの細かい点は見ません。
 2. 末尾の案内にあるチェックアウトで、計画の文書や関わるファイルを読めます。覚えていることと違うときは、この依頼文とチェックアウトに従ってください。
-3. 前回の指摘は、1 つずつ確かめてください。反論に根拠があれば、受け入れてください。直っていないと判断したときは、同じ ID を使い、反論のどこが誤りかを書いてください。
+3. これまでの指摘は、1 つずつ確かめてください。反論に根拠があれば、受け入れてください。直っていないと判断したときは、同じ ID を使い、反論のどこが誤りかを書いてください。
 
 ## 決まり
 
@@ -222,5 +237,4 @@ by.Spock
 ````
 
 - Copy the rules block of the code review in full where the template says so; the project chat has not seen it.
-- The earlier findings are in `consistency.findings`, the record in `consistency.record`, and your answer in `consistency.followup`. Carry every open one, also after the head or the base moved. When `consistency.record` belongs to another workflow, its IDs mean nothing in this one: give each finding that is still open the next free ID, and name the old record in 「根拠」.
-- For the first check, write 「なし」 there and remove step 3 of 進め方.
+- When no finding is open, write 「なし」 for the earlier ones and remove step 3 of 進め方.

@@ -74,9 +74,9 @@ export function parseStatusList(value) {
 const sha = matches(SHA, "a complete 40-character lowercase SHA");
 const uuid = matches(UUID, "a lowercase UUID");
 
-// The last two formats (user-request, revision-request) are drafts: the plan
-// still calls them proposals. They are read so that `status` can be exercised
-// end to end, and may change. The consistency-review format is settled.
+// The last format (revision-request) is a draft: the plan still calls it a
+// proposal. It is read so that `status` can be exercised end to end, and may
+// change. The others are settled.
 const SCHEMAS = {
   review: {
     fields: {
@@ -136,7 +136,8 @@ const SCHEMAS = {
   },
   "user-request": {
     fields: {
-      workflow_id: uuid,
+      // `none` while nothing on the pull request has been reviewed yet.
+      workflow_id: (value) => (value === "none" || UUID.test(value) ? null : "must be a lowercase UUID or none"),
       request_id: uuid,
       head_sha: (value) => (SHA.test(value) || ISSUE_VERSION.test(value) ? null : "must be a complete SHA or an issue version"),
       items: idList,

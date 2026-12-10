@@ -248,6 +248,162 @@ test("an answer to consistency findings goes back to the project chat, and the d
   assert.equal(state([...twice, consistency("approved", { finding_statuses: "F1=resolved,F2=resolved" })]).state, "ready");
 });
 
+test("an approval does not hide findings that it passed over", () => {
+  const raised = review("changes_requested", "F1=resolved,F2=open");
+  const approved = (findings = "none", extra = {}) => review("approved", findings, extra);
+  const answered = followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD });
+  const state = (comments, overrides) => {
+    const result = computeStatus(snapshot(comments, overrides));
+    return [result.state, result.state_reasons[0], result.next];
+  };
+  const open = ["waiting_fix", "passed_over_findings", "followup"];
+  // Two sessions reviewed the same head side by side: the approval knows
+  // nothing about F2. A comment between them does not show that it does.
+  assert.deepEqual(state([raised, approved("F1=resolved")]), open);
+  assert.deepEqual(state([raised, "ありがとうございます。", approved("F1=resolved")]), open);
+  assert.deepEqual(computeStatus(snapshot([raised, approved("F1=resolved")])).review.passed_over, [{ id: "F2", event: "issue_comment:100", workflow_id: WF, head_sha: HEAD, followup: null }]);
+  // Answered after the approval: a new decision has to look at it.
+  const again = computeStatus(snapshot([raised, approved("F1=resolved"), answered]));
+  assert.deepEqual([again.state, again.state_reasons, again.next], ["waiting_review", ["passed_over_findings_answered"], "review"]);
+  assert.deepEqual(again.request.code, { workflow_id: "new" });
+  assert.equal(again.review.passed_over[0].followup, "issue_comment:102");
+  assert.equal(state([raised, approved("F1=resolved"), answered, approved("none", { workflow_id: WF2 })])[0], "approved_waiting_cleanup");
+  // A follow-up of another workflow, or about another head, is no answer.
+  assert.deepEqual(state([raised, approved("F1=resolved"), followup("applied", "F2=applied", { workflow_id: WF2, reviewed_head_sha: HEAD }), approved("F1=resolved")])[0], "waiting_review");
+  assert.deepEqual(state([raised, approved("F1=resolved"), followup("applied", "F2=applied")]), open);
+  // In the ordinary flow the approval names the finding, or comes after
+  // the follow-up.
+  for (const ordinary of [
+    [raised, approved("F1=resolved,F2=resolved")],
+    [raised, answered, approved("F1=resolved")],
+    [review("changes_requested", "F2=open", { head_sha: OLD }), followup("applied", "F2=applied"), approved()],
+  ]) {
+    assert.equal(state(ordinary)[0], "approved_waiting_cleanup");
+  }
+});
+
+test("a follow-up answers only the findings it names", () => {
+  const raised = review("changes_requested", "F1=open,F2=open");
+  const reply = (status, findings) => followup(status, findings, { reviewed_head_sha: HEAD });
+  const first = reply("applied", "F1=applied");
+  const approved = review("approved", "F1=resolved");
+  const end = [cleanup("clean"), consistency("approved")];
+  // F2 was neither answered nor named, so it is not settled, however many
+  // decisions follow. A follow-up that calls it blocked is no answer, nor
+  // is one that names no finding.
+  for (const history of [
+    [raised, first, approved],
+    [raised, first, approved, approved],
+    [raised, reply("blocked", "F1=applied,F2=blocked"), approved],
+    [raised, reply("applied", "none"), approved],
+  ]) {
+    const result = state([...history, ...end]);
+    assert.deepEqual([result.state, result.state_reasons], ["waiting_fix", ["passed_over_findings"]]);
+    assert.deepEqual(result.review.passed_over.map((finding) => [finding.id, finding.followup]).at(-1), ["F2", null]);
+  }
+  // Once it is answered, a decision has to look at the answer.
+  const second = reply("not_applied", "F2=not_applied");
+  const answered = state([raised, first, approved, second, ...end]);
+  assert.deepEqual([answered.state, answered.state_reasons], ["waiting_review", ["passed_over_findings_answered"]]);
+  assert.deepEqual(answered.review.passed_over.map((finding) => [finding.id, finding.followup]), [["F2", "issue_comment:103"]]);
+  assert.equal(state([raised, first, approved, second, review("approved", "none", { workflow_id: WF2 }), ...end]).state, "ready");
+  assert.equal(state([raised, first, second, approved, ...end]).state, "ready");
+  // The same for a consistency check.
+  const before = [review("approved"), cleanup("clean")];
+  const check = consistency("changes_requested", { finding_statuses: "F1=open,F2=open" });
+  const passed = state([...before, check, first, consistency("approved", { finding_statuses: "F1=resolved" })]);
+  assert.deepEqual([passed.state, passed.state_reasons], ["waiting_fix", ["passed_over_consistency_findings"]]);
+  assert.deepEqual(passed.consistency.passed_over.map((finding) => [finding.id, finding.followup]), [["F2", null]]);
+});
+
+test("a finding that was passed over stays when the head moves", () => {
+  const head = (sha) => ({ pr: { ...snapshot().pr, head_sha: sha } });
+  const history = [review("changes_requested", "F1=open"), review("approved")];
+  // A push is no answer, and neither is an approval of the new head that
+  // says nothing about the finding.
+  for (const more of [[], [review("approved", "none", { workflow_id: WF2, head_sha: NEWER })]]) {
+    const result = state([...history, ...more], head(NEWER));
+    assert.deepEqual([result.state, result.state_reasons], ["waiting_fix", ["passed_over_findings"]]);
+    assert.deepEqual(result.review.passed_over, [{ id: "F1", event: "issue_comment:100", workflow_id: WF, head_sha: HEAD, followup: null }]);
+  }
+  // Fixed, pushed, and answered: the request for the new head still has
+  // to carry the finding, and status still shows where it is.
+  const answer = followup("applied", "F1=applied", { reviewed_head_sha: HEAD, result_head_sha: NEWER });
+  const fixed = state([...history, answer], head(NEWER));
+  assert.deepEqual([fixed.state, fixed.state_reasons], ["waiting_review", ["head_changed_after_approval"]]);
+  assert.deepEqual(fixed.review.passed_over.map((finding) => [finding.id, finding.event, finding.followup]), [["F1", "issue_comment:100", "issue_comment:102"]]);
+  const seen = state([...history, answer, review("approved", "none", { workflow_id: WF2, head_sha: NEWER })], head(NEWER));
+  assert.deepEqual([seen.state, seen.review.passed_over], ["approved_waiting_cleanup", []]);
+});
+
+test("a late decision about the version before the fix settles nothing", () => {
+  const LATER = "f".repeat(40);
+  const at = (sha, extra = docs) => ({ ...extra, pr: { ...snapshot().pr, head_sha: sha } });
+  const answer = followup("applied", "F1=applied", { reviewed_head_sha: HEAD, result_head_sha: NEWER });
+  const left = (findings) => findings.map((finding) => [finding.id, finding.followup]);
+
+  // A consistency check: the finding is fixed and pushed, and then an
+  // approval of the old head arrives. The check of the new head still has to
+  // carry the finding and cannot be skipped.
+  const check = (decision, sha, findings = "none") => consistency(decision, { head_sha: sha, finding_statuses: findings });
+  const fixed = review("approved", "none", { workflow_id: WF2, head_sha: NEWER });
+  for (const raised of [[check("changes_requested", HEAD, "F1=open")], [check("changes_requested", HEAD, "F1=open"), check("approved", HEAD)]]) {
+    const history = [review("approved"), ...raised, answer, fixed, check("approved", HEAD)];
+    const due = state(history, at(NEWER));
+    assert.deepEqual([due.state, due.state_reasons, due.ready_if_consistency_is_skipped], ["waiting_consistency", ["head_changed"], false]);
+    assert.deepEqual(left(due.consistency.passed_over), [["F1", `issue_comment:${101 + raised.length}`]]);
+    assert.equal(state([...history, check("approved", NEWER)], at(NEWER)).state, "ready");
+  }
+
+  // A code review: the same.
+  const code = [review("changes_requested", "F1=open"), review("approved"), answer, review("approved", "none", { workflow_id: WF2 })];
+  const waiting = state(code, at(NEWER));
+  assert.deepEqual([waiting.state, waiting.state_reasons], ["waiting_review", ["head_changed_after_approval"]]);
+  assert.deepEqual(left(waiting.review.passed_over), [["F1", "issue_comment:102"]]);
+  // What settles it is a decision about the result of the answer, also when
+  // the head moves on afterwards, or about the head that came after it.
+  for (const sha of [NEWER, LATER]) {
+    assert.deepEqual(state([...code, review("approved", "none", { workflow_id: WF2, head_sha: sha })], at(LATER)).review.passed_over, []);
+  }
+  // While the head is still the one the finding is about, an answer whose
+  // result is another one does not count.
+  const back = state(code, at(HEAD));
+  assert.deepEqual([back.state, back.state_reasons, left(back.review.passed_over)], ["waiting_fix", ["passed_over_findings"], [["F1", null]]]);
+});
+
+test("a consistency approval does not hide findings that it passed over", () => {
+  const before = [review("approved"), cleanup("clean")];
+  const raised = consistency("changes_requested", { workflow_id: WF2, finding_statuses: "F1=open" });
+  const answered = followup("not_applied", "F1=not_applied", { workflow_id: WF2, reviewed_head_sha: HEAD });
+  const status = (comments, overrides) => computeStatus(snapshot([...before, ...comments], overrides));
+  const hidden = status([raised, consistency("approved")]);
+  assert.deepEqual([hidden.state, hidden.state_reasons, hidden.next], ["waiting_fix", ["passed_over_consistency_findings"], "followup"]);
+  assert.deepEqual(hidden.consistency.passed_over, [{ id: "F1", event: "issue_comment:102", workflow_id: WF2, head_sha: HEAD, followup: null }]);
+  // An answer to a check does not ask for a code review, also in a
+  // workflow of its own.
+  const usual = status([raised, answered]);
+  assert.deepEqual([usual.state, usual.state_reasons], ["waiting_consistency", ["consistency_answered"]]);
+  assert.deepEqual(status([raised, followup("blocked", "F1=blocked", { workflow_id: WF2, reviewed_head_sha: HEAD })]).state_reasons, ["followup_blocked"]);
+  const replied = status([raised, consistency("approved"), answered]);
+  assert.deepEqual([replied.state, replied.state_reasons, replied.next], ["waiting_consistency", ["passed_over_findings_answered"], "consistency"]);
+  assert.equal(replied.ready_if_consistency_is_skipped, false);
+  assert.equal(status([raised, consistency("approved"), answered, consistency("approved")]).state, "ready");
+  assert.equal(status([raised, answered, consistency("approved")]).state, "ready");
+  // The base branch moved: the finding stays, whether or not a check was
+  // made since. Once it is answered, the check is due again, has to carry
+  // the finding, and cannot be skipped.
+  const base = { base_sha: BASE2 };
+  const there = consistency("approved", base);
+  for (const comments of [[raised, consistency("approved")], [raised, consistency("approved"), there]]) {
+    const moved = status(comments, base);
+    assert.deepEqual([moved.state, moved.state_reasons], ["waiting_fix", ["passed_over_consistency_findings"]]);
+  }
+  const due = status([raised, consistency("approved"), answered], base);
+  assert.deepEqual([due.state, due.state_reasons, due.ready_if_consistency_is_skipped], ["waiting_consistency", ["base_advanced"], false]);
+  assert.deepEqual(due.consistency.passed_over.map((finding) => [finding.id, finding.event, finding.followup]), [["F1", "issue_comment:102", "issue_comment:104"]]);
+  assert.equal(status([raised, consistency("approved"), answered, there], base).state, "ready");
+});
+
 test("only a follow-up to this consistency check on this head counts as its answer", () => {
   const start = [review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })];
   const answer = (extra) => followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD, ...extra });
@@ -256,6 +412,11 @@ test("only a follow-up to this consistency check on this head counts as its answ
   }
   const early = [review("approved"), answer(), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })];
   assert.deepEqual(state(early).state_reasons, ["consistency_findings"]);
+  // The answer stays with the findings when its result is no longer the
+  // head, because the next check needs it. It does not stop the flow then.
+  const old = state([...start, followup("blocked", "F1=blocked", { reviewed_head_sha: HEAD, result_head_sha: NEWER })]);
+  assert.deepEqual(old.state_reasons, ["consistency_findings"]);
+  assert.deepEqual([old.consistency.findings[0].followup, old.consistency.followup.event, old.consistency.followup_for_current_head], ["blocked", "issue_comment:103", false]);
   // A blocked answer stops, as it does after a code review.
   assert.deepEqual(state([...start, followup("blocked", "F1=blocked", { reviewed_head_sha: HEAD })]).state_reasons, ["followup_blocked"]);
 });
@@ -306,6 +467,25 @@ test("a declined required request keeps the stop, also after the head moves", ()
   assert.equal(state([...comments, userRequest("answered", { head_sha: OLD })]).state, "waiting_fix");
 });
 
+test("a result that is about something else answers no request", () => {
+  const asked = userRequest("waiting", { items: "F1,F2" });
+  for (const other of [{ workflow_id: WF2 }, { workflow_id: "none" }, { items: "F1" }, { items: "none" }, { required: "no" }]) {
+    for (const said of ["answered", "declined", "withdrawn"]) {
+      const result = state([review("approved"), asked, userRequest(said, { items: "F1,F2", ...other })]);
+      assert.deepEqual([result.state, result.state_reasons], ["stopped", ["user_request_waiting"]], JSON.stringify(other));
+      assert.equal(result.user_requests[0].result_event, null);
+      assert.deepEqual(result.diagnostics, [{ event: "issue_comment:102", problem: "user_request_result_mismatch" }]);
+    }
+  }
+  // One that repeats what was asked counts, also after the head moved, and
+  // a later one about something else does not take its place.
+  const answer = userRequest("answered", { items: "F2,F1", head_sha: NEWER });
+  for (const more of [[], [userRequest("declined", { workflow_id: WF2, items: "F1,F2" })]]) {
+    const result = state([review("approved"), asked, answer, ...more]);
+    assert.deepEqual([result.state, result.user_requests[0].state], ["approved_waiting_cleanup", "answered"]);
+  }
+});
+
 test("an optional request, an untrusted result, and a result without a request do not change the stop", () => {
   const optional = state([review("approved"), userRequest("waiting", { required: "no" })]);
   assert.equal(optional.state, "approved_waiting_cleanup");
@@ -314,6 +494,8 @@ test("an optional request, an untrusted result, and a result without a request d
   assert.equal(untrusted.state, "stopped");
   const orphan = state([userRequest("answered")]);
   assert.equal(orphan.state, "waiting_review");
+  // Before anything was reviewed there is no workflow to name.
+  assert.deepEqual(computeStatus(snapshot([userRequest("waiting", { workflow_id: "none" })])).state_reasons, ["user_request_waiting"]);
   assert.equal(orphan.diagnostics[0].problem, "user_request_result_without_request");
   assert.equal(untrusted.user_requests[0].request_id, REQ);
 });
