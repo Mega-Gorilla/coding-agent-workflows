@@ -30,7 +30,7 @@ async function report({ name, number, text, home, now, launch, ask }) {
   // report could make Codex shorten what the chat remembers.
   const choice = await readModelChoice({ home });
   if (choice.problem) {
-    return { result: "failed", reason: choice.problem, detail: "the local settings file cannot be read, or what it says about codex is not understood" };
+    return { result: "failed", reason: choice.problem, detail: "the local settings file cannot be read, or holds something that is not understood" };
   }
   // A report never needs web search, whatever the local settings say.
   const outcome = await ask({ ...launch, repository: name, request: text, search: "disabled", model: choice.model, reasoningEffort: choice.reasoning_effort, home, timeoutMs: REPORT_TIMEOUT_MS });

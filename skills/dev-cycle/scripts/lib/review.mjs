@@ -229,7 +229,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // user wanted, and nobody would notice.
     const { problem, ...model } = await readModelChoice({ home });
     if (problem) {
-      return answer("failed", { reason: problem, detail: "the local settings file cannot be read, or what it says about codex is not understood", web_search: search });
+      return answer("failed", { reason: problem, detail: "the local settings file cannot be read, or holds something that is not understood", web_search: search });
     }
 
     const scratch = await makeScratch(tmpRoot, "review");

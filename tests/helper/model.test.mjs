@@ -277,7 +277,7 @@ test("only the turn of this run says which model answered, not an earlier one of
   });
 });
 
-test("a consistency check whose chat has no readable record is posted without naming the model", async () => {
+test("a consistency check is posted even when the record of its chat does not name the model", async () => {
   await lab(async (context) => {
     await choose(context, { codex: CHOICE });
     await context.answers("approved", {}, "consistency-review");
