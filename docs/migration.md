@@ -119,6 +119,7 @@ package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを
 | Claude Codeで`/pr-followup-loop 32`、Codexで`$pr-review-loop 32`を、別々に開いて待つ | Claude Codeで`/dev-cycle 32`だけを実行する。Codexは自動で起動される |
 | 承認の後に、`pr-cleanup`と再レビューを手動で依頼する | 承認の後に1回、流れの中で行う |
 | 同じPRに、watch／loopと併用する | 併用しない。同じレビューに二重に対応するため |
+| 同じPRを、別のセッションの`pr-review`でも確認する | 確認はできる。結果は投稿させずに受け取り、Claude Codeに渡す。判定を投稿するのは、`dev-cycle`だけにする |
 
 進行中のPRも、そのまま`dev-cycle`で続けられます。GitHubに残っている記録を読むためです。
 
