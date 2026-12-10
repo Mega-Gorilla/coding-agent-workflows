@@ -191,6 +191,16 @@ test("items left for a decision are listed", () => {
   assert.deepEqual(result.cleanup.pending_items.map((item) => item.id), ["C2", "C3"]);
 });
 
+test("a cleanup that pushed and left items waits for the approval of the new head, and keeps the items", () => {
+  const left = cleanup("needs_decision", { before_head_sha: OLD, after_head_sha: HEAD, cleanup_items: "C1=cleaned,C2=needs_decision" });
+  const before = state([review("approved", "none", { head_sha: OLD }), left]);
+  const after = state([review("approved", "none", { head_sha: OLD }), left, review("approved", "none", { workflow_id: WF2 })]);
+  assert.deepEqual([before.state, after.state], ["waiting_review", "waiting_consistency"]);
+  for (const result of [before, after]) {
+    assert.deepEqual(result.cleanup.pending_items.map((item) => item.id), ["C2"]);
+  }
+});
+
 test("a cleanup from before the user's revision request does not count", () => {
   const result = state([cleanup("clean"), revisionRequest({ head_sha: OLD }), review("approved")]);
   assert.equal(result.state, "approved_waiting_cleanup");
@@ -543,6 +553,8 @@ test("the user's revision request waits for the fix before anything else", () =>
   assert.deepEqual(result.state_reasons, ["user_revision_requested"]);
   const pushed = state([review("approved", "none", { head_sha: OLD }), revisionRequest({ head_sha: OLD })]);
   assert.equal(pushed.state, "waiting_review");
+  // One about an older head is not a reason to fix the approved one again.
+  assert.equal(state([review("approved"), revisionRequest({ head_sha: OLD })]).state, "approved_waiting_cleanup");
 });
 
 test("a comment with two records, a malformed record, and an unknown record are reported and not used", () => {
