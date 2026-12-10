@@ -423,8 +423,8 @@ test("a trusted post that arrives while Codex is working stops the answer from b
     const seen = await context.status();
     assert.equal(seen.review.latest.event, `issue_comment:${context.gh.posted.at(-2).id}`);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${reply.id}`, `issue_comment:${overtaking.id}`]);
-    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, code: { workflow_id: "new" }, consistency: { workflow_id: WORKFLOW } });
-    assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}` }]);
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new" }, consistency: { workflow_id: WORKFLOW } });
+    assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
     assert.equal(seen.events.find((event) => event.id === raced.comment.id).used, false);
     // The same request again is not answered from the answer that was set aside.
     const repeated = await context.run(await context.request("code", { responds_to: `issue_comment:${reply.id}` }));
@@ -460,8 +460,8 @@ test("an approval that a trusted post overtook is posted, and a fresh status doe
     assert.deepEqual([seen.state, seen.state_reasons, seen.next], ["waiting_review", ["no_review_record"], "review"]);
     assert.equal(seen.review.latest, null);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${overtaking.id}`]);
-    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, code: { workflow_id: "new" }, consistency: null });
-    assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}` }]);
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new" }, consistency: null });
+    assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
 
     // The next request knows the comment, and its answer is the decision.
     await context.answers("approved", { workflow_id: "99999999-9999-4999-8999-999999999999" });
@@ -471,6 +471,89 @@ test("an approval that a trusted post overtook is posted, and a fresh status doe
     assert.deepEqual([after.state, after.review.latest.event, after.later_feedback], ["approved_waiting_cleanup", next.comment.id, []]);
   });
 });
+
+// A decision that some other session posts while the helper is at work.
+const outsideDecision = (context, type, decision, workflow) =>
+  marker(type, {
+    workflow_id: workflow,
+    ...(type === "review" ? { origin_event_id: "none" } : {}),
+    decision,
+    head_sha: context.world.head,
+    ...(type === "review" ? {} : { base_sha: context.world.base }),
+    finding_statuses: decision === "changes_requested" ? "F1=open" : "none",
+  });
+const OTHER = "22222222-2222-4222-8222-222222222222";
+
+for (const kind of ["code", "consistency"]) {
+  test(`a decision posted from outside while a ${kind} review is on its way makes the answer stale`, async () => {
+    await lab(async (context) => {
+      const own = kind === "code" ? "review" : "consistency-review";
+      const start = () => {
+        context.world.comments.length = 0;
+        if (kind === "consistency") {
+          context.world.comment(`${reviewRecord(context)}\n`);
+          context.world.comment(`${marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" })}\n`);
+        }
+      };
+      const request = () => context.request(kind, kind === "code" ? {} : { responds_to: `issue_comment:${context.world.comments.at(-1).id}` });
+      await context.answers("approved", {}, own);
+
+      // Both kinds of decision, with findings and without, in the same
+      // workflow and in another: each is a reason to stop.
+      const cases = [
+        ["review", "approved", WORKFLOW],
+        ["review", "changes_requested", OTHER],
+        ["consistency-review", "approved", OTHER],
+        ["consistency-review", "changes_requested", WORKFLOW],
+      ];
+      // When it arrives, and what that means for the answer.
+      const times = [
+        ["before_review", 0, (post) => (post(), {})],
+        ["after_review", 0, (post) => during(post)],
+        // Between the last check and the post.
+        ["after_post", 1, (post) => ((context.world.beforePost = () => ((context.world.beforePost = null), post())), {})],
+        // Between the post and the check that follows it.
+        ["after_post", 1, (post) => ((context.world.onPost = () => ((context.world.onPost = null), post())), {})],
+      ];
+      for (const [index, [type, decision, workflow]] of cases.entries()) {
+        for (const [when, [stage, posts, arrange]] of times.entries()) {
+          // Every case during the review, where it matters most, and one of
+          // them at each of the other times.
+          if (when !== 1 && when !== (index + 1) % 4 && !(when === 2 && index === 3)) {
+            continue;
+          }
+          const what = `${type} ${decision} ${workflow === WORKFLOW ? "same" : "other"} workflow, time ${when}`;
+          start();
+          const file = await request();
+          const already = context.gh.posted.length;
+          let outside;
+          const extra = arrange(() => (outside = context.world.comment(`${outsideDecision(context, type, decision, workflow)}\n\nby.Spock\n`)));
+          const result = await context.run(file, kind, extra);
+          assert.deepEqual([result.result, result.reason, result.stage], ["stale", "outside_decision", stage], what);
+          assert.equal(result.current.outside_decision, `issue_comment:${outside.id}`, what);
+          assert.equal(context.gh.posted.length - already, posts, what);
+
+          // Read again as after an interruption. What the decision from
+          // outside found is not lost, and nothing is ready.
+          const seen = await context.status();
+          assert.equal(seen.unexpected_decisions.includes(`issue_comment:${outside.id}`), posts > 0, what);
+          if (decision === "changes_requested") {
+            // (A consistency check counts only once the code is approved.)
+            assert.equal(seen.state, kind === "code" && type === "consistency-review" && when < 3 ? "waiting_review" : "waiting_fix", what);
+            // A later approval that says nothing about it does not hide it.
+            for (const later of [WORKFLOW, OTHER]) {
+              context.world.comment("関係のないコメントです。\n");
+              context.world.comment(`${outsideDecision(context, type, "approved", later)}\n`);
+              const after = await context.status();
+              assert.ok(!["ready", "waiting_consistency", "approved_waiting_cleanup"].includes(after.state), `${what}: ${after.state}`);
+              assert.notEqual(after.ready_if_consistency_is_skipped, true, what);
+            }
+          }
+        }
+      }
+    });
+  });
+}
 
 test("a question answered by a comment is reviewed again on the same head under a new identifier", async () => {
   await lab(async (context) => {

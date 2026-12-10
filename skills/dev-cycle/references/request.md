@@ -14,8 +14,8 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 | Placeholder | Where it comes from |
 | --- | --- |
-| header of a code review | `target.head_sha`, `request.code.workflow_id`, `request.responds_to` |
-| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to` |
+| header of a code review | `target.head_sha`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision` |
+| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision` |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
 | next finding ID | One above the highest ID ever used in that workflow. `F1` for a new one |
 | acceptance criteria | The linked Issue and the decisions recorded there |
@@ -32,6 +32,7 @@ kind: code
 head_sha: <head_sha>
 workflow_id: <new か ID>
 responds_to: <responds_to>
+outside_decision: <outside_decision>
 -->
 
 # コードレビューの依頼
@@ -149,6 +150,7 @@ head_sha: <head_sha>
 base_sha: <base_sha>
 workflow_id: <workflow_id>
 responds_to: <responds_to>
+outside_decision: <outside_decision>
 -->
 
 # 整合性の確認の依頼

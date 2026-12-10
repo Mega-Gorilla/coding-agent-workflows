@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { BASE, HEAD, WF, cleanup, consistency, review, snapshot } from "./fixtures.mjs";
+import { BASE, HEAD, REQ, WF, cleanup, consistency, review, snapshot } from "./fixtures.mjs";
 
 const read = async (path) => (await readFile(new URL(`../../${path}`, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
@@ -21,7 +21,8 @@ async function templates() {
       .replace("<base_sha>", BASE)
       .replace("<new か ID>", "new")
       .replace("<workflow_id>", WF)
-      .replace("<responds_to>", "issue_comment:12"),
+      .replace("<responds_to>", "issue_comment:12")
+      .replace("<outside_decision>", "none"),
   );
 }
 
@@ -39,8 +40,8 @@ const answer = (template) =>
 test("the request templates have a header the helper accepts", async () => {
   const [code, check, ...more] = await templates();
   assert.deepEqual(more, []);
-  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "issue_comment:12" });
-  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12" });
+  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none" });
+  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none" });
 });
 
 test("the answers the templates ask for carry one valid record of the right type", async () => {
@@ -52,6 +53,45 @@ test("the answers the templates ask for carry one valid record of the right type
     assert.deepEqual(markers[0].errors ?? [], []);
     assert.equal(markers[0].valid, true);
   }
+});
+
+test("the records of a request to the user are ones the helper accepts, and stop the flow as the Skill says", async () => {
+  const text = await read("skills/dev-cycle/references/user-request.md");
+  const [request, result, ...more] = [...text.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
+  assert.deepEqual(more, []);
+  const filled = (template, fields) =>
+    Object.entries({ workflow_id: WF, request_id: REQ, head_sha: HEAD, items: "F1", required: "yes", ...fields }).reduce((body, [key, value]) => body.replace(new RegExp(`^${key}: <[^>]*>$`, "m"), `${key}: ${value}`), template);
+  const asked = filled(request, {});
+  for (const body of [asked, filled(result, { state: "answered" })]) {
+    const [marker, ...others] = parseMarkers(body);
+    assert.deepEqual([marker.type, marker.valid, marker.errors, others], ["user-request", true, [], []]);
+    assert.ok(body.trimEnd().endsWith("by.Scotty"));
+  }
+  // The request stops the flow, a refusal keeps the stop, and an answer or
+  // a change of the requirement ends it.
+  const states = [...result.matchAll(/^state: <(.*)>$/gm)].flatMap((match) => match[1].split(" か "));
+  assert.deepEqual(states, ["answered", "declined", "withdrawn"]);
+  const found = review("changes_requested", "F1=open");
+  const reasons = (...comments) => computeStatus(snapshot([found, ...comments])).state_reasons;
+  assert.deepEqual(reasons(asked), ["user_request_waiting"]);
+  assert.deepEqual(reasons(asked, filled(result, { state: "declined" })), ["user_request_declined"]);
+  assert.deepEqual(reasons(asked, filled(result, { state: "declined" }), filled(result, { state: "answered" })), ["findings_open"]);
+  assert.deepEqual(reasons(asked, filled(result, { state: "withdrawn" })), ["findings_open"]);
+  // The result cannot turn a required request into an optional one, and an
+  // optional request stops nothing.
+  assert.deepEqual(reasons(asked, filled(result, { state: "declined", required: "no" })), ["user_request_declined"]);
+  assert.deepEqual(reasons(filled(request, { required: "no" })), ["findings_open"]);
+});
+
+test("the Skill names the reasons that need more than the next step", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const status = await read("skills/dev-cycle/scripts/lib/status.mjs");
+  const reviewing = await read("skills/dev-cycle/scripts/lib/review.mjs");
+  for (const reason of ["consistency_findings", "passed_over_findings", "passed_over_consistency_findings", "user_request_waiting", "user_request_declined"]) {
+    assert.ok(skill.includes(`\`${reason}\``) && status.includes(`"${reason}"`), reason);
+  }
+  assert.ok(skill.includes("`outside_decision`") && reviewing.includes('reason: "outside_decision"'));
+  assert.ok(skill.includes("`unexpected_decisions`") && "unexpected_decisions" in computeStatus(snapshot()));
 });
 
 test("the Skill says what to do for every next step and every review result", async () => {
@@ -82,7 +122,8 @@ test("the final report is guarded by a last status, and by every next step it ma
 });
 
 test("the Skill names only fields that status returns", async () => {
-  const text = (await read("skills/dev-cycle/SKILL.md")) + (await read("skills/dev-cycle/references/request.md"));
+  const files = ["SKILL.md", "references/request.md", "references/user-request.md"];
+  const text = (await Promise.all(files.map((file) => read(`skills/dev-cycle/${file}`)))).join("\n");
   const result = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]));
   const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
   assert.ok(named.has("consistency.findings") && named.has("review.findings"));

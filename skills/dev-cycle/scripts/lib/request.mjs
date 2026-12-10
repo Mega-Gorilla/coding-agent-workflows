@@ -32,22 +32,23 @@ const FIELDS = {
   base_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
   workflow_id: (value) => (value === "new" || UUID.test(value) ? null : "must be a lowercase UUID or new"),
   responds_to: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
+  outside_decision: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
 };
 
 // Which fields each kind has. A consistency check depends on the tip of the
 // base branch as well, and always continues the workflow that was approved.
 const REQUIRED = {
-  code: ["kind", "head_sha", "workflow_id", "responds_to"],
-  consistency: ["kind", "head_sha", "base_sha", "workflow_id", "responds_to"],
+  code: ["kind", "head_sha", "workflow_id", "responds_to", "outside_decision"],
+  consistency: ["kind", "head_sha", "base_sha", "workflow_id", "responds_to", "outside_decision"],
 };
 
 // A file saved by a Windows editor may start with a byte order mark.
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 
-// Reads the header of a request file. Returns { kind, head_sha, base_sha,
-// workflow_id, responds_to }, with base_sha null for a code review. Throws a
-// UsageError that names what is wrong; the request text is not returned,
-// because the whole file is what Codex is given.
+// Reads the header of a request file. Returns its fields, with base_sha null
+// for a code review. Throws a UsageError that names what is wrong; the
+// request text is not returned, because the whole file is what Codex is
+// given.
 export function parseRequest(text) {
   const normalized = withoutByteOrderMark(String(text ?? "")).replace(/\r\n?/g, "\n");
   const match = HEADER.exec(normalized.replace(/^\s*\n/, ""));
@@ -93,12 +94,25 @@ export function parseRequest(text) {
   if (rest.trim() === "") {
     throw new UsageError("the request file has a header but no request text");
   }
-  return { kind: data.kind, head_sha: data.head_sha, base_sha: data.base_sha ?? null, workflow_id: data.workflow_id, responds_to: data.responds_to };
+  return {
+    kind: data.kind,
+    head_sha: data.head_sha,
+    base_sha: data.base_sha ?? null,
+    workflow_id: data.workflow_id,
+    responds_to: data.responds_to,
+    outside_decision: data.outside_decision,
+  };
 }
 
-// The identifier of one request: 32 lowercase hexadecimal characters.
-export function requestId({ repository, number, kind, head_sha: head, base_sha: base, workflow_id: workflow, responds_to: respondsTo }) {
-  const parts = ["coding-agent-request:v1", kind, `${repository.toLowerCase()}#${number}`, workflow, head, base ?? "-", respondsTo];
+// The identifier of one request: 32 lowercase hexadecimal characters. Without
+// `outside_decision` it is the identifier of a request made before that was
+// part of one. Answers to such requests are still on GitHub.
+export function requestId({ repository, number, kind, head_sha: head, base_sha: base, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside }) {
+  const parts = [kind, `${repository.toLowerCase()}#${number}`, workflow, head, base ?? "-", respondsTo];
+  parts.unshift(`coding-agent-request:${outside === undefined ? "v1" : "v2"}`);
+  if (outside !== undefined) {
+    parts.push(outside);
+  }
   return createHash("sha256").update(parts.join("\n")).digest("hex").slice(0, 32);
 }
 
