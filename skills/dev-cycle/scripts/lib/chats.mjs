@@ -32,6 +32,8 @@ export function searchNotice(search) {
 // request is read from standard input. `search` has no default on purpose:
 // the caller must decide, and Codex's own default is never relied on. A
 // model or a reasoning effort is passed on only when the user chose one.
+// Codex never asks to leave its limits: nobody is there to answer, and what
+// it does without this setting differs between its versions.
 export function execArguments({ read = [], cwd, search, model = null, reasoningEffort = null, resumeId = null, outputFile, platform = process.platform }) {
   if (!SEARCH_SETTINGS.includes(search)) {
     throw new TypeError("the web search setting must be given as live or disabled");
@@ -45,6 +47,8 @@ export function execArguments({ read = [], cwd, search, model = null, reasoningE
     ...permissionOptions({ read, write: [cwd], platform }),
     "-c",
     `default_permissions=${tomlString(PERMISSION_PROFILE)}`,
+    "-c",
+    'approval_policy="never"',
     "-c",
     `web_search=${tomlString(search)}`,
     ...(model === null ? [] : ["-c", `model=${tomlString(model)}`]),
