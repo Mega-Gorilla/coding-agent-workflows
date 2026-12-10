@@ -13,7 +13,7 @@
 // Like Codex, it keeps a record of each chat under CODEX_HOME, with what the
 // model was given as the output of each command. `behavior.shown` says how
 // that differs from what the command printed: `all` (the same), `cut` (the
-// middle left out), `plain` (stored as plain text), `none` (no record) or
+// middle left out), `plain` (stored as plain text), `none` (nothing is kept) or
 // `garbage` (a record that cannot be read). The record is written only into
 // a folder the tests marked as theirs, never into a real Codex folder.
 //
@@ -174,6 +174,8 @@ if (args[0] === "exec") {
   }
   state.answers += 1;
   save();
+  // The record is there as soon as the chat is.
+  recordFile(id);
   if (behavior !== "no_event") {
     console.log(JSON.stringify({ type: "thread.started", thread_id: id }));
   }

@@ -15,6 +15,9 @@ import { withoutByteOrderMark } from "./request.mjs";
 
 const SETTINGS = "settings.json";
 
+// The parts of the file. Any other name is a mistake in writing.
+const PARTS = ["codex", "repositories"];
+
 // Only the form is checked. Which models and levels exist is for Codex to
 // say: it changes with Codex, and this package names none.
 const MODEL_FIELDS = {
@@ -51,6 +54,9 @@ export async function readModelChoice({ home = bridgeHome() } = {}) {
   const { settings, problem } = await readSettings({ home });
   if (problem) {
     return { ...none, problem };
+  }
+  if (!Object.keys(settings).every((name) => PARTS.includes(name))) {
+    return { ...none, problem: "settings_unreadable" };
   }
   const chosen = settings.codex;
   if (chosen === undefined) {

@@ -59,6 +59,13 @@ test("the choice is read from the local settings, and what is not understood is 
       // A misspelled name would otherwise be passed over without a word.
       { codex: { model: "model-x.1", resoning_effort: "xhigh" } },
       { codex: { toString: "x" } },
+      // The same for the name of a whole part.
+      { codxe: CHOICE },
+      { Codex: CHOICE },
+      { codex: CHOICE, repositores: {} },
+      { "": CHOICE },
+      '{ "__proto__": { "codex": { "model": "model-x.1" } } }',
+      { toString: CHOICE },
       { codex: { model: null } },
       { codex: { model: 6 } },
       { codex: { model: "" } },
@@ -152,7 +159,7 @@ test("without a choice, Codex is left to its own default, and the result says wh
 test("settings that are not understood start no Codex and post nothing", async () => {
   await lab(async (context) => {
     await context.answers();
-    for (const broken of ["{", { codex: { model: "model-x.1", effort: "xhigh" } }]) {
+    for (const broken of ["{", { codex: { model: "model-x.1", effort: "xhigh" } }, { codxe: CHOICE }]) {
       await choose(context, broken);
       const result = await context.run(await context.request());
       assert.deepEqual([result.result, result.reason], ["failed", "settings_unreadable"]);
@@ -215,6 +222,60 @@ for (const kind of ["code", "consistency"]) {
     });
   });
 }
+
+test("only the turn of this run says which model answered, not an earlier one of the same chat", async () => {
+  const other = { ...CHOICE, model: "model-y" };
+  // An earlier run whose answer came from another model than the chosen one.
+  // It leaves its turn in the record and posts nothing.
+  const before = async (context, file, kind) => {
+    await choose(context, { codex: CHOICE });
+    await context.setState({ behavior: { model: other.model } });
+    const result = await context.run(file, kind);
+    assert.deepEqual([result.reason, result.model.used], ["model_not_used", other]);
+  };
+
+  await lab(async (context) => {
+    await context.answers("approved", {}, "consistency-review");
+    const file = await consistencyRequest(context);
+    await before(context, file, "consistency");
+    // A model that Codex tells by itself is known, its effort is not.
+    await context.setState({ behavior: { shown: "none", moved: other.model } });
+    const moved = await context.run(file, "consistency");
+    assert.deepEqual([moved.reason, moved.model], ["model_not_used", { requested: CHOICE, used: { ...other, reasoning_effort: null } }]);
+    // The run leaves no turn: which model answered is not known, and the
+    // turn before it neither stops the answer nor names the model.
+    await context.setState({ behavior: { shown: "none" } });
+    const result = await context.run(file, "consistency");
+    assert.deepEqual([result.result, result.chat, result.model], ["posted", "project", { requested: CHOICE, used: null }]);
+  });
+
+  await lab(async (context) => {
+    await context.answers("approved");
+    const file = await context.request();
+    await before(context, file, "code");
+    for (const choice of [CHOICE, other]) {
+      await choose(context, { codex: choice });
+      await context.setState({ behavior: { shown: "none" } });
+      const unknown = await context.run(file);
+      // A code review also needs what the model was shown in this run.
+      assert.deepEqual([unknown.reason, unknown.chat, unknown.model], ["diff_not_delivered", "resumed", { requested: choice, used: null }]);
+    }
+    await context.setState({ behavior: {} });
+    const result = await context.run(file);
+    assert.deepEqual([result.result, result.chat, result.model], ["posted", "resumed", { requested: other, used: other }]);
+  });
+
+  await lab(async (context) => {
+    // Which turns were there before the run cannot be told.
+    await context.answers("approved");
+    await context.setState({ behavior: { shown: "garbage" } });
+    const file = await context.request();
+    assert.equal((await context.run(file)).reason, "chat_record_unreadable");
+    await context.setState({ behavior: {} });
+    const result = await context.run(file);
+    assert.deepEqual([result.result, result.chat, result.model.used], ["posted", "resumed", null]);
+  });
+});
 
 test("a consistency check whose chat has no readable record is posted without naming the model", async () => {
   await lab(async (context) => {

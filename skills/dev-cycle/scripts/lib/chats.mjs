@@ -146,6 +146,26 @@ function eventLog(stdout, chatId) {
   return chatId === null ? stdout : stdout.replace(CHAT_ID_TEXT, (found) => (found.toLowerCase() === chatId ? "<chat>" : found));
 }
 
+// What the record of the chat says, or { problem }.
+async function chatRecord(chatId, source) {
+  try {
+    return await readChatRecord(chatId, { home: codexHome(source ?? process.env) });
+  } catch {
+    return { problem: "record_unreadable" };
+  }
+}
+
+// The model of the run between two readings of the record of its chat, or
+// null when they do not show it. The record of a resumed chat also holds the
+// turns of earlier runs, and those say nothing about this one.
+function modelOfRun(before, after) {
+  if (before.problem || after.problem) {
+    return null;
+  }
+  const turn = after.turns.at(-1);
+  return turn === undefined || before.turns.some(({ id }) => id === turn.id) ? null : turn.model;
+}
+
 // One run of Codex in `cwd`. Returns { ok, chat_id, last_message, events } or
 // { ok: false, chat_id, reason, detail, events }. `chat_id` is for the
 // caller's note only: the chat Codex reported, or null. `events` is what
@@ -153,10 +173,11 @@ function eventLog(stdout, chatId) {
 // ended well also returns what the record of the chat says: `shown`, what
 // the model was given as tool output ({ texts } or { problem }), and `used`,
 // the model that answered ({ model, reasoning_effort }, or null when the
-// record does not say).
+// record does not say so for this run).
 async function runChat({ request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
+  const before = record && resumeId !== null ? await chatRecord(resumeId, source) : { turns: [] };
   let result;
   try {
     result = await runCodex(args, { source, extra: environment, cwd, input: `${request.trimEnd()}\n\n${searchNotice(search)}\n`, timeoutMs, platform, run });
@@ -191,15 +212,11 @@ async function runChat({ request, read, cwd, search, model = null, reasoningEffo
   }
   const outcome = { ok: true, chat_id: chatId, last_message: lastMessage, events };
   if (record) {
-    let kept;
-    try {
-      kept = await readChatRecord(chatId, { home: codexHome(source ?? process.env) });
-    } catch {
-      kept = { problem: "record_unreadable" };
-    }
+    const kept = await chatRecord(chatId, source);
+    const ranWith = modelOfRun(before, kept);
     outcome.shown = kept.problem ? { problem: kept.problem } : { texts: kept.texts };
     const moved = movedTo(result.stdout);
-    outcome.used = moved === null ? (kept.model ?? null) : { model: moved, reasoning_effort: kept.model?.reasoning_effort ?? null };
+    outcome.used = moved === null ? ranWith : { model: moved, reasoning_effort: ranWith?.reasoning_effort ?? null };
   }
   return outcome;
 }
