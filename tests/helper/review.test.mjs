@@ -685,6 +685,60 @@ test("after the note is lost, the close says that an earlier chat may remain", a
   });
 });
 
+test("an edited review still says that an earlier chat may remain, and one by somebody else does not", async () => {
+  for (const [what, expected] of [["edited", true], ["outsider", false]]) {
+    await lab(async (context) => {
+      await context.answers("commented");
+      await context.run(await context.request());
+      const [review] = context.gh.posted;
+      if (what === "edited") {
+        context.world.edited.add(review.node_id);
+      } else {
+        review.user = { login: "outsider", type: "User" };
+      }
+      await rm(join(context.home, "pr-chats.json"));
+      const post = context.world.comment("もう一度お願いします。\n");
+      const other = "99999999-8888-4777-8666-555555555555";
+      await context.answers("approved", { workflow_id: other });
+      const result = await context.run(await context.request("code", { responds_to: `issue_comment:${post.id}` }));
+      assert.deepEqual([result.result, result.chat], ["posted", "new"], what);
+      assert.equal((await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.earlier_chat_may_remain, expected, what);
+    });
+  }
+});
+
+test("a note lost after the approval, with only a consistency check left, is reported by the close", async () => {
+  await lab(async (context) => {
+    await context.answers("approved");
+    assert.equal((await context.run(await context.request())).result, "posted");
+    const lost = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+    const cleaned = context.world.comment(`${cleanRecord(context)}\n`);
+    await rm(join(context.home, "pr-chats.json"));
+    await context.answers("approved", {}, "consistency-review");
+    const checked = await context.run(await context.request("consistency", { responds_to: `issue_comment:${cleaned.id}` }), "consistency");
+    assert.equal(checked.result, "posted");
+
+    // Also when it is asked again, after the report was noted.
+    for (const report of ["sent", "already_sent"]) {
+      const closed = await afterMerge(context);
+      assert.deepEqual([closed.result, closed.report.result, closed.temporary_chat], ["done", report, { result: "none_noted", earlier_chat_may_remain: true }]);
+    }
+    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT, lost]);
+  });
+});
+
+test("a note lost after a run that posted nothing is reported by the close", async () => {
+  await lab(async (context) => {
+    await context.setState({ answer: "記録のない答えです。\n" });
+    assert.equal((await context.run(await context.request())).result, "invalid_output");
+    const lost = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+    assert.ok(isChatId(lost));
+    await rm(join(context.home, "pr-chats.json"));
+    assert.deepEqual((await afterMerge(context)).temporary_chat, { result: "none_noted", earlier_chat_may_remain: true });
+    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT, lost]);
+  });
+});
+
 test("a chat that nothing notes is neither resumed nor deleted", async () => {
   await lab(async (context) => {
     const other = "12121212-3434-4565-8787-909090909090";

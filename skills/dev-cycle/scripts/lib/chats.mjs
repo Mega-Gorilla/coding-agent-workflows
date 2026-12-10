@@ -340,8 +340,10 @@ export async function deleteNotedChat({ repository, number, home = bridgeHome(),
     return { result: "already_deleted", earlier_chat_may_remain: remains };
   }
   if (!entry || !isChatId(entry.chat_id)) {
-    // No id was noted, so nothing is deleted. A chat may remain.
-    return { result: "none_noted", ...(problem ? { reason: problem } : {}), earlier_chat_may_remain: remains };
+    // No id was noted, so nothing is deleted. The note may have been lost,
+    // and this pull request was reviewed or it would not be closed: a chat
+    // may remain.
+    return { result: "none_noted", ...(problem ? { reason: problem } : {}), earlier_chat_may_remain: true };
   }
   // A project chat is never deleted, whatever the note of temporary chats
   // says. When the registrations cannot be read, the answer is unknown and

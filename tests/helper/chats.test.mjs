@@ -252,7 +252,7 @@ test("does not start Codex when the note cannot be read or Codex is missing", as
     const unreadable = await ask(context, 7);
     assert.deepEqual([unreadable.result, unreadable.reason], ["failed", "unreadable_note"]);
     assert.deepEqual(await context.calls(), []);
-    assert.deepEqual(await remove(context, 7), { result: "none_noted", reason: "unreadable_note", earlier_chat_may_remain: false });
+    assert.deepEqual(await remove(context, 7), { result: "none_noted", reason: "unreadable_note", earlier_chat_may_remain: true });
 
     await rm(join(context.home, "pr-chats.json"));
     const missing = await ask(context, 7, { source: { ...context.source, CODING_AGENT_BRIDGE_CODEX: join(context.directory, "missing.mjs") } });
@@ -262,7 +262,7 @@ test("does not start Codex when the note cannot be read or Codex is missing", as
 
 test("deletes only the chat noted for the pull request", async () => {
   await lab(async (context) => {
-    assert.deepEqual(await remove(context, 7), { result: "none_noted", earlier_chat_may_remain: false });
+    assert.deepEqual(await remove(context, 7), { result: "none_noted", earlier_chat_may_remain: true });
     await ask(context, 7);
     await ask(context, 8);
     const other = (await noted(context, 8)).chat_id;
@@ -298,7 +298,7 @@ test("ignores a note entry whose stored target does not match", async () => {
     note.pull_requests[`${REPOSITORY}#7`] = note.pull_requests[`${REPOSITORY}#8`];
     await writeFile(join(context.home, "pr-chats.json"), JSON.stringify(note));
     assert.equal(await noted(context, 7), null);
-    assert.deepEqual(await remove(context, 7), { result: "none_noted", earlier_chat_may_remain: false });
+    assert.deepEqual(await remove(context, 7), { result: "none_noted", earlier_chat_may_remain: true });
     assert.equal((await context.state()).chats.length, 1);
     assert.equal((await ask(context, 7)).mode, "new");
     assert.equal((await context.state()).chats.length, 2);

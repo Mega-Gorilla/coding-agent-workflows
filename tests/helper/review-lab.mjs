@@ -60,7 +60,7 @@ function github(world) {
       return { code: 0, stdout: `${REPOSITORY}\n`, stderr: "" };
     }
     if (args[1] === "graphql") {
-      const nodes = JSON.parse(input).variables.ids.map((id) => ({ id, lastEditedAt: null }));
+      const nodes = JSON.parse(input).variables.ids.map((id) => ({ id, lastEditedAt: world.edited.has(id) ? "2026-01-02T00:00:00Z" : null }));
       return { code: 0, stdout: JSON.stringify({ data: { nodes } }), stderr: "" };
     }
     const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
@@ -139,6 +139,8 @@ export async function lab(test) {
       poster: "maintainer",
       postFails: false,
       comments: [],
+      // The node ids of comments that were edited after they were posted.
+      edited: new Set(),
       reads: 0,
       beforePost: null,
       onPost: null,
