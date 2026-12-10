@@ -2,7 +2,7 @@
 // CODING_AGENT_BRIDGE_CODEX. It keeps its chats in files beside itself, so
 // each test copies it into its own scratch folder. It never calls a model.
 //
-//   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper? }, answers: n, answer? }
+//   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved? }, answers: n, answer? }
 //   calls.jsonl    one line per start: arguments, variable names, input, cwd
 //   hanging.jsonl  one line per program of a run that does not end (`exec: "hang"`)
 //
@@ -13,9 +13,13 @@
 // Like Codex, it keeps a record of each chat under CODEX_HOME, with what the
 // model was given as the output of each command. `behavior.shown` says how
 // that differs from what the command printed: `all` (the same), `cut` (the
-// middle left out), `plain` (stored as plain text), `none` (no record) or
+// middle left out), `plain` (stored as plain text), `none` (nothing is kept) or
 // `garbage` (a record that cannot be read). The record is written only into
 // a folder the tests marked as theirs, never into a real Codex folder.
+//
+// The record also names the model of each turn: the one it was started with,
+// or `behavior.model`. `behavior.moved` is a model it says, in an event, that
+// the run was moved to. `exec: "refused"` is a model it cannot use.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -43,20 +47,49 @@ const save = () => writeFileSync(here("state.json"), JSON.stringify(state));
 const input = readFileSync(0, "utf8");
 appendFileSync(here("calls.jsonl"), `${JSON.stringify({ args, env: Object.keys(process.env), git_config: process.env.GIT_CONFIG_GLOBAL ?? null, input, cwd: process.cwd() })}\n`);
 
-// Adds to the record of the chat what the model was given for one command.
-function keepRecord(id, output) {
+// The file with the record of the chat, or null when none is kept.
+function recordFile(id) {
   const home = process.env.CODEX_HOME;
   const how = state.behavior.shown ?? "all";
   if (!home || !existsSync(join(home, "synthetic-codex-home")) || how === "none") {
-    return;
+    return null;
   }
   const directory = join(home, "sessions", "2026", "01", "01");
   mkdirSync(directory, { recursive: true });
   const file = join(directory, `rollout-2026-01-01T00-00-00-${id}.jsonl`);
   if (how === "garbage") {
     writeFileSync(file, "this is not a record\n");
+    return null;
+  }
+  if (!existsSync(file)) {
+    writeFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id } })}\n`);
+  }
+  return file;
+}
+
+// The value of a `-c name="value"` option, or null.
+function option(name) {
+  const found = args.find((value) => value.startsWith(`${name}=`));
+  return found === undefined ? null : JSON.parse(found.slice(name.length + 1));
+}
+
+// Adds to the record of the chat which model takes the turn.
+function keepModel(id) {
+  const file = recordFile(id);
+  if (file !== null) {
+    const effort = option("model_reasoning_effort");
+    const payload = { turn_id: randomUUID(), model: state.behavior.model ?? option("model") ?? "model-by-default", ...(effort === null ? {} : { effort }), summary: "none" };
+    appendFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "turn_context", payload })}\n`);
+  }
+}
+
+// Adds to the record of the chat what the model was given for one command.
+function keepRecord(id, output) {
+  const file = recordFile(id);
+  if (file === null) {
     return;
   }
+  const how = state.behavior.shown ?? "all";
   let shown = output;
   if (how === "cut") {
     // Codex keeps the top and the end of a long output and drops the middle.
@@ -68,9 +101,6 @@ function keepRecord(id, output) {
     { type: "input_text", text: shown },
   ];
   const entry = (payload) => `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "response_item", payload })}\n`;
-  if (!existsSync(file)) {
-    writeFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id } })}\n`);
-  }
   const call = `call_${randomUUID()}`;
   appendFileSync(file, entry({ type: "custom_tool_call", status: "completed", call_id: call, name: "exec", input: "const r = await tools.exec_command({cmd:\"…\"}); text(r.output);\n" }));
   appendFileSync(file, entry({ type: "custom_tool_call_output", call_id: call, output: how === "plain" ? `Script completed\nOutput:\n${shown}` : JSON.stringify(items) }));
@@ -144,8 +174,19 @@ if (args[0] === "exec") {
   }
   state.answers += 1;
   save();
+  // The record is there as soon as the chat is.
+  recordFile(id);
   if (behavior !== "no_event") {
     console.log(JSON.stringify({ type: "thread.started", thread_id: id }));
+  }
+  if (behavior === "refused") {
+    // Told as codex-cli 0.160.0 tells an error of the service: in its events,
+    // with a message that is JSON itself. Standard error has only a log line.
+    const message = JSON.stringify({ type: "error", status: 400, error: { message: `The synthetic service cannot use '${option("model")}' in ${id}.` } }, null, 2);
+    console.log(JSON.stringify({ type: "error", message: "Reconnecting... 1/5" }));
+    console.log(JSON.stringify({ type: "error", message }));
+    console.log(JSON.stringify({ type: "turn.failed", error: { message } }));
+    fail("2026-01-01T00:00:00Z ERROR synthetic log line");
   }
   if (behavior === "fail_after_start") {
     fail("Error: synthetic failure after the chat started");
@@ -160,6 +201,10 @@ if (args[0] === "exec") {
     appendFileSync(here("hanging.jsonl"), `${JSON.stringify({ role: "codex", pid: process.pid })}\n${JSON.stringify({ role: "middle", pid: middle.pid })}\n`);
     setInterval(() => {}, 1000);
     await new Promise(() => {});
+  }
+  keepModel(id);
+  if (state.behavior.moved) {
+    console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "error", message: `model rerouted: ${option("model")} -> ${state.behavior.moved} (HighRiskCyberActivity)` } }));
   }
   readDiff(state.behavior.read ?? "all", id);
   console.log(JSON.stringify({ type: "turn.completed" }));

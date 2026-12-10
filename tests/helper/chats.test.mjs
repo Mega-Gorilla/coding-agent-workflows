@@ -90,6 +90,8 @@ test("builds the same launch settings for a new chat and for a resumed one", () 
     "-c",
     'default_permissions="review"',
     "-c",
+    'approval_policy="never"',
+    "-c",
     'web_search="live"',
     "-C",
     "/work",
@@ -136,6 +138,8 @@ test("starts a temporary chat on the first review and resumes the same chat afte
       assert.ok(call.args.includes("--ignore-user-config"));
       assert.ok(call.args.includes("windows.sandbox=mxc"));
       assert.ok(call.args.includes('default_permissions="review"'));
+      // Codex cannot ask anyone to let it out of these limits.
+      assert.equal(call.args[call.args.indexOf('approval_policy="never"') - 1], "-c");
       assert.equal(call.args[call.args.indexOf("-C") + 1], context.cwd);
       // Codex is started inside the work area, not where the helper was run.
       assert.ok(call.cwd.endsWith("work"));

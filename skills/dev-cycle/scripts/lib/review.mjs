@@ -21,6 +21,7 @@ import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
+import { readModelChoice } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
 import { answerTo, hasPostedCodeReview, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
@@ -224,18 +225,25 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return answer("failed", { reason: "no_fetch_address", web_search: search });
     }
 
+    // Without a readable choice, Codex would run with another model than the
+    // user wanted, and nobody would notice.
+    const { problem, ...model } = await readModelChoice({ home });
+    if (problem) {
+      return answer("failed", { reason: problem, detail: "the local settings file cannot be read, or holds something that is not understood", web_search: search });
+    }
+
     const scratch = await makeScratch(tmpRoot, "review");
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, source, root: scratch.path, read });
+      finished = await run({ snapshot, search, model, source, root: scratch.path, read });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, source, root, read }) => {
+  const run = async ({ snapshot, search, model, source, root, read }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -256,6 +264,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       throw error;
     }
     const environment = { GIT_CONFIG_GLOBAL: prepared.gitConfig };
+    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
     let asked;
     let required = null;
     let chat;
@@ -268,6 +277,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         required = resuming && prepared.since ? "since" : "full";
         return askNotedChat({
           ...launch,
+          ...started,
           repository: name,
           number: target.number,
           request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, required })}`,
@@ -275,7 +285,6 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           read: [prepared.input],
           cwd: prepared.work,
           environment,
-          record: true,
           home,
           now,
           ...extra,
@@ -294,6 +303,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     } else {
       asked = await askProject({
         ...launch,
+        ...started,
         repository: name,
         request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, required })}`,
         search: search.setting,
@@ -305,7 +315,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       });
       chat = "project";
     }
-    const about = { chat, web_search: search };
+    const about = { chat, web_search: search, model: { requested: model, used: asked.used ?? null } };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
@@ -323,6 +333,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         return done("no_project_chat", { reason: asked.reason === "chat_not_found" ? "chat_not_found" : "not_registered" });
       }
       return done("failed", { reason: asked.reason, detail: asked.detail });
+    }
+    if (model.model !== null && asked.used && asked.used.model !== model.model) {
+      // The user chose a model, and another one answered.
+      return done("failed", { reason: "model_not_used" });
     }
     if (!(await inputIntact(prepared))) {
       // What Codex was given to read was changed during the run.
