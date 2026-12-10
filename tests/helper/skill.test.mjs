@@ -7,12 +7,9 @@ import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { cleanup, consistency, review, snapshot } from "./fixtures.mjs";
+import { BASE, HEAD, WF, cleanup, consistency, review, snapshot } from "./fixtures.mjs";
 
 const read = async (path) => (await readFile(new URL(`../../${path}`, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
-const HEAD = "a".repeat(40);
-const BASE = "b".repeat(40);
-const WORKFLOW = "11111111-1111-4111-8111-111111111111";
 
 // The templates of a request, as an agent would fill them in.
 async function templates() {
@@ -23,7 +20,7 @@ async function templates() {
       .replace("<head_sha>", HEAD)
       .replace("<base_sha>", BASE)
       .replace("<new か ID>", "new")
-      .replace("<workflow_id>", WORKFLOW)
+      .replace("<workflow_id>", WF)
       .replace("<responds_to>", "issue_comment:12"),
   );
 }
@@ -33,17 +30,17 @@ const answer = (template) =>
   template
     .slice(template.lastIndexOf("判定: <判定>"))
     .replaceAll("<判定>", "changes_requested")
-    .replace(/<ID。[^>]*>|<workflow_id>/, WORKFLOW)
+    .replace(/<ID。[^>]*>|<workflow_id>/, WF)
     .replace("<origin_event_id>", "none")
     .replace(/(head_sha: )<[^>]*>/, `$1${HEAD}`)
     .replace(/(base_sha: )<[^>]*>/, `$1${BASE}`)
     .replace(/(finding_statuses: )<[^>]*>/, "$1F1=open,F2=resolved");
 
 test("the request templates have a header the helper accepts", async () => {
-  const [code, consistency, ...more] = await templates();
+  const [code, check, ...more] = await templates();
   assert.deepEqual(more, []);
   assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "issue_comment:12" });
-  assert.deepEqual(parseRequest(consistency), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WORKFLOW, responds_to: "issue_comment:12" });
+  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12" });
 });
 
 test("the answers the templates ask for carry one valid record of the right type", async () => {

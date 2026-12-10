@@ -341,25 +341,27 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
 // for the current tip of the base branch. Its findings are followed the same
 // way as those of a code review: the implementer's answer is a follow-up of
 // the same workflow, posted later and written about the same head.
-function consistencyState(snapshot, consistencyRecord, records, followups) {
+function consistencyState(snapshot, reviews, followups) {
   const head = snapshot.pr.head_sha;
-  const consistency = { valid: false, reason: null, record: reference(consistencyRecord), findings: [], followup: null };
-  if (consistencyRecord) {
-    const same = (record) => record.data.workflow_id === consistencyRecord.data.workflow_id;
-    const workflow = { reviews: records.filter(same), followups: followups.filter(same) };
-    const answer = workflow.followups
-      .filter((record) => after(record, consistencyRecord) && record.data.reviewed_head_sha === consistencyRecord.data.head_sha && record.data.result_head_sha === head)
-      .at(-1) ?? null;
-    consistency.findings = findingStates({ workflow, latestReview: consistencyRecord, answer });
-    consistency.followup = reference(answer);
-  }
-  if (!consistencyRecord) {
+  const latestReview = reviews.at(-1) ?? null;
+  const consistency = { valid: false, reason: null, record: reference(latestReview), findings: [], followup: null };
+  if (!latestReview) {
     consistency.reason = "no_record";
-  } else if (consistencyRecord.data.head_sha !== snapshot.pr.head_sha) {
+    return consistency;
+  }
+  const { workflow_id, head_sha, base_sha } = latestReview.data;
+  const same = (record) => record.data.workflow_id === workflow_id;
+  const workflow = { reviews: reviews.filter(same), followups: followups.filter(same) };
+  const answer = workflow.followups
+    .filter((record) => after(record, latestReview) && record.data.reviewed_head_sha === head_sha && record.data.result_head_sha === head)
+    .at(-1) ?? null;
+  consistency.findings = findingStates({ workflow, latestReview, answer });
+  consistency.followup = reference(answer);
+  if (head_sha !== head) {
     consistency.reason = "head_changed";
   } else if (!snapshot.base_sha) {
     consistency.reason = "base_unknown";
-  } else if (consistencyRecord.data.base_sha !== snapshot.base_sha) {
+  } else if (base_sha !== snapshot.base_sha) {
     consistency.reason = "base_advanced";
   } else {
     consistency.valid = true;
@@ -548,8 +550,9 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const cleanupRecord = of("cleanup").filter((record) => !boundary || after(record, boundary)).at(-1) ?? null;
   const { cleanup, compare } = cleanupState(snapshot, cleanupRecord, boundary, ancestry);
 
-  const consistencyRecord = of("consistency-review").at(-1) ?? null;
-  const consistency = consistencyState(snapshot, consistencyRecord, of("consistency-review"), of("followup"));
+  const consistencyReviews = of("consistency-review");
+  const consistencyRecord = consistencyReviews.at(-1) ?? null;
+  const consistency = consistencyState(snapshot, consistencyReviews, of("followup"));
   const userRequests = userRequestStates(of("user-request"), diagnostics);
 
   const result = {
