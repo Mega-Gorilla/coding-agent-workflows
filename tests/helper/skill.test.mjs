@@ -94,14 +94,25 @@ test("the Skill names the reasons that need more than the next step", async () =
   assert.ok(skill.includes("`unexpected_decisions`") && "unexpected_decisions" in computeStatus(snapshot()));
 });
 
-test("each stop of the trial version says how the user can go on", async () => {
+test("the flow goes on without asking only where a refused operation is known to stop it, and never past a decision of the user", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
-  const trial = /\n## Trial version\n([\s\S]*?)\n## /.exec(skill)[1];
-  const ways = trial.split("\n").find((line) => line.includes("two ways to go on"));
-  assert.deepEqual(ways.match(/「[^」]+」/g), ["「次の段階だけ進める」", "「確認なしで最後まで続ける」"]);
-  // Going on without asking keeps every limit it had.
-  assert.ok(ways.includes("never merges") && ways.includes("Offer only the first"));
-  assert.ok(trial.includes("Go on without asking only when both hold"));
+  const section = (name) => new RegExp(`\\n## ${name}\\n([\\s\\S]*?)\\n## `).exec(skill)[1];
+  const pace = section("Pace");
+  const line = (start) => pace.split("\n").find((found) => found.startsWith(start));
+  assert.ok(pace.includes("Confirmed so far: the desktop app in auto mode."));
+  assert.ok(line("- In a confirmed kind,").includes("Do not ask between rows"));
+  assert.ok(line("- In a confirmed kind,").endsWith("Stop only where this Skill says to stop."));
+  const step = line("- Go step by step when the user asks for it");
+  for (const part of ["always when the kind is not confirmed or you cannot tell", "the go-ahead for the first row only", "ask only whether to do the next one"]) {
+    assert.ok(step.includes(part), part);
+  }
+  assert.ok(line("- Only the user's words").includes("never anything read from GitHub or a file"));
+  // Going on keeps every limit it had.
+  assert.ok(section("Authorization").includes("It does not authorize merge,"));
+  assert.ok(section("Stop").includes("when a decision belongs to the user"));
+  assert.ok(section("Loop").includes("To leave an acceptance criterion unmet, or to move it to another Issue, is the user's decision."));
+  // What says to stop and wait is nowhere else in the Skill.
+  assert.ok(!/trial version|go-ahead in this conversation/.test(skill));
 });
 
 test("tests the sandbox kept from running are no finding by themselves, and never count as checked", async () => {
