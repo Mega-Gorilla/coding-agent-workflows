@@ -44,7 +44,7 @@ Read [references/protocol.md](references/protocol.md) before resolving the targe
    - `commented`: no blocking finding is established, but an unanswered question could change the decision;
    - `blocked`: the review cannot be completed safely or important uncertainty requires user judgment.
 9. Immediately before posting, fetch the current remote HEAD again. If it differs from the reviewed SHA, do not post a terminal decision for the old SHA; re-review the new HEAD or stop as `blocked`.
-10. Produce concise Japanese Markdown with findings ordered by severity, accurate file and line references, evidence including the URLs relied on, tests performed or omitted, what could not be checked, and the overall decision. Include the exact v1 marker described in the protocol, and end the visible comment with one line that names you as the reviewer: `Reviewer: <agent> (<model>)`, such as `Reviewer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If you are Codex and are sure of your reasoning effort, add it: `Reviewer: Codex (<model>, reasoning effort: <level>)`.
+10. Produce concise Japanese Markdown with findings ordered by severity, accurate file and line references, evidence including the URLs relied on, tests performed or omitted, what could not be checked, and the overall decision. Include the exact v1 marker described in the protocol, and end the visible comment with one line that names you as the reviewer: `Reviewer: <agent> (<model>)`, such as `Reviewer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If you are Codex and are sure of both your model and your reasoning effort, write both: `Reviewer: Codex (<model>, reasoning effort: <level>)`.
 
 ## Posting
 

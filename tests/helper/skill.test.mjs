@@ -93,8 +93,9 @@ test("what is posted names the role, the agent, and the model, in no other form"
     const other = role === "Reviewer" ? "Implementer" : "Reviewer";
     for (const path of paths) {
       const text = await read(path);
-      assert.ok(text.includes(`\`${role}: <agent> (<model>)\``) && text.includes("`model unknown`"), path);
-      assert.ok(text.includes(`\`${role}: Codex (<model>, reasoning effort: <level>)\``), path);
+      assert.ok(text.includes(`\`${role}: <agent> (<model>)\``), path);
+      // An effort goes with a model: without one, only that is said.
+      assert.ok(text.includes(`\`model unknown\` when you cannot tell your model. If you are Codex and are sure of both your model and your reasoning effort, write both: \`${role}: Codex (<model>, reasoning effort: <level>)\``), path);
       assert.ok(!text.includes(`${other}:`), path);
     }
   }

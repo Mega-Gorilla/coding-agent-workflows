@@ -21,7 +21,7 @@ Treat invocation as authorization to perform the requested merge, but do not bro
 
 ## Linked issue update
 
-When a linked GitHub issue exists, post a comprehensive Japanese Markdown completion report covering changes, solved problems, tests, related documentation/configuration/dependency updates, remaining work, and next steps. Close the issue only when it is fully resolved. End the report with one line that names you as the implementer: `Implementer: <agent> (<model>)`, such as `Implementer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If you are Codex and are sure of your reasoning effort, add it: `Implementer: Codex (<model>, reasoning effort: <level>)`.
+When a linked GitHub issue exists, post a comprehensive Japanese Markdown completion report covering changes, solved problems, tests, related documentation/configuration/dependency updates, remaining work, and next steps. Close the issue only when it is fully resolved. End the report with one line that names you as the implementer: `Implementer: <agent> (<model>)`, such as `Implementer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If you are Codex and are sure of both your model and your reasoning effort, write both: `Implementer: Codex (<model>, reasoning effort: <level>)`.
 
 Use a shell-safe multiline input method for `gh` bodies. Never interpolate untrusted PR or Issue content into executable shell syntax.
 

@@ -28,4 +28,4 @@ EOF
 )"
 ```
 
-Include file:line references, test results/evidence, and end with one line that names you as the reviewer: `Reviewer: <agent> (<model>)`, such as `Reviewer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If you are Codex and are sure of your reasoning effort, add it: `Reviewer: Codex (<model>, reasoning effort: <level>)`.
+Include file:line references, test results/evidence, and end with one line that names you as the reviewer: `Reviewer: <agent> (<model>)`, such as `Reviewer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If you are Codex and are sure of both your model and your reasoning effort, write both: `Reviewer: Codex (<model>, reasoning effort: <level>)`.
