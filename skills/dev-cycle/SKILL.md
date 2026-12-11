@@ -62,7 +62,7 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 
 1. Resolve the target to `owner/name` and a number: `32`, `#32`, `owner/name#32`, a URL, or the pull request of the current branch. Keep it fixed. An Issue is not supported yet.
 2. Confirm that Node.js runs, then run `check`. Unless `result` is `ok`, do not start Codex; report the failed items.
-3. Run `status` and `project-chat`. Go on only if `pr_trust.trusted` is true and the `result` of `project-chat` is `ok`. Do this at the start of every run, also one that goes on from an earlier one: without that chat the flow cannot end, so begin nothing, not even a fix or the cleanup.
+3. Run `status` and `project-chat`. Go on only if `pr_trust.trusted` is true and the `result` of `project-chat` is `ok`. Do this at the start of every run, also one that goes on from an earlier one: without that chat the flow cannot end, so begin nothing, not even a fix, the cleanup, or a post.
    - For `no_project_chat`, stop and ask the user which Codex chat holds this project, or to create one; Review results below says more about some reasons. Register only an ID the user gives you in this conversation.
    - For `failed` or `cancelled`, stop and do what Review results says.
    - For an untrusted pull request, such as one from a fork, stop and tell the user why.
