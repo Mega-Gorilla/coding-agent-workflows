@@ -25,34 +25,46 @@ export function codexHome(env = process.env) {
   return env.CODEX_HOME || join(homedir(), ".codex");
 }
 
-// The text of one tool output. Codex stores it as plain text, or as a list
-// of text items written as JSON.
-function gather(value) {
+// The items of text in one tool output. Codex stores it as plain text, or as
+// a list of text items written as JSON.
+function items(value) {
   if (typeof value === "string") {
-    return value;
+    return [value];
   }
   if (Array.isArray(value)) {
-    return value.map(gather).join("");
+    return value.flatMap(items);
   }
   if (value !== null && typeof value === "object") {
-    return ["text", "output", "content"].filter((key) => key in value).map((key) => gather(value[key])).join("");
+    return ["text", "output", "content"].filter((key) => key in value).flatMap((key) => items(value[key]));
   }
-  return "";
+  return [];
 }
 
-function outputText(output) {
+function unpacked(output) {
   if (typeof output === "string" && /^\s*[[{]/.test(output)) {
     try {
-      return gather(JSON.parse(output));
+      return JSON.parse(output);
     } catch {
       // plain text that only looks like JSON
     }
   }
-  return gather(output);
+  return output;
 }
 
-// Every tool output in the record of the chat `chatId`, and every turn, each
-// oldest first. Returns { texts, turns } or { problem }: `record_not_found`,
+// The texts to look in for what one tool output gave to the model: all of it
+// joined as it is, and each of its items. The record does not say what stood
+// between two items. Joined, a line that runs on into the next item is whole,
+// but an item without a line break at its end also takes in the first line
+// of the next one. Alone, an item keeps its own first line.
+function outputTexts(output) {
+  const each = items(unpacked(output));
+  return each.length > 1 ? [each.join(""), ...each] : [each.join("")];
+}
+
+// The tool outputs in the record of the chat `chatId`, and every turn, each
+// oldest first. `texts` holds each output whole, followed by its items when
+// it has several; no text covers two outputs.
+// Returns { texts, turns } or { problem }: `record_not_found`,
 // `record_ambiguous` (more than one file carries the id) or
 // `record_unreadable`. A turn is { id, model }, and its `model` is
 // { model, reasoning_effort }. What the record does not say is null.
@@ -98,7 +110,7 @@ export async function readChatRecord(chatId, { home = codexHome() } = {}) {
     parsed += 1;
     const payload = entry?.payload;
     if (entry?.type === "response_item" && typeof payload?.type === "string" && payload.type.endsWith("_output")) {
-      texts.push(outputText(payload.output));
+      texts.push(...outputTexts(payload.output));
     }
     if (entry?.type === "turn_context") {
       const model = named(payload?.model);

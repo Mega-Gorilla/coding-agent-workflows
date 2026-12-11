@@ -348,6 +348,35 @@ test("a diff that a command printed in full but the model was given in part is n
   });
 });
 
+test("a diff the model was given whole is posted, whatever items Codex keeps the output as", async () => {
+  // All files in one output, with other text between them, and a line that
+  // runs on from one item into the next.
+  for (const shown of ["together", "split"]) {
+    await lab(async (context) => {
+      await context.answers();
+      const file = await context.request();
+      await context.setState({ behavior: { shown } });
+      const result = await context.run(file);
+      assert.deepEqual([result.result, result.diff], ["posted", { required: "full", files: 3 }], shown);
+      assert.equal(context.gh.posted.length, 1, shown);
+    });
+  }
+  // A file that is incomplete, or that only two outputs hold together, still
+  // keeps the answer from being posted.
+  const all = ["full-001-of-003.txt", "full-002-of-003.txt", "full-003-of-003.txt"];
+  for (const [shown, undelivered] of [["together_cut", all.slice(0, 1)], ["apart", all]]) {
+    await lab(async (context) => {
+      await context.answers();
+      const file = await context.request();
+      await context.setState({ behavior: { shown } });
+      const result = await context.run(file);
+      assert.deepEqual([result.result, result.reason], ["invalid_output", "diff_not_delivered"], shown);
+      assert.deepEqual(result.diff, { required: "full", files: 3, undelivered }, shown);
+      assert.deepEqual(context.gh.posted, [], shown);
+    });
+  }
+});
+
 test("a line too long for one file is cut into pieces that can be shown whole", async () => {
   await lab(async (context) => {
     context.world.head = await context.origin.commit("feature", "data.js", `export const data = "${"x".repeat(30_000)}";\n`);
