@@ -15,8 +15,12 @@
 // model was given as the output of each command. `behavior.shown` says how
 // that differs from what the command printed: `all` (the same), `cut` (the
 // middle left out), `plain` (stored as plain text), `none` (nothing is kept) or
-// `garbage` (a record that cannot be read). The record is written only into
-// a folder the tests marked as theirs, never into a real Codex folder.
+// `garbage` (a record that cannot be read). `together` is one output with all
+// files, as when one call prints them in turn, and `together_cut` is the same
+// with the first file left incomplete. `split` divides each output into two
+// items inside a line, and `apart` divides each into two outputs. The record
+// is written only into a folder the tests marked as theirs, never into a real
+// Codex folder.
 //
 // The record also names the model of each turn: the one it was started with,
 // or `behavior.model`. `behavior.moved` is a model it says, in an event, that
@@ -130,27 +134,47 @@ function keepModel(id) {
   }
 }
 
-// Adds to the record of the chat what the model was given for one command.
-function keepRecord(id, output) {
+// Codex keeps the top and the end of a long output and drops the middle.
+function withoutMiddle(output) {
+  const lines = output.trimEnd().split("\r\n");
+  return `${[...lines.slice(0, 2), "…40 tokens truncated…", ...lines.slice(-1)].join("\r\n")}\r\n`;
+}
+
+// What the model was given for the commands that printed `printed`: the items
+// of text of each tool output.
+function given(how, printed) {
+  // The place right after the first line, and a place inside the second one.
+  const second = (output) => output.indexOf("\r\n") + 2;
+  const inside = (output) => second(output) + 4;
+  switch (how) {
+    case "cut":
+      return printed.map((output) => [withoutMiddle(output)]);
+    case "together":
+    case "together_cut":
+      // Each file is followed by the outcome of its command, which does not
+      // end with a line break.
+      return [printed.flatMap((output, at) => [how === "together_cut" && at === 0 ? withoutMiddle(output) : output, '{"exit_code":0}'])];
+    case "split":
+      return printed.map((output) => [output.slice(0, inside(output)), output.slice(inside(output))]);
+    case "apart":
+      return printed.flatMap((output) => [[output.slice(0, second(output))], [output.slice(second(output))]]);
+    default:
+      return printed.map((output) => [output]);
+  }
+}
+
+// Adds one tool output to the record of the chat.
+function keepRecord(id, texts) {
   const file = recordFile(id);
   if (file === null) {
     return;
   }
   const how = state.behavior.shown ?? "all";
-  let shown = output;
-  if (how === "cut") {
-    // Codex keeps the top and the end of a long output and drops the middle.
-    const lines = output.trimEnd().split("\r\n");
-    shown = `${[...lines.slice(0, 2), "…40 tokens truncated…", ...lines.slice(-1)].join("\r\n")}\r\n`;
-  }
-  const items = [
-    { type: "input_text", text: "Script completed\nWall time 0.1 seconds\nOutput:\n" },
-    { type: "input_text", text: shown },
-  ];
+  const items = ["Script completed\nWall time 0.1 seconds\nOutput:\n", ...texts].map((text) => ({ type: "input_text", text }));
   const entry = (payload) => `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "response_item", payload })}\n`;
   const call = `call_${randomUUID()}`;
   appendFileSync(file, entry({ type: "custom_tool_call", status: "completed", call_id: call, name: "exec", input: "const r = await tools.exec_command({cmd:\"…\"}); text(r.output);\n" }));
-  appendFileSync(file, entry({ type: "custom_tool_call_output", call_id: call, output: how === "plain" ? `Script completed\nOutput:\n${shown}` : JSON.stringify(items) }));
+  appendFileSync(file, entry({ type: "custom_tool_call_output", call_id: call, output: how === "plain" ? `Script completed\nOutput:\n${texts.join("")}` : JSON.stringify(items) }));
 }
 
 // One command event per diff file, with the output a shell would print.
@@ -160,6 +184,7 @@ function readDiff(how, id) {
     return;
   }
   const wanted = how === "full" || how === "since" ? how : null;
+  const printed = [];
   readdirSync(directory).sort().forEach((file, index) => {
     if (wanted !== null && !file.startsWith(wanted)) {
       return;
@@ -177,8 +202,11 @@ function readDiff(how, id) {
     const ended = how === "failed" ? { exit_code: 1, status: "failed" } : { exit_code: 0, status: "completed" };
     const item = { id: `item_${index + 1}`, type: "command_execution", command: `Get-Content -LiteralPath ${file}`, aggregated_output: `${lines.join("\r\n")}\r\n`, ...ended };
     console.log(JSON.stringify({ type: "item.completed", item }));
-    keepRecord(id, item.aggregated_output);
+    printed.push(item.aggregated_output);
   });
+  for (const texts of given(state.behavior.shown ?? "all", printed)) {
+    keepRecord(id, texts);
+  }
   if (state.behavior.tamper) {
     const first = readdirSync(directory).sort()[0];
     writeFileSync(join(directory, first), "changed by the reviewer\n");

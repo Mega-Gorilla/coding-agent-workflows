@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { buildParts, missingParts } from "../../skills/dev-cycle/scripts/lib/diff.mjs";
 import { codexHome, readChatRecord } from "../../skills/dev-cycle/scripts/lib/record.mjs";
 
 const CHAT = "0199aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee";
@@ -52,11 +53,49 @@ test("reads what the model was given as tool output, in the forms Codex stores",
     await write(`rollout-2026-01-01T00-00-00-${OTHER}.jsonl`, [entry("response_item", { type: "function_call_output", output: "from another chat" })]);
 
     assert.deepEqual(await readChatRecord(CHAT, { home }), {
-      texts: ["Script completed\nWall time 0.6 seconds\nOutput:\nfirst line\r\nsecond line\r\n", "plain output\n", "[bridge-diff token full 1/1 begin]\nline\n", "inside an object"],
+      // An output of several items comes whole first, then item by item.
+      texts: [items.map((item) => item.text).join(""), ...items.map((item) => item.text), "plain output\n", "[bridge-diff token full 1/1 begin]\nline\n", "inside an object"],
       turns: [],
     });
     assert.deepEqual(await readChatRecord(CHAT.toUpperCase(), { home }), await readChatRecord(CHAT, { home }));
   });
+});
+
+test("a diff file is found in one output, however its items divide it, and never across two", async () => {
+  const text = Array.from({ length: 200 }, (_, at) => `+line ${at}\n`).join("");
+  const parts = buildParts({ name: "full", token: "token", from: "a".repeat(40), head: "b".repeat(40), text });
+  assert.equal(parts.length, 2);
+  const [first, second] = parts.map((part) => part.text);
+  const heading = "Script completed\nOutput:\n";
+  const outcome = '{"exit_code":0}';
+  const inside = first.indexOf("+line 50") + 3;
+  const ended = first.indexOf("+line 50");
+  // The outputs of one chat, each a list of items, and the files that are
+  // missing from them.
+  const cases = [
+    ["one item for both files", [[heading, first + second]], []],
+    ["one item for each file", [[heading, first, second]], []],
+    ["text without a line break before a file", [[heading, first, outcome, second, outcome]], []],
+    ["a heading without a line break", [[heading.trimEnd(), first, second]], []],
+    ["a line that runs on into the next item", [[heading, first.slice(0, inside), first.slice(inside) + second]], []],
+    ["both at once", [[heading, first.slice(0, inside), first.slice(inside), outcome, second]], []],
+    ["a list inside an item", [[heading, { type: "output", content: [outcome, first, outcome, second] }]], []],
+    ["a line left out", [[heading, first.replace("+line 50\n", ""), outcome, second]], [1]],
+    ["a line left out between two items", [[heading, first.slice(0, ended), first.slice(ended + "+line 50\n".length), second]], [1]],
+    ["no first line", [[heading, first.slice(first.indexOf("\n") + 1), outcome, second]], [1]],
+    ["no last line", [[heading, first, outcome, second.replace(`${parts[1].end}\n`, "")]], [2]],
+    ["a file begun in one output and ended in the next", [[heading, first.slice(0, ended)], [first.slice(ended), outcome, second]], [1]],
+    ["a file begun in one output and ended as the next one starts", [[first.slice(0, ended)], [first.slice(ended)], [second]], [1]],
+  ];
+  for (const [what, outputs, missing] of cases) {
+    await withHome(async (home, write) => {
+      const item = (value) => (typeof value === "string" ? { type: "input_text", text: value } : value);
+      const record = outputs.map((output, at) => entry("response_item", { type: "custom_tool_call_output", call_id: `call_${at}`, output: JSON.stringify(output.map(item)) }));
+      await write(`rollout-2026-01-01T00-00-00-${CHAT}.jsonl`, record);
+      const { texts } = await readChatRecord(CHAT, { home });
+      assert.deepEqual(missingParts(texts, parts).map((part) => part.index), missing, what);
+    });
+  }
 });
 
 test("a record that cannot be found or read is reported, not guessed", async () => {
