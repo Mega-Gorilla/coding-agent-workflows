@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdir, realpath } from "node:fs/promises";
-import { connect, createServer } from "node:net";
+import { createServer } from "node:net";
 import { join } from "node:path";
 
 const WAIT_MS = 15 * 60_000;
@@ -53,16 +53,6 @@ function take(address) {
 export async function hold(home, name) {
   const server = await take(await lockAddress(home, name));
   return server === null ? null : () => new Promise((resolve) => server.close(resolve));
-}
-
-// Whether a run holds the lock `name` under `home`. The lock is not taken to
-// find out, not even for a moment.
-export async function isHeld(home, name) {
-  const socket = connect(await lockAddress(home, name));
-  return new Promise((resolve) => {
-    socket.once("connect", () => resolve(true));
-    socket.once("error", () => resolve(false));
-  }).finally(() => socket.destroy());
 }
 
 // Runs `action` while holding the lock `name` under `home`. Waits for another

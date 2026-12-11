@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test } from "node:test";
-import { hold, isHeld, lockAddress, withLock } from "../../skills/dev-cycle/scripts/lib/lock.mjs";
+import { lockAddress, withLock } from "../../skills/dev-cycle/scripts/lib/lock.mjs";
 import { readProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 
 const lib = (name) => new URL(`../../skills/dev-cycle/scripts/lib/${name}`, import.meta.url).href;
@@ -136,23 +136,6 @@ test("processes that wait for a lock whose holder is killed never hold it togeth
       await waiting;
       assert.equal(await readFile(log, "utf8"), "se".repeat(18 * (round + 1)));
     }
-  });
-});
-
-test("whether a lock is held is told without taking it", async () => {
-  await scratch(async (home) => {
-    assert.equal(await isHeld(home, "thing"), false);
-    const release = await hold(home, "thing");
-    assert.deepEqual(await Promise.all(Array.from({ length: 20 }, () => isHeld(home, "thing"))), Array(20).fill(true));
-    assert.equal(await isHeld(home, "other thing"), false);
-    await release();
-    assert.equal(await isHeld(home, "thing"), false);
-    // Nobody who looks keeps a run from taking the lock.
-    const looks = Array.from({ length: 20 }, () => isHeld(home, "thing"));
-    const again = await hold(home, "thing");
-    assert.notEqual(again, null);
-    await Promise.all(looks);
-    await again();
   });
 });
 

@@ -119,23 +119,6 @@ test("keeps the input open until the output says that it may end", async () => {
   assert.equal((await ask({ endInputWhen: () => false, timeoutMs: 1500 })).timed_out, true);
 });
 
-test("what a program prints is told while it runs, until no more is asked for", async () => {
-  const told = [];
-  const script = "process.stdout.write('one '); process.stdin.on('end', () => process.stdout.write('three')).resume(); setTimeout(() => process.stdout.write('two '), 300);";
-  const options = {
-    // The input ends only after the second word, so the first two are told
-    // while the program runs.
-    endInputWhen: (stdout) => stdout.includes("two"),
-    onOutput: (stdout) => {
-      told.push(stdout);
-      return stdout.includes("two");
-    },
-    timeoutMs: 20_000,
-  };
-  const result = await runProcess(process.execPath, ["-e", script], options);
-  assert.deepEqual([result.code, result.stdout, told], [0, "one two three", ["one ", "one two "]]);
-});
-
 test("reports a program that cannot be started instead of throwing", async () => {
   const result = await runProcess(join(tmpdir(), "bridge-test-no-such-program"), [], { env: process.env });
   assert.equal(result.code, null);
