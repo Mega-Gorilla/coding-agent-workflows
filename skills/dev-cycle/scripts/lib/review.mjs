@@ -21,7 +21,7 @@ import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
-import { readModelChoice } from "./settings.mjs";
+import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
 import { answerTo, hasPostedCodeReview, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
@@ -30,6 +30,17 @@ export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
 
 const comparable = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trimEnd();
 const eventId = (restId) => `issue_comment:${restId}`;
+
+// The line below an answer that says who gave it. `used` is what the record of
+// the run shows, or null: neither what the user chose nor what Codex says of
+// itself takes its place.
+export function reviewerLine(used) {
+  if (used === null) {
+    return "Reviewer: Codex (model unknown)";
+  }
+  const effort = used.reasoning_effort === null ? "" : `, reasoning effort: ${used.reasoning_effort}`;
+  return `Reviewer: Codex (${used.model}${effort})`;
+}
 
 // Why a chat that is noted cannot be asked any more: it is gone or put away,
 // or the helper must not ask it again.
@@ -338,7 +349,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       });
       chat = "project";
     }
-    const about = { chat, web_search: search, model: { requested: model, used: asked.used ?? null } };
+    const used = understoodModel(asked.used);
+    const about = { chat, web_search: search, model: { requested: model, used } };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
@@ -357,7 +369,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       }
       return done("failed", { reason: asked.reason, detail: asked.detail });
     }
-    if (model.model !== null && asked.used && asked.used.model !== model.model) {
+    if (model.model !== null && used !== null && used.model !== model.model) {
       // The user chose a model, and another one answered.
       return done("failed", { reason: "model_not_used" });
     }
@@ -413,7 +425,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return done(...late);
     }
 
-    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${requestIdLine(id)}\n`;
+    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${requestIdLine(id)}\n`;
     let posted;
     try {
       posted = await postComment(gh, name, target.number, body);

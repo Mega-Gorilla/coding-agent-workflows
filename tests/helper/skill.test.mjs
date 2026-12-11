@@ -2,7 +2,8 @@
 // what to write for the helper, and what to do with every answer it gives.
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
@@ -64,6 +65,49 @@ test("the answers the templates ask for carry one valid record of the right type
   }
 });
 
+test("the templates of a request end with the record, and leave the line about the reviewer to the helper", async () => {
+  for (const template of await templates()) {
+    assert.ok(template.endsWith("\n-->"));
+    assert.ok(!template.includes("Reviewer:"));
+    assert.match(template, /署名やモデルの名前は、投稿のときに加わるので、書かないでください。/);
+  }
+});
+
+test("what is posted names the role, the agent, and the model, in no other form", async () => {
+  const under = async (folder) => {
+    const found = await readdir(new URL(`../../${folder}/`, import.meta.url), { recursive: true, withFileTypes: true });
+    return found.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
+  };
+  const files = [...(await under("skills")), ...(await under("legacy"))];
+  assert.ok(files.length > 50);
+  for (const file of files) {
+    assert.doesNotMatch(await readFile(file, "utf8"), /by\.(?:Spock|Scotty)/i, file);
+  }
+  // The role comes from the Skill or the command, and the name from the
+  // agent that runs it.
+  const roles = {
+    Reviewer: ["skills/pr-review/SKILL.md", "legacy/claude-commands/pr_review.md", "legacy/claude-commands/pr_re_review.md", "legacy/claude-commands/review.md"],
+    Implementer: ["skills/pr-followup/SKILL.md", "skills/pr-cleanup/SKILL.md", "skills/pr-merge/SKILL.md", "legacy/claude-commands/pr_merge.md", "legacy/claude-commands/review_followup.md"],
+  };
+  for (const [role, paths] of Object.entries(roles)) {
+    const other = role === "Reviewer" ? "Implementer" : "Reviewer";
+    for (const path of paths) {
+      const text = await read(path);
+      assert.ok(text.includes(`\`${role}: <agent> (<model>)\``), path);
+      // An effort goes with a model: without one, only that is said.
+      assert.ok(text.includes(`\`model unknown\` when you cannot tell your model. If you are Codex and are sure of both your model and your reasoning effort, write both: \`${role}: Codex (<model>, reasoning effort: <level>)\``), path);
+      assert.ok(!text.includes(`${other}:`), path);
+    }
+  }
+  // Only Claude runs `dev-cycle`.
+  assert.ok((await read("skills/dev-cycle/SKILL.md")).includes("`Implementer: Claude (<model>)`"));
+  // What an agent may copy names no agent and no model.
+  for (const [role, path] of [["Reviewer", "skills/pr-review"], ["Implementer", "skills/pr-followup"], ["Implementer", "skills/pr-cleanup"]]) {
+    const lines = (await read(`${path}/references/examples.md`)).match(/^(?:Reviewer|Implementer):.*$/gm);
+    assert.deepEqual([...new Set(lines)], [`${role}: <agent> (<model>)`], path);
+  }
+});
+
 test("the records of a request to the user are ones the helper accepts, and stop the flow as the Skill says", async () => {
   const text = await read("skills/dev-cycle/references/user-request.md");
   const [request, result, ...more] = [...text.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
@@ -74,7 +118,7 @@ test("the records of a request to the user are ones the helper accepts, and stop
   for (const body of [asked, filled(result, { state: "answered" })]) {
     const [marker, ...others] = parseMarkers(body);
     assert.deepEqual([marker.type, marker.valid, marker.errors, others], ["user-request", true, [], []]);
-    assert.ok(body.trimEnd().endsWith("by.Scotty"));
+    assert.match(body.trimEnd().split("\n").at(-1), /^Implementer: Claude \(<.*>\)$/);
   }
   // The request stops the flow, a refusal keeps the stop, and an answer or
   // a change of the requirement ends it.

@@ -16,6 +16,7 @@ const PROJECT_NOTE = "project-chats.json";
 const PULL_REQUEST_NOTE = "pr-chats.json";
 const STOPPED_NOTE = "stopped-chats.json";
 const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CHAT_ID_WITHIN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 const NOTE_LOCK_WAIT_MS = 10_000;
 const NOTE_LOCK_POLL_MS = 25;
@@ -34,6 +35,11 @@ export function bridgeHome(env = process.env) {
 
 export function isChatId(text) {
   return typeof text === "string" && CHAT_ID.test(text);
+}
+
+// Whether a text holds something in the form of a chat id.
+export function holdsChatId(text) {
+  return CHAT_ID_WITHIN.test(text);
 }
 
 // Returns { note, problem }. `note` is null when there is no readable note.

@@ -61,7 +61,7 @@ Post a comprehensive Japanese follow-up comment to the PR that:
 - Includes references to files and lines when helpful.
 - Summarizes tests run and their results.
 - Clearly calls out any remaining open questions or trade-offs.
- - End the comment with `by.Scotty` to indicate it is an implementer follow-up.
+- End the comment with one line that names you as the implementer: `Implementer: <agent> (<model>)`, such as `Implementer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If you are Codex and are sure of both your model and your reasoning effort, write both: `Implementer: Codex (<model>, reasoning effort: <level>)`.
 
 Use `gh pr comment` with a heredoc to avoid Markdown breakage, for example:
 

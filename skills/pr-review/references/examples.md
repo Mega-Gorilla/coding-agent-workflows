@@ -1,6 +1,6 @@
 # PR review marker examples
 
-Use these examples for structure only. Replace every ID and SHA with verified values. Generate each new workflow UUID with a runtime facility such as `[guid]::NewGuid()` or `uuidgen`; never copy a literal UUID from this file.
+Use these examples for structure only. Replace every ID and SHA with verified values, and the last line as `SKILL.md` says. Generate each new workflow UUID with a runtime facility such as `[guid]::NewGuid()` or `uuidgen`; never copy a literal UUID from this file.
 
 ## Changes requested
 
@@ -26,7 +26,7 @@ head_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 finding_statuses: F1=open
 -->
 
-by.Spock
+Reviewer: <agent> (<model>)
 ```
 
 ## Re-review approved
@@ -48,7 +48,7 @@ head_sha: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 finding_statuses: F1=resolved
 -->
 
-by.Spock
+Reviewer: <agent> (<model>)
 ```
 
 ## Question pending

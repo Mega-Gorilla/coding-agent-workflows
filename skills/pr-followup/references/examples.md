@@ -1,6 +1,6 @@
 # PR follow-up marker examples
 
-Use these examples for structure only. Replace every ID, event ID, and SHA with verified values. Generate each new workflow UUID with a runtime facility such as `[guid]::NewGuid()` or `uuidgen`; never copy a literal UUID from this file.
+Use these examples for structure only. Replace every ID, event ID, and SHA with verified values, and the last line as `SKILL.md` says. Generate each new workflow UUID with a runtime facility such as `[guid]::NewGuid()` or `uuidgen`; never copy a literal UUID from this file.
 
 ## Partial application
 
@@ -23,7 +23,7 @@ result_head_sha: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 finding_statuses: F1=applied,F2=not_applied
 -->
 
-by.Scotty
+Implementer: <agent> (<model>)
 ```
 
 ## Human feedback without a review marker

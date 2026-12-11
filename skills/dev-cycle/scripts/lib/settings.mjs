@@ -10,8 +10,9 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { bridgeHome } from "./registry.mjs";
+import { bridgeHome, holdsChatId } from "./registry.mjs";
 import { withoutByteOrderMark } from "./request.mjs";
+import { secretShapes } from "./secrets.mjs";
 
 const SETTINGS = "settings.json";
 
@@ -24,6 +25,8 @@ const MODEL_FIELDS = {
   model: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/,
   reasoning_effort: /^[a-z][a-z_-]{0,29}$/,
 };
+
+const hasForm = (field, value) => typeof value === "string" && MODEL_FIELDS[field].test(value);
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -62,6 +65,19 @@ export async function readModelChoice({ home = bridgeHome() } = {}) {
   if (chosen === undefined) {
     return none;
   }
-  const understood = isObject(chosen) && Object.entries(chosen).every(([name, value]) => Object.hasOwn(MODEL_FIELDS, name) && typeof value === "string" && MODEL_FIELDS[name].test(value));
+  const understood = isObject(chosen) && Object.entries(chosen).every(([name, value]) => Object.hasOwn(MODEL_FIELDS, name) && hasForm(name, value));
   return understood ? { ...none, ...chosen } : { ...none, problem: "settings_unreadable" };
+}
+
+// What a record of Codex says about the model of a run, as far as it can be
+// used: { model, reasoning_effort }, or null when the model is not known. The
+// values go into a comment, so one in another form than the settings allow, in
+// the shape of a secret, or with a chat id counts as not known.
+export function understoodModel(recorded) {
+  const understood = (field) => {
+    const value = recorded?.[field];
+    return hasForm(field, value) && secretShapes(value).length === 0 && !holdsChatId(value) ? value : null;
+  };
+  const model = understood("model");
+  return model === null ? null : { model, reasoning_effort: understood("reasoning_effort") };
 }
