@@ -128,6 +128,7 @@ flowchart LR
     C["子 C<br/>ヘルパー review と<br/>入口の Skill dev-cycle"]
     H["子 H<br/>ユーザーの最終確認と<br/>マージ"]
     D["子 D<br/>第 1 段階の試験運用<br/>別リポジトリの実 PR"]
+    J["子 J<br/>Issue からの開始<br/>第 2 段階"]
     E["子 E<br/>Issue の事前レビュー<br/>第 2 段階"]
     G["子 G<br/>既存の Skill の更新"]
     I["子 I<br/>作業セッションの同時実行<br/>第 3 段階"]
@@ -142,6 +143,8 @@ flowchart LR
     C --> H
     H --> D
     C --> G
+    H --> J
+    J --> E
     D --> E
     D --> I
     D -. 試験版を終える .-> G
@@ -156,7 +159,8 @@ flowchart LR
 | C. `review` と入口の Skill | [3.2](helper.md#32-review-の手順) の手順（依頼と版の照合、依頼識別子を含む）、依頼の種類によるチャットの選択、コードの差分の用意と確認（[6 章](helper.md#6-codex-への依頼の組み立て)）、タイムアウトと子プロセスの停止、片付け（`cleanup`）、[5.5](flow.md#55-ユーザーの対応が必要になったとき) のユーザーの対応が必要になったときの扱いと、[7.3](helper.md#73-ユーザーへの依頼の記録新しく決める) の依頼の記録、Skill `dev-cycle` の作成（PR ごとの専用の作業ツリーを含む）、[5.3](flow.md#53-承認後の整理pr-cleanup) の承認後の整理、[4.3](permissions.md#43-web-検索) の検索の設定の判定（対象の信頼、リポジトリの公開範囲、手元の設定）、[4.4](permissions.md#44-github-に書き込める範囲) の書き込みの範囲、[4.5](permissions.md#45-プロンプト攻撃への対策) の入力の仕分けと出力の検査、`CLAUDE.md` にある Skill の決まりの更新 | [9 章](acceptance-tests.md#9-受け入れ試験) の第 1 段階の試験が通る。合図なしに続けるための条件 1〜4 を確かめて、結果を記録する（[8.1](#81-試験版と自動運用)） |
 | H. ユーザーの最終確認とマージ | [5.4](flow.md#54-ユーザーの最終確認とマージ) の説明資料、承認の受け方、修正の依頼の記録、承認された SHA に固定したマージ（`pr-merge` の該当部分の更新を含む）、マージ後の処理（`close`）の呼び出しと、資料の削除 | 必須の見出しがそろった資料を示せる。アーティファクトを使えない環境でも確認できる |
 | D. 第 1 段階の試験運用 | 別リポジトリの実 PR 1 件で、レビュー・修正・再レビュー・承認後の整理・整合性の確認・必須チェックの確認・ユーザーの最終確認・マージまで通す | 結果と制約を記録する。レビュアーが、対象のテストをどこまで動かせたかを含める（[4.2](permissions.md#42-実現方法の案最初に実証する)）。[5.4](flow.md#54-ユーザーの最終確認とマージ) の確認できていないことの結果を含める |
-| E. Issue の事前レビュー | [5.1](flow.md#51-進め方の選び方) の進め方の選び方、[7.2](helper.md#72-issue-の事前レビュー新しく決める) の記録形式の確定、Skill への追加 | 実 Issue 1 件で事前レビューから同じ流れを通す。規模が「小」と「中」の両方を試す |
+| J. Issue からの開始 | Issue の指定から、規模の判断、計画の作成、実装、PR の作成までを `dev-cycle` に加える（[5.1](flow.md#51-進め方の選び方)）。途中でユーザーに判断を求める決まりは、子 H のものを使う。子 E から切り出した（2026-12-11 にユーザーが決定） | 規模が「中」以上の Issue で、計画にユーザーが合意するまで実装を始めない。想定より大きいと分かったら、止めて計画に戻る |
+| E. Issue の事前レビュー | [5.1](flow.md#51-進め方の選び方) の進め方の選び方のうち、Codex の指摘による選び直し、[7.2](helper.md#72-issue-の事前レビュー新しく決める) の記録形式の確定、Skill への追加 | 実 Issue 1 件で事前レビューから同じ流れを通す。規模が「小」と「中」の両方を試す |
 | G. 既存の Skill の更新 | [11 章](chats-and-sessions.md#11-既存の-skill-の扱い) の `pr-merge`、`startup-status` の更新。`dev-cycle` の試験版を終えることと、watch／loop の Skill の削除（どちらも、[8.1](#81-試験版と自動運用) の条件 1〜5 を満たした後に、同じ PR で行う）。ほかに不要になった Skill の削除。`README.md`、`docs/migration.md`、`VERSION` の更新 | 残す Skill を単独で呼び出して動作する。削除した Skill と代わりの手段が `docs/migration.md` に書かれている。インストーラーで更新できる |
 | I. 作業セッションの同時実行 | [10.5](chats-and-sessions.md#105-claude-側のセッション) の親のセッションと作業セッションの分担、作業セッションの開始と報告、マージの順番と取り込み | 実 PR 2 件を同時に進め、作業ツリーとレビューが混ざらずに、マージまで通す |
 
@@ -245,15 +249,16 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 
 **これからの順番**
 
-機能を広げる前に、1 周を実際の環境で通す。依存関係だけなら並行できるものもあるが、次の順を優先する。
+機能を広げる前に、1 周を実際の環境で通す。子 J だけは例外で、その前に行う（2026-12-11 にユーザーが決定）。依存関係だけなら並行できるものもあるが、次の順を優先する。
 
 | 順 | 行うこと | Issue |
 | --- | --- | --- |
 | 1 | 条件 1〜4 を、実際に使う起動の方式と権限モードで確かめる（ユーザーの操作が要る）。デスクトップアプリの自動モードは、済み | [#19](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/19)、[#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
 | 2 | 子 C の残り。1 の結果、ユーザーの対応が必要になったときの扱い（[5.5](flow.md#55-ユーザーの対応が必要になったとき)）、判定を投稿する側の決まり（[5.2](flow.md#52-流れ)）を、ヘルパーと Skill に反映する | [#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
 | 3 | 子 H。ユーザーの最終確認とマージ | [#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23) |
-| 4 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
-| 5 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
+| 4 | 子 J。Issue からの開始 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
+| 5 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
+| 6 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
 
 ## 12. 決定事項
 

@@ -301,7 +301,7 @@ test("project-chat reports and registers without printing the chat id", async ()
   };
   const gh = fakeGh(routes());
   const before = await projectChat(gh, { chatId: null, repository: null }, options);
-  assert.deepEqual(before, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: false, changed: false });
+  assert.deepEqual(before, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: false, changed: false, result: "no_project_chat", reason: "not_registered" });
   const first = await projectChat(gh, { chatId: CHAT, repository: { owner: "example", repo: "project" } }, options);
   assert.deepEqual(first, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: true, changed: true });
   const again = await projectChat(gh, { chatId: CHAT, repository: null }, options);
@@ -320,24 +320,32 @@ test("the new commands reject arguments they do not take", async () => {
 
 test("the project-chat command prints no chat id", async () => {
   const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
-  const previous = process.env.CODING_AGENT_BRIDGE_HOME;
-  process.env.CODING_AGENT_BRIDGE_HOME = home;
+  // No Codex is started: there is none under this name.
+  const own = { CODING_AGENT_BRIDGE_HOME: home, CODING_AGENT_BRIDGE_CODEX: join(home, "no-codex.mjs") };
+  const previous = Object.fromEntries(Object.keys(own).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, own);
   try {
     const printed = [];
     const write = (text) => printed.push(text);
     assert.equal(await main(["project-chat", CHAT, "--repo", "example/project"], { gh: fakeGh(routes()), write }), 0);
     assert.equal(await main(["project-chat"], { gh: fakeGh(routes()), write }), 0);
-    assert.deepEqual(printed.map((text) => JSON.parse(text).registered), [true, true]);
+    const [first, then] = printed.map((text) => JSON.parse(text));
+    assert.deepEqual([first.registered, then.registered, then.result, then.reason], [true, true, "failed", "codex_not_found"]);
     assert.ok(!printed.join("").toLowerCase().includes(CHAT));
     // A note that cannot be read is an error, not a silent overwrite.
     await writeFile(join(home, "project-chats.json"), "{ not json");
+    assert.equal(await main(["project-chat"], { gh: fakeGh(routes()), write }), 0);
+    const unreadable = JSON.parse(printed.at(-1));
+    assert.deepEqual([unreadable.registered, unreadable.result, unreadable.reason], [false, "no_project_chat", "unreadable_note"]);
     assert.equal(await main(["project-chat", CHAT, "--repo", "example/project"], { gh: fakeGh(routes()), write }), 1);
     assert.equal(JSON.parse(printed.at(-1)).error.code, "unreadable_note");
   } finally {
-    if (previous === undefined) {
-      delete process.env.CODING_AGENT_BRIDGE_HOME;
-    } else {
-      process.env.CODING_AGENT_BRIDGE_HOME = previous;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
     }
     await rm(home, { recursive: true, force: true });
   }
