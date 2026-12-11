@@ -54,4 +54,4 @@ EOF
 - Clearly indicate which review comments (including those from other reviewers) each change addresses, referencing files and lines where helpful.
 - Highlight any remaining concerns, incorrect or conflicting feedback, and newly discovered issues.
 - If the PR now looks good overall, state that explicitly and, when appropriate, combine this with an "Approve" review.
-- End the comment with one line that names you as the reviewer: `Reviewer: <agent> (<model>)`, such as `Reviewer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model.
+- End the comment with one line that names you as the reviewer: `Reviewer: <agent> (<model>)`, such as `Reviewer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If you are Codex and are sure of your reasoning effort, add it: `Reviewer: Codex (<model>, reasoning effort: <level>)`.

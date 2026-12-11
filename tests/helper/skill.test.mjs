@@ -94,6 +94,7 @@ test("what is posted names the role, the agent, and the model, in no other form"
     for (const path of paths) {
       const text = await read(path);
       assert.ok(text.includes(`\`${role}: <agent> (<model>)\``) && text.includes("`model unknown`"), path);
+      assert.ok(text.includes(`\`${role}: Codex (<model>, reasoning effort: <level>)\``), path);
       assert.ok(!text.includes(`${other}:`), path);
     }
   }

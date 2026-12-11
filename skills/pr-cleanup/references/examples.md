@@ -1,6 +1,6 @@
 # PR cleanup report examples
 
-Use these examples for structure only. Replace every ID, SHA, path, and command with verified values, and `<agent>` and `<model>` with your own.
+Use these examples for structure only. Replace every ID, SHA, path, and command with verified values, and the last line as `SKILL.md` says.
 
 ## Cleaned
 

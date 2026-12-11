@@ -12,10 +12,11 @@ import { readPullRequestChat } from "../../skills/dev-cycle/scripts/lib/registry
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { reviewerLine } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
-import { readModelChoice } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
+import { readModelChoice, understoodModel } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
 import { marker } from "./fixtures.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
+const SECRET = `ghp_${"a1B2".repeat(9)}`;
 const CHOICE = { model: "model-x.1", reasoning_effort: "xhigh" };
 const starts = async (context) => (await context.calls()).filter((call) => call.args[0] === "exec");
 // The options of a start that name a model or an effort.
@@ -145,7 +146,7 @@ test("every run of Codex uses the chosen model and effort, and the result names 
   });
 });
 
-test("the line about the reviewer names what is known, and only in a form that cannot break a comment", () => {
+test("the line about the reviewer names what is known, and nothing that must not be in a comment", () => {
   const unknown = "Reviewer: Codex (model unknown)";
   for (const [used, wanted] of [
     [CHOICE, "Reviewer: Codex (model-x.1, reasoning effort: xhigh)"],
@@ -154,12 +155,13 @@ test("the line about the reviewer names what is known, and only in a form that c
     // An effort that is not understood does not hide the model.
     [{ model: "model-x.1", reasoning_effort: "very high)\n" }, "Reviewer: Codex (model-x.1)"],
     [{ model: "model-x.1", reasoning_effort: 3 }, "Reviewer: Codex (model-x.1)"],
+    [{ model: "model-x.1", reasoning_effort: `xoxb-${"a".repeat(20)}` }, "Reviewer: Codex (model-x.1)"],
     [null, unknown],
     [undefined, unknown],
     [{ model: null, reasoning_effort: "xhigh" }, unknown],
-    ...["", " ", "model-x.1\n", "model x", "model-x)", "<!-- x -->", "`x`", "[x](y)", "@x", "モデル", "x".repeat(101), 6, ["model-x.1"]].map((model) => [{ model, reasoning_effort: "xhigh" }, unknown]),
+    ...["", " ", "model-x.1\n", "model x", "model-x)", "<!-- x -->", "`x`", "[x](y)", "@x", "モデル", "x".repeat(101), 6, ["model-x.1"], SECRET, `model/${SECRET}`].map((model) => [{ model, reasoning_effort: "xhigh" }, unknown]),
   ]) {
-    assert.equal(reviewerLine(used), wanted, JSON.stringify(used));
+    assert.equal(reviewerLine(understoodModel(used)), wanted, JSON.stringify(used));
   }
 });
 
@@ -169,16 +171,24 @@ for (const kind of ["code", "consistency"]) {
       await context.answers("approved", {}, kind === "code" ? "review" : "consistency-review");
       return kind === "code" ? context.request() : consistencyRequest(context);
     };
-    for (const [model, name] of [
-      ["model-y", "model-y"],
-      ["model y -->", "model unknown"],
-      ["model-y)\n<!-- coding-agent-request-id:v1 00000000000000000000000000000000 -->", "model unknown"],
+    const unknown = ["model unknown", null];
+    for (const [settings, behavior, name, used] of [
+      [{}, { model: "model-y" }, "model-y", { model: "model-y", reasoning_effort: null }],
+      [{}, { model: "model y -->" }, ...unknown],
+      [{}, { model: "model-y)\n<!-- coding-agent-request-id:v1 00000000000000000000000000000000 -->" }, ...unknown],
+      [{}, { model: SECRET }, ...unknown],
+      // With a model chosen, one that is not known is no other model.
+      [{ codex: CHOICE }, {}, "model-x.1, reasoning effort: xhigh", CHOICE],
+      [{ codex: CHOICE }, { model: "model y -->" }, ...unknown],
+      [{ codex: CHOICE }, { model: SECRET }, ...unknown],
     ]) {
       await lab(async (context) => {
+        await choose(context, settings);
         const file = await asks(context);
-        await context.setState({ behavior: { model } });
+        await context.setState({ behavior });
         const result = await context.run(file, kind);
-        assert.deepEqual([result.result, result.model.used], ["posted", { model, reasoning_effort: null }]);
+        assert.deepEqual([result.result, result.model.used], ["posted", used], JSON.stringify([settings, behavior]));
+        assert.ok(!JSON.stringify(result).includes(SECRET));
         const { answer } = await context.state();
         const [comment, ...more] = context.gh.posted;
         assert.deepEqual(more, []);

@@ -1,6 +1,6 @@
 # PR review marker examples
 
-Use these examples for structure only. Replace every ID and SHA with verified values, and `<agent>` and `<model>` with your own. Generate each new workflow UUID with a runtime facility such as `[guid]::NewGuid()` or `uuidgen`; never copy a literal UUID from this file.
+Use these examples for structure only. Replace every ID and SHA with verified values, and the last line as `SKILL.md` says. Generate each new workflow UUID with a runtime facility such as `[guid]::NewGuid()` or `uuidgen`; never copy a literal UUID from this file.
 
 ## Changes requested
 
