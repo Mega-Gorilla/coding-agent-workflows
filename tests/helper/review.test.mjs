@@ -1171,7 +1171,7 @@ test("no kind of review is started while Codex itself holds the project chat", a
         assert.ok(!JSON.stringify(result).includes(PROJECT_CHAT));
       }
       const early = await projectChatNow(context);
-      assert.deepEqual([early.registered, early.usable, early.reason], [true, false, "chat_in_use"]);
+      assert.deepEqual([early.registered, early.result, early.reason], [true, "failed", "chat_in_use"]);
     });
     assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
     // The file is still there, but nothing holds it.
@@ -1223,14 +1223,14 @@ test("no kind of review is started when the project chat cannot be asked", async
         assert.ok(!JSON.stringify(result).includes(PROJECT_CHAT));
       }
       const early = await projectChatNow(context);
-      assert.deepEqual([early.registered, early.usable, early.reason], [true, false, reason]);
+      assert.deepEqual([early.registered, early.result, early.reason], [true, "no_project_chat", reason]);
       assert.ok(!JSON.stringify(early).includes(PROJECT_CHAT));
       assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
       assert.equal((await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry, null);
 
       await mend(context);
       const mended = await projectChatNow(context);
-      assert.deepEqual([mended.usable, "reason" in mended], [true, false], reason);
+      assert.deepEqual([mended.result, "reason" in mended], ["ok", false], reason);
       assert.deepEqual([await starts(context), await leftovers(context)], [[], []]);
       await context.answers("approved", { workflow_id: "22222222-2222-4222-8222-222222222222" });
       assert.equal((await context.run(files.code)).result, "posted", reason);

@@ -166,7 +166,7 @@ node skills/dev-cycle/scripts/bridge.mjs check
 
 ## `project-chat`
 
-作業リポジトリに対応する、Codex のプロジェクトのチャットを登録します。ID を省くと、登録されているかどうか（`registered`）と、いま使えるかどうか（`usable`）を返します。
+作業リポジトリに対応する、Codex のプロジェクトのチャットを登録します。ID を省くと、登録されているかどうか（`registered`）と、いま使えるかどうか（`result`）を返します。
 
 ```text
 node skills/dev-cycle/scripts/bridge.mjs project-chat [<チャットの ID>] [--repo owner/name]
@@ -180,7 +180,7 @@ node skills/dev-cycle/scripts/bridge.mjs project-chat [<チャットの ID>] [--
 - 控えを書き換える間は、ロックで、ヘルパーのほかの実行を待たせます。同時に登録しても、互いの登録を消しません。ロックは、名前付きパイプです（下の「ロック」）。ファイルは作りません。10 秒待っても空かない場合は、エラー（`note_busy`）にします。
 - 制限の外で動く道具が使われたチャットは、登録できません（`chat_saw_outside_tool`）。新しいチャットを登録します。
 - 前の実行が最後まで進んだと確かめられないチャット（`chat_unsettled`）は、同じ ID で登録し直すと、また使えるようになります。ユーザーが、そのチャットを使い続けると決めたことになるためです。
-- ID を省いた場合は、登録したチャットを使えるかどうかを、`review` と同じ方法で確かめます（下の「[チャットの扱い](#チャットの扱いlibchatsmjs)」）。モデルは使いません。使えない場合は、理由（`reason`。値は `review` と同じ）と `detail` を返します。`dev-cycle` は、毎回、始める前にこれを確かめます。`review` より前に、修正や承認後の整理から始まることがあるためです。
+- ID を省いた場合は、登録したチャットを使えるかどうかを、`review` と同じ方法で確かめます（下の「[チャットの扱い](#チャットの扱いlibchatsmjs)」）。モデルは使いません。使える場合の `result` は `ok` です。使えない場合は、`review` がその理由で返すのと同じ `result`（`no_project_chat`、`failed`、`cancelled`）と `reason` を返します。`dev-cycle` は、毎回、始める前にこれを確かめます。`review` より前に、修正や承認後の整理から始まることがあるためです。
 - ID を指定して登録するときは、使えるかどうかを確かめません。
 
 ## Codex の起動

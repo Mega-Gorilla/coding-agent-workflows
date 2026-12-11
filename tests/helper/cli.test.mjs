@@ -301,7 +301,7 @@ test("project-chat reports and registers without printing the chat id", async ()
   };
   const gh = fakeGh(routes());
   const before = await projectChat(gh, { chatId: null, repository: null }, options);
-  assert.deepEqual(before, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: false, changed: false, usable: false });
+  assert.deepEqual(before, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: false, changed: false, result: "no_project_chat", reason: "not_registered" });
   const first = await projectChat(gh, { chatId: CHAT, repository: { owner: "example", repo: "project" } }, options);
   assert.deepEqual(first, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: true, changed: true });
   const again = await projectChat(gh, { chatId: CHAT, repository: null }, options);
@@ -330,10 +330,13 @@ test("the project-chat command prints no chat id", async () => {
     assert.equal(await main(["project-chat", CHAT, "--repo", "example/project"], { gh: fakeGh(routes()), write }), 0);
     assert.equal(await main(["project-chat"], { gh: fakeGh(routes()), write }), 0);
     const [first, then] = printed.map((text) => JSON.parse(text));
-    assert.deepEqual([first.registered, then.registered, then.usable, then.reason], [true, true, false, "codex_not_found"]);
+    assert.deepEqual([first.registered, then.registered, then.result, then.reason], [true, true, "failed", "codex_not_found"]);
     assert.ok(!printed.join("").toLowerCase().includes(CHAT));
     // A note that cannot be read is an error, not a silent overwrite.
     await writeFile(join(home, "project-chats.json"), "{ not json");
+    assert.equal(await main(["project-chat"], { gh: fakeGh(routes()), write }), 0);
+    const unreadable = JSON.parse(printed.at(-1));
+    assert.deepEqual([unreadable.registered, unreadable.result, unreadable.reason], [false, "no_project_chat", "unreadable_note"]);
     assert.equal(await main(["project-chat", CHAT, "--repo", "example/project"], { gh: fakeGh(routes()), write }), 1);
     assert.equal(JSON.parse(printed.at(-1)).error.code, "unreadable_note");
   } finally {

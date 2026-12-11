@@ -37,6 +37,15 @@ const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "
 const NO_PROJECT_CHAT = ["no_project_chat", ...LOST_CHAT];
 const noProjectChat = (reason) => ({ reason: reason === "no_project_chat" ? "not_registered" : reason });
 
+// The result that a project chat which cannot be asked leads to, from what
+// `whyNoProjectChat` says.
+export function resultWithoutProjectChat({ reason, detail }) {
+  if (NO_PROJECT_CHAT.includes(reason)) {
+    return { result: "no_project_chat", ...noProjectChat(reason) };
+  }
+  return { result: reason === "cancelled" ? "cancelled" : "failed", reason, detail };
+}
+
 // The command that shows a UTF-8 file unchanged in both Windows PowerShell 5.1
 // and PowerShell 7. With their defaults, Japanese text is garbled in the sandbox
 // and lines can run together, so the file would not count as read.
@@ -259,11 +268,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // flow cannot end. So this is found before a review is made, not after.
     const unusable = await whyNoProjectChat({ ...launch, repository: name, cwd: root, home });
     if (unusable !== null) {
-      const { reason, detail } = unusable;
-      if (NO_PROJECT_CHAT.includes(reason)) {
-        return answer("no_project_chat", { ...noProjectChat(reason), web_search: search });
-      }
-      return answer(reason === "cancelled" ? "cancelled" : "failed", { reason, detail, web_search: search });
+      const { result, ...why } = resultWithoutProjectChat(unusable);
+      return answer(result, { ...why, web_search: search });
     }
     // The head the latest review was of, for the diff "since last time".
     // When that review was of this same head, nothing changed since: the
