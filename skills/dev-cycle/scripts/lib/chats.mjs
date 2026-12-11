@@ -21,7 +21,9 @@ export const SEARCH_SETTINGS = ["live", "disabled"];
 
 const CHAT_TIMEOUT_MS = 30 * 60_000;
 const DELETE_TIMEOUT_MS = 60_000;
-const IN_USE_WAIT_MS = 2_000;
+// Codex refuses a chat that is held in well under a second, and the run that
+// asked for it then ends.
+const IN_USE_WAIT_MS = 10_000;
 
 // The line added after the request, so that what the request says about web
 // search always matches the setting Codex was started with.
@@ -368,7 +370,9 @@ const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.rea
 // that asks it right now leaves the same note as one that was killed, has
 // Codex hold the chat, and holds the lock. Nothing is wrong with that chat.
 // Such a run writes its note before Codex holds the chat (see runChat), so a
-// chat that is held without a note is held by something else.
+// chat that is held without a note is held by something else. When that takes
+// the chat right after the note, Codex refuses the run, which gives the lock
+// back during the wait.
 async function whyProjectChatIsNotAsked(chatId, { home, source }) {
   const look = async () => {
     const held = await heldByCodex(chatId, source);
@@ -389,16 +393,15 @@ async function whyProjectChatIsNotAsked(chatId, { home, source }) {
 // A path without the prefix that Windows has for long ones.
 const plainPath = (path) => path.replace(/^\\\\\?\\(UNC\\)?/i, (_, share) => (share ? "\\\\" : ""));
 
-// Which of the folders Codex keeps chats in holds the file `path`: `sessions`,
-// `archived_sessions`, or null for neither. Codex writes some paths with the
-// prefix for long ones.
-async function chatFolder(path, source) {
+// Which folder of Codex's own, given by its names `homes`, holds the chat in
+// the file `path`: `sessions`, `archived_sessions`, or null for neither. Codex
+// writes some paths with the prefix for long ones.
+export function chatFolder(path, homes) {
   if (typeof path !== "string") {
     return null;
   }
-  const home = codexHome(source ?? process.env);
-  for (const root of [home, await realpath(home).catch(() => home)]) {
-    const [folder, ...rest] = relative(plainPath(root), plainPath(path)).split(/[\\/]/);
+  for (const home of homes) {
+    const [folder, ...rest] = relative(plainPath(home), plainPath(path)).split(/[\\/]/);
     if (rest.length > 0 && ["sessions", "archived_sessions"].includes(folder)) {
       return folder;
     }
@@ -437,7 +440,8 @@ export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), s
   }
   // Codex still shows a chat that was archived, but does not resume it. Only
   // the place it keeps the chat in tells the two apart.
-  const folder = await chatFolder(result.thread.path, source);
+  const codex = codexHome(source ?? process.env);
+  const folder = chatFolder(result.thread.path, [codex, await realpath(codex).catch(() => codex)]);
   if (folder === null) {
     return { reason: "project_chat_not_confirmed", detail: "Codex did not tell whether the chat is archived" };
   }

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
-import { askProjectChat, searchNotice, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
+import { askProjectChat, chatFolder, searchNotice } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
@@ -1305,26 +1305,52 @@ test("a run that only gets ready to ask the project chat does not hide that Code
   });
 });
 
-test("the place of the project chat is understood in a shared folder too", async () => {
+test("a chat that is taken just before another run resumes it is not thought to be held for that run", async () => {
   await lab(async (context) => {
-    const short = "\\\\127.0.0.1\\synthetic-share\\codex";
-    const long = "\\\\?\\UNC\\127.0.0.1\\synthetic-share\\codex";
-    const why = async (codexHome, path) => {
-      const run = async (command, args, { input }) => {
-        const { id } = input.trim().split("\n").map((line) => JSON.parse(line)).find(({ method }) => method === "thread/read");
-        return { code: 0, stdout: JSON.stringify({ id, result: { thread: { id: PROJECT_CHAT, path } } }), stderr: "", timed_out: false, cancelled: false };
-      };
-      const found = await whyNoProjectChat({ repository: REPOSITORY, cwd: context.tmpRoot, home: context.home, source: { ...context.source, CODEX_HOME: codexHome }, run });
-      return found?.reason ?? "usable";
+    await context.answers();
+    await context.setState({ behavior: { exec: "active_writer" } });
+    const file = await context.request();
+    let meanwhile;
+    // The other run noted that it asks the chat. Then the chat is taken, and
+    // the review looks at it before Codex refuses that run.
+    const run = async (command, args, options) => {
+      if (args.includes("exec")) {
+        await new Promise((resolve) => {
+          const look = async (command, args, options) => {
+            const result = await runProcess(command, args, options);
+            if (options.input?.includes('"thread/read"')) {
+              setTimeout(resolve, 1000);
+            }
+            return result;
+          };
+          meanwhile = whileCodexHoldsTheChat(context, () => context.run(file, "code", { run: look }));
+        });
+      }
+      return runProcess(command, args, options);
     };
-    for (const codexHome of [short, long]) {
-      for (const root of [short, long]) {
-        assert.equal(await why(codexHome, `${root}\\sessions\\rollout.jsonl`), "usable");
-        assert.equal(await why(codexHome, `${root}\\archived_sessions\\rollout.jsonl`), "chat_archived");
-        assert.equal(await why(codexHome, `${root.replace("synthetic", "another")}\\sessions\\rollout.jsonl`), "project_chat_not_confirmed");
+    const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
+    for (const outcome of [outer, await meanwhile]) {
+      assert.deepEqual([outcome.result, outcome.reason], ["failed", "chat_in_use"]);
+    }
+    // Only the other run asked Codex.
+    assert.equal((await starts(context)).length, 1);
+    assert.deepEqual(context.gh.posted, []);
+  });
+});
+
+test("the place of a chat is understood however Windows writes it", () => {
+  const plain = ["C:\\Users\\someone\\.codex", "\\\\server\\share\\codex"];
+  const long = ["\\\\?\\C:\\Users\\someone\\.codex", "\\\\?\\UNC\\server\\share\\codex"];
+  for (const [index, home] of plain.entries()) {
+    for (const asked of [home, long[index]]) {
+      for (const told of [home, long[index]]) {
+        assert.equal(chatFolder(`${told}\\sessions\\2026\\rollout.jsonl`, [asked]), "sessions");
+        assert.equal(chatFolder(`${told}\\archived_sessions\\rollout.jsonl`, ["D:\\elsewhere", asked]), "archived_sessions");
+        assert.equal(chatFolder(`${told}-2\\sessions\\rollout.jsonl`, [asked]), null);
+        assert.equal(chatFolder(`${told}\\sessions`, [asked]), null);
       }
     }
-  });
+  }
 });
 
 test("an archived temporary chat is left alone, and a new chat takes the request over", async () => {
