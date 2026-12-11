@@ -16,16 +16,19 @@
 // is stopped, what it made is removed, and it starts nothing else.
 
 import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { whyNoProjectChat } from "./lib/chats.mjs";
 import { runCheck } from "./lib/check.mjs";
 import { cleanup } from "./lib/cleanup.mjs";
 import { close } from "./lib/close.mjs";
 import { createStopper, runProcess } from "./lib/codex.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
 import { readPullRequest } from "./lib/read.mjs";
-import { isChatId, readProjectChat, RegistryError, writeProjectChat } from "./lib/registry.mjs";
+import { bridgeHome, isChatId, readProjectChat, RegistryError, writeProjectChat } from "./lib/registry.mjs";
 import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
-import { review } from "./lib/review.mjs";
+import { resultWithoutProjectChat, review } from "./lib/review.mjs";
+import { makeScratch } from "./lib/scratch.mjs";
 import { readSearchChoice } from "./lib/search.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./lib/snapshot.mjs";
 import { SCHEMA } from "./lib/status.mjs";
@@ -138,15 +141,27 @@ function parseArguments(argv) {
 }
 
 // Registers the project chat of a repository, or reports whether one is
-// registered. Whether the chat can be resumed is only known when it is used,
-// because finding that out needs a model run.
-export async function projectChat(gh, { chatId, repository }, { read = readProjectChat, write = writeProjectChat } = {}) {
+// registered and can be used, with the results that `review` would give. Codex
+// is asked about that without a model, in an empty folder, so that no settings
+// of a checkout count.
+export async function projectChat(gh, { chatId, repository }, { read = readProjectChat, write = writeProjectChat, home = bridgeHome(), tmpRoot = tmpdir(), ...launch } = {}) {
   const { owner, repo } = repository ?? parseRepository(await currentRepository(gh));
   const name = `${owner}/${repo}`;
   if (chatId === null) {
-    return { schema: PROJECT_CHAT_SCHEMA, repository: name, ...(await read(name)), changed: false };
+    const { registered, problem } = await read(name, { home });
+    const about = { schema: PROJECT_CHAT_SCHEMA, repository: name, registered, changed: false };
+    if (!registered) {
+      return { ...about, result: "no_project_chat", reason: problem ?? "not_registered" };
+    }
+    const scratch = await makeScratch(tmpRoot, "chat");
+    try {
+      const why = await whyNoProjectChat({ ...launch, repository: name, cwd: scratch.path, home });
+      return { ...about, ...(why === null ? { result: "ok" } : resultWithoutProjectChat(why)) };
+    } finally {
+      await scratch.remove();
+    }
   }
-  const { changed } = await write(name, chatId);
+  const { changed } = await write(name, chatId, { home });
   return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered: true, changed };
 }
 
@@ -181,7 +196,7 @@ async function run(gh, parsed, launch) {
     return cleanup(launch);
   }
   if (parsed.command === "project-chat") {
-    return projectChat(gh, parsed);
+    return projectChat(gh, parsed, launch);
   }
   if (parsed.command === "close") {
     return close(gh, parsed, launch);

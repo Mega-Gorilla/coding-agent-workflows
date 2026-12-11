@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { askNotedChat, askProjectChat, withPullRequestLock } from "./chats.mjs";
+import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
@@ -31,9 +31,20 @@ export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
 const comparable = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trimEnd();
 const eventId = (restId) => `issue_comment:${restId}`;
 
-// Why a chat that is noted cannot be asked any more: it is gone, or the helper
-// must not ask it again.
-const LOST_CHAT = ["chat_not_found", "chat_saw_outside_tool", "chat_unsettled"];
+// Why a chat that is noted cannot be asked any more: it is gone or put away,
+// or the helper must not ask it again.
+const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "chat_unsettled"];
+const NO_PROJECT_CHAT = ["no_project_chat", ...LOST_CHAT];
+const noProjectChat = (reason) => ({ reason: reason === "no_project_chat" ? "not_registered" : reason });
+
+// The result that a project chat which cannot be asked leads to, from what
+// `whyNoProjectChat` says.
+export function resultWithoutProjectChat({ reason, detail }) {
+  if (NO_PROJECT_CHAT.includes(reason)) {
+    return { result: "no_project_chat", ...noProjectChat(reason) };
+  }
+  return { result: reason === "cancelled" ? "cancelled" : "failed", reason, detail };
+}
 
 // The command that shows a UTF-8 file unchanged in both Windows PowerShell 5.1
 // and PowerShell 7. With their defaults, Japanese text is garbled in the sandbox
@@ -253,6 +264,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (!baseSha) {
       return answer("failed", { reason: "base_unknown", web_search: search });
     }
+    // A code review goes to another chat, but without the project chat the
+    // flow cannot end. So this is found before a review is made, not after.
+    const unusable = await whyNoProjectChat({ ...launch, repository: name, cwd: root, home });
+    if (unusable !== null) {
+      const { result, ...why } = resultWithoutProjectChat(unusable);
+      return answer(result, { ...why, web_search: search });
+    }
     // The head the latest review was of, for the diff "since last time".
     // When that review was of this same head, nothing changed since: the
     // whole diff is read again, not the step before it.
@@ -334,8 +352,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (asked.reason === "cancelled") {
         return done("cancelled", { detail: asked.detail });
       }
-      if (kind === "consistency" && ["no_project_chat", ...LOST_CHAT].includes(asked.reason)) {
-        return done("no_project_chat", { reason: asked.reason === "no_project_chat" ? "not_registered" : asked.reason });
+      if (kind === "consistency" && NO_PROJECT_CHAT.includes(asked.reason)) {
+        return done("no_project_chat", noProjectChat(asked.reason));
       }
       return done("failed", { reason: asked.reason, detail: asked.detail });
     }

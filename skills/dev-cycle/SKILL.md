@@ -48,7 +48,7 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 | --- | --- |
 | `status <target> --repo <owner/name>` | Where the pull request stands and what comes next. Read-only |
 | `check` | Whether Codex can be started safely on this computer. Uses no model |
-| `project-chat [<id>] --repo <owner/name>` | Whether the project chat is registered, or register it |
+| `project-chat [<id>] --repo <owner/name>` | Whether the project chat is registered and can be used, or register it. Uses no model |
 | `review <target> --kind <code\|consistency> --request <file> --repo <owner/name>` | One review request |
 | `cleanup` | Removes leftovers of a killed run from the temporary folder. Not the cleanup of the pull request |
 
@@ -62,8 +62,9 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 
 1. Resolve the target to `owner/name` and a number: `32`, `#32`, `owner/name#32`, a URL, or the pull request of the current branch. Keep it fixed. An Issue is not supported yet.
 2. Confirm that Node.js runs, then run `check`. Unless `result` is `ok`, do not start Codex; report the failed items.
-3. Run `status`. Go on only if `project_chat.registered` and `pr_trust.trusted` are both true.
-   - Without a project chat, stop and ask the user which Codex chat holds this project, or to create one. Register only an ID the user gives you in this conversation.
+3. Run `status` and `project-chat`. Go on only if `pr_trust.trusted` is true and the `result` of `project-chat` is `ok`. Do this at the start of every run, also one that goes on from an earlier one: without that chat the flow cannot end, so begin nothing, not even a fix, the cleanup, or a post.
+   - For `no_project_chat`, stop and ask the user which Codex chat holds this project, or to create one; Review results below says more about some reasons. Register only an ID the user gives you in this conversation.
+   - For `failed` or `cancelled`, stop and do what Review results says.
    - For an untrusted pull request, such as one from a fork, stop and tell the user why.
 4. Work where the pull request's branch is checked out and no unrelated changes are present. Otherwise, and whenever another pull request is in progress, make a dedicated worktree for this one.
 5. Judge the size, and tell the user the size and the reason in one line. The user's own choice wins.
@@ -112,9 +113,9 @@ Before each step, read the posts in `later_feedback`. They are trusted but carry
 | `stale` | Something changed, so do not act on the answer, even if it was posted. For the reason `outside_decision`, see One poster. Otherwise run `status` and write a new request. Stop after three in a row |
 | `invalid_output` | Send the same request once more. If it fails again, stop |
 | `unsafe_output` | Stop. Tell the user the `shapes`, and quote neither the answer nor the log |
-| `timeout`, `cancelled` | Stop and report. Ask again only if the user wants it. What was used in that chat is not known, so the helper does not resume it: a code review starts a new one, and a consistency check returns `no_project_chat` |
-| `no_project_chat` | Stop and ask for the project chat. For the reason `chat_saw_outside_tool`, it has to be a new one: a tool outside the reviewer's limits was used in the registered chat. For `chat_unsettled`, the last run on it is not known to have ended, so such a tool may have been used: the user may give the same ID again, unless the last result was `outside_tool_used`, or a new one |
-| `failed` | Run `status` first, because the answer may have been posted. Otherwise stop and report `reason` and `detail`. For `chat_in_use`, ask the user to close that chat in the Codex app. For `outside_tool_used`, tell the user which tool it was. That chat may hold what the tool returned, so the helper does not resume it; ask Codex again, in a new chat, only if the user wants it. For `outside_tools_not_ruled_out`, no model was started: tell the user the `detail`, and change no setting yourself |
+| `timeout`, `cancelled` | Stop and report. Ask again only if the user wants it. What was used in that chat is not known, so the helper does not resume it. After a code review, the next one starts a new chat. After a consistency check, every kind of review returns `no_project_chat` |
+| `no_project_chat` | Stop and ask for the project chat. No kind of review starts without one that can be used. For the reason `chat_archived`, the user can also bring the chat back in Codex. For the reason `chat_saw_outside_tool`, it has to be a new one: a tool outside the reviewer's limits was used in the registered chat. For `chat_unsettled`, the last run on it is not known to have ended, so such a tool may have been used: the user may give the same ID again, unless the last result was `outside_tool_used`, or a new one |
+| `failed` | Run `status` first, because the answer may have been posted. Otherwise stop and report `reason` and `detail`. For `chat_in_use`, another program of Codex, such as its app, holds a chat; never quit it yourself. When `chat` is `resumed`, it is the temporary chat of this pull request: ask the user to let that program finish and quit, then try again. Otherwise it is the project chat, which only a consistency check resumes. The code review stands. Do not go to Finish in place of a check that the size requires: the user can do the same, or give another project chat that the app does not have open, and then repeat that check. For `outside_tool_used`, tell the user which tool it was. That chat may hold what the tool returned, so the helper does not resume it; ask Codex again, in a new chat, only if the user wants it. For `outside_tools_not_ruled_out` and `project_chat_not_confirmed`, no model was started: tell the user the `detail`, and change no setting yourself |
 
 ### Findings
 
