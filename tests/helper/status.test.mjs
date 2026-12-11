@@ -571,6 +571,53 @@ test("counts completed unchanged dispute rounds per finding", () => {
   assert.deepEqual(rounds, { F1: 2, F2: 0 });
 });
 
+test("counts the reviews in a row that asked for changes", () => {
+  const no = (extra) => review("changes_requested", "F1=open", extra);
+  const fix = followup("applied", "F1=applied", { reviewed_head_sha: HEAD });
+  const count = (comments) => state(comments).review.changes_requested_in_a_row;
+  assert.equal(count([]), 0);
+  assert.equal(count([no()]), 1);
+  assert.equal(count([no(), fix, no(), fix, no()]), 3);
+  // Also over several workflows, and a question neither counts nor ends it.
+  assert.equal(count([no(), no({ workflow_id: WF2 }), review("commented"), no()]), 3);
+  // An approval, and a review that could not go on, start it again.
+  assert.equal(count([no(), no(), review("approved")]), 0);
+  assert.equal(count([no(), no(), review("approved"), no()]), 1);
+  assert.equal(count([no(), review("blocked"), no()]), 1);
+  // So does the user's answer to a required request, and nothing less.
+  const said = (result, extra) => [no(), no(), no(), userRequest("waiting", extra), ...(result ? [userRequest(result, extra)] : [])];
+  for (const result of ["answered", "withdrawn"]) {
+    assert.equal(count(said(result)), 0);
+    assert.equal(count([...said(result), no()]), 1);
+  }
+  for (const other of [said(null), said("declined"), said("answered", { required: "no" })]) {
+    assert.equal(count(other), 3);
+  }
+  // A post nobody can rely on changes nothing.
+  assert.equal(count([no(), no(), { body: review("approved"), author: "outsider" }, no()]), 3);
+});
+
+test("a proposal without a push goes to the reviewer, and the count waits for the answer", () => {
+  const no = review("changes_requested", "F1=open");
+  const proposal = followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD });
+  const asked = state([no, no, no, proposal]);
+  assert.equal(asked.next, "review");
+  assert.equal(asked.review.changes_requested_in_a_row, 3);
+  // Agreed with something left to fix, and agreed with nothing left.
+  assert.equal(state([no, no, no, proposal, no]).next, "followup");
+  assert.equal(state([no, no, no, proposal, review("approved", "F1=resolved")]).next, "cleanup");
+  const check = consistency("changes_requested", { finding_statuses: "F1=open" });
+  assert.equal(state([review("approved"), cleanup("clean"), check, proposal]).next, "consistency");
+});
+
+test("counts the consistency checks in a row that asked for changes on their own", () => {
+  const no = consistency("changes_requested", { finding_statuses: "F1=open" });
+  const counts = (comments) => ((result) => [result.review.changes_requested_in_a_row, result.consistency.changes_requested_in_a_row])(state(comments));
+  assert.deepEqual(counts([review("approved"), no, review("changes_requested", "F2=open"), review("approved"), no, no]), [0, 3]);
+  assert.deepEqual(counts([no, no, consistency("needs_user_decision"), no]), [0, 1]);
+  assert.deepEqual(counts([review("changes_requested", "F2=open"), no, no, userRequest("waiting"), userRequest("answered"), no]), [0, 1]);
+});
+
 test("a merged or closed pull request needs nothing", () => {
   const merged = state([review("approved")], { pr: { ...snapshot().pr, state: "merged" } });
   assert.equal(merged.state, "merged");

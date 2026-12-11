@@ -56,7 +56,7 @@ by.Scotty
 | `request_id` | A new UUID for each request, from a command such as `[guid]::NewGuid()`. The result repeats it; that is what ties the two together |
 | `head_sha` | `target.head_sha` at the time of posting |
 | `items` | The findings that wait for it, such as `F2,F4`, or `none`. The result repeats it |
-| `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the step is a decision about what was agreed. Only `yes` stops the flow. The result repeats it |
+| `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the flow stops for a decision of the user. Only `yes` stops the flow. The result repeats it |
 | `state` | `waiting` in the request. In the result: `answered`, the user gave what was asked, or decided, whichever way; `declined`, the user said no to the step; `withdrawn`, the user said that the requirement changed, and the body says what it is now |
 
 - Put in no secrets, and nothing from behind a login beyond the point that matters.

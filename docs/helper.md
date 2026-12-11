@@ -45,10 +45,10 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | --- | --- |
 | `target` | リポジトリ、番号、`head_sha`、base ブランチと、その現在の先頭（`base_sha`）。状態は、この 2 つの版に対する答えである |
 | `pr_trust` | PR を信頼できるかどうか。フォークからの PR と、push 権限のない作者の PR は、信頼しない |
-| `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、指摘ごとの状態、読み飛ばされた指摘（`passed_over`） |
+| `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、指摘ごとの状態、読み飛ばされた指摘（`passed_over`）、修正を求めるレビューが続いた回数（`changes_requested_in_a_row`） |
 | `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
 | `cleanup` | 整理が済んだか、対象外か、判断待ちの項目 |
-| `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ）。最新の記録の、指摘ごとの状態（`findings`）と、それに対する対応記録（`followup`）、その対応の結果が現在の `HEAD` かどうか（`followup_for_current_head`）。読み飛ばされた指摘（`passed_over`） |
+| `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ）。最新の記録の、指摘ごとの状態（`findings`）と、それに対する対応記録（`followup`）、その対応の結果が現在の `HEAD` かどうか（`followup_for_current_head`）。読み飛ばされた指摘（`passed_over`）。修正を求める確認が続いた回数（`changes_requested_in_a_row`） |
 | `user_requests` | ユーザーへの依頼と、その結果 |
 | `later_feedback` | 最新のレビュー記録より後の、記録を持たない信頼できる投稿。内容はエージェントが読む |
 | `unexpected_decisions` | ヘルパーが最後に答えた後に、ヘルパーの外から投稿された判定。ヘルパーがまだ一度も答えを投稿していない PR では、空になる |
@@ -98,6 +98,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 - 自由な文章の内容は判断しません。記録のないコメントを、承認や指摘として扱いません。正式なレビューで、現在の `HEAD` に「変更を求める」が付いた場合だけ、承認の後でも `waiting_fix` を返します。
 - 同じ指摘の対立が何往復したかは、コードレビューと整合性の確認のそれぞれについて、記録の並びから数えるだけです（`unchanged_dispute_rounds`）。数えるのは、同じ `workflow_id` の中だけです。同じ理由の繰り返しかどうかは、判断しません。
+- 修正を求める判定が何回続いたかも、コードレビューと整合性の確認のそれぞれについて、数えるだけです（`changes_requested_in_a_row`）。流れが違っても続けて数えます。承認か、`blocked` や `needs_user_decision` の判定か、必須のユーザーへの依頼への回答（`answered` か `withdrawn`）があると、0 に戻ります。質問（`commented`）は、数えず、0 にも戻しません。
 - プロジェクトのチャットについては、手元の控えに登録があるかどうかだけを返します。そのチャットを実際に使えるかどうかは、確かめません。控えの場所と形式は仮のものです。
 - Issue を対象にした状態は、返しません。
 

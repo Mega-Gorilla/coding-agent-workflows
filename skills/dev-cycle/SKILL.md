@@ -17,7 +17,8 @@ An explicit `/dev-cycle <target>` or `$dev-cycle <target>` invocation authorizes
 - the helper's checks and reviews. Each review runs Codex under the user's own account, and the helper posts the answer as a comment;
 - scoped edits, relevant validation, and normal commits and pushes to the pull request's branch;
 - follow-up, answer, and cleanup comments on that pull request, and records of requests to the user;
-- behavior-preserving cleanup, with deletion only under the rules of `pr-cleanup`.
+- behavior-preserving cleanup, with deletion only under the rules of `pr-cleanup`;
+- once the reviewer agreed to a rework (see Rework): edits of the linked Issue, and a new Issue for what moved out, in the same repository.
 
 It does not authorize merge, close, force-push, history rewriting, branch deletion, unrelated changes, changes to the reviewer's permissions, or any write to another repository.
 
@@ -117,6 +118,10 @@ Before each step, read the posts in `later_feedback`. They are trusted but carry
 
 Run one `pr-followup` cycle: check each finding against the code, fix what is right, answer what is wrong with evidence, validate, push, and post one response.
 
+- `changes_requested_in_a_row`, in `review` for a code review and in `consistency` for a consistency check, shows when fixes alone do not end the reviews. At 3 or more, rework the approach before you fix anything (see Rework), and at 6 or more once again; the responses posted since the count began show whether you did. At 9 or more, stop, as a required step (see Requests to the user), and say for every open finding what you recommend. Recording the result starts the count again.
+- A finding that does not happen in the way the change is used need not be fixed, and a smaller fix than the one asked for may do: answer with the evidence, and do not grow the change for a case that nobody has. Never do so when it touches an acceptance criterion, what worked before, a secret, data loss, safety, or harm that cannot be undone.
+- Answer a finding that the user decided to pass over `not_applied`, with that decision.
+- Suggestions have no ID and need no fix. Do not push for them alone; list the ones you leave in the final report.
 - If an open finding has `unchanged_dispute_rounds` of 2 or more and neither side has new evidence, stop and show both positions. The user decides. The findings of a code review are in `review.findings`, those of a consistency check in `consistency.findings`.
 - If `state_reasons` is `consistency_findings`, answer `consistency.record`: the response carries its `workflow_id` and finding IDs, its `head_sha` as `reviewed_head_sha`, and `origin_event_id: none`. A pushed fix goes back to code review; otherwise `status` asks for the consistency check again. Findings keep being the same dispute after a push, when the new workflow gives them new IDs, so compare them with the earlier records before you answer.
 - If `state_reasons` is `passed_over_findings` or `passed_over_consistency_findings`, a later approval says nothing about findings that were open. `review.passed_over` or `consistency.passed_over` names them. For each entry without a `followup`, answer the post in its `event`: the response carries its `workflow_id` and finding IDs, its `head_sha` as `reviewed_head_sha`, and `origin_event_id: none`, in one comment for each such post. A response answers only the findings it names. The next request then carries them ([references/request.md](references/request.md)).
@@ -132,21 +137,34 @@ Only when `next` is `cleanup`, run one `pr-cleanup` cycle and always post its re
 
 ### Before every push
 
-What was agreed is the user's to change: the acceptance criteria, the scope, compatibility, and earlier decisions. Find it in the linked Issue, the decisions recorded there, the plan, and this conversation.
+Before each push, of a fix and of a cleanup alike, compare everything it changes, defaults and side effects included, with what was agreed: the acceptance criteria, the scope, compatibility, and earlier decisions. Find it in the linked Issue, the decisions recorded there, the plan, and this conversation.
 
-- Before each push, of a fix and of a cleanup alike, compare everything it changes, defaults and side effects included, with each of these. If it goes against one, or settles for leaving one unmet, do not push and do not answer the finding: ask first, as a required step (below). That holds also when the reviewer asked for the change and when the change is right. Naming the effect in a report is not asking.
+- If it goes against one, or settles for leaving one unmet, do not push it: rework first. That holds also when the reviewer asked for the change and when the change is right. Naming the effect in a report is not enough. A cleanup leaves such a change out, as `needs_decision`.
 - Moving an acceptance criterion to another Issue is such a change too, even with nothing to push.
 - Decide the rest yourself and go on, unless another rule here stops you. Write what you decided and why into the response, so that the reviewer can check it.
 
+### Rework
+
+A rework changes the approach, or what was agreed, instead of fixing one more finding. It does not stop the flow: you propose it, the reviewer judges it, and you carry it out once you both agree.
+
+1. **Propose.** Find out why findings keep coming, or why the fix goes against what was agreed. Choose the smallest change that settles it: undo an earlier fix, narrow the scope, move a part to another Issue, or change what the Issue asks for. Push nothing of it yet. Put it into the response to the findings, under 「見直しの案」: what changes, before and after, why, what is lost, and what becomes of each finding. A finding that waits for it is `not_applied`, which here is no dispute.
+2. **Ask.** The next request carries the proposal ([references/request.md](references/request.md)). The review answers it under 「見直しの案への答え」.
+3. **Agreed:** carry it out before any other step. Change the code, and the plan on the branch. In the linked Issue, keep the original words, mark what changed, and add a section 「見直しの記録」 with before, after, the reason, and the review that agreed. Open an Issue for what moved out. Then go on with the Loop.
+4. **Not agreed:** take up what the reviewer proposes, or propose something better, once. If you still do not agree, stop, as a required step.
+
+- Never loosen a criterion to get the approval. The reason has to lie in the purpose of the change, and the proposal says what is lost.
+- Some changes are the user's, whatever the reviewer says: one that affects production, stored data, cost, or safety, one that cannot be undone, and one that goes against what the user said in this conversation. Stop and ask first, as a required step.
+- A change of what was agreed holds until the user's final decision, which may undo it. Every request after it gives the original terms next to the change, and the final report opens with it.
+
 ## Requests to the user
 
-Some steps need the user: a decision about what was agreed, an operation that was refused, a login, an administrator's command, a check the reviewer could not make. Never skip one quietly.
+Some steps need the user: a decision that is theirs, an operation that was refused, a login, an administrator's command, a check the reviewer could not make. Never skip one quietly.
 
 An operation is refused when the user denies it, or when it is blocked without a prompt. Either way, do not reach the same end in another way, and change no permission setting yourself. A denial may end your turn; then take it up first when the user writes next.
 
 | The step is | Do |
 | --- | --- |
-| required: without it an acceptance criterion cannot be met or judged, what was agreed would change, or this flow cannot go on | Post the request record, then stop and ask here: which step, why it is needed, why it was refused, and what the user can do. If the record itself cannot be posted, ask without it |
+| required: without it an acceptance criterion cannot be met or judged, or this flow cannot go on | Post the request record, then stop and ask here: which step, why it is needed, why it was refused, and what the user can do. If the record itself cannot be posted, ask without it |
 | optional | Go on. Name it as unverified in the next comment you post on the pull request, and in the final report |
 
 - For a decision, show the choices, what each one changes, and the one you recommend. If one of them changes the Issue, ask in the same question whether to edit it.
@@ -179,10 +197,11 @@ The result holds for one pair of `head_sha` and `base_sha`, so confirm the pair 
 
 Then report in Japanese:
 
+- first, if there was a rework: what it changed, before and after, why, what is lost, and what of it the user now confirms or undoes;
 - the pull request, and the full `head_sha` and `base_sha` the result holds for;
 - what was reviewed, each finding and what became of it, and the validation that ran;
 - the cleanup result, and the consistency result or that it was skipped because the size is 小;
-- what the user should look at: unverified items, rejected findings, `deferred` and `needs_decision` items, and checks that are failing or pending;
+- what the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, and checks that are failing or pending;
 - where the worktree is, if one was made.
 
 Merging is the user's decision. A later push, or a base branch that moves, makes this result out of date.

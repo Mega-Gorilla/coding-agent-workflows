@@ -116,23 +116,101 @@ test("the flow goes on without asking only where a refused operation is known to
   assert.ok(!/trial version|go-ahead in this conversation/.test(skill));
 });
 
-test("a change of what was agreed stops before the push and is recorded as required", async () => {
+test("a change of what was agreed is reworked with the reviewer before the push", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
-  const push = /\n### Before every push\n([\s\S]*?)\n## /.exec(skill)[1];
+  const push = /\n### Before every push\n([\s\S]*?)\n### /.exec(skill)[1];
   const line = (start) => push.split("\n").find((found) => found.startsWith(start));
-  for (const part of ["the acceptance criteria", "the scope", "compatibility", "earlier decisions"]) {
-    assert.ok(line("What was agreed is the user's to change:").includes(part), part);
+  for (const part of ["of a fix and of a cleanup alike", "the acceptance criteria", "the scope", "compatibility", "earlier decisions"]) {
+    assert.ok(line("Before each push,").includes(part), part);
   }
-  for (const part of ["of a fix and of a cleanup alike", "do not push and do not answer the finding", "as a required step", "also when the reviewer asked for the change", "Naming the effect in a report is not asking."]) {
-    assert.ok(line("- Before each push").includes(part), part);
+  for (const part of ["do not push it: rework first", "also when the reviewer asked for the change", "Naming the effect in a report is not enough."]) {
+    assert.ok(line("- If it goes against one").includes(part), part);
   }
   // What stays inside the agreement does not stop the flow.
   assert.ok(line("- Decide the rest yourself and go on"));
-  // The two places that say what is required agree with it.
-  const requests = /\n## Requests to the user\n([\s\S]*?)\n## /.exec(skill)[1];
-  assert.ok(requests.split("\n").find((found) => found.startsWith("| required:")).includes("what was agreed would change"));
+});
+
+test("a rework goes on once the reviewer agrees, and leaves the user what is theirs", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const section = (name, end) => new RegExp(`\\n#+ ${name}\\n([\\s\\S]*?)\\n${end} `).exec(skill)[1];
+  const rework = section("Rework", "##");
+  const line = (start) => rework.split("\n").find((found) => found.startsWith(start));
+  const has = (start, ...parts) => parts.forEach((part) => assert.ok(line(start).includes(part), part));
+  assert.ok(rework.includes("It does not stop the flow"));
+  has("1. **Propose.**", "undo an earlier fix", "narrow the scope", "another Issue", "change what the Issue asks for", "Push nothing of it yet.", "「見直しの案」", "what is lost");
+  has("2. **Ask.**", "「見直しの案への答え」");
+  has("3. **Agreed:**", "the plan on the branch", "In the linked Issue, keep the original words", "「見直しの記録」", "Then go on with the Loop.");
+  has("4. **Not agreed:**", "once", "stop, as a required step");
+  // What neither of the two may settle.
+  has("- Never loosen a criterion to get the approval.", "the proposal says what is lost");
+  has("- Some changes are the user's", "production", "stored data", "cost", "safety", "cannot be undone", "what the user said in this conversation", "Stop and ask first, as a required step.");
+  has("- A change of what was agreed holds until the user's final decision", "gives the original terms next to the change", "the final report opens with it");
+  // The other places agree with it.
+  assert.ok(section("Authorization", "##").includes("once the reviewer agreed to a rework (see Rework): edits of the linked Issue"));
+  assert.ok(section("Authorization", "##").includes("in the same repository"));
+  assert.ok(section("Finish", "##").includes("- first, if there was a rework: what it changed, before and after, why, what is lost,"));
   const reference = await read("skills/dev-cycle/references/user-request.md");
-  assert.ok(reference.split("\n").find((found) => found.startsWith("| `required` |")).includes("a decision about what was agreed"));
+  assert.ok(reference.split("\n").find((found) => found.startsWith("| `required` |")).includes("if the flow stops for a decision of the user"));
+});
+
+test("reviews that keep asking for changes lead to a rework, and stop only after two", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const rule = skill.split("\n").find((found) => found.startsWith("- `changes_requested_in_a_row`"));
+  for (const part of ["At 3 or more, rework the approach before you fix anything", "at 6 or more once again", "At 9 or more, stop, as a required step", "Recording the result starts the count again."]) {
+    assert.ok(rule.includes(part), part);
+  }
+  // Both counts the rule reads are in `status`.
+  const status = computeStatus(snapshot());
+  assert.deepEqual([status.review.changes_requested_in_a_row, status.consistency.changes_requested_in_a_row], [0, 0]);
+  // What the user passes over reaches the reviewer.
+  const [code] = await templates();
+  assert.ok(/## ユーザーが確認した結果\n\n<[^>]*見送ると決めた指摘[^>]*>/.test(code));
+  assert.ok(code.includes("ユーザーが見送ると決めた指摘は、解決済みにしてください。"));
+});
+
+test("a request shows a rework for what it is, next to the original terms", async () => {
+  const text = await read("skills/dev-cycle/references/request.md");
+  const proposal = /\n### While a rework is proposed\n([\s\S]*?)\n## Consistency check/.exec(text)[1];
+  assert.ok(proposal.includes("in a code review and in a consistency check alike"));
+  for (const part of ["## 見直しの案", "変更前", "変更後", "理由", "失うもの", "### 見直しの案への答え", "「合意」か「反対」", "承認を得るために条件を緩める案", "本番、保存されたデータ、費用、安全に影響する案", "元に戻せない案", "ユーザーの判断が要る", "直るまで未解決のまま"]) {
+    assert.ok(proposal.includes(part), part);
+  }
+  // The helper checks that a review of the same HEAD read the whole diff.
+  assert.ok(proposal.includes("A code review reads the whole diff again, also on the same HEAD"));
+  // The place it goes to, what stays in every later request, and who looks at it again.
+  const [code, consistency] = await templates();
+  for (const template of [code, consistency]) {
+    assert.ok(template.includes("\n## 進め方\n"));
+    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、合意したレビュー。[^>]*>\n/);
+    assert.ok(template.includes("元の文のまま"));
+  }
+  assert.ok(consistency.includes("見直しで変えたことも、同じように確かめてください。"));
+  // The rule against arguing for approval names both exceptions.
+  const rule = text.split("\n").find((found) => found.startsWith("- State what was done and why."));
+  assert.ok(rule.includes("「ユーザーが確認した結果」") && rule.includes("a rework you propose, with what it costs"));
+});
+
+test("a problem that does not happen in actual use keeps no approval back, and a grave one always does", async () => {
+  const [code] = await templates();
+  const line = (start) => code.split("\n").find((found) => found.startsWith(start));
+  for (const part of ["受け入れ条件", "確かめられない", "実際の使い方で起き", "いままでの動作", "まれでも", "秘密の漏れ", "データの消失", "安全の低下", "元に戻せない害"]) {
+    assert.ok(line("| 指摘（直すまで承認しない） |").includes(part), part);
+  }
+  for (const part of ["実際の使い方では起きない", "合意した範囲の外の改善"]) {
+    assert.ok(line("| 任意の提案（承認を妨げない） |").includes(part), part);
+  }
+  // Not the weight decides, and what is not known counts as a finding.
+  assert.ok(code.includes("重さではなく、この表で決めてください。"));
+  assert.ok(code.includes("分からない場合は、指摘にしてください。"));
+  // What the reviewer decides it from is in the request, and the finding shows it.
+  assert.ok(line("- 実際の使い方: <"));
+  assert.ok(line("2. 指摘。").includes("どの経路を通って起きるか"));
+  // The implementer keeps to the same line.
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const own = skill.split("\n").find((found) => found.startsWith("- A finding that does not happen in the way the change is used"));
+  for (const part of ["answer with the evidence", "Never do so when it touches an acceptance criterion, what worked before, a secret, data loss, safety, or harm that cannot be undone."]) {
+    assert.ok(own.includes(part), part);
+  }
 });
 
 test("tests the sandbox kept from running are no finding by themselves, and never count as checked", async () => {
