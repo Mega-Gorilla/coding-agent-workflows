@@ -159,7 +159,7 @@ test("the line about the reviewer names what is known, and nothing that must not
     [null, unknown],
     [undefined, unknown],
     [{ model: null, reasoning_effort: "xhigh" }, unknown],
-    ...["", " ", "model-x.1\n", "model x", "model-x)", "<!-- x -->", "`x`", "[x](y)", "@x", "モデル", "x".repeat(101), 6, ["model-x.1"], SECRET, `model/${SECRET}`].map((model) => [{ model, reasoning_effort: "xhigh" }, unknown]),
+    ...["", " ", "model-x.1\n", "model x", "model-x)", "<!-- x -->", "`x`", "[x](y)", "@x", "モデル", "x".repeat(101), 6, ["model-x.1"], SECRET, `model/${SECRET}`, PROJECT_CHAT, `model-${PROJECT_CHAT.toUpperCase()}`].map((model) => [{ model, reasoning_effort: "xhigh" }, unknown]),
   ]) {
     assert.equal(reviewerLine(understoodModel(used)), wanted, JSON.stringify(used));
   }
@@ -177,10 +177,12 @@ for (const kind of ["code", "consistency"]) {
       [{}, { model: "model y -->" }, ...unknown],
       [{}, { model: "model-y)\n<!-- coding-agent-request-id:v1 00000000000000000000000000000000 -->" }, ...unknown],
       [{}, { model: SECRET }, ...unknown],
+      [{}, { model: PROJECT_CHAT }, ...unknown],
       // With a model chosen, one that is not known is no other model.
       [{ codex: CHOICE }, {}, "model-x.1, reasoning effort: xhigh", CHOICE],
       [{ codex: CHOICE }, { model: "model y -->" }, ...unknown],
       [{ codex: CHOICE }, { model: SECRET }, ...unknown],
+      [{ codex: CHOICE }, { model: `model-${PROJECT_CHAT}` }, ...unknown],
     ]) {
       await lab(async (context) => {
         await choose(context, settings);
@@ -188,7 +190,9 @@ for (const kind of ["code", "consistency"]) {
         await context.setState({ behavior });
         const result = await context.run(file, kind);
         assert.deepEqual([result.result, result.model.used], ["posted", used], JSON.stringify([settings, behavior]));
-        assert.ok(!JSON.stringify(result).includes(SECRET));
+        for (const hidden of [SECRET, PROJECT_CHAT]) {
+          assert.ok(!JSON.stringify([result, context.gh.posted]).includes(hidden));
+        }
         const { answer } = await context.state();
         const [comment, ...more] = context.gh.posted;
         assert.deepEqual(more, []);

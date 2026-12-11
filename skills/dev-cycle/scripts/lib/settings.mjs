@@ -10,7 +10,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { bridgeHome } from "./registry.mjs";
+import { bridgeHome, holdsChatId } from "./registry.mjs";
 import { withoutByteOrderMark } from "./request.mjs";
 import { secretShapes } from "./secrets.mjs";
 
@@ -71,10 +71,13 @@ export async function readModelChoice({ home = bridgeHome() } = {}) {
 
 // What a record of Codex says about the model of a run, as far as it can be
 // used: { model, reasoning_effort }, or null when the model is not known. The
-// values go into a comment, so one in another form than the settings allow, or
-// in the shape of a secret, counts as not known.
+// values go into a comment, so one in another form than the settings allow, in
+// the shape of a secret, or with a chat id counts as not known.
 export function understoodModel(recorded) {
-  const understood = (field) => (hasForm(field, recorded?.[field]) && secretShapes(recorded[field]).length === 0 ? recorded[field] : null);
+  const understood = (field) => {
+    const value = recorded?.[field];
+    return hasForm(field, value) && secretShapes(value).length === 0 && !holdsChatId(value) ? value : null;
+  };
   const model = understood("model");
   return model === null ? null : { model, reasoning_effort: understood("reasoning_effort") };
 }
