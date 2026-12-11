@@ -171,6 +171,6 @@ Claude Code のデスクトップアプリには、専用の作業ツリーで�
 | `pr-cleanup` | 承認後に 1 回実行する手順として、新しい入口から使う。整理するものがなかったときの記録に対応する（[12 章](README.md#12-決定事項) の 8）。この組み込みは、[#8](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/8) が残していた接続の判断の結論である | C |
 | `pr-merge` | マージ前の確認を、[3.3](helper.md#33-状態の考え方) の「完了可能」の判定に合わせる。承認が現在の `HEAD` に対するものか、整理が済んでいるか、ユーザーの最終確認（[5.4](flow.md#54-ユーザーの最終確認とマージ)）が現在の `HEAD` に対して済んでいるかを確かめる。ユーザーが承認した完全な SHA を受け取り、`--match-head-commit` でマージをその SHA に固定する（この部分は子 H で先に入れる） | G |
 | `startup-status` | 事前レビューの記録と整理の記録を、進捗の表示に含める | G |
-| `pr-review-watch`、`pr-followup-watch`、`pr-review-loop`、`pr-followup-loop` | 削除する。`dev-cycle` が同じ役割を担うので、`dev-cycle` の試験版の制限（[5.2](flow.md#52-流れ)）を外すときに削除する。試験版の間は残す。代わりの手段を `docs/migration.md` に書く。戻す必要が出た場合は、削除前の版を Git の履歴から使う（[12 章](README.md#12-決定事項) の 5） | G |
+| `pr-review-watch`、`pr-followup-watch`、`pr-review-loop`、`pr-followup-loop` | 削除する。`dev-cycle` が同じ役割を担うので、`dev-cycle` の試験版を終えるときに削除する（[8.1](README.md#81-試験版と自動運用)）。試験版の間は残す。代わりの手段を `docs/migration.md` に書く。戻す必要が出た場合は、削除前の版を Git の履歴から使う（[12 章](README.md#12-決定事項) の 5） | G |
 
 `CLAUDE.md` は、実行プログラムを追加しないと定めていた。この制限は、ヘルパーのコードを最初に追加する子 B で、[2.3](README.md#23-やらないこと) と [3.1](helper.md#31-コマンド) の方針に書き換えた。決まりに反するコードが `main` に入る期間を作らないためである。子 C では、`CLAUDE.md` にある Skill の決まり（`pr-cleanup` をほかの流れに組み込まない、など）を新しい方式に合わせて書き換え、既存の Skill からの移行方法を `docs/migration.md` に追記した（[#36](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/36)）。

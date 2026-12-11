@@ -524,6 +524,22 @@ function disputeRounds(workflow) {
   return rounds;
 }
 
+// How many of the newest reviews in a row asked for changes. An approval, a
+// review that could not go on, and the user's answer to a required request
+// start the count again; a question changes nothing. What follows from the
+// number is for the agents to decide.
+function changesRequestedInARow(reviews, lastDecided) {
+  let count = 0;
+  for (const record of [...reviews].reverse()) {
+    const { decision } = record.data;
+    if ((lastDecided && !after(record, lastDecided)) || !["changes_requested", "commented"].includes(decision)) {
+      break;
+    }
+    count += decision === "changes_requested" ? 1 : 0;
+  }
+  return count;
+}
+
 // Findings of the latest review, with the implementer's latest answer.
 function findingStates({ workflow, latestReview, answer }) {
   if (!latestReview) {
@@ -664,6 +680,9 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const consistencyRecord = consistencyReviews.at(-1) ?? null;
   const consistency = consistencyState(snapshot, consistencyReviews, of("followup"));
   const userRequests = userRequestStates(of("user-request"), diagnostics);
+  // The user's latest answer to a required request.
+  const decided = userRequests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
+  const lastDecided = of("user-request").filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
 
   const result = {
     schema: SCHEMA,
@@ -694,10 +713,11 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       for_current_head: Boolean(latestReview && latestReview.data.head_sha === head),
       findings: findingStates(selection),
       passed_over: skipped,
+      changes_requested_in_a_row: changesRequestedInARow(of("review"), lastDecided),
     },
     followup: { latest: reference(answer), for_current_head: answerIsCurrent },
     cleanup,
-    consistency,
+    consistency: { ...consistency, changes_requested_in_a_row: changesRequestedInARow(consistencyReviews, lastDecided) },
     user_requests: userRequests,
     later_feedback: later.map(({ event }) => event.id),
     unexpected_decisions: unexpectedDecisions(decisions),

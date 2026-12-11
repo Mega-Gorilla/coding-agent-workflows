@@ -571,6 +571,99 @@ test("counts completed unchanged dispute rounds per finding", () => {
   assert.deepEqual(rounds, { F1: 2, F2: 0 });
 });
 
+test("counts the reviews in a row that asked for changes", () => {
+  const no = (extra) => review("changes_requested", "F1=open", extra);
+  const fix = followup("applied", "F1=applied", { reviewed_head_sha: HEAD });
+  const count = (comments) => state(comments).review.changes_requested_in_a_row;
+  assert.equal(count([]), 0);
+  assert.equal(count([no()]), 1);
+  assert.equal(count([no(), fix, no(), fix, no()]), 3);
+  // Also over several workflows, and a question neither counts nor ends it.
+  assert.equal(count([no(), no({ workflow_id: WF2 }), review("commented"), no()]), 3);
+  // An approval, and a review that could not go on, start it again.
+  assert.equal(count([no(), no(), review("approved")]), 0);
+  assert.equal(count([no(), no(), review("approved"), no()]), 1);
+  assert.equal(count([no(), review("blocked"), no()]), 1);
+  // So does the user's answer to a required request, and nothing less.
+  const said = (result, extra) => [no(), no(), no(), userRequest("waiting", extra), ...(result ? [userRequest(result, extra)] : [])];
+  for (const result of ["answered", "withdrawn"]) {
+    assert.equal(count(said(result)), 0);
+    assert.equal(count([...said(result), no()]), 1);
+  }
+  for (const other of [said(null), said("declined"), said("answered", { required: "no" })]) {
+    assert.equal(count(other), 3);
+  }
+  // A post nobody can rely on changes nothing.
+  assert.equal(count([no(), no(), { body: review("approved"), author: "outsider" }, no()]), 3);
+});
+
+test("a rework goes to the reviewer, then to the implementer, and back, before any approval counts", () => {
+  // What the rules of a request ask for: the review that agrees keeps the
+  // findings open, and the one that has seen the rework resolves them.
+  const proposal = followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD });
+  const carried = (head) => followup("applied", "F1=applied", { reviewed_head_sha: HEAD, result_head_sha: head });
+  const moved = { pr: { ...snapshot().pr, head_sha: NEWER } };
+
+  const no = review("changes_requested", "F1=open");
+  const proposed = [no, no, no, proposal];
+  assert.equal(state(proposed).next, "review");
+  assert.equal(state(proposed).review.changes_requested_in_a_row, 3);
+  const agreed = [...proposed, no];
+  assert.equal(state(agreed).next, "followup");
+  // Carried out on GitHub only, and with a push.
+  assert.equal(state([...agreed, carried(HEAD)]).next, "review");
+  assert.equal(state([...agreed, carried(NEWER)], moved).next, "review");
+  assert.equal(state([...agreed, carried(HEAD), review("approved", "F1=resolved")]).next, "cleanup");
+  // What stops the flow comes before an agreed rework.
+  assert.equal(state([...agreed, userRequest("waiting")]).next, "user");
+  assert.equal(state([...agreed, userRequest("waiting"), userRequest("declined")]).next, "user");
+  assert.equal(state([...agreed, userRequest("waiting"), userRequest("answered")]).next, "followup");
+  assert.equal(state(agreed, { events_truncated: true }).next, "user");
+  assert.equal(state(agreed, { pr: { ...snapshot().pr, state: "closed" } }).next, "none");
+  // The Skill acts on an agreement only while the review that gave it is the
+  // newest one, and about the current head.
+  const agreeing = `issue_comment:${100 + agreed.length - 1}`;
+  const holds = (comments, overrides) => {
+    const { review: { latest, for_current_head: current }, next } = state(comments, overrides);
+    return [latest.event === agreeing && current, current, next];
+  };
+  assert.deepEqual(holds(agreed), [true, true, "followup"]);
+  // Another push ends it, with and without a response.
+  assert.deepEqual(holds(agreed, moved), [false, false, "review"]);
+  assert.deepEqual(holds([...agreed, carried(NEWER)], moved), [false, false, "review"]);
+  // A review of that push agrees to nothing by itself, though it is about the
+  // current head. Nor does one more review of the same head.
+  assert.deepEqual(holds([...agreed, review("changes_requested", "F1=open", { head_sha: NEWER })], moved), [false, true, "followup"]);
+  assert.deepEqual(holds([...agreed, no]), [false, true, "followup"]);
+
+  const check = consistency("changes_requested", { finding_statuses: "F1=open" });
+  const asked = [review("approved"), cleanup("clean"), check, proposal];
+  assert.equal(state(asked).next, "consistency");
+  assert.equal(state([...asked, check]).next, "followup");
+  assert.equal(state([...asked, check, userRequest("waiting")]).next, "user");
+  // So it is with a check, which also ends with its base.
+  const checked = `issue_comment:${100 + asked.length}`;
+  const stands = (overrides, ...more) => {
+    const { consistency: { record, valid }, next } = state([...asked, check, ...more], overrides);
+    return [record.event === checked && valid, valid, next];
+  };
+  assert.deepEqual(stands(), [true, true, "followup"]);
+  assert.deepEqual(stands({ base_sha: BASE2 }), [false, false, "consistency"]);
+  assert.deepEqual(stands(moved), [false, false, "review"]);
+  assert.deepEqual(stands({ base_sha: BASE2 }, consistency("changes_requested", { finding_statuses: "F1=open", base_sha: BASE2 })), [false, true, "followup"]);
+  assert.equal(state([...asked, check, carried(HEAD)]).next, "consistency");
+  assert.equal(state([...asked, check, carried(NEWER)], moved).next, "review");
+  assert.equal(state([...asked, check, carried(HEAD), consistency("approved", { finding_statuses: "F1=resolved" })]).next, "final_confirmation");
+});
+
+test("counts the consistency checks in a row that asked for changes on their own", () => {
+  const no = consistency("changes_requested", { finding_statuses: "F1=open" });
+  const counts = (comments) => ((result) => [result.review.changes_requested_in_a_row, result.consistency.changes_requested_in_a_row])(state(comments));
+  assert.deepEqual(counts([review("approved"), no, review("changes_requested", "F2=open"), review("approved"), no, no]), [0, 3]);
+  assert.deepEqual(counts([no, no, consistency("needs_user_decision"), no]), [0, 1]);
+  assert.deepEqual(counts([review("changes_requested", "F2=open"), no, no, userRequest("waiting"), userRequest("answered"), no]), [0, 1]);
+});
+
 test("a merged or closed pull request needs nothing", () => {
   const merged = state([review("approved")], { pr: { ...snapshot().pr, state: "merged" } });
   assert.equal(merged.state, "merged");
