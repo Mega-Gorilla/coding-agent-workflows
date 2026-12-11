@@ -138,8 +138,18 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   const has = (start, ...parts) => parts.forEach((part) => assert.ok(line(start).includes(part), part));
   assert.ok(rework.includes("It does not stop the flow"));
   has("1. **Propose.**", "undo an earlier fix", "narrow the scope", "another Issue", "change what the Issue asks for", "Push nothing of it yet.", "「見直しの案」", "what is lost");
-  has("2. **Ask.**", "「見直しの案への答え」");
-  has("3. **Agreed:**", "the plan on the branch", "In the linked Issue, keep the original words", "「見直しの記録」", "Then go on with the Loop.");
+  has("1. **Propose.**", "name the Issue it stands in and the version you read", "name none and edit none later");
+  has("2. **Ask.**", "「見直しの案への答え」", "To agree is not to approve", "until a later review has seen it carried out", "that approval does not count: request another review once it is carried out");
+  has("3. **Agreed:**", "before any other step, also in a new session", "what an interrupted run already did");
+  has("   - Read the named Issue again.", "a decision about them, changed since that version", "other than by such a run", "edit nothing and propose again");
+  has("   - Change the code,", "the plan on the branch");
+  has("   - In the named Issue, and no other,", "keep the original words", "「見直しの記録」");
+  has("   - Say in the response what you carried out", "also when nothing was pushed", "go on with the Loop");
+  // The terms are checked before anything is written.
+  const steps = ["   - Read the named Issue again.", "   - Change the code,", "   - In the named Issue, and no other,"].map((start) => rework.indexOf(start));
+  assert.deepEqual([...steps].sort((a, b) => a - b), steps);
+  // A new session finds it before it follows `next`.
+  assert.ok(section("Loop", "#+").includes("A rework that was agreed on and is not carried out yet comes before anything `next` says"));
   has("4. **Not agreed:**", "once", "stop, as a required step");
   // What neither of the two may settle.
   has("- Never loosen a criterion to get the approval.", "the proposal says what is lost");
@@ -172,7 +182,7 @@ test("a request shows a rework for what it is, next to the original terms", asyn
   const text = await read("skills/dev-cycle/references/request.md");
   const proposal = /\n### While a rework is proposed\n([\s\S]*?)\n## Consistency check/.exec(text)[1];
   assert.ok(proposal.includes("in a code review and in a consistency check alike"));
-  for (const part of ["## 見直しの案", "変更前", "変更後", "理由", "失うもの", "### 見直しの案への答え", "「合意」か「反対」", "承認を得るために条件を緩める案", "本番、保存されたデータ、費用、安全に影響する案", "元に戻せない案", "ユーザーの判断が要る", "直るまで未解決のまま"]) {
+  for (const part of ["## 見直しの案", "変更前", "変更後", "理由", "失うもの", "### 見直しの案への答え", "「合意」か「反対」", "承認を得るために条件を緩める案", "本番、保存されたデータ、費用、安全に影響する案", "元に戻せない案", "ユーザーの判断が要る", "合意する場合の判定は `changes_requested`", "案が反映されたことを次のレビューで確かめるまで、未解決のまま", "新しい ID の指摘", "直す Issue: <番号、本文の最後の編集の日時、最後のコメントの ID。"]) {
     assert.ok(proposal.includes(part), part);
   }
   // The helper checks that a review of the same HEAD read the whole diff.
@@ -181,7 +191,7 @@ test("a request shows a rework for what it is, next to the original terms", asyn
   const [code, consistency] = await templates();
   for (const template of [code, consistency]) {
     assert.ok(template.includes("\n## 進め方\n"));
-    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、合意したレビュー。[^>]*>\n/);
+    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、合意したレビュー、反映したコミットと Issue。[^>]*>\n/);
     assert.ok(template.includes("元の文のまま"));
   }
   assert.ok(consistency.includes("見直しで変えたことも、同じように確かめてください。"));

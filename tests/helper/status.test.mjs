@@ -597,17 +597,31 @@ test("counts the reviews in a row that asked for changes", () => {
   assert.equal(count([no(), no(), { body: review("approved"), author: "outsider" }, no()]), 3);
 });
 
-test("a proposal without a push goes to the reviewer, and the count waits for the answer", () => {
-  const no = review("changes_requested", "F1=open");
+test("a rework goes to the reviewer, then to the implementer, and back, before any approval counts", () => {
+  // What the rules of a request ask for: the review that agrees keeps the
+  // findings open, and the one that has seen the rework resolves them.
   const proposal = followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD });
-  const asked = state([no, no, no, proposal]);
-  assert.equal(asked.next, "review");
-  assert.equal(asked.review.changes_requested_in_a_row, 3);
-  // Agreed with something left to fix, and agreed with nothing left.
-  assert.equal(state([no, no, no, proposal, no]).next, "followup");
-  assert.equal(state([no, no, no, proposal, review("approved", "F1=resolved")]).next, "cleanup");
+  const carried = (head) => followup("applied", "F1=applied", { reviewed_head_sha: HEAD, result_head_sha: head });
+  const moved = { pr: { ...snapshot().pr, head_sha: NEWER } };
+
+  const no = review("changes_requested", "F1=open");
+  const proposed = [no, no, no, proposal];
+  assert.equal(state(proposed).next, "review");
+  assert.equal(state(proposed).review.changes_requested_in_a_row, 3);
+  const agreed = [...proposed, no];
+  assert.equal(state(agreed).next, "followup");
+  // Carried out on GitHub only, and with a push.
+  assert.equal(state([...agreed, carried(HEAD)]).next, "review");
+  assert.equal(state([...agreed, carried(NEWER)], moved).next, "review");
+  assert.equal(state([...agreed, carried(HEAD), review("approved", "F1=resolved")]).next, "cleanup");
+
   const check = consistency("changes_requested", { finding_statuses: "F1=open" });
-  assert.equal(state([review("approved"), cleanup("clean"), check, proposal]).next, "consistency");
+  const asked = [review("approved"), cleanup("clean"), check, proposal];
+  assert.equal(state(asked).next, "consistency");
+  assert.equal(state([...asked, check]).next, "followup");
+  assert.equal(state([...asked, check, carried(HEAD)]).next, "consistency");
+  assert.equal(state([...asked, check, carried(NEWER)], moved).next, "review");
+  assert.equal(state([...asked, check, carried(HEAD), consistency("approved", { finding_statuses: "F1=resolved" })]).next, "final_confirmation");
 });
 
 test("counts the consistency checks in a row that asked for changes on their own", () => {

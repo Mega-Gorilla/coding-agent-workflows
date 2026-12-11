@@ -20,7 +20,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
 | acceptance criteria | The linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
-| what a rework changed | 「見直しの記録」 in the linked Issue, or the review that agreed |
+| what a rework changed | 「見直しの記録」 in the Issue, and the responses: what was proposed, agreed on, and carried out |
 | actual use | Facts only: where it runs, who uses it, what it is given. The reviewer needs them to tell a finding from a suggestion. Do not conclude from them yourself that a problem cannot happen |
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
@@ -66,7 +66,7 @@ outside_decision: <outside_decision>
 <Issue の番号と目的。受け入れ条件を 1 つずつ、元の文のまま。検証の方法>
 
 - 実際の使い方: <動かす環境、使う人、渡される入力>
-- 見直しで変えたこと: <変更前、変更後、理由、合意したレビュー。なければ「なし」>
+- 見直しで変えたこと: <変更前、変更後、理由、合意したレビュー、反映したコミットと Issue。なければ「なし」>
 
 ## この変更
 
@@ -177,14 +177,15 @@ When your latest response proposes a rework, add this section right before 「�
 | --- | --- | --- | --- | --- |
 | <受け入れ条件、範囲、直し方など> | <元の文のまま> | <変更後> | <目的に照らした理由> | <できなくなること> |
 
-<未解決の指摘が、案によってそれぞれどうなるか>
+- 直す Issue: <番号、本文の最後の編集の日時、最後のコメントの ID。Issue を直さない場合は「なし」>
+- 未解決の指摘: <案によって、それぞれどうなるか>
 
 判定のほかに、この案への答えを、指摘の前に `### 見直しの案への答え` として書いてください。「合意」か「反対」と、その理由です。反対なら、代わりの案も書いてください。
 
 - 変更の目的を果たせるか、もっと小さな直し方がないかを確かめてください。
 - 承認を得るために条件を緩める案と、失うものを書いていない案には、反対してください。
 - 本番、保存されたデータ、費用、安全に影響する案と、元に戻せない案には、合意せず、ユーザーの判断が要ると書いてください。
-- 合意した場合に「解決済み」にするのは、案によって要らなくなる指摘だけです。案のとおりに直す必要がある指摘は、直るまで未解決のままにしてください。
+- **合意と承認を分けてください。** 合意する場合の判定は `changes_requested` です。案に関わる指摘は、案によって要らなくなる場合も、案が反映されたことを次のレビューで確かめるまで、未解決のままにします。関わる指摘がなければ、案を反映することを、新しい ID の指摘にしてください。
 ```
 
 Keep the rest of the template. A code review reads the whole diff again, also on the same HEAD: the helper posts no answer otherwise.
@@ -219,7 +220,7 @@ outside_decision: <outside_decision>
 
 <Issue の番号、目的、範囲、受け入れ条件、ユーザーの決定。条件は、元の文のまま>
 
-- 見直しで変えたこと: <変更前、変更後、理由、合意したレビュー。なければ「なし」>
+- 見直しで変えたこと: <変更前、変更後、理由、合意したレビュー、反映したコミットと Issue。なければ「なし」>
 
 ## この PR がしたこと
 
