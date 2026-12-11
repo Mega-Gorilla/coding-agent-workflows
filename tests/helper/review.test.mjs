@@ -10,6 +10,7 @@ import { askProjectChat, chatFolder, searchNotice } from "../../skills/dev-cycle
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
+import { hold } from "../../skills/dev-cycle/scripts/lib/lock.mjs";
 import { isChatId, noteAsking, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
@@ -1266,73 +1267,80 @@ test("a review is not started when Codex does not say whether it has the project
   });
 });
 
+// Asks the project chat, and runs a code review when that run is about to start
+// `at`: Codex for the chat (`exec`) or for a question before that
+// (`app-server`). Codex holds the chat meanwhile: for that run when it said
+// that it `resumed` the chat, and for something else otherwise.
+async function reviewMeanwhile(context, { at, resumed = false }) {
+  const file = await context.request();
+  let meanwhile;
+  const run = async (command, args, { onOutput, ...options }) => {
+    if (args.includes(at)) {
+      if (resumed) {
+        onOutput(`${JSON.stringify({ type: "thread.started", thread_id: PROJECT_CHAT })}\n`);
+      }
+      meanwhile = await whileCodexHoldsTheChat(context, () => context.run(file));
+    }
+    return runProcess(command, args, options);
+  };
+  const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
+  return [meanwhile, outer];
+}
+
 test("a code review is made while another run asks the project chat", async () => {
   await lab(async (context) => {
     await context.answers();
-    const file = await context.request();
-    let meanwhile;
-    const run = async (command, args, options) => {
-      if (args.includes("exec")) {
-        // Codex holds the chat for that run.
-        meanwhile = await whileCodexHoldsTheChat(context, () => context.run(file));
-      }
-      return runProcess(command, args, options);
-    };
-    const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
-    assert.deepEqual([meanwhile.result, outer.result], ["posted", "ok"]);
+    const results = await reviewMeanwhile(context, { at: "exec", resumed: true });
+    assert.deepEqual(results.map(({ result }) => result), ["posted", "ok"]);
   });
 });
 
-test("a run that only gets ready to ask the project chat does not hide that Codex holds it", async () => {
-  await lab(async (context) => {
-    await context.answers();
-    const file = await context.request();
-    let meanwhile;
-    const run = async (command, args, options) => {
-      if (args.includes("app-server")) {
-        meanwhile = await context.run(file);
-      }
-      return runProcess(command, args, options);
-    };
-    const options = { repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run };
-    const outer = await whileCodexHoldsTheChat(context, () => askProjectChat(options));
-    for (const outcome of [meanwhile, outer]) {
-      assert.deepEqual([outcome.result, outcome.reason], ["failed", "chat_in_use"]);
-    }
-    assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
-    // Nothing was asked, so the chat can be used again.
-    assert.equal((await askProjectChat({ ...options, run: runProcess })).result, "ok");
-  });
+test("another run does not hide that something else holds the project chat before that run resumed it", async () => {
+  for (const at of ["app-server", "exec"]) {
+    await lab(async (context) => {
+      await context.answers();
+      const [review, outer] = await reviewMeanwhile(context, { at });
+      assert.deepEqual([review.result, review.reason, outer.result], ["failed", "chat_in_use", "ok"], at);
+      // Only the other run asked Codex.
+      assert.equal((await starts(context)).length, 1);
+      assert.deepEqual(context.gh.posted, []);
+    });
+  }
 });
 
-test("a chat that is taken just before another run resumes it is not thought to be held for that run", async () => {
+test("a run that Codex refused does not hide that something else holds the project chat", async () => {
   await lab(async (context) => {
     await context.answers();
     await context.setState({ behavior: { exec: "active_writer" } });
+    // Another run changes the notes for so long that the refused run cannot
+    // take its own note back before the review has waited for it.
     const file = await context.request();
+    let release;
     let meanwhile;
-    // The other run noted that it asks the chat. Then the chat is taken, and
-    // the review looks at it before Codex refuses that run.
     const run = async (command, args, options) => {
       if (args.includes("exec")) {
+        release = await hold(context.home, "notes");
         await new Promise((resolve) => {
           const look = async (command, args, options) => {
             const result = await runProcess(command, args, options);
             if (options.input?.includes('"thread/read"')) {
-              setTimeout(resolve, 1000);
+              setTimeout(resolve, 3000);
             }
             return result;
           };
-          meanwhile = whileCodexHoldsTheChat(context, () => context.run(file, "code", { run: look }));
+          meanwhile = context.run(file, "code", { run: look });
         });
       }
       return runProcess(command, args, options);
     };
-    const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
-    for (const outcome of [outer, await meanwhile]) {
-      assert.deepEqual([outcome.result, outcome.reason], ["failed", "chat_in_use"]);
-    }
-    // Only the other run asked Codex.
+    await whileCodexHoldsTheChat(context, async () => {
+      const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
+      const review = await meanwhile;
+      await release();
+      for (const outcome of [review, outer]) {
+        assert.deepEqual([outcome.result, outcome.reason], ["failed", "chat_in_use"]);
+      }
+    });
     assert.equal((await starts(context)).length, 1);
     assert.deepEqual(context.gh.posted, []);
   });

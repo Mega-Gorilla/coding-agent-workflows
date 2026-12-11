@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { askAppServer, whyNotEnded } from "./appserver.mjs";
 import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
-import { withLock } from "./lock.mjs";
+import { hold, isHeld, withLock } from "./lock.mjs";
 import { outsideTools } from "./outside.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
@@ -21,8 +21,7 @@ export const SEARCH_SETTINGS = ["live", "disabled"];
 
 const CHAT_TIMEOUT_MS = 30 * 60_000;
 const DELETE_TIMEOUT_MS = 60_000;
-// Codex refuses a chat that is held in well under a second, and the run that
-// asked for it then ends.
+// How long a run that has just started may need to resume its chat, or to end.
 const IN_USE_WAIT_MS = 10_000;
 
 // The line added after the request, so that what the request says about web
@@ -255,18 +254,6 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
   return false;
 }
 
-// Whether a program of Codex, such as the desktop app, holds the chat, so that
-// no other can resume it. Codex then keeps a file locked, which cannot be
-// read. The file is Codex's own: when it is not found, nothing is known.
-async function heldByCodex(chatId, source) {
-  try {
-    await readFile(join(codexHome(source ?? process.env), "thread-writer-locks", `${chatId}.lock`));
-  } catch (error) {
-    return error.code === "EBUSY";
-  }
-  return false;
-}
-
 // One run of Codex in `cwd`. Returns { ok, chat_id, last_message, events } or
 // { ok: false, chat_id, reason, detail, events }. `chat_id` is for the
 // caller's note only: the chat Codex reported, or null. `events` is what
@@ -285,19 +272,26 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
   const before = record && resumeId !== null ? await chatRecord(resumeId, source) : { turns: [] };
+  // Held from when Codex says that it resumed the chat until the end of the run
+  // is noted, so that other runs can tell. They only look at it.
+  let resumed = null;
+  const onOutput = (stdout) => {
+    const id = startedChat(stdout);
+    if (id !== null && id === resumeId?.toLowerCase()) {
+      resumed = hold(home, lockName("resumed-chat", id)).catch(() => null);
+    }
+    return id !== null;
+  };
   let result;
   try {
     const refusal = await cannotStart({ cwd, source, platform, run });
     if (refusal !== null) {
       return notStarted(refusal.reason, refusal.detail);
     }
-    if (resumeId !== null && (await heldByCodex(resumeId, source))) {
-      return notStarted("chat_in_use", NOT_ASKED.chat_in_use);
-    }
     if (resumeId !== null && !(await written(noteAsking(resumeId, { home, now })))) {
       return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
     }
-    result = await runCodex(args, { source, extra: environment, cwd, input: `${request.trimEnd()}\n\n${searchNotice(search)}\n`, timeoutMs, platform, run });
+    result = await runCodex(args, { source, extra: environment, cwd, input: `${request.trimEnd()}\n\n${searchNotice(search)}\n`, onOutput, timeoutMs, platform, run });
   } catch (error) {
     if (error instanceof CodexError) {
       return notStarted(error.code, error.message);
@@ -309,6 +303,7 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   const outside = outsideTool(result.stdout);
   const whole = ranToItsEnd(result);
   const unnoted = await noteAfterRun({ result, resumeId, chatId, outside, whole }, { home, now });
+  await (await resumed)?.();
   if (resumeId !== null && chatId !== null && chatId !== resumeId.toLowerCase()) {
     // Codex answered in another chat than the one that was asked for.
     return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat", events };
@@ -366,28 +361,35 @@ const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_messag
 
 const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...extra });
 
-// Why the project chat `chatId` must not or cannot be asked, or null. A run
-// that asks it right now leaves the same note as one that was killed, has
-// Codex hold the chat, and holds the lock. Nothing is wrong with that chat.
-// Such a run writes its note before Codex holds the chat (see runChat), so a
-// chat that is held without a note is held by something else. When that takes
-// the chat right after the note, Codex refuses the run, which gives the lock
-// back during the wait.
+// Whether a program of Codex, such as the desktop app, holds the chat, so that
+// no other can resume it. Codex then keeps a file locked, which cannot be
+// read. The file is Codex's own: when it is not found, nothing is known.
+async function heldByCodex(chatId, source) {
+  try {
+    await readFile(join(codexHome(source ?? process.env), "thread-writer-locks", `${chatId}.lock`));
+  } catch (error) {
+    return error.code === "EBUSY";
+  }
+  return false;
+}
+
+// Why the project chat `chatId` must not or cannot be asked, or null. While a
+// run asks it, the chat has the same note as one whose run was killed, and
+// Codex holds it, as it does for any other program. Only the lock that such a
+// run holds tells that nothing is wrong with the chat.
 async function whyProjectChatIsNotAsked(chatId, { home, source }) {
-  const look = async () => {
-    const held = await heldByCodex(chatId, source);
-    return (await whyNotToAsk(chatId, { home })) ?? (held ? "chat_in_use" : null);
-  };
+  const inUse = ["chat_unsettled", "chat_in_use"];
+  const look = async () => (await whyNotToAsk(chatId, { home })) ?? ((await heldByCodex(chatId, source)) ? "chat_in_use" : null);
   const why = await look();
-  if (why !== "chat_unsettled" && why !== "chat_in_use") {
+  if (!inUse.includes(why)) {
     return why;
   }
   const locked = await withLock(home, lockName("project-chat", chatId), look, { waitMs: IN_USE_WAIT_MS });
-  if (!locked.busy) {
-    return locked.value;
+  const now = locked.busy ? await look() : locked.value;
+  if (!locked.busy || !inUse.includes(now)) {
+    return now;
   }
-  const now = await look();
-  return now === "chat_unsettled" ? null : now;
+  return (await isHeld(home, lockName("resumed-chat", chatId))) ? null : "chat_in_use";
 }
 
 // A path without the prefix that Windows has for long ones.

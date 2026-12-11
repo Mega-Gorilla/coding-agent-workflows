@@ -209,7 +209,8 @@ export function createStopper() {
 // The input ends once it is written. With `endInputWhen`, a function of the
 // output so far, it ends when that returns true: some programs leave what
 // they were asked unanswered when their input ends before they answer.
-export function runProcess(command, args, { env, cwd, input = "", endInputWhen = null, timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform, stopper = null } = {}) {
+// `onOutput` is given the output so far as it comes, until it returns true.
+export function runProcess(command, args, { env, cwd, input = "", endInputWhen = null, onOutput = null, timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform, stopper = null } = {}) {
   return new Promise((resolve) => {
     if (stopper?.cancelled) {
       resolve({ code: null, signal: null, stdout: "", stderr: "not started: the run was cancelled", timed_out: false, cancelled: true });
@@ -269,8 +270,12 @@ export function runProcess(command, args, { env, cwd, input = "", endInputWhen =
       forget = stopper.add(stop);
     }
     let inputOpen = endInputWhen !== null;
+    let listening = onOutput !== null;
     child.stdout.on("data", (chunk) => {
       out.push(chunk);
+      if (listening) {
+        listening = !onOutput(Buffer.concat(out).toString("utf8"));
+      }
       if (inputOpen && endInputWhen(Buffer.concat(out).toString("utf8"))) {
         inputOpen = false;
         child.stdin.end();
@@ -292,7 +297,7 @@ export function runProcess(command, args, { env, cwd, input = "", endInputWhen =
 // environment; only the listed variables are passed on. `extra` holds
 // variables the helper sets itself, such as the place of the empty Git
 // configuration; nothing from the caller's environment comes in through it.
-export async function runCodex(args, { source = process.env, extra = {}, cwd, input, endInputWhen, timeoutMs, platform = process.platform, run = runProcess } = {}) {
+export async function runCodex(args, { source = process.env, extra = {}, cwd, input, endInputWhen, onOutput, timeoutMs, platform = process.platform, run = runProcess } = {}) {
   const { command, prefix } = await resolveCodex({ env: source, platform });
-  return run(command, [...prefix, ...args], { env: { ...childEnvironment(source, platform), ...extra }, cwd, input, endInputWhen, timeoutMs, platform });
+  return run(command, [...prefix, ...args], { env: { ...childEnvironment(source, platform), ...extra }, cwd, input, endInputWhen, onOutput, timeoutMs, platform });
 }
