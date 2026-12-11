@@ -174,7 +174,7 @@ const NOT_ASKED = {
   chat_saw_outside_tool: "a tool outside Codex's limits was used in this chat before",
   chat_unsettled: "the last run on this chat is not known to have ended, so a tool outside Codex's limits may have been used in it",
   unreadable_note: "the note of chats that must not be asked again exists but cannot be read",
-  chat_in_use: "Codex, such as its desktop app, has the registered project chat open",
+  chat_in_use: "another program of Codex, such as its desktop app, has the chat open",
 };
 
 const CANCELLED = { reason: "cancelled", detail: "stopped because the run was cancelled" };
@@ -253,6 +253,18 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
   return false;
 }
 
+// Whether a program of Codex, such as the desktop app, holds the chat, so that
+// no other can resume it. Codex then keeps a file locked, which cannot be
+// read. The file is Codex's own: when it is not found, nothing is known.
+async function heldByCodex(chatId, source) {
+  try {
+    await readFile(join(codexHome(source ?? process.env), "thread-writer-locks", `${chatId}.lock`));
+  } catch (error) {
+    return error.code === "EBUSY";
+  }
+  return false;
+}
+
 // One run of Codex in `cwd`. Returns { ok, chat_id, last_message, events } or
 // { ok: false, chat_id, reason, detail, events }. `chat_id` is for the
 // caller's note only: the chat Codex reported, or null. `events` is what
@@ -276,6 +288,9 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
     const refusal = await cannotStart({ cwd, source, platform, run });
     if (refusal !== null) {
       return notStarted(refusal.reason, refusal.detail);
+    }
+    if (resumeId !== null && (await heldByCodex(resumeId, source))) {
+      return notStarted("chat_in_use", NOT_ASKED.chat_in_use);
     }
     if (resumeId !== null && !(await written(noteAsking(resumeId, { home, now })))) {
       return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
@@ -349,30 +364,30 @@ const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_messag
 
 const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...extra });
 
-// Whether a program of Codex, such as the desktop app, holds the chat, so that
-// no other can resume it. Codex then keeps a file locked, which cannot be
-// read. The file is Codex's own: when it is not found, nothing is known.
-async function heldByCodex(chatId, source) {
-  try {
-    await readFile(join(codexHome(source ?? process.env), "thread-writer-locks", `${chatId}.lock`));
-  } catch (error) {
-    return error.code === "EBUSY";
-  }
-  return false;
-}
-
 // Why the project chat `chatId` must not or cannot be asked, or null. A run
 // that asks it right now leaves the same note as one that was killed, has
 // Codex hold the chat, and holds the lock. Nothing is wrong with that chat.
+// Such a run writes its note before Codex holds the chat (see runChat), so a
+// chat that is held without a note is held by something else.
 async function whyProjectChatIsNotAsked(chatId, { home, source }) {
-  const look = async () => (await whyNotToAsk(chatId, { home })) ?? ((await heldByCodex(chatId, source)) ? "chat_in_use" : null);
+  const look = async () => {
+    const held = await heldByCodex(chatId, source);
+    return (await whyNotToAsk(chatId, { home })) ?? (held ? "chat_in_use" : null);
+  };
   const why = await look();
   if (why !== "chat_unsettled" && why !== "chat_in_use") {
     return why;
   }
   const locked = await withLock(home, lockName("project-chat", chatId), look, { waitMs: IN_USE_WAIT_MS });
-  return locked.busy ? null : locked.value;
+  if (!locked.busy) {
+    return locked.value;
+  }
+  const now = await look();
+  return now === "chat_unsettled" ? null : now;
 }
+
+// A path without the prefix that Windows has for long ones.
+const plainPath = (path) => path.replace(/^\\\\\?\\(UNC\\)?/i, (_, share) => (share ? "\\\\" : ""));
 
 // Which of the folders Codex keeps chats in holds the file `path`: `sessions`,
 // `archived_sessions`, or null for neither. Codex writes some paths with the
@@ -383,7 +398,7 @@ async function chatFolder(path, source) {
   }
   const home = codexHome(source ?? process.env);
   for (const root of [home, await realpath(home).catch(() => home)]) {
-    const [folder, ...rest] = relative(root, path.replace(/^\\\\\?\\/, "")).split(/[\\/]/);
+    const [folder, ...rest] = relative(plainPath(root), plainPath(path)).split(/[\\/]/);
     if (rest.length > 0 && ["sessions", "archived_sessions"].includes(folder)) {
       return folder;
     }

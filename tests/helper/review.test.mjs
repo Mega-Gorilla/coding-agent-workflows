@@ -6,11 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
-import { askProjectChat, searchNotice } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
+import { askProjectChat, searchNotice, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
-import { isChatId, noteAsking, noteSettled, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { isChatId, noteAsking, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
@@ -1267,26 +1267,64 @@ test("a review is not started when Codex does not say whether it has the project
 });
 
 test("a code review is made while another run asks the project chat", async () => {
-  // The note of that run may be written only after it was looked at.
-  for (const noted of [true, false]) {
-    await lab(async (context) => {
-      await context.answers();
-      const file = await context.request();
-      let meanwhile;
-      const run = async (command, args, options) => {
-        if (args.includes("exec")) {
-          if (!noted) {
-            await noteSettled(PROJECT_CHAT, { home: context.home });
-          }
-          // Codex holds the chat for that run.
-          meanwhile = await whileCodexHoldsTheChat(context, () => context.run(file));
-        }
-        return runProcess(command, args, options);
+  await lab(async (context) => {
+    await context.answers();
+    const file = await context.request();
+    let meanwhile;
+    const run = async (command, args, options) => {
+      if (args.includes("exec")) {
+        // Codex holds the chat for that run.
+        meanwhile = await whileCodexHoldsTheChat(context, () => context.run(file));
+      }
+      return runProcess(command, args, options);
+    };
+    const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
+    assert.deepEqual([meanwhile.result, outer.result], ["posted", "ok"]);
+  });
+});
+
+test("a run that only gets ready to ask the project chat does not hide that Codex holds it", async () => {
+  await lab(async (context) => {
+    await context.answers();
+    const file = await context.request();
+    let meanwhile;
+    const run = async (command, args, options) => {
+      if (args.includes("app-server")) {
+        meanwhile = await context.run(file);
+      }
+      return runProcess(command, args, options);
+    };
+    const options = { repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run };
+    const outer = await whileCodexHoldsTheChat(context, () => askProjectChat(options));
+    for (const outcome of [meanwhile, outer]) {
+      assert.deepEqual([outcome.result, outcome.reason], ["failed", "chat_in_use"]);
+    }
+    assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
+    // Nothing was asked, so the chat can be used again.
+    assert.equal((await askProjectChat({ ...options, run: runProcess })).result, "ok");
+  });
+});
+
+test("the place of the project chat is understood in a shared folder too", async () => {
+  await lab(async (context) => {
+    const short = "\\\\127.0.0.1\\synthetic-share\\codex";
+    const long = "\\\\?\\UNC\\127.0.0.1\\synthetic-share\\codex";
+    const why = async (codexHome, path) => {
+      const run = async (command, args, { input }) => {
+        const { id } = input.trim().split("\n").map((line) => JSON.parse(line)).find(({ method }) => method === "thread/read");
+        return { code: 0, stdout: JSON.stringify({ id, result: { thread: { id: PROJECT_CHAT, path } } }), stderr: "", timed_out: false, cancelled: false };
       };
-      const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
-      assert.deepEqual([meanwhile.result, outer.result], ["posted", "ok"]);
-    });
-  }
+      const found = await whyNoProjectChat({ repository: REPOSITORY, cwd: context.tmpRoot, home: context.home, source: { ...context.source, CODEX_HOME: codexHome }, run });
+      return found?.reason ?? "usable";
+    };
+    for (const codexHome of [short, long]) {
+      for (const root of [short, long]) {
+        assert.equal(await why(codexHome, `${root}\\sessions\\rollout.jsonl`), "usable");
+        assert.equal(await why(codexHome, `${root}\\archived_sessions\\rollout.jsonl`), "chat_archived");
+        assert.equal(await why(codexHome, `${root.replace("synthetic", "another")}\\sessions\\rollout.jsonl`), "project_chat_not_confirmed");
+      }
+    }
+  });
 });
 
 test("an archived temporary chat is left alone, and a new chat takes the request over", async () => {
