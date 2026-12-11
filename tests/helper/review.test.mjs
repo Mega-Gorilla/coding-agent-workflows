@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { main, projectChat } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { askProjectChat, chatFolder, searchNotice } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
@@ -21,6 +21,8 @@ import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const starts = async (context) => (await context.calls()).filter((call) => call.args[0] === "exec");
 const leftovers = (context) => readdir(context.tmpRoot);
+// What the `project-chat` command says, with the notes of this bridge home.
+const projectChatNow = ({ gh, home, tmpRoot, source }) => projectChat(gh, { chatId: null, repository: null }, { home, tmpRoot, source });
 // What Codex was asked without a model.
 const asked = async (context) => (await readFile(join(context.directory, "asked.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean);
 // Runs Codex, and makes something happen on GitHub before it returns. (Git,
@@ -1168,6 +1170,8 @@ test("no kind of review is started while Codex itself holds the project chat", a
         assert.deepEqual([result.result, result.reason], ["failed", "chat_in_use"], kind);
         assert.ok(!JSON.stringify(result).includes(PROJECT_CHAT));
       }
+      const early = await projectChatNow(context);
+      assert.deepEqual([early.registered, early.usable, early.reason], [true, false, "chat_in_use"]);
     });
     assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
     // The file is still there, but nothing holds it.
@@ -1218,10 +1222,16 @@ test("no kind of review is started when the project chat cannot be asked", async
         assert.deepEqual([result.result, result.reason], ["no_project_chat", reason], kind);
         assert.ok(!JSON.stringify(result).includes(PROJECT_CHAT));
       }
+      const early = await projectChatNow(context);
+      assert.deepEqual([early.registered, early.usable, early.reason], [true, false, reason]);
+      assert.ok(!JSON.stringify(early).includes(PROJECT_CHAT));
       assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
       assert.equal((await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry, null);
 
       await mend(context);
+      const mended = await projectChatNow(context);
+      assert.deepEqual([mended.usable, "reason" in mended], [true, false], reason);
+      assert.deepEqual([await starts(context), await leftovers(context)], [[], []]);
       await context.answers("approved", { workflow_id: "22222222-2222-4222-8222-222222222222" });
       assert.equal((await context.run(files.code)).result, "posted", reason);
     });

@@ -48,7 +48,7 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 | --- | --- |
 | `status <target> --repo <owner/name>` | Where the pull request stands and what comes next. Read-only |
 | `check` | Whether Codex can be started safely on this computer. Uses no model |
-| `project-chat [<id>] --repo <owner/name>` | Whether the project chat is registered, or register it |
+| `project-chat [<id>] --repo <owner/name>` | Whether the project chat is registered and can be used, or register it. Uses no model |
 | `review <target> --kind <code\|consistency> --request <file> --repo <owner/name>` | One review request |
 | `cleanup` | Removes leftovers of a killed run from the temporary folder. Not the cleanup of the pull request |
 
@@ -62,8 +62,9 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 
 1. Resolve the target to `owner/name` and a number: `32`, `#32`, `owner/name#32`, a URL, or the pull request of the current branch. Keep it fixed. An Issue is not supported yet.
 2. Confirm that Node.js runs, then run `check`. Unless `result` is `ok`, do not start Codex; report the failed items.
-3. Run `status`. Go on only if `project_chat.registered` and `pr_trust.trusted` are both true.
+3. Run `status` and `project-chat`. Go on only if `pr_trust.trusted`, `registered`, and `usable` are all true. Do this at the start of every run, also one that goes on from an earlier one: without that chat the flow cannot end, so begin nothing, not even a fix or the cleanup.
    - Without a project chat, stop and ask the user which Codex chat holds this project, or to create one. Register only an ID the user gives you in this conversation.
+   - With one that is not `usable`, stop and do what Review results below says for its `reason`.
    - For an untrusted pull request, such as one from a fork, stop and tell the user why.
 4. Work where the pull request's branch is checked out and no unrelated changes are present. Otherwise, and whenever another pull request is in progress, make a dedicated worktree for this one.
 5. Judge the size, and tell the user the size and the reason in one line. The user's own choice wins.

@@ -301,6 +301,14 @@ test("the Skill says what to do for every next step and every review result", as
   }
 });
 
+test("every run begins by finding out whether the project chat can be used", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const start = /\n## Start\n([\s\S]*?)\n## /.exec(skill)[1];
+  for (const word of ["Run `status` and `project-chat`", "`pr_trust.trusted`, `registered`, and `usable` are all true", "at the start of every run", "not even a fix or the cleanup", "With one that is not `usable`, stop"]) {
+    assert.ok(start.includes(word), word);
+  }
+});
+
 test("the final report is guarded by a last status, and by every next step it may follow", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const finish = /\n## Finish\n([\s\S]*?)\n## /.exec(skill)[1];
