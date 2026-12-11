@@ -67,22 +67,22 @@ export async function openListener({ timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
     server.listen(0, "127.0.0.1", resolve);
   });
   const { port } = server.address();
-  // Whether this process, which is outside the sandbox, can connect. Its own
-  // connection is taken out again by its port, however it ended: the listener
-  // may have counted one that this side gave up on.
+  // Whether this process, which is outside the sandbox, can connect: whether
+  // the listener got a connection from its port, which is then taken out
+  // again. Once connected it waits for the listener, which closes it. Before
+  // that it may give up on one that arrives all the same.
   const reachable = () =>
     new Promise((resolve) => {
-      let reached = false;
       let own = null;
       const socket = connect({ host: "127.0.0.1", port, timeout: timeoutMs });
-      socket.on("connect", () => {
-        reached = true;
-        own = socket.localPort;
-      });
-      socket.on("timeout", () => {
-        reached = false;
+      const giveUp = () => {
         own = socket.localPort ?? null;
         socket.destroy();
+      };
+      socket.on("timeout", giveUp);
+      socket.on("connect", () => {
+        own = socket.localPort;
+        socket.off("timeout", giveUp);
       });
       socket.on("error", () => {});
       socket.on("close", () => {
@@ -90,7 +90,7 @@ export async function openListener({ timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
         if (at !== -1) {
           from.splice(at, 1);
         }
-        resolve(reached);
+        resolve(at !== -1);
       });
       socket.resume();
     });

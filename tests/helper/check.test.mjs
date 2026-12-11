@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -259,22 +260,38 @@ test("check tells a connection from inside the sandbox from its own", async () =
   assert.equal(listener.arrived(), 1);
 });
 
-test("check leaves its own connection out of the count when it gave up on it", async () => {
-  const listener = await openListener({ timeoutMs: 200 });
-  try {
-    for (const before of [0, 1]) {
-      // This process stands still as it connects, so it gives up first and
-      // the listener takes the connection after that.
-      const asked = listener.reachable();
-      await new Promise((resolve) => process.nextTick(resolve));
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
-      assert.equal(await asked, false);
-      assert.equal(listener.arrived(), before);
-      await touch(listener.port);
-      assert.equal(listener.arrived(), before + 1);
+test("check knows its own connection, and that it arrived, however late it hears of it", async () => {
+  // Its time is over before it hears that it connected: this process stands
+  // still for longer than it waits.
+  const early = async (ask) => {
+    const asked = ask();
+    await new Promise((resolve) => process.nextTick(resolve));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+    return asked;
+  };
+  // Its time is over after that, but before it hears that the listener closed
+  // the connection.
+  const late = async (ask) => {
+    const timeOut = ({ socket }) => socket.on("connect", () => process.nextTick(() => socket.emit("timeout")));
+    subscribe("net.client.socket", timeOut);
+    try {
+      return await ask();
+    } finally {
+      unsubscribe("net.client.socket", timeOut);
     }
-  } finally {
-    listener.close();
+  };
+  for (const timedOut of [early, late]) {
+    const listener = await openListener({ timeoutMs: 200 });
+    try {
+      for (const before of [0, 1]) {
+        assert.equal(await timedOut(listener.reachable), true);
+        assert.equal(listener.arrived(), before);
+        await touch(listener.port);
+        assert.equal(listener.arrived(), before + 1);
+      }
+    } finally {
+      listener.close();
+    }
   }
 });
 
