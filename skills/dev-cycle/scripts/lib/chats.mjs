@@ -9,6 +9,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { askAppServer, whyNotEnded } from "./appserver.mjs";
 import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
 import { outsideTools } from "./outside.mjs";
@@ -20,6 +21,7 @@ export const SEARCH_SETTINGS = ["live", "disabled"];
 
 const CHAT_TIMEOUT_MS = 30 * 60_000;
 const DELETE_TIMEOUT_MS = 60_000;
+const IN_USE_WAIT_MS = 2_000;
 
 // The line added after the request, so that what the request says about web
 // search always matches the setting Codex was started with.
@@ -160,6 +162,10 @@ function failureReason(result) {
   if (/no rollout found for thread id/i.test(result.stderr)) {
     return "chat_not_found";
   }
+  // The user put the chat away in Codex, where it can be brought back.
+  if (/session \S+ is archived\b/i.test(result.stderr)) {
+    return "chat_archived";
+  }
   return "codex_failed";
 }
 
@@ -170,12 +176,15 @@ const NOT_ASKED = {
   unreadable_note: "the note of chats that must not be asked again exists but cannot be read",
 };
 
+const CANCELLED = { reason: "cancelled", detail: "stopped because the run was cancelled" };
+const NOT_REGISTERED = { reason: "no_project_chat", detail: "no project chat is registered for this repository" };
+
 // Why no model may be started in `cwd`, as { reason, detail }, or null: a tool
 // outside the limits would be given to it, or that cannot be ruled out.
 async function cannotStart(launch) {
   const { cancelled, items } = await outsideTools(launch);
   if (cancelled) {
-    return { reason: "cancelled", detail: "stopped because the run was cancelled" };
+    return CANCELLED;
   }
   const open = items.filter(({ ok }) => !ok).map((found) => `${found.name}: ${found.actual}${found.detail ? ` (${found.detail})` : ""}`);
   return open.length === 0 ? null : { reason: "outside_tools_not_ruled_out", detail: open.join("; ").slice(0, 300) };
@@ -339,6 +348,58 @@ const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_messag
 
 const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...extra });
 
+// Why the project chat `chatId` must not be asked, or null. A run that asks
+// it right now leaves the same note as one that was killed, and holds the
+// lock. Nothing is wrong with that chat.
+async function whyProjectChatIsNotAsked(chatId, home) {
+  const why = await whyNotToAsk(chatId, { home });
+  if (why !== "chat_unsettled") {
+    return why;
+  }
+  const locked = await withLock(home, lockName("project-chat", chatId), () => whyNotToAsk(chatId, { home }), { waitMs: IN_USE_WAIT_MS });
+  return locked.busy ? null : locked.value;
+}
+
+// Why the project chat of `repository` cannot be asked, as
+// { reason, detail }, or null. This starts no model: Codex is asked in `cwd`
+// whether it still has the chat. An answer that is not understood does not
+// say that it has.
+export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), source, platform, run }) {
+  const chatId = await readProjectChatId(repository, { home });
+  if (chatId === null) {
+    return NOT_REGISTERED;
+  }
+  const why = await whyProjectChatIsNotAsked(chatId, home);
+  if (why !== null) {
+    return { reason: why, detail: NOT_ASKED[why] };
+  }
+  let asked;
+  try {
+    asked = await askAppServer("thread/read", { threadId: chatId, includeTurns: false }, { cwd, source, platform, run });
+  } catch (error) {
+    if (error instanceof CodexError) {
+      return { reason: error.code, detail: error.message };
+    }
+    throw error;
+  }
+  if (asked.cancelled) {
+    return CANCELLED;
+  }
+  const { result, error } = asked.answer ?? {};
+  const said = typeof error?.message === "string" ? error.message.replace(CHAT_ID_TEXT, "<chat>").slice(0, 300) : null;
+  if (said !== null && /^thread not loaded\b/i.test(said)) {
+    return { reason: "chat_not_found", detail: "Codex does not have the registered project chat" };
+  }
+  if (typeof result?.thread?.id !== "string" || result.thread.id.toLowerCase() !== chatId) {
+    return { reason: "project_chat_not_confirmed", detail: said ?? whyNotEnded(asked) ?? "Codex did not tell whether it has the chat" };
+  }
+  // Codex still shows a chat that was archived, but does not resume it.
+  if (String(result.thread.path ?? "").split(/[\\/]/).includes("archived_sessions")) {
+    return { reason: "chat_archived", detail: "the registered project chat is archived in Codex" };
+  }
+  return null;
+}
+
 // Sends one request to the registered project chat of `repository`. Requests
 // to a project chat are made one at a time. The working root is a scratch
 // folder that is removed afterwards.
@@ -348,7 +409,7 @@ const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.rea
 export async function askProjectChat({ repository, request, search, read = [], home = bridgeHome(), tmpRoot = tmpdir(), lock = {}, ...launch }) {
   const chatId = await readProjectChatId(repository, { home });
   if (chatId === null) {
-    return { result: "failed", reason: "no_project_chat", detail: "no project chat is registered for this repository" };
+    return { result: "failed", ...NOT_REGISTERED };
   }
   const scratch = await makeScratch(tmpRoot, "chat");
   try {

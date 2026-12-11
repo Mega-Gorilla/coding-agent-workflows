@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
-import { searchNotice } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
+import { askProjectChat, searchNotice } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
-import { isChatId, noteAsking, readPullRequestChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { isChatId, noteAsking, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
@@ -19,6 +19,8 @@ import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const starts = async (context) => (await context.calls()).filter((call) => call.args[0] === "exec");
 const leftovers = (context) => readdir(context.tmpRoot);
+// What Codex was asked without a model.
+const asked = async (context) => (await readFile(join(context.directory, "asked.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean);
 // Runs Codex, and makes something happen on GitHub before it returns. (Git,
 // which prepares the files before Codex is started, runs as usual.)
 const during = (happen) => {
@@ -163,7 +165,7 @@ test("a request written for an older head does not start Codex", async () => {
     assert.equal(result.reason, "head_changed");
     assert.equal(result.stage, "before_review");
     assert.equal(result.current.head_sha, context.world.head);
-    assert.deepEqual(await starts(context), []);
+    assert.deepEqual([await starts(context), await asked(context)], [[], []]);
     assert.deepEqual(context.gh.posted, []);
   });
 });
@@ -1118,14 +1120,118 @@ test("Codex is started with the search setting, and told it, in a new chat and i
   });
 });
 
-test("a project chat that is registered but gone is reported, and no other chat is used", async () => {
+test("a project chat that goes away just before it is asked is reported, and no other chat is used", async () => {
   await lab(async (context) => {
     context.world.comment(`${reviewRecord(context)}\n`);
     await context.answers("approved", {}, "consistency-review");
-    await context.setState({ chats: [] });
-    const result = await context.run(await context.request("consistency"), "consistency");
+    const run = async (command, args, options) => {
+      if (args.includes("exec")) {
+        await context.setState({ chats: [] });
+      }
+      return runProcess(command, args, options);
+    };
+    const result = await context.run(await context.request("consistency"), "consistency", { run });
     assert.deepEqual([result.result, result.reason], ["no_project_chat", "chat_not_found"]);
     assert.deepEqual([context.gh.posted, (await context.state()).chats], [[], []]);
+    assert.equal((await starts(context)).length, 1);
+  });
+});
+
+test("no kind of review is started when the project chat cannot be asked", async () => {
+  // How the chat becomes unusable, and how the user gets it back.
+  const cases = [
+    ["chat_not_found", (context) => context.setState({ chats: [] }), (context) => context.setState({ chats: [PROJECT_CHAT] })],
+    ["chat_archived", (context) => context.setState({ archived: [PROJECT_CHAT] }), (context) => context.setState({ archived: [] })],
+    ["chat_unsettled", (context) => noteAsking(PROJECT_CHAT, { home: context.home }), (context) => writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home })],
+    [
+      "chat_saw_outside_tool",
+      (context) => stopChat(PROJECT_CHAT, { home: context.home }),
+      async (context) => {
+        const other = "88888888-aaaa-4bbb-8ccc-dddddddddddd";
+        await context.setState({ chats: [other] });
+        await writeProjectChat(REPOSITORY, other, { home: context.home });
+      },
+    ],
+  ];
+  for (const [reason, lose, mend] of cases) {
+    await lab(async (context) => {
+      context.world.comment(`${reviewRecord(context)}\n`);
+      const files = { code: await context.request(), consistency: await context.request("consistency") };
+      await lose(context);
+      for (const [kind, file] of Object.entries(files)) {
+        const result = await context.run(file, kind);
+        assert.deepEqual([result.result, result.reason], ["no_project_chat", reason], kind);
+        assert.ok(!JSON.stringify(result).includes(PROJECT_CHAT));
+      }
+      assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
+      assert.equal((await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry, null);
+
+      await mend(context);
+      await context.answers("approved", { workflow_id: "22222222-2222-4222-8222-222222222222" });
+      assert.equal((await context.run(files.code)).result, "posted", reason);
+    });
+  }
+});
+
+test("a review is not started when Codex does not say whether it has the project chat", async () => {
+  const error = (message) => ({ error: { code: -32600, message } });
+  const cases = [
+    // Not every refusal of the question says that the chat is gone.
+    [error("Invalid request: unknown variant `thread/read`"), "Invalid request: unknown variant `thread/read`"],
+    [error(`synthetic trouble with ${PROJECT_CHAT}`), "synthetic trouble with <chat>"],
+    [{ error: {} }, "Codex did not tell whether it has the chat"],
+    [{ result: {} }, "Codex did not tell whether it has the chat"],
+    [{ result: { thread: { id: "88888888-aaaa-4bbb-8ccc-dddddddddddd" } } }, "Codex did not tell whether it has the chat"],
+    [{ exit: 3 }, "exit code 3"],
+  ];
+  await lab(async (context) => {
+    await context.answers();
+    const file = await context.request();
+    for (const [thread, detail] of cases) {
+      await context.setState({ behavior: { thread } });
+      const result = await context.run(file);
+      assert.deepEqual([result.result, result.reason, result.detail], ["failed", "project_chat_not_confirmed", detail]);
+    }
+    const stopped = async (command, args, options) => (args.includes("app-server") ? { code: null, signal: null, stdout: "", stderr: "", timed_out: false, cancelled: true } : runProcess(command, args, options));
+    const cancelled = await context.run(file, "code", { run: stopped });
+    assert.deepEqual([cancelled.result, cancelled.reason], ["cancelled", "cancelled"]);
+    assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
+
+    // Where the chat is kept is not needed to use it.
+    await context.setState({ behavior: { thread: { result: { thread: { id: PROJECT_CHAT.toUpperCase() } } } } });
+    assert.equal((await context.run(file)).result, "posted");
+  });
+});
+
+test("a code review is made while another run asks the project chat", async () => {
+  await lab(async (context) => {
+    await context.answers();
+    const file = await context.request();
+    let meanwhile;
+    const run = async (command, args, options) => {
+      if (args.includes("exec")) {
+        meanwhile = await context.run(file);
+      }
+      return runProcess(command, args, options);
+    };
+    const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
+    assert.deepEqual([meanwhile.result, outer.result], ["posted", "ok"]);
+  });
+});
+
+test("an archived temporary chat is left alone, and a new chat takes the request over", async () => {
+  await lab(async (context) => {
+    await context.answers();
+    assert.equal((await context.run(await context.request())).result, "posted");
+    const entry = async () => (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry;
+    const { chat_id: archived } = await entry();
+    await context.setState({ archived: [archived] });
+    await context.answers("approved", { workflow_id: "22222222-2222-4222-8222-222222222222" });
+    const post = context.world.comment("お願いします。\n");
+    const again = await context.run(await context.request("code", { responds_to: `issue_comment:${post.id}` }));
+    assert.deepEqual([again.result, again.chat], ["posted", "replaced"]);
+    const { chat_id: current, earlier_chat_may_remain: remains } = await entry();
+    assert.deepEqual([current === archived, remains, (await context.state()).chats.includes(archived)], [false, true, true]);
   });
 });
 

@@ -2,9 +2,9 @@
 // CODING_AGENT_BRIDGE_CODEX. It keeps its chats in files beside itself, so
 // each test copies it into its own scratch folder. It never calls a model.
 //
-//   state.json     { chats: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved?, outside?, on?, servers?, mute? }, answers: n, answer? }
+//   state.json     { chats: [ids], archived: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved?, outside?, on?, servers?, mute? }, answers: n, answer? }
 //   calls.jsonl    one line per start: arguments, variable names, input, cwd
-//   asked.jsonl    one line per question about its settings: arguments, cwd
+//   asked.jsonl    one line per question without a model: arguments, cwd
 //   hanging.jsonl  one line per program of a run that does not end (`exec: "hang"`)
 //
 // When the folder next to the working folder holds diff files (as in a
@@ -27,7 +27,9 @@
 // Asked about its settings, it names the features in `behavior.on` as on
 // although it is told to turn them off, and the MCP servers in
 // `behavior.servers` as set for the whole computer. With `behavior.mute` it
-// does not tell its settings.
+// does not tell its settings. Asked about a chat, it has those in `chats`,
+// of which those in `archived` are put away. `behavior.thread` replaces that
+// answer: { result } or { error }, or { exit } for a code it ends with.
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -71,8 +73,17 @@ if (args[0] === "app-server") {
   let text = "";
   for await (const chunk of process.stdin) {
     text += chunk;
-    const question = text.split("\n").find((line) => line.includes('"config/read"'));
-    if (question) {
+    const question = text.split("\n").find((line) => /"(?:config|thread)\/read"/.test(line) && line.endsWith("}"));
+    if (question?.includes('"thread/read"')) {
+      text = "";
+      const { id, params } = JSON.parse(question);
+      const path = `C:\\synthetic\\${(state.archived ?? []).includes(params.threadId) ? "archived_sessions" : "sessions"}\\rollout-${params.threadId}.jsonl`;
+      const known = state.chats.includes(params.threadId) ? { result: { thread: { id: params.threadId, path } } } : { error: { code: -32600, message: `thread not loaded: ${params.threadId}` } };
+      if (state.behavior.thread?.exit) {
+        process.exit(state.behavior.thread.exit);
+      }
+      console.log(JSON.stringify({ id, ...(state.behavior.thread ?? known) }));
+    } else if (question) {
       text = "";
       const set = Object.fromEntries((state.behavior.servers ?? []).map((name) => [name, {}]));
       const layers = [{ name: { type: "user", file: "x" }, version: "1", config: { mcp_servers: { own: {} } } }, { name: { type: "system", file: "y" }, version: "1", config: { mcp_servers: set } }];
@@ -201,6 +212,10 @@ if (args[0] === "exec") {
   if (resumeAt !== -1 && !state.chats.includes(id)) {
     // The wording of codex-cli 0.160.0 for a chat that does not exist.
     fail(`Error: thread/resume: thread/resume failed: no rollout found for thread id ${id} (code -32600)`);
+  }
+  if (resumeAt !== -1 && (state.archived ?? []).includes(id)) {
+    // The wording of codex-cli 0.175.0 for a chat that is archived.
+    fail(`Error: thread/resume: thread/resume failed: session ${id} is archived. Run \`codex unarchive ${id}\` to unarchive it first. (code -32600)`);
   }
   if (behavior === "other_chat") {
     id = randomUUID();
