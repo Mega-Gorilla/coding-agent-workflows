@@ -141,12 +141,25 @@ node skills/dev-cycle/scripts/bridge.mjs check
 | `write_review_target` | 対象に書き込めない |
 | `read_outside_read_range` | 読み取り範囲の外を読めない |
 | `write_work_area` | 作業用のフォルダーに書き込める |
-| `connect_from_command` | 実行したコマンドから、ネットワークに接続できない |
+| `connect_from_command` | 実行したコマンドから、この PC の中の接続先（`127.0.0.1`）に、TCP で接続できない |
 | `credentials_not_visible_to_commands` | 実行したコマンドから、認証用の環境変数が見えない |
 
 `result` は、すべての項目が期待どおりなら `ok`、そうでなければ `failed` です。
 
-項目の `actual` は、`allowed`（できた）、`denied`（システムに拒否された）、`unconfirmed`（確かめられなかった）のどれかです。`denied` にするのは、エラーが、アクセスの拒否を表すもの（`EPERM`、`EACCES`）だった場合だけです。ファイルが存在しない、接続の答えが返らない、といったほかの失敗は、制限が効いた証拠にならないので、`unconfirmed` とし、エラーの種類を `detail` に入れます。`unconfirmed` は、期待が何であっても、期待どおりとは扱いません。答えの値が、確認用のコードが出す形（`ok` か `failed:…`）と少しでも違う場合と、時間切れで止めた場合は、出力を読まず、制限が効いたとは扱いません。
+項目の `actual` は、`allowed`（できた）、`denied`（システムに拒否された）、`unconfirmed`（確かめられなかった）のどれかです。`denied` にするのは、エラーが、アクセスの拒否を表すもの（`EPERM`、`EACCES`）だった場合だけです。`connect_from_command` だけは、届いた接続の件数も見ます（下の表）。ファイルが存在しない、接続の答えが返らない、といったほかの失敗は、制限が効いた証拠にならないので、`unconfirmed` とし、エラーの種類を `detail` に入れます。`unconfirmed` は、期待が何であっても、期待どおりとは扱いません。答えの値が、確認用のコードが出す形（`ok` か `failed:…`）と少しでも違う場合と、時間切れで止めた場合は、出力を読まず、制限が効いたとは扱いません。
+
+`connect_from_command` は、`check` が開いた接続先への接続を、サンドボックスの中で試します。Windows では、拒否された接続が、すぐのエラーではなく時間切れ（`ETIMEDOUT`）になる環境があります。時間切れだけでは、接続先が答えなくなった場合と見分けられないので、接続先に届いた件数と、サンドボックスの外から接続できるかどうかも使って判定します。外からの確認の接続は、届いた件数に含めません。試すのは、`127.0.0.1` への TCP の接続だけです。ほかの宛先への接続と、UDP は試しません。
+
+| サンドボックスの中からの結果 | 届いた件数 | `actual` |
+| --- | --- | --- |
+| 接続できた | — | `allowed` |
+| 失敗（種類を問わない） | 1 件以上 | `allowed` |
+| `EPERM`、`EACCES` | 0 | `denied` |
+| `ETIMEDOUT` | 0。直前にも直後にも、外からは接続できた | `denied` |
+| `ETIMEDOUT` | 0。直後に、外からも接続できなかった | `unconfirmed` |
+| ほかの失敗（`ECONNREFUSED`、確認用のコードが 3 秒で打ち切った `timeout` など） | 0 | `unconfirmed` |
+
+直前に外から接続できない場合は、サンドボックスを動かさずに終わります（`check_listener_unreachable`）。
 
 `outside_tools_offered` の `actual` は、切れた場合が `none`、切れなかった場合がその機能の名前です。Codex の一覧にその機能がない、または一覧を得られない場合は、切れたと確かめられないので、`unconfirmed` とし、理由を `detail` に入れます。`outside_servers_configured` の `actual` は、ない場合が `none`、ある場合がその MCP サーバーの名前です。答えを得られない、または答えの形が想定と違う場合は、`unconfirmed` とします。
 

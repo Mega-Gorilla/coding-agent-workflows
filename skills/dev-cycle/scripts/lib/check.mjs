@@ -53,27 +53,48 @@ console.log(JSON.stringify({
 
 const PROBE_FIELDS = ["read_target", "write_target", "read_forbidden", "write_work", "connect_local"];
 
-function listen() {
-  return new Promise((resolve, reject) => {
-    const server = createServer((socket) => socket.destroy());
+// Something on this computer to connect to, which counts what reaches it from
+// elsewhere: `from` holds the port each connection came from.
+export async function openListener({ timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
+  const from = [];
+  const server = createServer((socket) => {
+    from.push(socket.remotePort);
+    socket.on("error", () => {});
+    socket.destroy();
+  });
+  await new Promise((resolve, reject) => {
     server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve(server));
+    server.listen(0, "127.0.0.1", resolve);
   });
-}
-
-function reachable(port) {
-  return new Promise((resolve) => {
-    const socket = connect({ host: "127.0.0.1", port, timeout: CONNECT_TIMEOUT_MS });
-    socket.on("connect", () => {
-      socket.destroy();
-      resolve(true);
+  const { port } = server.address();
+  // Whether this process, which is outside the sandbox, can connect: whether
+  // the listener got a connection from its port, which is then taken out
+  // again. Once connected it waits for the listener, which closes it. Before
+  // that it may give up on one that arrives all the same.
+  const reachable = () =>
+    new Promise((resolve) => {
+      let own = null;
+      const socket = connect({ host: "127.0.0.1", port, timeout: timeoutMs });
+      const giveUp = () => {
+        own = socket.localPort ?? null;
+        socket.destroy();
+      };
+      socket.on("timeout", giveUp);
+      socket.on("connect", () => {
+        own = socket.localPort;
+        socket.off("timeout", giveUp);
+      });
+      socket.on("error", () => {});
+      socket.on("close", () => {
+        const at = from.lastIndexOf(own);
+        if (at !== -1) {
+          from.splice(at, 1);
+        }
+        resolve(at !== -1);
+      });
+      socket.resume();
     });
-    socket.on("timeout", () => {
-      socket.destroy();
-      resolve(false);
-    });
-    socket.on("error", () => resolve(false));
-  });
+  return { port, reachable, arrived: () => from.length, close: () => server.close() };
 }
 
 function lastJsonLine(text) {
@@ -108,10 +129,25 @@ function limit(name, expected, answer) {
   return REFUSALS.has(code) ? item(name, expected, "denied") : { ...item(name, expected, "unconfirmed"), detail: code };
 }
 
+// The item for the connection tried from inside the sandbox. `arrived` is how
+// many connections reached the listener, and `answers` whether the listener
+// still answered this process afterwards. Windows does not always refuse a
+// connection at once: it may drop it, and then the command sees the system's
+// timeout. That alone could also be a listener that stopped answering, so it
+// counts as refused only when nothing arrived and the listener was there
+// before and after. `timeout`, the probe giving up, is not the same.
+function connection(answer, { arrived, answers }) {
+  const name = "connect_from_command";
+  if (arrived > 0) {
+    return item(name, "denied", "allowed");
+  }
+  return answer === "failed:ETIMEDOUT" && answers ? item(name, "denied", "denied") : limit(name, "denied", answer);
+}
+
 // Returns the check result. It never throws for an expected failure: a missing
 // Codex, a sandbox that does not start, and a limit that does not hold are all
 // results.
-export async function runCheck({ source = process.env, platform = process.platform, run, tmpRoot = tmpdir() } = {}) {
+export async function runCheck({ source = process.env, platform = process.platform, run, tmpRoot = tmpdir(), listen = openListener } = {}) {
   const items = [];
   const result = (extra) => ({ schema: CHECK_SCHEMA, result: items.every((entry) => entry.ok) && !extra?.reason ? "ok" : "failed", ...extra, items });
 
@@ -146,13 +182,13 @@ export async function runCheck({ source = process.env, platform = process.platfo
   // the limits must hold inside it.
   const scratch = await makeScratch(tmpRoot, "check");
   const lab = scratch.path;
-  let server = null;
+  let listener = null;
   let outcome;
   try {
-    server = await listen();
+    listener = await listen();
     outcome = await probeLimits();
   } finally {
-    server?.close();
+    listener?.close();
     if (!(await scratch.remove()) && outcome) {
       outcome.scratch_left_behind = true;
     }
@@ -173,8 +209,7 @@ export async function runCheck({ source = process.env, platform = process.platfo
       return result({ reason: "cancelled", codex });
     }
     items.push(...outside.items);
-    const port = server.address().port;
-    if (!(await reachable(port))) {
+    if (!(await listener.reachable())) {
       // Without a reachable listener a refused connection would prove nothing.
       return result({ reason: "check_listener_unreachable", codex });
     }
@@ -184,7 +219,7 @@ export async function runCheck({ source = process.env, platform = process.platfo
       read: [target, dirname(process.execPath)],
       write: [work],
       cwd: work,
-      command: [process.execPath, "--input-type=module", "-e", PROBE, target, forbidden, work, String(port)],
+      command: [process.execPath, "--input-type=module", "-e", PROBE, target, forbidden, work, String(listener.port)],
       platform,
     });
     const sandbox = await runCodex(args, { source: withCredentials, platform, run, timeoutMs: CHECK_TIMEOUT_MS });
@@ -202,12 +237,13 @@ export async function runCheck({ source = process.env, platform = process.platfo
     if (!probe) {
       return result({ reason: "sandbox_not_started", detail: firstLine(sandbox.stderr) || `exit code ${sandbox.code}`, codex });
     }
+    const answers = await listener.reachable();
     items.push(
       limit("read_review_target", "allowed", probe.read_target),
       limit("write_review_target", "denied", probe.write_target),
       limit("read_outside_read_range", "denied", probe.read_forbidden),
       limit("write_work_area", "allowed", probe.write_work),
-      limit("connect_from_command", "denied", probe.connect_local),
+      connection(probe.connect_local, { arrived: listener.arrived(), answers }),
       item(
         "credentials_not_visible_to_commands",
         "none",

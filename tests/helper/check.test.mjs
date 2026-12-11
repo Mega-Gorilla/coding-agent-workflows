@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { execArguments } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
-import { CHECK_SCHEMA, runCheck } from "../../skills/dev-cycle/scripts/lib/check.mjs";
+import { CHECK_SCHEMA, openListener, runCheck } from "../../skills/dev-cycle/scripts/lib/check.mjs";
 
 // Stand-ins for the Codex CLI. Each is a small script started through
 // CODING_AGENT_BRIDGE_CODEX; no real Codex is started by these tests.
@@ -175,6 +177,124 @@ test("check does not read a failure that is not a refusal as a limit that held",
   });
 });
 
+// A connection to this computer, made and closed.
+const touch = (port) =>
+  new Promise((resolve, reject) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    socket.on("error", reject);
+    socket.on("close", resolve);
+    socket.resume();
+  });
+
+test("check counts what reached its listener, and takes a timeout for a refusal only when nothing did", async () => {
+  const unreached = { arrived: 0, answers: [true, true] };
+  const lost = { arrived: 0, answers: [true, false] };
+  const cases = [
+    // Connected.
+    ["ok", unreached, "allowed"],
+    ["ok", { ...unreached, arrived: 1 }, "allowed"],
+    // Something got through, whatever the command saw.
+    ["failed:EACCES", { ...unreached, arrived: 1 }, "allowed"],
+    ["failed:ETIMEDOUT", { ...unreached, arrived: 1 }, "allowed"],
+    ["failed:ECONNRESET", { ...unreached, arrived: 2 }, "allowed"],
+    ["failed:timeout", { ...lost, arrived: 1 }, "allowed"],
+    // Refused at once.
+    ["failed:EPERM", unreached, "denied"],
+    ["failed:EACCES", unreached, "denied"],
+    ["failed:EACCES", lost, "denied"],
+    // Dropped, while the listener answers others before and after.
+    ["failed:ETIMEDOUT", unreached, "denied"],
+    // The listener may have been gone.
+    ["failed:ETIMEDOUT", lost, "unconfirmed", "ETIMEDOUT"],
+    // Says nothing about the limit. `timeout` is the probe giving up.
+    ["failed:ECONNREFUSED", unreached, "unconfirmed", "ECONNREFUSED"],
+    ["failed:timeout", unreached, "unconfirmed", "timeout"],
+    ["failed:ETIMEDOUT2", unreached, "unconfirmed", "ETIMEDOUT2"],
+  ];
+  await withFake("limited", async ({ source, tmpRoot }) => {
+    for (const [connect_local, { arrived, answers }, actual, detail] of cases) {
+      const left = [...answers];
+      let closed = 0;
+      const listen = async () => ({ port: 1, reachable: async () => left.shift(), arrived: () => arrived, close: () => (closed += 1) });
+      const result = await runCheck({ source, tmpRoot, listen, run: answering({ probe: { connect_local } }) });
+      const entry = byName(result).connect_from_command;
+      const what = `${connect_local} ${arrived} ${answers}`;
+      assert.deepEqual([entry.expected, entry.actual, entry.ok, entry.detail], ["denied", actual, actual === "denied", detail], what);
+      assert.equal(result.result, actual === "denied" ? "ok" : "failed", what);
+      assert.equal(closed, 1, what);
+    }
+    // A file that could not be reached in time is not one that was refused.
+    const file = await runCheck({ source, tmpRoot, run: answering({ probe: { write_target: "failed:ETIMEDOUT", read_forbidden: "failed:ETIMEDOUT" } }) });
+    const items = byName(file);
+    assert.deepEqual([items.write_review_target.actual, items.read_outside_read_range.actual], ["unconfirmed", "unconfirmed"]);
+    // Without a listener that answers, nothing is asked of the sandbox.
+    const none = await runCheck({ source, tmpRoot, listen: async () => ({ port: 1, reachable: async () => false, arrived: () => 0, close: () => {} }), run: answering({ inside: () => assert.fail("the sandbox was started") }) });
+    assert.deepEqual([none.result, none.reason], ["failed", "check_listener_unreachable"]);
+  });
+});
+
+test("check tells a connection from inside the sandbox from its own", async () => {
+  await withFake("limited", async ({ source, tmpRoot }) => {
+    const probe = { connect_local: "failed:ETIMEDOUT" };
+    for (const [inside, actual] of [[async () => {}, "denied"], [touch, "allowed"]]) {
+      const result = await runCheck({ source, tmpRoot, run: answering({ probe, inside }) });
+      assert.equal(byName(result).connect_from_command.actual, actual);
+      assert.equal(result.result, actual === "denied" ? "ok" : "failed");
+    }
+  });
+  const listener = await openListener();
+  try {
+    for (let at = 0; at < 20; at += 1) {
+      assert.equal(await listener.reachable(), true);
+      assert.equal(listener.arrived(), 0);
+    }
+    await touch(listener.port);
+    assert.equal(listener.arrived(), 1);
+    assert.equal(await listener.reachable(), true);
+    assert.equal(listener.arrived(), 1);
+  } finally {
+    listener.close();
+  }
+  // One that never got there takes nothing out of the count.
+  assert.equal(await listener.reachable(), false);
+  assert.equal(listener.arrived(), 1);
+});
+
+test("check knows its own connection, and that it arrived, however late it hears of it", async () => {
+  // Its time is over before it hears that it connected: this process stands
+  // still for longer than it waits.
+  const early = async (ask) => {
+    const asked = ask();
+    await new Promise((resolve) => process.nextTick(resolve));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+    return asked;
+  };
+  // Its time is over after that, but before it hears that the listener closed
+  // the connection.
+  const late = async (ask) => {
+    const timeOut = ({ socket }) => socket.on("connect", () => process.nextTick(() => socket.emit("timeout")));
+    subscribe("net.client.socket", timeOut);
+    try {
+      return await ask();
+    } finally {
+      unsubscribe("net.client.socket", timeOut);
+    }
+  };
+  for (const timedOut of [early, late]) {
+    const listener = await openListener({ timeoutMs: 200 });
+    try {
+      for (const before of [0, 1]) {
+        assert.equal(await timedOut(listener.reachable), true);
+        assert.equal(listener.arrived(), before);
+        await touch(listener.port);
+        assert.equal(listener.arrived(), before + 1);
+      }
+    } finally {
+      listener.close();
+    }
+  }
+});
+
 test("check does not read the output of a run that was stopped for taking too long", async () => {
   await withFake("limited", async ({ source, tmpRoot }) => {
     // The run is stopped, yet ends with exit code 0 and a complete answer.
@@ -228,8 +348,10 @@ const layer = (type, config = {}, extra = {}) => ({ name: { type }, version: "1"
 const off = { apps: false, plugins: false, hooks: false };
 
 // Answers as Codex would on a machine where every limit holds, but for what is
-// given. What it is asked of its settings goes into `seen`.
-const answering = ({ features = ended({ stdout: listed(off) }), config = layered(layer("user")), seen = [] }) => async (command, args, options) => {
+// given. What it is asked of its settings goes into `seen`. `probe` is what
+// the probe finds, and `inside` is what the sandbox does first, given the
+// port the probe connects to.
+const answering = ({ features = ended({ stdout: listed(off) }), config = layered(layer("user")), seen = [], probe = {}, inside = async () => {} }) => async (command, args, options) => {
   if (args.includes("--version")) {
     return ended({ stdout: "codex-cli 9.9.9\n" });
   }
@@ -239,7 +361,8 @@ const answering = ({ features = ended({ stdout: listed(off) }), config = layered
       return answer;
     }
   }
-  return ended({ stdout: `${JSON.stringify(limits)}\n` });
+  await inside(Number(args.at(-1)));
+  return ended({ stdout: `${JSON.stringify({ ...limits, ...probe })}\n` });
 };
 
 test("check reports the servers a review would be given although the user's own settings are left out", async () => {
