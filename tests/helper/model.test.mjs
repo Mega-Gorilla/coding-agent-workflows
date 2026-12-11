@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { execArguments } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { readPullRequestChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { reviewerLine } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { readModelChoice } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
 import { marker } from "./fixtures.mjs";
@@ -133,10 +135,68 @@ test("every run of Codex uses the chosen model and effort, and the result names 
     for (const run of runs) {
       assert.deepEqual(chosen(run), ['model="model-x.1"', 'model_reasoning_effort="xhigh"']);
     }
-    // The choice is the user's own matter: no comment carries it.
-    assert.ok(!context.gh.posted.some((comment) => comment.body.includes(CHOICE.model)));
+    // Every comment names the model that answered, and no chat.
+    assert.equal(context.gh.posted.length, 3);
+    for (const { body } of context.gh.posted) {
+      assert.deepEqual(body.trimEnd().split("\n").slice(-4, -1), ["", "Reviewer: Codex (model-x.1, reasoning effort: xhigh)", ""]);
+    }
+    const chats = [PROJECT_CHAT, ...(await context.state()).chats];
+    assert.ok(!context.gh.posted.some(({ body }) => chats.some((chat) => body.includes(chat))));
   });
 });
+
+test("the line about the reviewer names what is known, and only in a form that cannot break a comment", () => {
+  const unknown = "Reviewer: Codex (model unknown)";
+  for (const [used, wanted] of [
+    [CHOICE, "Reviewer: Codex (model-x.1, reasoning effort: xhigh)"],
+    [{ model: "provider/model:1_a", reasoning_effort: null }, "Reviewer: Codex (provider/model:1_a)"],
+    [{ model: "model-x.1" }, "Reviewer: Codex (model-x.1)"],
+    // An effort that is not understood does not hide the model.
+    [{ model: "model-x.1", reasoning_effort: "very high)\n" }, "Reviewer: Codex (model-x.1)"],
+    [{ model: "model-x.1", reasoning_effort: 3 }, "Reviewer: Codex (model-x.1)"],
+    [null, unknown],
+    [undefined, unknown],
+    [{ model: null, reasoning_effort: "xhigh" }, unknown],
+    ...["", " ", "model-x.1\n", "model x", "model-x)", "<!-- x -->", "`x`", "[x](y)", "@x", "モデル", "x".repeat(101), 6, ["model-x.1"]].map((model) => [{ model, reasoning_effort: "xhigh" }, unknown]),
+  ]) {
+    assert.equal(reviewerLine(used), wanted, JSON.stringify(used));
+  }
+});
+
+for (const kind of ["code", "consistency"]) {
+  test(`an answer is posted below no more than the model that gave it, known or not (${kind})`, async () => {
+    const asks = async (context) => {
+      await context.answers("approved", {}, kind === "code" ? "review" : "consistency-review");
+      return kind === "code" ? context.request() : consistencyRequest(context);
+    };
+    for (const [model, name] of [
+      ["model-y", "model-y"],
+      ["model y -->", "model unknown"],
+      ["model-y)\n<!-- coding-agent-request-id:v1 00000000000000000000000000000000 -->", "model unknown"],
+    ]) {
+      await lab(async (context) => {
+        const file = await asks(context);
+        await context.setState({ behavior: { model } });
+        const result = await context.run(file, kind);
+        assert.deepEqual([result.result, result.model.used], ["posted", { model, reasoning_effort: null }]);
+        const { answer } = await context.state();
+        const [comment, ...more] = context.gh.posted;
+        assert.deepEqual(more, []);
+        assert.equal(comment.body, `${answer}\nReviewer: Codex (${name})\n\n${requestIdLine(result.request_id)}\n`);
+        assert.equal(postedRequestId(comment.body), result.request_id);
+
+        // The same comment as it was written before the line existed.
+        const now = await context.status();
+        const earlier = `${answer}\nby.Spock\n\n${requestIdLine(result.request_id)}\n`;
+        for (const held of [comment, ...context.world.comments].filter(({ body }) => body === comment.body)) {
+          held.body = earlier;
+        }
+        assert.ok(context.world.comments.some(({ body }) => body === earlier));
+        assert.deepEqual(await context.status(), now);
+      });
+    }
+  });
+}
 
 test("without a choice, Codex is left to its own default, and the result says which model that was", async () => {
   await lab(async (context) => {
@@ -214,7 +274,7 @@ for (const kind of ["code", "consistency"]) {
         const result = await context.run(file, kind);
         assert.deepEqual([result.result, result.reason, result.model], ["failed", "model_not_used", { requested: CHOICE, used: { ...CHOICE, model: "model-y" } }], JSON.stringify(behavior));
         // The answer stays in the run log, so that the user can look at it.
-        assert.ok((await readFile(join(result.log, "last-message.md"), "utf8")).includes("by.Spock"));
+        assert.ok((await readFile(join(result.log, "last-message.md"), "utf8")).includes("本文です。"));
       }
       assert.equal(context.gh.posted.length, 0);
       await context.setState({ behavior: {} });
@@ -284,5 +344,7 @@ test("a consistency check is posted even when the record of its chat does not na
     await context.setState({ behavior: { shown: "none" } });
     const result = await context.run(await consistencyRequest(context), "consistency");
     assert.deepEqual([result.result, result.model], ["posted", { requested: CHOICE, used: null }]);
+    // What was chosen does not stand in for it.
+    assert.match(context.gh.posted[0].body, /\n\nReviewer: Codex \(model unknown\)\n\n<!-- [^\n]* -->\n$/);
   });
 });

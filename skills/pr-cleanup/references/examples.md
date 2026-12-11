@@ -1,6 +1,6 @@
 # PR cleanup report examples
 
-Use these examples for structure only. Replace every ID, SHA, path, and command with verified values.
+Use these examples for structure only. Replace every ID, SHA, path, and command with verified values, and `<agent>` and `<model>` with your own.
 
 ## Cleaned
 
@@ -34,7 +34,7 @@ after_head_sha: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 cleanup_items: C1=cleaned,C2=cleaned,C3=kept_intended
 -->
 
-by.Scotty
+Implementer: <agent> (<model>)
 ```
 
 ## Needs decision
@@ -86,5 +86,5 @@ after_head_sha: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 cleanup_items: none
 -->
 
-by.Scotty
+Implementer: <agent> (<model>)
 ```

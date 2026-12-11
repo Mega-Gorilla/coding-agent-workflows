@@ -118,7 +118,7 @@ outside_decision: <outside_decision>
 4. `### 確かめられなかったこと`。対象外として判断しなかった点も、理由と一緒に書きます。
 5. `### 検証`。実行したコマンドと結果。実行していないことは、推測と書きます。
 6. `### 根拠`。検索で確かめた場合だけ。
-7. 判定の 1 行、下の記録、`by.Spock` の行。
+7. 判定の 1 行と、下の記録。記録で終えてください。署名やモデルの名前は、投稿のときに加わるので、書かないでください。
 
 | 分け方 | 問題 |
 | --- | --- |
@@ -153,8 +153,6 @@ decision: <判定>
 head_sha: <完全な SHA>
 finding_statuses: <F1=open,F2=resolved のような一覧。指摘が一度もなければ none>
 -->
-
-by.Spock
 ````
 
 - In the record, fill in `workflow_id`, `origin_event_id`, and `head_sha` yourself, and leave the rest to the reviewer. For `workflow_id: new`, tell the reviewer to create a UUID with a command such as `[guid]::NewGuid()`.
@@ -277,7 +275,7 @@ outside_decision: <outside_decision>
 
 ## 答えの形
 
-答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。`## 整合性の確認`、指摘（ID を付けるのは、直すまで進めない問題だけ）、`### 確かめられなかったこと`、検索で確かめた場合は `### 根拠`、判定の 1 行、下の記録、`by.Spock` の順に書きます。
+答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。`## 整合性の確認`、指摘（ID を付けるのは、直すまで進めない問題だけ）、`### 確かめられなかったこと`、検索で確かめた場合は `### 根拠`、判定の 1 行、下の記録の順に書きます。記録で終えてください。署名やモデルの名前は、投稿のときに加わるので、書かないでください。
 
 | 判定 | 使うとき |
 | --- | --- |
@@ -297,8 +295,6 @@ head_sha: <完全な SHA>
 base_sha: <完全な SHA>
 finding_statuses: <F3=open のような一覧。なければ none>
 -->
-
-by.Spock
 ````
 
 - Copy the rules block of the code review in full where the template says so; the project chat has not seen it.

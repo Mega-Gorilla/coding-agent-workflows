@@ -32,7 +32,7 @@ Read [references/protocol.md](references/protocol.md) before resolving the targe
 9. Re-check for leftover unnecessary files, dead references, duplication, and debug output. Run `git status` and a reference search after every deletion.
 10. Before commit and again before push, re-fetch the remote PR HEAD. Do not overwrite a changed remote branch, and never force-push. If the remote moved unexpectedly, stop as `blocked` unless integration is within authorization and safe.
 11. If commit/push is authorized and there are changes, commit only the cleanup, push normally, and poll the PR HEAD a few times with short bounded delays, for no more than 30 seconds total, until it equals the pushed commit's complete SHA; otherwise stop as `blocked`.
-12. Produce the Japanese report described in `references/cleanup.md`, including the exact `coding-agent-cleanup:v1` marker, and end the visible comment with `by.Scotty`. If the HEAD changed, direct the user to run `pr-review` on the after-cleanup HEAD; inside `dev-cycle`, return to its loop instead. Cleanup never makes a PR mergeable on its own authority.
+12. Produce the Japanese report described in `references/cleanup.md`, including the exact `coding-agent-cleanup:v1` marker, and end the visible comment with one line that names you as the implementer: `Implementer: <agent> (<model>)`, such as `Implementer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model. If the HEAD changed, direct the user to run `pr-review` on the after-cleanup HEAD; inside `dev-cycle`, return to its loop instead. Cleanup never makes a PR mergeable on its own authority.
 
 ## Status
 

@@ -33,7 +33,7 @@ Read [references/protocol.md](references/protocol.md) before resolving the targe
 7. Revisit every checklist item. Map structured findings to `applied`, `partially_applied`, `not_applied`, `already_resolved`, or `blocked`; do not silently omit feedback.
 8. Before commit and again before push, re-fetch the remote PR HEAD. Do not overwrite a changed remote branch, and never force-push. Integrate safely only when within authorization; otherwise stop as `blocked`.
 9. If commit/push is authorized, commit only scoped files and push normally. Poll the PR HEAD a few times with short bounded delays, for no more than 30 seconds total, before treating a mismatch between `headRefOid` and the pushed commit's complete SHA as `blocked`. If push is not authorized, do not post a marker claiming a remote result.
-10. Produce one Japanese response mapping every review item to its action, explaining rejected or partial suggestions, listing the URLs relied on, tests, and remaining risks, and including the exact v1 follow-up marker. End the visible comment with `by.Scotty`.
+10. Produce one Japanese response mapping every review item to its action, explaining rejected or partial suggestions, listing the URLs relied on, tests, and remaining risks, and including the exact v1 follow-up marker. End the visible comment with one line that names you as the implementer: `Implementer: <agent> (<model>)`, such as `Implementer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model.
 
 ## Status
 

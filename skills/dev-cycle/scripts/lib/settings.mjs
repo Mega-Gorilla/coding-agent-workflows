@@ -25,6 +25,10 @@ const MODEL_FIELDS = {
   reasoning_effort: /^[a-z][a-z_-]{0,29}$/,
 };
 
+// Whether a value has the form of a model's name or of an effort. Codex's own
+// records are held to it too, before a value of theirs goes into a comment.
+export const hasModelForm = (field, value) => typeof value === "string" && MODEL_FIELDS[field].test(value);
+
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 // Returns { settings } or { settings: null, problem }. Without a file, the
@@ -62,6 +66,6 @@ export async function readModelChoice({ home = bridgeHome() } = {}) {
   if (chosen === undefined) {
     return none;
   }
-  const understood = isObject(chosen) && Object.entries(chosen).every(([name, value]) => Object.hasOwn(MODEL_FIELDS, name) && typeof value === "string" && MODEL_FIELDS[name].test(value));
+  const understood = isObject(chosen) && Object.entries(chosen).every(([name, value]) => Object.hasOwn(MODEL_FIELDS, name) && hasModelForm(name, value));
   return understood ? { ...none, ...chosen } : { ...none, problem: "settings_unreadable" };
 }

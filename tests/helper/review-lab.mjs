@@ -195,7 +195,7 @@ export async function lab(test) {
         type === "review"
           ? { workflow_id: WORKFLOW, origin_event_id: "none", decision, head_sha: world.head, finding_statuses: decision === "changes_requested" ? "F1=open" : "none", ...fields }
           : { workflow_id: WORKFLOW, decision, head_sha: world.head, base_sha: world.base, finding_statuses: "none", ...fields };
-      return setState({ answer: `## レビュー結果\n\n本文です。\n\n${marker(type, record)}\n\nby.Spock\n` });
+      return setState({ answer: `## レビュー結果\n\n本文です。\n\n${marker(type, record)}\n` });
     };
     const run = (requestFile, kind = "code", { through = gh, ...extra } = {}) =>
       review(through, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });

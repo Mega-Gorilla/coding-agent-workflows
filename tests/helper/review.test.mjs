@@ -89,10 +89,11 @@ test("posts the first code review once, from a new temporary chat", async () => 
     assert.deepEqual(result.web_search, { setting: "live", reasons: ["public_repository"] });
     assert.deepEqual(result.diff, { required: "full", files: 3 });
 
-    // One comment: the answer as Codex wrote it, then the request identifier.
+    // One comment: the answer as Codex wrote it, then who answered, then the
+    // request identifier.
     assert.equal(context.gh.posted.length, 1);
     const { answer } = await context.state();
-    assert.equal(context.gh.posted[0].body, `${answer}\n${requestIdLine(result.request_id)}\n`);
+    assert.equal(context.gh.posted[0].body, `${answer}\nReviewer: Codex (model-by-default)\n\n${requestIdLine(result.request_id)}\n`);
     assert.equal(postedRequestId(context.gh.posted[0].body), result.request_id);
     assert.equal(result.comment.id, `issue_comment:${context.gh.posted[0].id}`);
 
@@ -601,7 +602,7 @@ for (const kind of ["code", "consistency"]) {
           const file = await request();
           const already = context.gh.posted.length;
           let outside;
-          const extra = arrange(() => (outside = context.world.comment(`${outsideDecision(context, type, decision, workflow)}\n\nby.Spock\n`)));
+          const extra = arrange(() => (outside = context.world.comment(`${outsideDecision(context, type, decision, workflow)}\n\nReviewer: Codex (model unknown)\n`)));
           const result = await context.run(file, kind, extra);
           assert.deepEqual([result.result, result.reason, result.stage], ["stale", "outside_decision", stage], what);
           assert.equal(result.current.outside_decision, `issue_comment:${outside.id}`, what);
@@ -692,7 +693,7 @@ test("after the note is lost, the close says that an earlier chat may remain", a
   await lab(async (context) => {
     const noted = async () => (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry;
     // A review that some other session posted used no temporary chat.
-    context.world.comment(`${reviewRecord(context, { decision: "commented" })}\n\nby.Spock\n`);
+    context.world.comment(`${reviewRecord(context, { decision: "commented" })}\n\nReviewer: Codex (model unknown)\n`);
     const ask = async (...answer) => {
       const post = context.world.comment("もう一度お願いします。\n");
       await context.answers(...answer);

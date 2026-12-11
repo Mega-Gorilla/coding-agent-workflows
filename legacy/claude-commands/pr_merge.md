@@ -20,7 +20,7 @@ EOF
 )"
 ```
 
-Cover completed changes (file-by-file with purpose), problems solved, test results, related updates (docs/config/deps), project progress (what's done/remains), and next steps. Include command outputs and evidence. End with `by.Scotty`.
+Cover completed changes (file-by-file with purpose), problems solved, test results, related updates (docs/config/deps), project progress (what's done/remains), and next steps. Include command outputs and evidence. End with one line that names you as the implementer: `Implementer: <agent> (<model>)`, such as `Implementer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model.
 
 Close issue only if fully resolved. Never merge if checks fail or conflicts exist.
 

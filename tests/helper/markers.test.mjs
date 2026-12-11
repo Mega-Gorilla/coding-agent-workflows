@@ -4,12 +4,15 @@ import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { HEAD, OLD, WF, cleanup, marker, review, userRequest } from "./fixtures.mjs";
 
 test("reads a valid review record surrounded by prose", () => {
-  const [found, ...rest] = parseMarkers(`## Review\n\ntext\n\n${review("approved")}\n\nby.Spock\n`);
-  assert.equal(rest.length, 0);
-  assert.equal(found.type, "review");
-  assert.equal(found.valid, true);
-  assert.equal(found.data.head_sha, HEAD);
-  assert.equal(found.data.workflow_id, WF);
+  // Earlier comments end with a name of the role instead of the agent.
+  for (const signature of ["Reviewer: Codex (model-x.1, reasoning effort: xhigh)", "by.Spock"]) {
+    const [found, ...rest] = parseMarkers(`## Review\n\ntext\n\n${review("approved")}\n\n${signature}\n`);
+    assert.equal(rest.length, 0);
+    assert.equal(found.type, "review");
+    assert.equal(found.valid, true);
+    assert.equal(found.data.head_sha, HEAD);
+    assert.equal(found.data.workflow_id, WF);
+  }
 });
 
 test("accepts CRLF line endings", () => {

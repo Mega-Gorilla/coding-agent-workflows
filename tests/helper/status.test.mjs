@@ -678,6 +678,29 @@ test("a fork or an author without push makes the pull request untrusted", () => 
   assert.equal(state([]).pr_trust.trusted, true);
 });
 
+test("the line that names the agent changes nothing, nor did the one before it", () => {
+  const signed = {
+    reviewer: ["", "by.Spock", "Reviewer: Codex (model-x.1, reasoning effort: xhigh)", "Reviewer: Codex (model unknown)", "Reviewer: Claude (Model X 1)"],
+    implementer: ["", "by.Scotty", "Implementer: Claude (Model X 1)", "Implementer: Codex (model unknown)", "Implementer: Claude (Model X 1)"],
+  };
+  const flows = [
+    [["reviewer", review("changes_requested", "F1=open")]],
+    [["reviewer", review("changes_requested", "F1=open", { head_sha: OLD })], ["implementer", followup("applied", "F1=applied")]],
+    [["reviewer", review("commented")], ["implementer", "答えます。"]],
+    [["reviewer", review("approved")], ["implementer", cleanup("clean")], ["reviewer", consistency("approved")]],
+    [["reviewer", review("approved")], ["implementer", cleanup("clean")], ["reviewer", consistency("changes_requested", { finding_statuses: "F1=open" })]],
+    [["reviewer", review("approved")], ["implementer", userRequest("waiting")]],
+  ];
+  const states = flows.map((flow) => {
+    const [plain, ...others] = signed.reviewer.map((_, index) => state(flow.map(([role, body]) => `${body}\n\n${signed[role][index]}\n`)));
+    for (const other of others) {
+      assert.deepEqual(other, plain);
+    }
+    return plain.next;
+  });
+  assert.deepEqual(states, ["followup", "review", "review", "final_confirmation", "followup", "user"]);
+});
+
 test("the same records give the same answer, in any input order", () => {
   const comments = [review("changes_requested", "F1=open", { head_sha: OLD }), followup("applied", "F1=applied"), review("approved", "F1=resolved"), cleanup("clean"), consistency("approved")];
   const first = snapshot(comments);

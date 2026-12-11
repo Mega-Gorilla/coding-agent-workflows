@@ -70,7 +70,7 @@ test("the same request always has the same identifier, and any difference change
 
 test("the identifier line is read from the last line only and is not a record", () => {
   const id = "0123456789abcdef0123456789abcdef";
-  const body = `${review("approved")}\n\nby.Spock\n\n${requestIdLine(id)}\n`;
+  const body = `${review("approved")}\n\nReviewer: Codex (model-x.1)\n\n${requestIdLine(id)}\n`;
   assert.equal(postedRequestId(body), id);
   assert.equal(postedRequestId(body.replace(/\n/g, "\r\n")), id);
   assert.equal(postedRequestId(`${requestIdLine(id)}\n\n${review("approved")}\n`), null);

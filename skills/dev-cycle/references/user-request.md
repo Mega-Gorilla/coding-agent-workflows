@@ -23,7 +23,7 @@ required: <yes か no>
 state: waiting
 -->
 
-by.Scotty
+Implementer: Claude (<モデル名。分からなければ model unknown>)
 ````
 
 ## The result
@@ -45,7 +45,7 @@ required: <yes か no>
 state: <answered か declined か withdrawn>
 -->
 
-by.Scotty
+Implementer: Claude (<モデル名。分からなければ model unknown>)
 ````
 
 ## Fields

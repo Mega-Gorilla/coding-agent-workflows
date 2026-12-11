@@ -21,7 +21,7 @@ import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
-import { readModelChoice } from "./settings.mjs";
+import { hasModelForm, readModelChoice } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
 import { answerTo, hasPostedCodeReview, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
@@ -30,6 +30,18 @@ export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
 
 const comparable = (text) => String(text ?? "").replace(/\r\n?/g, "\n").trimEnd();
 const eventId = (restId) => `issue_comment:${restId}`;
+
+// The line below an answer that says who gave it. `used` is what the record of
+// the run shows: neither what the user chose nor what Codex says of itself
+// takes its place. A value in an unknown form could break the comment, so it
+// counts as not known.
+export function reviewerLine(used) {
+  if (!hasModelForm("model", used?.model)) {
+    return "Reviewer: Codex (model unknown)";
+  }
+  const effort = hasModelForm("reasoning_effort", used.reasoning_effort) ? `, reasoning effort: ${used.reasoning_effort}` : "";
+  return `Reviewer: Codex (${used.model}${effort})`;
+}
 
 // Why a chat that is noted cannot be asked any more: it is gone or put away,
 // or the helper must not ask it again.
@@ -413,7 +425,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return done(...late);
     }
 
-    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${requestIdLine(id)}\n`;
+    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(asked.used)}\n\n${requestIdLine(id)}\n`;
     let posted;
     try {
       posted = await postComment(gh, name, target.number, body);

@@ -39,7 +39,7 @@ Produce a concise Japanese review ready for PR comments:
 - Reference file paths and line numbers
 - Mention any tests you ran or could not run
 - Provide overall assessment and next steps if needed
-- Append `by.Spock` at the end of the review comment
+- End the review comment with one line that names you as the reviewer: `Reviewer: <agent> (<model>)`, such as `Reviewer: Claude (Opus 5.5)`. Write your own name, and `model unknown` when you cannot tell your model
 
 ## Execute Review
 
