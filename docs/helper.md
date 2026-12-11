@@ -313,7 +313,8 @@ outside_decision: none
 | `project_chat_not_confirmed` | `failed` | プロジェクトのチャットがあるかどうかを Codex に尋ねたが、答えを得られないか、答えの形が想定と違う。Codex のモデルは起動していない。`detail` に、Codex が示した理由を出す |
 | `chat_record_unreadable` | `failed` | モデルに何が渡ったかを、Codex のチャットの記録で確かめられない。記録が見つからない（`record_not_found`）、同じチャットの記録が複数ある（`record_ambiguous`）、読めない（`record_unreadable`）。理由は `detail` にある。確かめられないので、投稿しない |
 | `pull_request_not_open` | `failed` | PR が開いていない |
-| `chat_busy`、`project_chat_busy`、`chat_in_use` | `failed` | ヘルパーの別の実行か、Codex のデスクトップアプリが、チャットを使っている |
+| `chat_busy`、`project_chat_busy` | `failed` | ヘルパーの別の実行が、チャットを使っている |
+| `chat_in_use` | `failed` | Codex のデスクトップアプリなどが、チャットを保持している。`chat` が `resumed` なら、PR の一時チャットである。それ以外は、プロジェクトのチャットである。どちらも、保持しているプログラムの作業が終わってから、そのプログラムを終了すると、依頼し直せる見込みである。プロジェクトのチャットなら、アプリで開いていない別のチャットを登録してもよい |
 | `git_not_found`、`fetch_failed`、`checkout_failed`、`no_merge_base`、`diff_failed`、`no_fetch_address` | `failed` | レビュー用チェックアウトか差分を用意できなかった。Codex は起動していない |
 | `input_changed` | `failed` | Codex に読ませたファイルが、実行の間に変わっていた。読み取り専用の制限が効いていない |
 | `versions_not_confirmed` | `failed` | 投稿の前に、版を読み直せなかった |
