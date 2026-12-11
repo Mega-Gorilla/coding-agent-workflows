@@ -620,24 +620,37 @@ test("a rework goes to the reviewer, then to the implementer, and back, before a
   assert.equal(state([...agreed, userRequest("waiting"), userRequest("answered")]).next, "followup");
   assert.equal(state(agreed, { events_truncated: true }).next, "user");
   assert.equal(state(agreed, { pr: { ...snapshot().pr, state: "closed" } }).next, "none");
-  // The Skill acts on an agreement only while this says that the reviewer saw
-  // the current head. Another push, with and without a response, ends it.
-  const holds = (comments, overrides) => ((result) => [result.review.for_current_head, result.next])(state(comments, overrides));
-  assert.deepEqual(holds(agreed), [true, "followup"]);
-  assert.deepEqual(holds(agreed, moved), [false, "review"]);
-  assert.deepEqual(holds([...agreed, carried(NEWER)], moved), [false, "review"]);
-  assert.deepEqual(holds([...agreed, review("changes_requested", "F1=open", { head_sha: NEWER })], moved), [true, "followup"]);
+  // The Skill acts on an agreement only while the review that gave it is the
+  // newest one, and about the current head.
+  const agreeing = `issue_comment:${100 + agreed.length - 1}`;
+  const holds = (comments, overrides) => {
+    const { review: { latest, for_current_head: current }, next } = state(comments, overrides);
+    return [latest.event === agreeing && current, current, next];
+  };
+  assert.deepEqual(holds(agreed), [true, true, "followup"]);
+  // Another push ends it, with and without a response.
+  assert.deepEqual(holds(agreed, moved), [false, false, "review"]);
+  assert.deepEqual(holds([...agreed, carried(NEWER)], moved), [false, false, "review"]);
+  // A review of that push agrees to nothing by itself, though it is about the
+  // current head. Nor does one more review of the same head.
+  assert.deepEqual(holds([...agreed, review("changes_requested", "F1=open", { head_sha: NEWER })], moved), [false, true, "followup"]);
+  assert.deepEqual(holds([...agreed, no]), [false, true, "followup"]);
 
   const check = consistency("changes_requested", { finding_statuses: "F1=open" });
   const asked = [review("approved"), cleanup("clean"), check, proposal];
   assert.equal(state(asked).next, "consistency");
   assert.equal(state([...asked, check]).next, "followup");
   assert.equal(state([...asked, check, userRequest("waiting")]).next, "user");
-  // A check also ends with its base.
-  const stands = (overrides) => ((result) => [result.consistency.valid, result.next])(state([...asked, check], overrides));
-  assert.deepEqual(stands(), [true, "followup"]);
-  assert.deepEqual(stands({ base_sha: BASE2 }), [false, "consistency"]);
-  assert.deepEqual(stands(moved), [false, "review"]);
+  // So it is with a check, which also ends with its base.
+  const checked = `issue_comment:${100 + asked.length}`;
+  const stands = (overrides, ...more) => {
+    const { consistency: { record, valid }, next } = state([...asked, check, ...more], overrides);
+    return [record.event === checked && valid, valid, next];
+  };
+  assert.deepEqual(stands(), [true, true, "followup"]);
+  assert.deepEqual(stands({ base_sha: BASE2 }), [false, false, "consistency"]);
+  assert.deepEqual(stands(moved), [false, false, "review"]);
+  assert.deepEqual(stands({ base_sha: BASE2 }, consistency("changes_requested", { finding_statuses: "F1=open", base_sha: BASE2 })), [false, true, "followup"]);
   assert.equal(state([...asked, check, carried(HEAD)]).next, "consistency");
   assert.equal(state([...asked, check, carried(NEWER)], moved).next, "review");
   assert.equal(state([...asked, check, carried(HEAD), consistency("approved", { finding_statuses: "F1=resolved" })]).next, "final_confirmation");

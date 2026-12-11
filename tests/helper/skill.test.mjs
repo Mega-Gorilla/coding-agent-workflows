@@ -147,7 +147,8 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("3. **Agreed:**", "unless something stops the run, carry it out before any other step, also in a new session", "what an interrupted run already did", "name the review that agreed");
   // An agreement is worth nothing for a version the reviewer did not see.
   has("   - The agreement holds only for what the reviewer saw.", "a new `status`", "reading the named Issue again", "before you start and once more before you edit the Issue");
-  has("   - If another push came in,", "or the base moved after a consistency check that agreed", "`review.for_current_head`", "`consistency.valid`", "Edit no Issue, open none, and push nothing of it, not even on top of that push.", "Do what `next` says.", "carries the proposal again if it is still needed, and only the new answer counts");
+  has("   - Find the very review that says 「合意」.", "It has to be the newest one", "`review.latest.event` names its comment and `review.for_current_head` is true", "`consistency.record.event` and `consistency.valid`", "The second value alone shows nothing: a later review makes it true again without agreeing to anything.");
+  has("   - Otherwise, after another push for example,", "the agreement no longer holds", "Edit no Issue, open none, and push nothing of it, not even on top of that push.", "Do what `next` says.", "carries the proposal again if it is still needed, and only the new answer counts");
   has("   - If the terms in the Issue,", "a decision about them, changed since the version you named", "other than by such a run", "edit nothing and propose again");
   has("   - Change the code,", "the plan on the branch", "Push nothing yet.");
   has("   - In the named Issue, and no other,", "keep the original words", "「見直しの記録」");
@@ -155,7 +156,7 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   // The versions are checked before anything is written, and the push comes
   // last: until then the head is the one the reviewer agreed on, so a run that
   // was interrupted can be taken up again.
-  const steps = ["   - The agreement holds only", "   - If another push came in,", "   - If the terms in the Issue,", "   - Change the code,", "   - In the named Issue, and no other,", "   - Push last,"].map((start) => rework.indexOf(start));
+  const steps = ["   - The agreement holds only", "   - Find the very review", "   - Otherwise, after another push", "   - If the terms in the Issue,", "   - Change the code,", "   - In the named Issue, and no other,", "   - Push last,"].map((start) => rework.indexOf(start));
   assert.ok(!steps.includes(-1));
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   // A new session finds it before it follows `next`.
