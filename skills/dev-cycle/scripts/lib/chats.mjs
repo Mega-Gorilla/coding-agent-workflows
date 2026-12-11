@@ -272,8 +272,8 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
   const before = record && resumeId !== null ? await chatRecord(resumeId, source) : { turns: [] };
-  // Held from when Codex says that it resumed the chat until the end of the run
-  // is noted, so that other runs can tell. They only look at it.
+  // Held from when Codex says that it resumed the chat until it ends, so that
+  // other runs can tell. They only look at it.
   let resumed = null;
   const onOutput = (stdout) => {
     const id = startedChat(stdout);
@@ -297,13 +297,14 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
       return notStarted(error.code, error.message);
     }
     throw error;
+  } finally {
+    await (await resumed)?.();
   }
   const chatId = startedChat(result.stdout);
   const events = eventLog(result.stdout, chatId);
   const outside = outsideTool(result.stdout);
   const whole = ranToItsEnd(result);
   const unnoted = await noteAfterRun({ result, resumeId, chatId, outside, whole }, { home, now });
-  await (await resumed)?.();
   if (resumeId !== null && chatId !== null && chatId !== resumeId.toLowerCase()) {
     // Codex answered in another chat than the one that was asked for.
     return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat", events };

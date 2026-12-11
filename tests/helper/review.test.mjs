@@ -1308,17 +1308,21 @@ test("another run does not hide that something else holds the project chat befor
   }
 });
 
-test("a run that Codex refused does not hide that something else holds the project chat", async () => {
-  await lab(async (context) => {
-    await context.answers();
-    await context.setState({ behavior: { exec: "active_writer" } });
-    // Another run changes the notes for so long that the refused run cannot
-    // take its own note back before the review has waited for it.
-    const file = await context.request();
-    let release;
-    let meanwhile;
-    const run = async (command, args, options) => {
-      if (args.includes("exec")) {
+test("a run that still has to note its end does not hide that something else holds the project chat", async () => {
+  for (const refused of [true, false]) {
+    await lab(async (context) => {
+      await context.answers();
+      await context.setState({ behavior: refused ? { exec: "active_writer" } : {} });
+      const file = await context.request();
+      let release;
+      let meanwhile;
+      const run = async (command, args, options) => {
+        if (!args.includes("exec")) {
+          return runProcess(command, args, options);
+        }
+        const ended = refused ? null : await runProcess(command, args, options);
+        // Another run changes the notes for so long that this one cannot take
+        // its own note back before the review has waited for it.
         release = await hold(context.home, "notes");
         await new Promise((resolve) => {
           const look = async (command, args, options) => {
@@ -1330,20 +1334,20 @@ test("a run that Codex refused does not hide that something else holds the proje
           };
           meanwhile = context.run(file, "code", { run: look });
         });
-      }
-      return runProcess(command, args, options);
-    };
-    await whileCodexHoldsTheChat(context, async () => {
-      const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
-      const review = await meanwhile;
-      await release();
-      for (const outcome of [review, outer]) {
-        assert.deepEqual([outcome.result, outcome.reason], ["failed", "chat_in_use"]);
-      }
+        return ended ?? runProcess(command, args, options);
+      };
+      await whileCodexHoldsTheChat(context, async () => {
+        const outer = await askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run });
+        const review = await meanwhile;
+        await release();
+        assert.deepEqual([review.result, review.reason], ["failed", "chat_in_use"]);
+        assert.deepEqual([outer.result, outer.reason], refused ? ["failed", "chat_in_use"] : ["ok", undefined]);
+      });
+      // Only the other run asked Codex.
+      assert.equal((await starts(context)).length, 1);
+      assert.deepEqual(context.gh.posted, []);
     });
-    assert.equal((await starts(context)).length, 1);
-    assert.deepEqual(context.gh.posted, []);
-  });
+  }
 });
 
 test("the place of a chat is understood however Windows writes it", () => {
