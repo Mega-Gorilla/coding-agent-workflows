@@ -112,7 +112,7 @@ coding-agent-workflows/install-manifest.json
 
 ## 既存のSkillから`dev-cycle`への移行
 
-package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを、`dev-cycle`から進められるようになりました。ネイティブWindowsのClaude Codeで使います。まだ試験版で、1段階ごとに止まって、ユーザーの合図を待ちます（[理由](../README.md#dev-cycle)）。既存のSkillは、これまでと同じ名前で使えます。
+package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを、`dev-cycle`から進められるようになりました。ネイティブWindowsのClaude Codeで使います。まだ試験版です。package 0.7.0からは、デスクトップアプリの自動モードでは、途中で尋ねずに最後の判断まで続けて進みます。ほかの場合は、以前のpackageと同じように1段階ごとに止まって、ユーザーの合図を待ちます（[理由](../README.md#dev-cycle)）。既存のSkillは、これまでと同じ名前で使えます。
 
 | これまで | `dev-cycle` |
 | --- | --- |
