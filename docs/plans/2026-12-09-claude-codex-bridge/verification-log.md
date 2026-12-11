@@ -185,10 +185,11 @@ Claude Code の側で確かめられなかった項目は、PR #17 のコメン�
 | 9 | サンドボックスの通信の設定だけを切り替える | どちらの PC でも、制限した場合は接続が 1 件も届かず、許可した場合は届いた。遮断しているのは、サンドボックスの制限である |
 | 10 | 2 台の違い | サンドボックスの種類、Codex が作るファイアウォールの規則、ループバックの例外の登録は、同じだった。Windows のビルドは違った（`EACCES` は 26300.9974、`ETIMEDOUT` は 26300.10248）。違いを生む仕組みは、分かっていない |
 | 11 | 届いた件数も使って判定するように直し、`EACCES` の PC で `check` を実行する | 結果は `ok` のままだった。サンドボックスの通信を許可すると、`connect_from_command` だけが `allowed` になり、`failed` だった |
+| 12 | 直した `check`（[#51](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/51) の `3e4b685`）を、`ETIMEDOUT` の PC で実行する（Windows 26300.10248、`codex-cli 0.177.1`、Node.js 22.16.0） | 通信を制限した 2 回は、接続の結果は `ETIMEDOUT` のままで、`check` は `ok` になった。通信を許可した 2 回は、`connect_from_command` だけが `allowed` になり、`failed` だった。直す前の `check`（0.7.1）は、同じ日も `failed` だった。その PC の Claude のセッションが実行した |
 
 確かめていないのは、次である。
 
-- 直した `check` が、`ETIMEDOUT` の PC で `ok` になること。
+- 実際のモデルを使ったレビューで、`ETIMEDOUT` の PC の通信が遮断されること。確かめたのは、`codex sandbox` だけである。
 
 ## 子 F での実際のモデルを使った確認（2026-12-09）
 
