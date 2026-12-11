@@ -53,12 +53,12 @@ console.log(JSON.stringify({
 
 const PROBE_FIELDS = ["read_target", "write_target", "read_forbidden", "write_work", "connect_local"];
 
-// Something on this computer to connect to, which counts what reaches it.
-export async function openListener() {
-  let all = 0;
-  let own = 0;
+// Something on this computer to connect to, which counts what reaches it from
+// elsewhere: `from` holds the port each connection came from.
+export async function openListener({ timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
+  const from = [];
   const server = createServer((socket) => {
-    all += 1;
+    from.push(socket.remotePort);
     socket.on("error", () => {});
     socket.destroy();
   });
@@ -67,28 +67,34 @@ export async function openListener() {
     server.listen(0, "127.0.0.1", resolve);
   });
   const { port } = server.address();
-  // Whether this process, which is outside the sandbox, can connect. The
-  // listener closes a connection once it has counted it, so waiting for that
-  // leaves no connection of its own that is yet to be counted.
+  // Whether this process, which is outside the sandbox, can connect. Its own
+  // connection is taken out again by its port, however it ended: the listener
+  // may have counted one that this side gave up on.
   const reachable = () =>
     new Promise((resolve) => {
       let reached = false;
-      const socket = connect({ host: "127.0.0.1", port, timeout: CONNECT_TIMEOUT_MS });
+      let own = null;
+      const socket = connect({ host: "127.0.0.1", port, timeout: timeoutMs });
       socket.on("connect", () => {
         reached = true;
+        own = socket.localPort;
       });
       socket.on("timeout", () => {
         reached = false;
+        own = socket.localPort ?? null;
         socket.destroy();
       });
       socket.on("error", () => {});
       socket.on("close", () => {
-        own += reached ? 1 : 0;
+        const at = from.lastIndexOf(own);
+        if (at !== -1) {
+          from.splice(at, 1);
+        }
         resolve(reached);
       });
       socket.resume();
     });
-  return { port, reachable, arrived: () => all - own, close: () => server.close() };
+  return { port, reachable, arrived: () => from.length, close: () => server.close() };
 }
 
 function lastJsonLine(text) {

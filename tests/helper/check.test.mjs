@@ -254,7 +254,28 @@ test("check tells a connection from inside the sandbox from its own", async () =
   } finally {
     listener.close();
   }
+  // One that never got there takes nothing out of the count.
   assert.equal(await listener.reachable(), false);
+  assert.equal(listener.arrived(), 1);
+});
+
+test("check leaves its own connection out of the count when it gave up on it", async () => {
+  const listener = await openListener({ timeoutMs: 200 });
+  try {
+    for (const before of [0, 1]) {
+      // This process stands still as it connects, so it gives up first and
+      // the listener takes the connection after that.
+      const asked = listener.reachable();
+      await new Promise((resolve) => process.nextTick(resolve));
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
+      assert.equal(await asked, false);
+      assert.equal(listener.arrived(), before);
+      await touch(listener.port);
+      assert.equal(listener.arrived(), before + 1);
+    }
+  } finally {
+    listener.close();
+  }
 });
 
 test("check does not read the output of a run that was stopped for taking too long", async () => {
