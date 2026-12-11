@@ -614,11 +614,18 @@ test("a rework goes to the reviewer, then to the implementer, and back, before a
   assert.equal(state([...agreed, carried(HEAD)]).next, "review");
   assert.equal(state([...agreed, carried(NEWER)], moved).next, "review");
   assert.equal(state([...agreed, carried(HEAD), review("approved", "F1=resolved")]).next, "cleanup");
+  // What stops the flow comes before an agreed rework.
+  assert.equal(state([...agreed, userRequest("waiting")]).next, "user");
+  assert.equal(state([...agreed, userRequest("waiting"), userRequest("declined")]).next, "user");
+  assert.equal(state([...agreed, userRequest("waiting"), userRequest("answered")]).next, "followup");
+  assert.equal(state(agreed, { events_truncated: true }).next, "user");
+  assert.equal(state(agreed, { pr: { ...snapshot().pr, state: "closed" } }).next, "none");
 
   const check = consistency("changes_requested", { finding_statuses: "F1=open" });
   const asked = [review("approved"), cleanup("clean"), check, proposal];
   assert.equal(state(asked).next, "consistency");
   assert.equal(state([...asked, check]).next, "followup");
+  assert.equal(state([...asked, check, userRequest("waiting")]).next, "user");
   assert.equal(state([...asked, check, carried(HEAD)]).next, "consistency");
   assert.equal(state([...asked, check, carried(NEWER)], moved).next, "review");
   assert.equal(state([...asked, check, carried(HEAD), consistency("approved", { finding_statuses: "F1=resolved" })]).next, "final_confirmation");

@@ -140,7 +140,7 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("1. **Propose.**", "undo an earlier fix", "narrow the scope", "another Issue", "change what the Issue asks for", "Push nothing of it yet.", "「見直しの案」", "what is lost");
   has("1. **Propose.**", "name the Issue it stands in and the version you read", "name none and edit none later");
   has("2. **Ask.**", "「見直しの案への答え」", "To agree is not to approve", "until a later review has seen it carried out", "that approval does not count: request another review once it is carried out");
-  has("3. **Agreed:**", "before any other step, also in a new session", "what an interrupted run already did");
+  has("3. **Agreed:**", "unless something stops the run, carry it out before any other step, also in a new session", "what an interrupted run already did");
   has("   - Read the named Issue again.", "a decision about them, changed since that version", "other than by such a run", "edit nothing and propose again");
   has("   - Change the code,", "the plan on the branch");
   has("   - In the named Issue, and no other,", "keep the original words", "「見直しの記録」");
@@ -149,7 +149,9 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   const steps = ["   - Read the named Issue again.", "   - Change the code,", "   - In the named Issue, and no other,"].map((start) => rework.indexOf(start));
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   // A new session finds it before it follows `next`.
-  assert.ok(section("Loop", "#+").includes("A rework that was agreed on and is not carried out yet comes before anything `next` says"));
+  const resume = section("Loop", "#+").split("\n").find((found) => found.startsWith("When a run starts on a pull request that was reviewed before"));
+  const [stop, first] = ["A stop comes first: when `next` is `user` or `none`, or a rule here says to stop, carry out no rework.", "Otherwise a rework that was agreed on and is not carried out yet comes before what `next` says"].map((part) => resume.indexOf(part));
+  assert.ok(stop > 0 && stop < first);
   has("4. **Not agreed:**", "once", "stop, as a required step");
   // What neither of the two may settle.
   has("- Never loosen a criterion to get the approval.", "the proposal says what is lost");
