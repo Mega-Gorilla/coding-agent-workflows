@@ -77,7 +77,7 @@ if (args[0] === "app-server") {
     if (question?.includes('"thread/read"')) {
       text = "";
       const { id, params } = JSON.parse(question);
-      const path = `C:\\synthetic\\${(state.archived ?? []).includes(params.threadId) ? "archived_sessions" : "sessions"}\\rollout-${params.threadId}.jsonl`;
+      const path = join(process.env.CODEX_HOME, (state.archived ?? []).includes(params.threadId) ? "archived_sessions" : "sessions", `rollout-${params.threadId}.jsonl`);
       const known = state.chats.includes(params.threadId) ? { result: { thread: { id: params.threadId, path } } } : { error: { code: -32600, message: `thread not loaded: ${params.threadId}` } };
       if (state.behavior.thread?.exit) {
         process.exit(state.behavior.thread.exit);
