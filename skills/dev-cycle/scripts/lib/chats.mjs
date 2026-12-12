@@ -25,8 +25,10 @@ const DELETE_TIMEOUT_MS = 60_000;
 // How long a run that only looks at the notes of a chat may keep its lock.
 const IN_USE_WAIT_MS = 10_000;
 // A request to the project chat of a repository waits for another run of the
-// helper that asks it as long as one run of Codex may take, and this much
-// more for what the helper does around that run. So two checks begun together
+// helper that asks it as long as the longest run of Codex for that chat may
+// take, a consistency check (CHAT_TIMEOUT_MS), and this much more for what the
+// helper does around that run. A request with a shorter run of its own, such
+// as the report after a merge, waits as long. So two requests begun together
 // both come to an answer.
 const PROJECT_WAIT_MARGIN_MS = 10 * 60_000;
 
@@ -399,16 +401,30 @@ export function chatFolder(path, homes) {
 }
 
 // Why the project chat of `repository` cannot be asked, as
-// { reason, detail }, or null. This starts no model: Codex is asked in `cwd`
-// whether it still has the chat. An answer that is not understood does not
-// say that it has.
+// { reason, detail, revision }, or null. `revision` is the count of changes
+// of the registration that was read, which removing it can be tied to; it is
+// left out when the note cannot be read. This starts no model: Codex is asked
+// in `cwd` whether it still has the chat. An answer that is not understood
+// does not say that it has.
 export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), source, platform, run }) {
-  const { chatId, problem } = await readProjectChatId(repository, { home });
+  const { chatId, revision, problem } = await readProjectChatId(repository, { home });
   if (problem) {
     return unreadableNote(problem);
   }
   if (chatId === null) {
-    return NOT_REGISTERED;
+    return { ...NOT_REGISTERED, revision };
+  }
+  const why = await whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run });
+  return why === null ? null : { ...why, revision };
+}
+
+// Why the registered project chat `chatId` cannot be asked, or null. A chat
+// that must not be asked again is reported as such first, also when Codex no
+// longer has it: no new chat is started in its place.
+async function whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run }) {
+  const stopped = await whyProjectChatIsNotAsked(chatId, { home });
+  if (stopped !== null) {
+    return { reason: stopped, detail: NOT_ASKED[stopped] };
   }
   let asked;
   try {
@@ -460,7 +476,8 @@ export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), s
 //
 // Returns { result: "ok", project_chat, last_message, events } or
 // { result: "failed", reason, detail, events, project_chat }. `project_chat`
-// says which chat was asked: `resumed`, `new`, or `replaced` (a new chat in
+// says which chat was asked: `resumed` (with `revision`, the count of
+// changes of the registration that was read), `new`, or `replaced` (a new chat in
 // place of one that is gone), or `none` when a new chat was to be started
 // and Codex did not say that it started one. For a new chat, `registered`
 // says whether it was registered. With `record: true`, an "ok" result also has `shown` and
@@ -473,8 +490,8 @@ export async function askProjectChat({ repository, request, search, read = [], h
   if (chatId === null && !create) {
     return { result: "failed", ...NOT_REGISTERED };
   }
-  const { marginMs = PROJECT_WAIT_MARGIN_MS, ...waitOptions } = lock;
-  const waiting = { waitMs: (launch.timeoutMs ?? CHAT_TIMEOUT_MS) + marginMs, ...waitOptions };
+  const { longestRunMs = CHAT_TIMEOUT_MS, marginMs = PROJECT_WAIT_MARGIN_MS, ...waitOptions } = lock;
+  const waiting = { waitMs: Math.max(longestRunMs, launch.timeoutMs ?? CHAT_TIMEOUT_MS) + marginMs, ...waitOptions };
   const scratch = await makeScratch(tmpRoot, "chat");
   const ask = (extra) => runChat({ ...launch, home, now, request, read, cwd: scratch.path, search, ...extra });
   // A new chat, registered in place of what was read: `replacing` (an id, or
@@ -506,7 +523,8 @@ export async function askProjectChat({ repository, request, search, read = [], h
       // Codex has no record of the chat, and started none in its place.
       return start(current, "replaced");
     }
-    return outcome.ok ? answered(outcome, { project_chat: "resumed" }) : failed(outcome, { project_chat: "resumed" });
+    const asked = { project_chat: "resumed", revision: current.revision };
+    return outcome.ok ? answered(outcome, asked) : failed(outcome, asked);
   };
   try {
     const locked = await withLock(home, lockName("project-repository", repository.toLowerCase()), inTurn, waiting);

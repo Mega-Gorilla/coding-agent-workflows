@@ -39,7 +39,7 @@ export const PROJECT_CHAT_SCHEMA = "coding-agent-bridge/project-chat:v1";
 const USAGE = [
   "usage: node bridge.mjs status <target> [--repo owner/name]",
   "       node bridge.mjs check",
-  "       node bridge.mjs project-chat [<chat-id> | --unregister] [--repo owner/name]",
+  "       node bridge.mjs project-chat [<chat-id> | --unregister [--revision <count>]] [--repo owner/name]",
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
   "       node bridge.mjs cleanup",
@@ -48,7 +48,7 @@ const USAGE = [
 const COMMANDS = ["status", "check", "project-chat", "review", "close", "cleanup"];
 
 // The options that take a value, and the only command each belongs to.
-const OPTIONS = { "--report": "close", "--kind": "review", "--request": "review" };
+const OPTIONS = { "--report": "close", "--kind": "review", "--request": "review", "--revision": "project-chat" };
 // The options that take no value, and the only command each belongs to.
 const FLAGS = { "--unregister": "project-chat" };
 
@@ -145,10 +145,17 @@ function parseArguments(argv) {
   if (unregister && positional.length > 0) {
     throw new UsageError("--unregister takes no chat id");
   }
+  const revision = options["--revision"];
+  if (revision !== undefined && !unregister) {
+    throw new UsageError("--revision goes with --unregister");
+  }
+  if (revision !== undefined && !/^\d{1,15}$/.test(revision)) {
+    throw new UsageError("invalid --revision: expected the count that project-chat or review printed");
+  }
   if (positional.length === 1 && !isChatId(positional[0])) {
     throw new UsageError("invalid chat id: expected the UUID that Codex prints");
   }
-  return { command, chatId: positional[0] ?? null, unregister, repository };
+  return { command, chatId: positional[0] ?? null, unregister, ...(revision === undefined ? {} : { revision: Number(revision) }), repository };
 }
 
 // Registers the project chat of a repository, removes its registration, or
@@ -156,12 +163,17 @@ function parseArguments(argv) {
 // `review` would give. `will_create` says that the next consistency check
 // starts one. Codex is asked about that without a model, in an empty folder,
 // so that no settings of a checkout count. Removing a registration leaves the
-// chat in Codex.
-export async function projectChat(gh, { chatId, unregister = false, repository }, { read = readProjectChat, write = writeProjectChat, remove = removeProjectChat, home = bridgeHome(), tmpRoot = tmpdir(), ...launch } = {}) {
+// chat in Codex. With `revision`, the registration is removed only while it
+// has not changed since that count was printed; one made meanwhile is kept.
+export async function projectChat(gh, { chatId, unregister = false, revision, repository }, { read = readProjectChat, write = writeProjectChat, remove = removeProjectChat, home = bridgeHome(), tmpRoot = tmpdir(), ...launch } = {}) {
   const { owner, repo } = repository ?? parseRepository(await currentRepository(gh));
   const name = `${owner}/${repo}`;
   if (unregister) {
-    const { changed } = await remove(name, { home });
+    const { changed, kept } = await remove(name, { home, ...(revision === undefined ? {} : { revision }) });
+    if (kept) {
+      const { registered } = await read(name, { home });
+      return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered, changed: false, reason: "registration_changed" };
+    }
     return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered: false, changed };
   }
   if (chatId === null) {
@@ -176,7 +188,7 @@ export async function projectChat(gh, { chatId, unregister = false, repository }
     const scratch = await makeScratch(tmpRoot, "chat");
     try {
       const why = await whyNoProjectChat({ ...launch, repository: name, cwd: scratch.path, home });
-      return { ...about, ...(why === null ? { result: "ok" } : resultWithoutProjectChat(why)) };
+      return { ...about, ...(why === null ? { result: "ok" } : { ...resultWithoutProjectChat(why), ...(Number.isSafeInteger(why.revision) ? { revision: why.revision } : {}) }) };
     } finally {
       await scratch.remove();
     }

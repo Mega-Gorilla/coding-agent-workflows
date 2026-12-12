@@ -275,11 +275,22 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
 // Removes the registration of the project chat of `repository`, and nothing
 // else: the chat itself stays in Codex. Returns { changed }. An entry that is
 // not understood is removed too: that is how the user mends it.
-export async function removeProjectChat(repository, { home = bridgeHome() } = {}) {
+//
+// With `revision`, the count of changes that was read with the registration
+// the user agreed to remove, it is removed only while it has not been changed
+// since. A registration made meanwhile, in another session for example, is
+// kept, and { changed: false, kept: true } is returned.
+export async function removeProjectChat(repository, { home = bridgeHome(), revision } = {}) {
+  if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) {
+    throw new TypeError("the count of changes must be a whole number of zero or more");
+  }
   return changeNotes(home, async () => {
     const note = await readNoteForChange(home, PROJECT_NOTE);
     const key = repository.toLowerCase();
     const repositories = registrations(note);
+    if (revision !== undefined && revisionOf(note, repository) !== revision) {
+      return { changed: false, kept: true };
+    }
     if (!Object.hasOwn(repositories, key)) {
       return { changed: false };
     }

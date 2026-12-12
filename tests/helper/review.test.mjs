@@ -1319,6 +1319,11 @@ test("a project chat that another program holds stops the consistency check only
     await context.setState({ behavior: { exec: "active_writer" } });
     const held = await context.run(file, "consistency");
     assert.deepEqual([held.result, held.reason, held.chat], ["failed", "chat_in_use", "project"]);
+    // The result carries the count of changes of the registration, to tie
+    // its removal to, if the user agrees to a dedicated chat.
+    const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
+    assert.ok(Number.isSafeInteger(revision) && revision > 0);
+    assert.equal(held.project_chat_revision, revision);
     // The flow still waits for the check, and the chat may be asked again.
     assert.deepEqual([await next(), (await projectChatNow(context)).result], [["consistency", post], "ok"]);
     await context.setState({ behavior: {} });
@@ -1365,13 +1370,15 @@ test("no kind of review is started when the project chat cannot be asked", async
       context.world.comment(`${reviewRecord(context)}\n`);
       const files = { code: await context.request(), consistency: await context.request("consistency") };
       await lose(context);
+      const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
+      assert.ok(Number.isSafeInteger(revision) && revision > 0);
       for (const [kind, file] of Object.entries(files)) {
         const result = await context.run(file, kind);
-        assert.deepEqual([result.result, result.reason], ["no_project_chat", reason], kind);
+        assert.deepEqual([result.result, result.reason, result.project_chat_revision], ["no_project_chat", reason, revision], kind);
         assert.ok(!JSON.stringify(result).includes(PROJECT_CHAT));
       }
       const early = await projectChatNow(context);
-      assert.deepEqual([early.registered, early.result, early.reason], [true, "no_project_chat", reason]);
+      assert.deepEqual([early.registered, early.result, early.reason, early.revision], [true, "no_project_chat", reason, revision]);
       assert.ok(!JSON.stringify(early).includes(PROJECT_CHAT));
       assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
       assert.equal((await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry, null);
@@ -1382,6 +1389,27 @@ test("no kind of review is started when the project chat cannot be asked", async
       assert.deepEqual([await starts(context), await leftovers(context)], [[], []]);
       await context.answers("approved", { workflow_id: "22222222-2222-4222-8222-222222222222" });
       assert.equal((await context.run(files.code)).result, "posted", reason);
+    });
+  }
+});
+
+test("a project chat that may not be asked again stops every kind of review, also when Codex no longer has it", async () => {
+  for (const [reason, giveUp] of [["chat_saw_outside_tool", stopChat], ["chat_unsettled", noteAsking]]) {
+    await lab(async (context) => {
+      context.world.comment(`${reviewRecord(context)}\n`);
+      const files = { code: await context.request(), consistency: await context.request("consistency") };
+      await giveUp(PROJECT_CHAT, { home: context.home });
+      await context.setState({ ...(await context.state()), chats: (await context.state()).chats.filter((id) => id !== PROJECT_CHAT) });
+      // What is known about the chat comes before what Codex says of it: no
+      // new chat takes its place.
+      const early = await projectChatNow(context);
+      assert.deepEqual([early.result, early.reason], ["no_project_chat", reason], reason);
+      for (const [kind, file] of Object.entries(files)) {
+        const result = await context.run(file, kind);
+        assert.deepEqual([result.result, result.reason], ["no_project_chat", reason], `${reason} ${kind}`);
+      }
+      assert.deepEqual([await starts(context), context.gh.posted], [[], []], reason);
+      assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, PROJECT_CHAT);
     });
   }
 });

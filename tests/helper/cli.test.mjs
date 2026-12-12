@@ -444,6 +444,13 @@ test("the new commands reject arguments they do not take", async () => {
     ["project-chat", "--unregister=yes"],
     ["status", "7", "--unregister"],
     ["check", "--unregister"],
+    ["project-chat", "--revision", "1"],
+    ["project-chat", CHAT, "--revision", "1"],
+    ["project-chat", "--unregister", "--revision", "-1"],
+    ["project-chat", "--unregister", "--revision", "1.5"],
+    ["project-chat", "--unregister", "--revision"],
+    ["project-chat", "--unregister", "--revision", "1", "--revision", "1"],
+    ["status", "7", "--revision", "1"],
   ]) {
     assert.equal(await main(argv, { gh: fakeGh(routes()), write }), 2, argv.join(" "));
     assert.equal(printed.at(-1).error.code, "usage");
@@ -487,6 +494,42 @@ test("the project-chat command prints no chat id", async () => {
         process.env[key] = value;
       }
     }
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("removes a registration only while it is still the one the user agreed to remove", async () => {
+  const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    const gh = fakeGh(routes());
+    const repository = { owner: "example", repo: "project" };
+    const other = "66666666-7777-4888-9999-aaaaaaaaaaaa";
+    // No Codex is started: there is none under this name.
+    const options = { home, source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: join(home, "no-codex.mjs") } };
+    await projectChat(gh, { chatId: CHAT, repository }, options);
+    // What the user is told about carries the count of changes of the
+    // registration, and no id.
+    const told = await projectChat(gh, { chatId: null, repository }, options);
+    assert.deepEqual([told.result, told.reason, told.revision], ["failed", "codex_not_found", 1]);
+    // Meanwhile, another session registers another chat. Removing the one
+    // the user agreed to remove leaves it.
+    await projectChat(gh, { chatId: other, repository }, options);
+    const kept = await projectChat(gh, { chatId: null, unregister: true, revision: told.revision, repository }, options);
+    assert.deepEqual(kept, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: true, changed: false, reason: "registration_changed" });
+    assert.equal((await readProjectChatId("example/project", { home })).chatId, other);
+    // Also after it was removed and registered again.
+    await removeProjectChat("example/project", { home });
+    await writeProjectChat("example/project", CHAT, { home });
+    assert.equal((await projectChat(gh, { chatId: null, unregister: true, revision: 2, repository }, options)).reason, "registration_changed");
+    assert.equal((await readProjectChatId("example/project", { home })).chatId, CHAT);
+    // The count that is current removes it.
+    const removed = await projectChat(gh, { chatId: null, unregister: true, revision: 4, repository }, options);
+    assert.deepEqual(removed, { schema: PROJECT_CHAT_SCHEMA, repository: "example/project", registered: false, changed: true });
+    // With nothing registered, the count still has to match.
+    assert.deepEqual((await removeProjectChat("example/project", { home, revision: 4 })), { changed: false, kept: true });
+    assert.deepEqual((await removeProjectChat("example/project", { home, revision: 5 })), { changed: false });
+    await assert.rejects(removeProjectChat("example/project", { home, revision: -1 }), TypeError);
+  } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
