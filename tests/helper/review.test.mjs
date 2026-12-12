@@ -1323,10 +1323,10 @@ test("a project chat that another program holds stops the consistency check only
     await context.setState({ behavior: { exec: "active_writer" } });
     const held = await context.run(file, "consistency");
     assert.deepEqual([held.result, held.reason, held.chat], ["failed", "chat_in_use", "project"]);
-    // The result carries the count of changes of the registration, to tie
-    // its removal to, if the user agrees to a dedicated chat.
+    // The result carries the revision of the registration, to tie its
+    // removal to, if the user agrees to a dedicated chat.
     const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
-    assert.ok(/^[0-9a-f]{16}$/.test(revision));
+    assert.ok(isRevision(revision));
     assert.equal(held.project_chat_revision, revision);
     // The flow still waits for the check, and the chat may be asked again.
     assert.deepEqual([await next(), (await projectChatNow(context)).result], [["consistency", post], "ok"]);
@@ -1382,7 +1382,7 @@ test("no kind of review is started when the project chat cannot be asked", async
       const files = { code: await context.request(), consistency: await context.request("consistency") };
       await lose(context);
       const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
-      assert.ok(/^[0-9a-f]{16}$/.test(revision));
+      assert.ok(isRevision(revision));
       for (const [kind, file] of Object.entries(files)) {
         const result = await context.run(file, kind);
         assert.deepEqual([result.result, result.reason, result.project_chat_revision], ["no_project_chat", reason, revision], kind);
