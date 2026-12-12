@@ -478,9 +478,10 @@ async function whatCodexSaysOfChat(chatId, { cwd, source, platform, run }) {
 //
 // Without `create`, only a registered chat is asked. With it, a new chat is
 // started when none is registered, or when Codex says that the registered one
-// is gone, and the request is its first message. The registration is read
-// again once it is this run's turn, so that two runs that find none start one
-// chat between them. The new chat is registered only when its run ended well
+// is gone, and the request is its first message. Whether one is registered is
+// read once it is this run's turn, so that two runs that find none start one
+// chat between them, and a run without `create`, as the report of a merge,
+// waits for a run that is starting the first chat and then asks that one. The new chat is registered only when its run ended well
 // and `accept` says yes to what it answered, and only while the registration
 // is still what it was: one the user made or removed meanwhile is kept. A run
 // waits for another one of the same repository longer than that one can take.
@@ -494,12 +495,9 @@ async function whatCodexSaysOfChat(chatId, { cwd, source, platform, run }) {
 // says whether it was registered. With `record: true`, an "ok" result also has `shown` and
 // `used` (see runChat).
 export async function askProjectChat({ repository, request, search, read = [], home = bridgeHome(), now = () => new Date(), tmpRoot = tmpdir(), lock = {}, create = false, accept = async () => true, ...launch }) {
-  const { chatId, problem } = await readProjectChatId(repository, { home });
+  const { problem } = await readProjectChatId(repository, { home });
   if (problem) {
     return { result: "failed", ...unreadableNote(problem) };
-  }
-  if (chatId === null && !create) {
-    return { result: "failed", ...NOT_REGISTERED };
   }
   const { longestRunMs = CHAT_TIMEOUT_MS, marginMs = PROJECT_WAIT_MARGIN_MS, ...waitOptions } = lock;
   const waiting = { waitMs: Math.max(longestRunMs, launch.timeoutMs ?? CHAT_TIMEOUT_MS) + marginMs, ...waitOptions };

@@ -880,6 +880,22 @@ test("the report of a merge waits for a consistency check that is asking the pro
   });
 });
 
+test("the report of a merge waits for the first consistency check, which starts the project chat, and then goes to it", async () => {
+  await lab(async (context) => {
+    const { run } = await merged(context);
+    await removeProjectChat(REPOSITORY, { home: context.home });
+    const check = askProject(context, { create: true, run: slowly(1500) });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const closed = await run({ lock: { pollMs: 10, marginMs: 0 } });
+    assert.deepEqual([closed.result, closed.report.result], ["done", "sent"]);
+    const first = await check;
+    assert.deepEqual([first.result, first.project_chat, first.registered], ["ok", "new", true]);
+    const created = (await readProjectChatId(REPOSITORY, { home: context.home })).chatId;
+    const runs = (await context.calls()).filter(({ args }) => args.includes("exec"));
+    assert.deepEqual(runs.slice(-2).map(({ args, input }) => [args.includes(created), input.startsWith("merged 7")]), [[false, false], [true, true]]);
+  });
+});
+
 test("tells when an answer names its own chat, and hides the id in the copy for the log", async () => {
   await lab(async (context) => {
     await context.setState({ chats: [], answer: "chat {chat_id}, {CHAT_ID}" });

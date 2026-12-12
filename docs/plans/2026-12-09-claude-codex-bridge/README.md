@@ -249,16 +249,17 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 
 **これからの順番**
 
-機能を広げる前に、1 周を実際の環境で通す。子 J だけは例外で、その前に行う（2026-12-11 にユーザーが決定）。依存関係だけなら並行できるものもあるが、次の順を優先する。
+機能を広げる前に、1 周を実際の環境で通す。子 J だけは例外で、その前に行う（2026-12-11 にユーザーが決定）。#53 は、ほかのリポジトリで整合性の確認が止まっているので、先頭に移した（2026-12-12 にユーザーが決定）。依存関係だけなら並行できるものもあるが、次の順を優先する。
 
 | 順 | 行うこと | Issue |
 | --- | --- | --- |
-| 1 | 条件 1〜4 を、実際に使う起動の方式と権限モードで確かめる（ユーザーの操作が要る）。デスクトップアプリの自動モードは、済み | [#19](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/19)、[#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
-| 2 | 子 C の残り。1 の結果、ユーザーの対応が必要になったときの扱い（[5.5](flow.md#55-ユーザーの対応が必要になったとき)）、判定を投稿する側の決まり（[5.2](flow.md#52-流れ)）を、ヘルパーと Skill に反映する | [#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
-| 3 | 子 H。ユーザーの最終確認とマージ | [#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23) |
-| 4 | 子 J。Issue からの開始 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
-| 5 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
-| 6 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
+| 1 | プロジェクトのチャットが未登録のとき、専用のチャットを自動で作る | [#53](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/53) |
+| 2 | 条件 1〜4 を、実際に使う起動の方式と権限モードで確かめる（ユーザーの操作が要る）。デスクトップアプリの自動モードは、済み | [#19](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/19)、[#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
+| 3 | 子 C の残り。2 の結果、ユーザーの対応が必要になったときの扱い（[5.5](flow.md#55-ユーザーの対応が必要になったとき)）、判定を投稿する側の決まり（[5.2](flow.md#52-流れ)）を、ヘルパーと Skill に反映する | [#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
+| 4 | 子 H。ユーザーの最終確認とマージ | [#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23) |
+| 5 | 子 J。Issue からの開始 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
+| 6 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
+| 7 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
 
 ## 12. 決定事項
 
