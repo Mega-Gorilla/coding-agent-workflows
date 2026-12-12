@@ -49,7 +49,7 @@ const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "
 // one: none is registered, or Codex no longer has the registered one.
 const STARTED_WHEN_ASKED = ["not_registered", "chat_not_found"];
 // What `chat` says for each project chat that `askProjectChat` asked.
-const PROJECT_CHATS = { resumed: "project", new: "project_new", replaced: "project_replaced" };
+const PROJECT_CHATS = { resumed: "project", new: "project_new", replaced: "project_replaced", none: "none" };
 
 // The result that a project chat which cannot be asked leads to, from what
 // `whyNoProjectChat` says. `will_create` is no reason to stop.
@@ -353,7 +353,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         }
         diff = { required, files: parts.length };
       }
-      const shapes = secretShapes(value.last_message);
+      // An answer that names its own chat would show the id on GitHub.
+      const shapes = [...secretShapes(value.last_message), ...(value.mentions_chat ? ["chat_id"] : [])];
       if (shapes.length > 0) {
         return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }], diff };
       }
@@ -413,7 +414,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
     const about = { chat, ...registered, web_search: search, model: { requested: model, used } };
-    const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.last_message, result });
+    const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.logged_message ?? asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
       return { ...value, log: await log(value) };

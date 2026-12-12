@@ -9,7 +9,9 @@
 //
 // When the folder next to the working folder holds diff files (as in a
 // review run), it "reads" them: it prints one command event per file, as
-// `behavior.read` says. `answer` replaces the last message it writes.
+// `behavior.read` says. `answer` replaces the last message it writes; in it,
+// `{chat_id}` stands for the id of the chat, and `{CHAT_ID}` for the same in
+// capitals.
 //
 // Like Codex, it keeps a record of each chat under CODEX_HOME, with what the
 // model was given as the output of each command. `behavior.shown` says how
@@ -293,7 +295,7 @@ if (args[0] === "exec") {
     console.log(JSON.stringify({ type: "turn.completed" }));
   }
   if (behavior !== "no_answer") {
-    writeFileSync(args[args.indexOf("-o") + 1], state.answer ?? `answer ${state.answers}`);
+    writeFileSync(args[args.indexOf("-o") + 1], (state.answer ?? `answer ${state.answers}`).replaceAll("{chat_id}", id).replaceAll("{CHAT_ID}", id.toUpperCase()));
   }
   process.exit(0);
 }

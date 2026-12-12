@@ -298,7 +298,7 @@ test("takes an entry that is not understood for a note that cannot be read, not 
       assert.deepEqual(await readProjectChatId("example/project", { home }), { chatId: null, problem: "unreadable_note" }, what);
       // The helper never registers a chat over it.
       for (const replacing of [null, CHAT]) {
-        await assert.rejects(writeProjectChat("example/project", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", { home, replacing }), (error) => error.code === "unreadable_note", what);
+        await assert.rejects(writeProjectChat("example/project", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", { home, replacing, revision: 0 }), (error) => error.code === "unreadable_note", what);
       }
       assert.equal(await readFile(join(home, "project-chats.json"), "utf8"), text, what);
       if (entryOnly) {
@@ -329,29 +329,71 @@ test("registers a chat of the helper only over the registration it read, and nev
   const third = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff";
   try {
     const changed = (error) => error instanceof RegistryError && error.code === "registration_changed";
+    const read = () => readProjectChatId("example/project", { home });
     // None was registered, as it read.
-    assert.deepEqual(await writeProjectChat("example/project", CHAT, { home, replacing: null }), { changed: true });
+    assert.deepEqual(await read(), { chatId: null, revision: 0 });
+    assert.deepEqual(await writeProjectChat("example/project", CHAT, { home, replacing: null, revision: 0 }), { changed: true });
     const note = JSON.parse(await readFile(join(home, "project-chats.json"), "utf8"));
     assert.equal(note.repositories["example/project"].started_by_helper, true);
+    assert.deepEqual(await read(), { chatId: CHAT, revision: 1 });
     // Something was registered meanwhile: that is kept.
-    await assert.rejects(writeProjectChat("example/project", other, { home, replacing: null }), changed);
-    await assert.rejects(writeProjectChat("example/project", other, { home, replacing: third }), changed);
-    assert.equal((await readProjectChatId("example/project", { home })).chatId, CHAT);
+    await assert.rejects(writeProjectChat("example/project", other, { home, replacing: null, revision: 0 }), changed);
+    await assert.rejects(writeProjectChat("example/project", other, { home, replacing: third, revision: 1 }), changed);
+    assert.equal((await read()).chatId, CHAT);
     // In place of the chat it read, compared without case.
-    assert.deepEqual(await writeProjectChat("example/project", other, { home, replacing: CHAT.toUpperCase() }), { changed: true });
+    assert.deepEqual(await writeProjectChat("example/project", other, { home, replacing: CHAT.toUpperCase(), revision: 1 }), { changed: true });
     // Removed meanwhile: it stays removed.
     assert.deepEqual(await removeProjectChat("example/project", { home }), { changed: true });
     assert.deepEqual(await removeProjectChat("example/project", { home }), { changed: false });
-    await assert.rejects(writeProjectChat("example/project", third, { home, replacing: other }), changed);
+    await assert.rejects(writeProjectChat("example/project", third, { home, replacing: other, revision: 2 }), changed);
     assert.deepEqual(await readProjectChat("example/project", { home }), { registered: false });
+    // Registered and removed again meanwhile: the registration is none, as it
+    // was read, but the removal is the user's and is kept.
+    const before = await read();
+    assert.deepEqual(before, { chatId: null, revision: 3 });
+    assert.deepEqual(await writeProjectChat("example/project", other, { home }), { changed: true });
+    assert.deepEqual(await removeProjectChat("example/project", { home }), { changed: true });
+    await assert.rejects(writeProjectChat("example/project", third, { home, replacing: before.chatId, revision: before.revision }), changed);
+    assert.deepEqual(await read(), { chatId: null, revision: 5 });
+    // A registration in place of another one needs the count it was read with.
+    await assert.rejects(writeProjectChat("example/project", third, { home, replacing: null }), TypeError);
 
     // A chat that may not be asked again is not registered by the helper,
     // and its note stays. The user's registration settles it.
     await noteAsking(third, { home });
-    await assert.rejects(writeProjectChat("example/project", third, { home, replacing: null }), (error) => error.code === "chat_unsettled");
+    await assert.rejects(writeProjectChat("example/project", third, { home, replacing: null, revision: 5 }), (error) => error.code === "chat_unsettled");
     assert.equal(await whyNotToAsk(third, { home }), "chat_unsettled");
     assert.deepEqual(await writeProjectChat("example/project", third, { home }), { changed: true });
     assert.equal(await whyNotToAsk(third, { home }), null);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("takes counts of changes that are not understood for a note that cannot be read", async () => {
+  const home = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    const cases = [
+      ["text", ["example/project", "example/other"]],
+      [[], ["example/project", "example/other"]],
+      [null, ["example/project", "example/other"]],
+      [{ "example/project": -1 }, ["example/project"]],
+      [{ "example/project": 1.5 }, ["example/project"]],
+      [{ "example/project": "2" }, ["example/project"]],
+    ];
+    for (const [revisions, unreadable] of cases) {
+      const text = JSON.stringify({ version: 1, repositories: { "example/project": { chat_id: CHAT } }, revisions });
+      await writeFile(join(home, "project-chats.json"), text);
+      const what = JSON.stringify(revisions);
+      for (const repository of ["example/project", "example/other"]) {
+        const expected = unreadable.includes(repository) ? { chatId: null, problem: "unreadable_note" } : { chatId: repository === "example/project" ? CHAT : null, revision: 0 };
+        assert.deepEqual(await readProjectChatId(repository, { home }), expected, `${what} ${repository}`);
+      }
+      // Nothing is written over it, by the helper or by the user.
+      await assert.rejects(writeProjectChat("example/project", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", { home, replacing: CHAT, revision: 0 }), (error) => error.code === "unreadable_note", what);
+      await assert.rejects(writeProjectChat("example/project", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", { home }), (error) => error.code === "unreadable_note", what);
+      assert.equal(await readFile(join(home, "project-chats.json"), "utf8"), text, what);
+    }
   } finally {
     await rm(home, { recursive: true, force: true });
   }

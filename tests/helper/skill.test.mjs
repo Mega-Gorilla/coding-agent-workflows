@@ -393,3 +393,19 @@ test("the cleanup record for nothing to clean is one the helper accepts", async 
   assert.equal(marker.type, "cleanup");
   assert.equal(marker.valid, true);
 });
+
+test("every consistency request carries what a new project chat needs", async () => {
+  const text = await read("skills/dev-cycle/references/request.md");
+  for (const words of [
+    "with the decisions that bear on this pull request",
+    "and at least the ten newest",
+    "also after `project-chat` said `ok`, so the list never depends on what `project-chat` said",
+    "- 計画: <計画の文書のパス（チェックアウトで読めます）と、この PR に関わる方針と決定の要点。",
+    "## 最近マージされた PR（前回の依頼の後のものすべてと、少なくとも新しい順に 10 件）",
+  ]) {
+    assert.ok(text.includes(words), words);
+  }
+  assert.ok(!text.includes("When `project-chat` returned `will_create`"));
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  assert.ok(skill.includes("Every such request carries what a new chat needs"));
+});

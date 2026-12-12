@@ -24,6 +24,11 @@ const CHAT_TIMEOUT_MS = 30 * 60_000;
 const DELETE_TIMEOUT_MS = 60_000;
 // How long a run that only looks at the notes of a chat may keep its lock.
 const IN_USE_WAIT_MS = 10_000;
+// A request to the project chat of a repository waits for another run of the
+// helper that asks it as long as one run of Codex may take, and this much
+// more for what the helper does around that run. So two checks begun together
+// both come to an answer.
+const PROJECT_WAIT_MARGIN_MS = 10 * 60_000;
 
 // The line added after the request, so that what the request says about web
 // search always matches the setting Codex was started with.
@@ -204,10 +209,11 @@ export function withPullRequestLock(repository, number, action, { home, lock = {
   return withLock(home, lockName("pr-chat", `${repository.toLowerCase()}#${number}`), action, lock);
 }
 
-// The event log of a run with the id of its chat removed, so that the log
-// can be kept and passed around like any other result.
-function eventLog(stdout, chatId) {
-  return chatId === null ? stdout : stdout.replace(CHAT_ID_TEXT, (found) => (found.toLowerCase() === chatId ? "<chat>" : found));
+// A text of a run with the id of its chat hidden, so that the event log, and
+// the copy of the answer in the run log, can be kept and passed around like
+// any other result.
+function hideChatId(text, chatId) {
+  return chatId === null ? text : text.replace(CHAT_ID_TEXT, (found) => (found.toLowerCase() === chatId ? "<chat>" : found));
 }
 
 // What the record of the chat says, or { problem }.
@@ -256,10 +262,13 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
   return false;
 }
 
-// One run of Codex in `cwd`. Returns { ok, chat_id, last_message, events } or
-// { ok: false, chat_id, reason, detail, events }. `chat_id` is for the
-// caller's note only: the chat Codex reported, or null. `events` is what
-// Codex printed about the run, for the run log. With `record`, a run that
+// One run of Codex in `cwd`. Returns { ok, chat_id, last_message,
+// logged_message, mentions_chat, events } or { ok: false, chat_id, reason,
+// detail, events }. `chat_id` is for the caller's note only: the chat Codex
+// reported, or null. `events` is what Codex printed about the run, and
+// `logged_message` the answer, both for the run log. Codex gives the id of
+// the chat to the commands it runs, so an answer can name it: then
+// `mentions_chat` is true, and `logged_message` has the id hidden. With `record`, a run that
 // ended well also returns what the record of the chat says: `shown`, what
 // the model was given as tool output ({ texts } or { problem }), and `used`,
 // the model that answered ({ model, reasoning_effort }, or null when the
@@ -291,7 +300,7 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
     throw error;
   }
   const chatId = startedChat(result.stdout);
-  const events = eventLog(result.stdout, chatId);
+  const events = hideChatId(result.stdout, chatId);
   const outside = outsideTool(result.stdout);
   const whole = ranToItsEnd(result);
   const unnoted = await noteAfterRun({ result, resumeId, chatId, outside, whole }, { home, now });
@@ -326,7 +335,8 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   } catch {
     return { ok: false, chat_id: chatId, reason: "no_answer", detail: "Codex did not write its last message", events };
   }
-  const outcome = { ok: true, chat_id: chatId, last_message: lastMessage, events };
+  const loggedMessage = hideChatId(lastMessage, chatId);
+  const outcome = { ok: true, chat_id: chatId, last_message: lastMessage, logged_message: loggedMessage, mentions_chat: loggedMessage !== lastMessage, events };
   if (record) {
     const kept = await chatRecord(chatId, source);
     const ranWith = modelOfRun(before, kept);
@@ -348,7 +358,7 @@ async function written(change) {
 }
 
 // What a run that ended well gives back to the caller of a chat function.
-const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_message: outcome.last_message, events: outcome.events, ...(outcome.shown ? { shown: outcome.shown, used: outcome.used } : {}) });
+const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_message: outcome.last_message, logged_message: outcome.logged_message, mentions_chat: outcome.mentions_chat, events: outcome.events, ...(outcome.shown ? { shown: outcome.shown, used: outcome.used } : {}) });
 
 const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...extra });
 
@@ -445,13 +455,15 @@ export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), s
 // again once it is this run's turn, so that two runs that find none start one
 // chat between them. The new chat is registered only when its run ended well
 // and `accept` says yes to what it answered, and only while the registration
-// is still what it was: one the user made meanwhile is kept.
+// is still what it was: one the user made or removed meanwhile is kept. A run
+// waits for another one of the same repository longer than that one can take.
 //
 // Returns { result: "ok", project_chat, last_message, events } or
 // { result: "failed", reason, detail, events, project_chat }. `project_chat`
 // says which chat was asked: `resumed`, `new`, or `replaced` (a new chat in
-// place of one that is gone). For a new chat, `registered` says whether it
-// was registered. With `record: true`, an "ok" result also has `shown` and
+// place of one that is gone), or `none` when a new chat was to be started
+// and Codex did not say that it started one. For a new chat, `registered`
+// says whether it was registered. With `record: true`, an "ok" result also has `shown` and
 // `used` (see runChat).
 export async function askProjectChat({ repository, request, search, read = [], home = bridgeHome(), now = () => new Date(), tmpRoot = tmpdir(), lock = {}, create = false, accept = async () => true, ...launch }) {
   const { chatId, problem } = await readProjectChatId(repository, { home });
@@ -461,16 +473,20 @@ export async function askProjectChat({ repository, request, search, read = [], h
   if (chatId === null && !create) {
     return { result: "failed", ...NOT_REGISTERED };
   }
+  const { marginMs = PROJECT_WAIT_MARGIN_MS, ...waitOptions } = lock;
+  const waiting = { waitMs: (launch.timeoutMs ?? CHAT_TIMEOUT_MS) + marginMs, ...waitOptions };
   const scratch = await makeScratch(tmpRoot, "chat");
   const ask = (extra) => runChat({ ...launch, home, now, request, read, cwd: scratch.path, search, ...extra });
-  // A new chat, registered in place of `replacing` (an id, or null for none).
-  const start = async (replacing, mode) => {
+  // A new chat, registered in place of what was read: `replacing` (an id, or
+  // null for none) as it stood at `revision`.
+  const start = async ({ chatId: replacing, revision }, mode) => {
     const outcome = await ask({});
     if (!outcome.ok) {
-      return failed(outcome, { project_chat: mode, registered: false });
+      // Only a chat that Codex said it started was created.
+      return failed(outcome, { project_chat: outcome.chat_id === null ? "none" : mode, registered: false });
     }
     const value = answered(outcome, { project_chat: mode });
-    const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing })));
+    const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing, revision })));
     return { ...value, registered };
   };
   const inTurn = async () => {
@@ -479,21 +495,21 @@ export async function askProjectChat({ repository, request, search, read = [], h
       return { result: "failed", ...unreadableNote(current.problem) };
     }
     if (current.chatId === null) {
-      return create ? start(null, "new") : { result: "failed", ...NOT_REGISTERED };
+      return create ? start(current, "new") : { result: "failed", ...NOT_REGISTERED };
     }
-    const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId }), lock);
+    const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId }), waiting);
     if (resumed.busy) {
       return PROJECT_CHAT_BUSY;
     }
     const outcome = resumed.value;
     if (create && outcome.reason === "chat_not_found") {
       // Codex has no record of the chat, and started none in its place.
-      return start(current.chatId, "replaced");
+      return start(current, "replaced");
     }
     return outcome.ok ? answered(outcome, { project_chat: "resumed" }) : failed(outcome, { project_chat: "resumed" });
   };
   try {
-    const locked = await withLock(home, lockName("project-repository", repository.toLowerCase()), inTurn, lock);
+    const locked = await withLock(home, lockName("project-repository", repository.toLowerCase()), inTurn, waiting);
     return locked.busy ? PROJECT_CHAT_BUSY : locked.value;
   } finally {
     await scratch.remove();

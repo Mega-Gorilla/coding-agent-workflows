@@ -925,6 +925,44 @@ test("an answer with something shaped like a secret is not posted", async () => 
   });
 });
 
+test("an answer that names its own chat is neither posted nor registered, and its log hides the id", async () => {
+  await lab(async (context) => {
+    // A code review, in the temporary chat of the pull request.
+    await context.setState({ answer: `このチャットは {chat_id} です。\n\n${reviewRecord(context)}\n` });
+    const code = await context.run(await context.request());
+    const temporary = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+    assert.deepEqual([code.result, code.reason, code.shapes, code.chat], ["unsafe_output", "secret_like_text", ["chat_id"], "new"]);
+    assert.ok(!JSON.stringify(code).includes(temporary));
+    const logged = await readFile(join(code.log, "last-message.md"), "utf8");
+    assert.ok(logged.includes("このチャットは <chat> です。") && !logged.includes(temporary));
+
+    // The first consistency check, in a project chat it starts.
+    await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
+    context.world.comment(`${reviewRecord(context)}\n`);
+    const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
+    await context.setState({ answer: `## 整合性の確認\n\n{CHAT_ID} で確かめました。\n\n${record}\n` });
+    const check = await context.run(await context.request("consistency"), "consistency");
+    const created = (await context.state()).chats.at(-1);
+    assert.deepEqual([check.result, check.shapes, check.chat, check.project_chat_registered], ["unsafe_output", ["chat_id"], "project_new", false]);
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
+    assert.ok(!JSON.stringify(check).includes(created) && !JSON.stringify(check).includes(created.toUpperCase()));
+    assert.ok((await readFile(join(check.log, "last-message.md"), "utf8")).includes("<chat> で確かめました。"));
+    assert.deepEqual(context.gh.posted, []);
+  });
+});
+
+test("a consistency check that starts no model says that no project chat was started", async () => {
+  await lab(async (context) => {
+    await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
+    context.world.comment(`${reviewRecord(context)}\n`);
+    await context.setState({ ...(await context.state()), behavior: { on: ["apps"] } });
+    const before = (await context.state()).chats;
+    const result = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([result.result, result.reason, result.chat, result.project_chat_registered], ["failed", "outside_tools_not_ruled_out", "none", false]);
+    assert.deepEqual([(await context.state()).chats, await starts(context)], [before, []]);
+  });
+});
+
 test("a run that is stopped for taking too long posts nothing, whatever it left behind", async () => {
   await lab(async (context) => {
     await context.answers();
@@ -1240,6 +1278,12 @@ test("a project chat that goes away just before it is asked is replaced only by 
     await context.answers("approved", {}, "consistency-review");
     const result = await context.run(file, "consistency", { run });
     assert.deepEqual([result.result, result.chat, result.project_chat_registered], ["posted", "project_replaced", true]);
+    // The new chat is given the very request that was written for the
+    // registered one, so a request carries what a new chat needs every time.
+    const [tried, created] = (await starts(context)).slice(-2);
+    assert.deepEqual([tried.args.includes("resume"), created.args.includes("resume")], [true, false]);
+    assert.equal(created.input, tried.input);
+    assert.ok(created.input.includes(await readFile(file, "utf8")));
     const { chatId } = await readProjectChatId(REPOSITORY, { home: context.home });
     assert.ok(isChatId(chatId) && chatId !== PROJECT_CHAT);
     assert.ok(!JSON.stringify(result).includes(chatId) && !JSON.stringify(result).includes(PROJECT_CHAT));
