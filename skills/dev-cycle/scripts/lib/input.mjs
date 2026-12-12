@@ -32,10 +32,13 @@ const firstLine = (text) => String(text).trim().split(/\r?\n/)[0].slice(0, 300);
 // Fetches, checks out, and writes the diff files. `source` is where the
 // commits are fetched from: the clone address of the repository the pull
 // request is against. `previousSha` is the head of the latest earlier review,
-// when there is one; a diff from it is added when that commit can be had.
+// when there is one; a diff from it is added when that commit can be had and
+// comes before the head in its history.
 // Returns { root, input, checkout, work, gitConfig, mergeBase, full, since,
-// previousSha } where `full` and `since` are lists of diff files (`since` is
-// null when there is no earlier version to compare with).
+// previousSha, sinceUnavailable } where `full` and `since` are lists of diff
+// files (`since` is null when there is no earlier version to compare with).
+// `sinceUnavailable` says why an earlier version that was given is not
+// compared with: `earlier_head_not_fetched` or `earlier_head_not_ancestor`.
 export async function prepareInput({ root, source, headSha, baseSha, previousSha = null, withDiff, token = randomBytes(8).toString("hex"), env = process.env, run = runProcess }) {
   for (const sha of [headSha, baseSha, ...(previousSha === null ? [] : [previousSha])]) {
     if (!SHA.test(sha)) {
@@ -90,17 +93,27 @@ export async function prepareInput({ root, source, headSha, baseSha, previousSha
     throw new InputError("fetch_failed", fetched.timed_out ? "the fetch was stopped for taking too long" : firstLine(fetched.stderr) || "the commits could not be fetched");
   }
   let previous = previousSha !== null && previousSha !== headSha ? previousSha : null;
+  let sinceUnavailable = null;
   if (previous !== null && !(await has(previous))) {
     // An earlier head can be gone after the branch was rewritten. The review
     // then reads the whole diff instead.
     await fetch([previous]);
     if (!(await has(previous))) {
       previous = null;
+      sinceUnavailable = "earlier_head_not_fetched";
     }
+  }
+  if (previous !== null && (await git(["merge-base", "--is-ancestor", previous, headSha])).code !== 0) {
+    // After a rewrite, the earlier head is not in the history of this one. A
+    // diff between them would show what the rewrite brought in, not what was
+    // changed since that review, so the whole diff is read instead. An answer
+    // that is not understood counts as no.
+    previous = null;
+    sinceUnavailable = "earlier_head_not_ancestor";
   }
   await must("checkout_failed", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.symlinks=false", "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", headSha]);
 
-  const prepared = { root, input, checkout, work, gitConfig, mergeBase: null, full: null, since: null, previousSha: previous };
+  const prepared = { root, input, checkout, work, gitConfig, mergeBase: null, full: null, since: null, previousSha: previous, sinceUnavailable };
   if (!withDiff) {
     return prepared;
   }

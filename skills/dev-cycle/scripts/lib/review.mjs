@@ -72,7 +72,17 @@ export function showCommand(path) {
 
 // What the helper adds below the request: where the things to read are. The
 // request itself is passed on as it was written.
-function locationNote({ kind, prepared, headSha, required }) {
+// Why the whole diff is read and not the one since the earlier review, in
+// the words of the note. Nothing when there was no earlier review.
+const WHY_FULL = {
+  no_earlier_review: () => "",
+  same_head: () => "。前回のレビューと同じ版なので、全体の差分を読みます",
+  new_chat: () => "。このチャットは前回のレビューを見ていないので、全体の差分を読みます",
+  earlier_head_not_fetched: (earlier) => `。前回レビューした版（${earlier}）を取得できなかったので、前回からの差分は作っていません`,
+  earlier_head_not_ancestor: (earlier) => `。前回レビューした版（${earlier}）は、この HEAD の履歴にない（履歴が書き換えられた）ので、前回からの差分は作っていません`,
+};
+
+function locationNote({ kind, prepared, headSha, scope = null, earlier = null }) {
   const lines = [
     "（ヘルパーからの補足）このレビューのために、次の場所を用意しました。どれも読み取り専用です。書き込めるのは、現在の作業フォルダーだけです。",
     "",
@@ -88,11 +98,12 @@ function locationNote({ kind, prepared, headSha, required }) {
   if (prepared.since) {
     lines.push(`- 前回レビューした版からの差分（${prepared.previousSha} から ${headSha} まで）: ${range(prepared.since)}`);
   }
-  const name = required === "since" ? "前回レビューした版からの差分" : "コードの差分";
+  const name = scope.required === "since" ? "前回レビューした版からの差分" : "コードの差分";
+  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason](earlier) : ""}。`);
   lines.push(
-    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
+    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[scope.required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
-  if (prepared[required].some((part) => part.cut)) {
+  if (prepared[scope.required].some((part) => part.cut)) {
     lines.push("- 1 つのファイルに収まらない長い行は、途中で分けてあります。分けた場所には、「the line above is cut here and continues on the next line」と書いた行があります。その行は、差分の内容ではありません。");
   }
   return lines.join("\n");
@@ -310,8 +321,21 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const environment = { GIT_CONFIG_GLOBAL: prepared.gitConfig };
     const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
     let asked;
-    let required = null;
     let chat;
+    // The diff a code review is to read: { required, from, head, files }, and
+    // for the whole diff, why it is not the one since the earlier review.
+    let scope = null;
+    const diffScope = (resuming) => {
+      const required = resuming && prepared.since ? "since" : "full";
+      const fullReason = lastReviewed === null ? "no_earlier_review" : lastReviewed === headSha ? "same_head" : (prepared.sinceUnavailable ?? "new_chat");
+      return {
+        required,
+        from: required === "since" ? prepared.previousSha : prepared.mergeBase,
+        head: headSha,
+        files: prepared[required].length,
+        ...(required === "full" ? { full_reason: fullReason } : {}),
+      };
+    };
 
     // What is wrong with an answer, as { stop: [result, extra] }, or
     // { checked } when nothing is. `diff` says what was read of the diff. The
@@ -335,23 +359,28 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       }
       let diff;
       if (kind === "code") {
-        const parts = prepared[required];
+        const parts = prepared[scope.required];
         const unread = unreadParts(value.events, parts);
         if (unread.length > 0) {
-          return { stop: ["invalid_output", { reason: "diff_not_read", diff: { required, files: parts.length, unread: unread.map((part) => part.file) } }] };
+          return { stop: ["invalid_output", { reason: "diff_not_read", diff: { ...scope, unread: unread.map((part) => part.file) } }] };
         }
         // A command that printed a whole file does not show that the model
         // was given all of it. The record of the chat does. Without that
         // record nothing is known, and nothing is posted.
         const shown = value.shown ?? { problem: "record_not_read" };
         if (shown.problem) {
-          return { stop: ["failed", { reason: "chat_record_unreadable", detail: shown.problem, diff: { required, files: parts.length } }] };
+          return { stop: ["failed", { reason: "chat_record_unreadable", detail: shown.problem, diff: scope }] };
         }
         const undelivered = missingParts(shown.texts, parts);
         if (undelivered.length > 0) {
-          return { stop: ["invalid_output", { reason: "diff_not_delivered", diff: { required, files: parts.length, undelivered: undelivered.map((part) => part.file) } }] };
+          return { stop: ["invalid_output", { reason: "diff_not_delivered", diff: { ...scope, undelivered: undelivered.map((part) => part.file) } }] };
         }
-        diff = { required, files: parts.length };
+        diff = scope;
+        if (!value.last_message.includes(`${scope.from}..${scope.head}`)) {
+          // What was read has to be on GitHub with the review. Only the
+          // helper knows it, and it posts the answer as it is.
+          return { stop: ["invalid_output", { reason: "diff_range_not_stated" }], diff };
+        }
       }
       const shapes = secretShapes(value.last_message);
       if (shapes.length > 0) {
@@ -366,13 +395,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       const ask = (resuming, extra = {}) => {
         // A chat that already saw this pull request reads what changed since
         // then. A new chat has seen nothing and reads the whole diff.
-        required = resuming && prepared.since ? "since" : "full";
+        scope = diffScope(resuming);
         return askNotedChat({
           ...launch,
           ...started,
           repository: name,
           number: target.number,
-          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, required })}`,
+          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, earlier: lastReviewed })}`,
           search: search.setting,
           read: [prepared.input],
           cwd: prepared.work,
@@ -398,7 +427,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         ...launch,
         ...started,
         repository: name,
-        request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, required })}`,
+        request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha })}`,
         search: search.setting,
         read: [prepared.input],
         environment,

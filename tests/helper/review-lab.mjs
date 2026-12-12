@@ -21,7 +21,7 @@ export const WORKFLOW = "11111111-1111-4111-8111-111111111111";
 const API = "repos/example/project";
 
 // A repository with a base branch and a feature branch of two commits.
-// Returns { path, base, previous, head, commit(branch, file, text) }.
+// Returns { path, base, previous, head, commit(branch, file, text), git(...args) }.
 async function repository(directory) {
   const path = join(directory, "origin");
   await mkdir(path);
@@ -47,7 +47,7 @@ async function repository(directory) {
   const previous = await commit("feature", "app.js", "export const one = 1;\nexport const two = 2;\n");
   const lines = Array.from({ length: 320 }, (_, index) => `export const value${index} = ${index}; // 行 ${index}`);
   const head = await commit("feature", "values.js", `${lines.join("\n")}\n`);
-  return { path, base, previous, head, commit };
+  return { path, base, previous, head, commit, git };
 }
 
 // A stand-in for `gh`. Comments that are posted are kept and returned by
@@ -195,7 +195,8 @@ export async function lab(test) {
         type === "review"
           ? { workflow_id: WORKFLOW, origin_event_id: "none", decision, head_sha: world.head, finding_statuses: decision === "changes_requested" ? "F1=open" : "none", ...fields }
           : { workflow_id: WORKFLOW, decision, head_sha: world.head, base_sha: world.base, finding_statuses: "none", ...fields };
-      return setState({ answer: `## レビュー結果\n\n本文です。\n\n${marker(type, record)}\n` });
+      const scope = type === "review" ? "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n\n" : "";
+      return setState({ answer: `## レビュー結果\n\n本文です。\n\n${scope}${marker(type, record)}\n` });
     };
     const run = (requestFile, kind = "code", { through = gh, ...extra } = {}) =>
       review(through, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });

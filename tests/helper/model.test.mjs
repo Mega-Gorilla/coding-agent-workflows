@@ -193,7 +193,9 @@ for (const kind of ["code", "consistency"]) {
         for (const hidden of [SECRET, PROJECT_CHAT]) {
           assert.ok(!JSON.stringify([result, context.gh.posted]).includes(hidden));
         }
-        const { answer } = await context.state();
+        // The stand-in Codex writes the range of the diff as a reviewer does.
+        const range = result.diff ? `${result.diff.from}..${result.diff.head}` : "";
+        const answer = (await context.state()).answer.replaceAll("{diff_range}", range);
         const [comment, ...more] = context.gh.posted;
         assert.deepEqual(more, []);
         assert.equal(comment.body, `${answer}\nReviewer: Codex (${name})\n\n${requestIdLine(result.request_id)}\n`);
