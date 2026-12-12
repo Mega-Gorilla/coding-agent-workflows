@@ -163,7 +163,8 @@ test("registrations made at the same time by several processes are all kept", as
     await Promise.all(Array.from({ length: 4 }, (_, index) => runScript(source, [lib("registry.mjs"), home, String(index)])));
     for (let index = 0; index < 4; index += 1) {
       for (let round = 0; round < 5; round += 1) {
-        assert.deepEqual(await readProjectChat(`example/repo-${index}-${round}`, { home }), { registered: true });
+        const { registered, revision } = await readProjectChat(`example/repo-${index}-${round}`, { home });
+        assert.deepEqual([registered, /^[0-9a-f]{16}$/.test(revision)], [true, true]);
       }
     }
     assert.deepEqual(await readdir(home), ["project-chats.json"]);

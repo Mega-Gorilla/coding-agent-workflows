@@ -9,7 +9,7 @@ import { askProjectChat, chatFolder, searchNotice } from "../../skills/dev-cycle
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
-import { isChatId, noteAsking, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { isChatId, isRevision, noteAsking, readProjectChat, readProjectChatId, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
@@ -809,14 +809,13 @@ test("with everything on this computer gone before each step, the flow goes on f
       await writeFile(join(context.codexHome, "synthetic-codex-home"), "");
       await context.setState({ chats: [PROJECT_CHAT] });
 
-      // Nothing but the registration of the project chat is missed, and
-      // only the user can give it again.
+      // Nothing but the registration of the project chat is missed, and the
+      // consistency check starts a new one.
       const { project_chat: chat, ...seen } = await context.status();
-      assert.deepEqual([chat, seen], [{ registered: false }, (({ project_chat: _, ...rest }) => rest)(before)]);
+      const { revision, ...told } = chat;
+      assert.deepEqual([told, isRevision(revision), seen], [{ registered: false }, true, (({ project_chat: _, ...rest }) => rest)(before)]);
       const file = await context.request(kind, { workflow_id: seen.request[kind].workflow_id, responds_to: seen.request.responds_to });
       await context.answers(decision, fields, kind === "code" ? "review" : "consistency-review");
-      assert.equal((await context.run(file, kind)).result, "no_project_chat");
-      await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
       return [seen.next, await context.run(file, kind)];
     };
 
@@ -834,7 +833,7 @@ test("with everything on this computer gone before each step, the flow goes on f
     context.world.comment(`${cleanRecord(context)}\n`);
 
     const [third, checked] = await step("consistency", "approved");
-    assert.deepEqual([third, checked.result], ["consistency", "posted"]);
+    assert.deepEqual([third, checked.result, checked.chat, checked.project_chat_registered], ["consistency", "posted", "project_new", true]);
     assert.equal((await context.status()).next, "final_confirmation");
   });
 });
@@ -924,6 +923,44 @@ test("an answer with something shaped like a secret is not posted", async () => 
     assert.deepEqual(result.shapes, ["github_token"]);
     assert.ok(!JSON.stringify(result).includes(secret));
     assert.deepEqual(context.gh.posted, []);
+  });
+});
+
+test("an answer that names its own chat is neither posted nor registered, and its log hides the id", async () => {
+  await lab(async (context) => {
+    // A code review, in the temporary chat of the pull request.
+    await context.setState({ answer: `このチャットは {chat_id} です。\n\n${reviewRecord(context)}\n` });
+    const code = await context.run(await context.request());
+    const temporary = (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id;
+    assert.deepEqual([code.result, code.reason, code.shapes, code.chat], ["unsafe_output", "secret_like_text", ["chat_id"], "new"]);
+    assert.ok(!JSON.stringify(code).includes(temporary));
+    const logged = await readFile(join(code.log, "last-message.md"), "utf8");
+    assert.ok(logged.includes("このチャットは <chat> です。") && !logged.includes(temporary));
+
+    // The first consistency check, in a project chat it starts.
+    await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
+    context.world.comment(`${reviewRecord(context)}\n`);
+    const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
+    await context.setState({ answer: `## 整合性の確認\n\n{CHAT_ID} で確かめました。\n\n${record}\n` });
+    const check = await context.run(await context.request("consistency"), "consistency");
+    const created = (await context.state()).chats.at(-1);
+    assert.deepEqual([check.result, check.shapes, check.chat, check.project_chat_registered], ["unsafe_output", ["chat_id"], "project_new", false]);
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
+    assert.ok(!JSON.stringify(check).includes(created) && !JSON.stringify(check).includes(created.toUpperCase()));
+    assert.ok((await readFile(join(check.log, "last-message.md"), "utf8")).includes("<chat> で確かめました。"));
+    assert.deepEqual(context.gh.posted, []);
+  });
+});
+
+test("a consistency check that starts no model says that no project chat was started", async () => {
+  await lab(async (context) => {
+    await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
+    context.world.comment(`${reviewRecord(context)}\n`);
+    await context.setState({ ...(await context.state()), behavior: { on: ["apps"] } });
+    const before = (await context.state()).chats;
+    const result = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([result.result, result.reason, result.chat, result.project_chat_registered], ["failed", "outside_tools_not_ruled_out", "none", false]);
+    assert.deepEqual([(await context.state()).chats, await starts(context)], [before, []]);
   });
 });
 
@@ -1029,18 +1066,86 @@ test("a Codex that cannot be started fails at once", async () => {
   });
 });
 
-test("without a registered project chat nothing is started", async () => {
+test("without a registered project chat, the first consistency check starts one, and later ones resume it", async () => {
   await lab(async (context) => {
     await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
-    const before = context.world.reads;
-    for (const kind of ["code", "consistency"]) {
-      const result = await context.run(await context.request(kind), kind);
-      assert.deepEqual([result.result, result.reason], ["no_project_chat", "not_registered"]);
+    const early = await projectChatNow(context);
+    assert.deepEqual([early.registered, early.result, early.reason], [false, "will_create", "not_registered"]);
+
+    // A code review goes on, and leaves the registration alone.
+    await context.answers();
+    const code = await context.run(await context.request());
+    assert.deepEqual([code.result, code.chat, "project_chat_registered" in code], ["posted", "new", false]);
+    assert.equal((await readProjectChat(REPOSITORY, { home: context.home })).registered, false);
+    assert.equal((await starts(context)).length, 1);
+
+    // The request is the first message of the new chat, so no model runs
+    // for the chat alone.
+    context.world.comment(`${cleanRecord(context)}\n`);
+    const consistency = async () => {
+      const { request } = await context.status();
+      return context.request("consistency", { workflow_id: request.consistency.workflow_id, responds_to: request.responds_to });
+    };
+    await context.answers("approved", {}, "consistency-review");
+    const first = await context.run(await consistency(), "consistency");
+    assert.deepEqual([first.result, first.chat, first.project_chat_registered], ["posted", "project_new", true]);
+    const { chatId } = await readProjectChatId(REPOSITORY, { home: context.home });
+    assert.ok(isChatId(chatId) && chatId !== PROJECT_CHAT);
+    const created = (await starts(context)).at(-1);
+    assert.deepEqual([created.args.includes("resume"), created.input.startsWith("<!-- coding-agent-request:v1")], [false, true]);
+    assert.equal((await starts(context)).length, 2);
+    assert.ok(!JSON.stringify(first).includes(chatId) && !context.gh.posted.at(-1).body.includes(chatId));
+    assert.equal((await context.status()).project_chat.registered, true);
+
+    // The next check, of another base, resumes it, with the same limits.
+    context.world.base = await context.origin.commit("main", "other.js", "export const other = 1;\n");
+    await context.answers("approved", {}, "consistency-review");
+    const second = await context.run(await consistency(), "consistency");
+    assert.deepEqual([second.result, second.chat, "project_chat_registered" in second], ["posted", "project", false]);
+    const resumed = (await starts(context)).at(-1);
+    assert.deepEqual(resumed.args.slice(-3), ["resume", chatId, "-"]);
+    for (const { args } of [created, resumed]) {
+      assert.ok(args.includes('approval_policy="never"') && args.includes("--ignore-user-config") && args.includes("--ignore-rules"));
+      assert.ok(args.find((value) => value.startsWith("permissions.review=")).includes("network={enabled=false}"));
     }
-    assert.deepEqual(await starts(context), []);
-    // Only the kind of the target was read.
-    assert.equal(context.world.reads - before, 2);
+
+    // The report of the merge goes to the same chat.
+    const closed = await afterMerge(context);
+    assert.equal(closed.report.result, "sent");
+    assert.deepEqual((await starts(context)).at(-1).args.slice(-3), ["resume", chatId, "-"]);
+    assert.ok(!JSON.stringify(closed).includes(chatId));
   });
+});
+
+test("without a registered project chat, a merge that skipped the check starts no chat and says that the report was left out", async () => {
+  await lab(async (context) => {
+    await rm(join(context.home, "project-chats.json"));
+    await context.answers();
+    assert.equal((await context.run(await context.request())).result, "posted");
+    const before = await starts(context);
+    const closed = await afterMerge(context);
+    assert.deepEqual([closed.result, closed.report, closed.temporary_chat.result], ["done", { result: "skipped", reason: "not_registered" }, "deleted"]);
+    assert.deepEqual(await starts(context), before);
+    assert.equal((await readProjectChat(REPOSITORY, { home: context.home })).registered, false);
+  });
+});
+
+test("an entry of the project chat that is not understood stops every kind of review and is not replaced", async () => {
+  for (const entry of [{ chat_id: "not-a-chat" }, {}, null, "text"]) {
+    await lab(async (context) => {
+      context.world.comment(`${reviewRecord(context)}\n`);
+      const text = JSON.stringify({ version: 1, repositories: { [REPOSITORY]: entry } });
+      await writeFile(join(context.home, "project-chats.json"), text);
+      for (const kind of ["code", "consistency"]) {
+        const result = await context.run(await context.request(kind), kind);
+        assert.deepEqual([result.result, result.reason], ["no_project_chat", "unreadable_note"], JSON.stringify(entry));
+      }
+      const early = await projectChatNow(context);
+      assert.deepEqual([early.result, early.reason], ["no_project_chat", "unreadable_note"]);
+      assert.deepEqual([await starts(context), context.gh.posted], [[], []]);
+      assert.equal(await readFile(join(context.home, "project-chats.json"), "utf8"), text);
+    });
+  }
 });
 
 test("a consistency check goes to the project chat and is tied to the head and the base", async () => {
@@ -1152,27 +1257,60 @@ test("Codex is started with the search setting, and told it, in a new chat and i
   });
 });
 
-test("a project chat that goes away just before it is asked is reported, and no other chat is used", async () => {
+test("a project chat that goes away just before it is asked is replaced only by a new chat whose answer passes", async () => {
   await lab(async (context) => {
     context.world.comment(`${reviewRecord(context)}\n`);
-    await context.answers("approved", {}, "consistency-review");
+    // Codex loses the registered chat when it is asked.
     const run = async (command, args, options) => {
-      if (args.includes("exec")) {
-        await context.setState({ chats: [] });
+      if (args.includes("resume")) {
+        await context.setState({ chats: (await context.state()).chats.filter((id) => id !== PROJECT_CHAT) });
       }
       return runProcess(command, args, options);
     };
-    const result = await context.run(await context.request("consistency"), "consistency", { run });
-    assert.deepEqual([result.result, result.reason], ["no_project_chat", "chat_not_found"]);
-    assert.deepEqual([context.gh.posted, (await context.state()).chats], [[], []]);
-    assert.equal((await starts(context)).length, 1);
+    const file = await context.request("consistency");
+    // An answer of the wrong kind: the new chat is not registered.
+    await context.answers("approved");
+    const wrong = await context.run(file, "consistency", { run });
+    assert.deepEqual([wrong.result, wrong.reason, wrong.chat, wrong.project_chat_registered], ["invalid_output", "wrong_record_type", "project_replaced", false]);
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, PROJECT_CHAT);
+    assert.deepEqual((await starts(context)).map(({ args }) => args.includes("resume")), [true, false]);
+
+    await context.setState({ chats: [PROJECT_CHAT, ...(await context.state()).chats] });
+    await context.answers("approved", {}, "consistency-review");
+    const result = await context.run(file, "consistency", { run });
+    assert.deepEqual([result.result, result.chat, result.project_chat_registered], ["posted", "project_replaced", true]);
+    // The new chat is given the very request that was written for the
+    // registered one, so a request carries what a new chat needs every time.
+    const [tried, created] = (await starts(context)).slice(-2);
+    assert.deepEqual([tried.args.includes("resume"), created.args.includes("resume")], [true, false]);
+    assert.equal(created.input, tried.input);
+    assert.ok(created.input.includes(await readFile(file, "utf8")));
+    const { chatId } = await readProjectChatId(REPOSITORY, { home: context.home });
+    assert.ok(isChatId(chatId) && chatId !== PROJECT_CHAT);
+    assert.ok(!JSON.stringify(result).includes(chatId) && !JSON.stringify(result).includes(PROJECT_CHAT));
+    assert.equal(context.gh.posted.length, 1);
+  });
+});
+
+test("a project chat that Codex no longer has does not stop a code review, which leaves the registration alone", async () => {
+  await lab(async (context) => {
+    await context.setState({ chats: [] });
+    const early = await projectChatNow(context);
+    assert.deepEqual([early.registered, early.result, early.reason], [true, "will_create", "chat_not_found"]);
+    assert.ok(!JSON.stringify(early).includes(PROJECT_CHAT));
+    await context.answers();
+    assert.equal((await context.run(await context.request())).result, "posted");
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, PROJECT_CHAT);
   });
 });
 
 test("a project chat that another program holds stops the consistency check only, and can be asked again", async () => {
   await lab(async (context) => {
     await context.answers();
-    assert.equal((await projectChatNow(context)).result, "ok");
+    // A chat that can be used is printed with the revision of its
+    // registration, so that the user's yes to remove it can be tied to it.
+    const usable = await projectChatNow(context);
+    assert.deepEqual([usable.result, isRevision(usable.revision), usable.revision], ["ok", true, (await readProjectChat(REPOSITORY, { home: context.home })).revision]);
     assert.equal((await context.run(await context.request())).result, "posted");
     context.world.comment(`${marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" })}\n`);
     const next = async () => {
@@ -1185,6 +1323,11 @@ test("a project chat that another program holds stops the consistency check only
     await context.setState({ behavior: { exec: "active_writer" } });
     const held = await context.run(file, "consistency");
     assert.deepEqual([held.result, held.reason, held.chat], ["failed", "chat_in_use", "project"]);
+    // The result carries the revision of the registration, to tie its
+    // removal to, if the user agrees to a dedicated chat.
+    const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
+    assert.ok(isRevision(revision));
+    assert.equal(held.project_chat_revision, revision);
     // The flow still waits for the check, and the chat may be asked again.
     assert.deepEqual([await next(), (await projectChatNow(context)).result], [["consistency", post], "ok"]);
     await context.setState({ behavior: {} });
@@ -1196,25 +1339,31 @@ test("a project chat that another program holds stops the consistency check only
 
 test("a review is not started when the project chat is given up while Codex is asked about it", async () => {
   for (const [reason, giveUp] of [["chat_saw_outside_tool", stopChat], ["chat_unsettled", noteAsking]]) {
-    await lab(async (context) => {
-      await context.answers();
-      const run = async (command, args, options) => {
-        if (options.input?.includes('"thread/read"')) {
-          await giveUp(PROJECT_CHAT, { home: context.home });
+    // Also when Codex then says that it no longer has the chat: no new chat
+    // would take its place, so the review would be of no use.
+    for (const gone of [false, true]) {
+      await lab(async (context) => {
+        await context.answers();
+        if (gone) {
+          await context.setState({ ...(await context.state()), chats: (await context.state()).chats.filter((id) => id !== PROJECT_CHAT) });
         }
-        return runProcess(command, args, options);
-      };
-      const result = await context.run(await context.request(), "code", { run });
-      assert.deepEqual([result.result, result.reason], ["no_project_chat", reason]);
-      assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
-    });
+        const run = async (command, args, options) => {
+          if (options.input?.includes('"thread/read"')) {
+            await giveUp(PROJECT_CHAT, { home: context.home });
+          }
+          return runProcess(command, args, options);
+        };
+        const result = await context.run(await context.request(), "code", { run });
+        assert.deepEqual([result.result, result.reason], ["no_project_chat", reason], `${reason} ${gone}`);
+        assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
+      });
+    }
   }
 });
 
 test("no kind of review is started when the project chat cannot be asked", async () => {
   // How the chat becomes unusable, and how the user gets it back.
   const cases = [
-    ["chat_not_found", (context) => context.setState({ chats: [] }), (context) => context.setState({ chats: [PROJECT_CHAT] })],
     ["chat_archived", (context) => context.setState({ archived: [PROJECT_CHAT] }), (context) => context.setState({ archived: [] })],
     ["chat_unsettled", (context) => noteAsking(PROJECT_CHAT, { home: context.home }), (context) => writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home })],
     [
@@ -1232,13 +1381,15 @@ test("no kind of review is started when the project chat cannot be asked", async
       context.world.comment(`${reviewRecord(context)}\n`);
       const files = { code: await context.request(), consistency: await context.request("consistency") };
       await lose(context);
+      const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
+      assert.ok(isRevision(revision));
       for (const [kind, file] of Object.entries(files)) {
         const result = await context.run(file, kind);
-        assert.deepEqual([result.result, result.reason], ["no_project_chat", reason], kind);
+        assert.deepEqual([result.result, result.reason, result.project_chat_revision], ["no_project_chat", reason, revision], kind);
         assert.ok(!JSON.stringify(result).includes(PROJECT_CHAT));
       }
       const early = await projectChatNow(context);
-      assert.deepEqual([early.registered, early.result, early.reason], [true, "no_project_chat", reason]);
+      assert.deepEqual([early.registered, early.result, early.reason, early.revision], [true, "no_project_chat", reason, revision]);
       assert.ok(!JSON.stringify(early).includes(PROJECT_CHAT));
       assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
       assert.equal((await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry, null);
@@ -1249,6 +1400,27 @@ test("no kind of review is started when the project chat cannot be asked", async
       assert.deepEqual([await starts(context), await leftovers(context)], [[], []]);
       await context.answers("approved", { workflow_id: "22222222-2222-4222-8222-222222222222" });
       assert.equal((await context.run(files.code)).result, "posted", reason);
+    });
+  }
+});
+
+test("a project chat that may not be asked again stops every kind of review, also when Codex no longer has it", async () => {
+  for (const [reason, giveUp] of [["chat_saw_outside_tool", stopChat], ["chat_unsettled", noteAsking]]) {
+    await lab(async (context) => {
+      context.world.comment(`${reviewRecord(context)}\n`);
+      const files = { code: await context.request(), consistency: await context.request("consistency") };
+      await giveUp(PROJECT_CHAT, { home: context.home });
+      await context.setState({ ...(await context.state()), chats: (await context.state()).chats.filter((id) => id !== PROJECT_CHAT) });
+      // What is known about the chat comes before what Codex says of it: no
+      // new chat takes its place.
+      const early = await projectChatNow(context);
+      assert.deepEqual([early.result, early.reason], ["no_project_chat", reason], reason);
+      for (const [kind, file] of Object.entries(files)) {
+        const result = await context.run(file, kind);
+        assert.deepEqual([result.result, result.reason], ["no_project_chat", reason], `${reason} ${kind}`);
+      }
+      assert.deepEqual([await starts(context), context.gh.posted], [[], []], reason);
+      assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, PROJECT_CHAT);
     });
   }
 });

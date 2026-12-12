@@ -249,26 +249,27 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 
 **これからの順番**
 
-機能を広げる前に、1 周を実際の環境で通す。子 J だけは例外で、その前に行う（2026-12-11 にユーザーが決定）。依存関係だけなら並行できるものもあるが、次の順を優先する。
+機能を広げる前に、1 周を実際の環境で通す。子 J だけは例外で、その前に行う（2026-12-11 にユーザーが決定）。#53 は、ほかのリポジトリで整合性の確認が止まっているので、先頭に移した（2026-12-12 にユーザーが決定）。依存関係だけなら並行できるものもあるが、次の順を優先する。
 
 | 順 | 行うこと | Issue |
 | --- | --- | --- |
-| 1 | 条件 1〜4 を、実際に使う起動の方式と権限モードで確かめる（ユーザーの操作が要る）。デスクトップアプリの自動モードは、済み | [#19](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/19)、[#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
-| 2 | 子 C の残り。1 の結果、ユーザーの対応が必要になったときの扱い（[5.5](flow.md#55-ユーザーの対応が必要になったとき)）、判定を投稿する側の決まり（[5.2](flow.md#52-流れ)）を、ヘルパーと Skill に反映する | [#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
-| 3 | 子 H。ユーザーの最終確認とマージ | [#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23) |
-| 4 | 子 J。Issue からの開始 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
-| 5 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
-| 6 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
+| 1 | プロジェクトのチャットが未登録のとき、専用のチャットを自動で作る | [#53](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/53) |
+| 2 | 条件 1〜4 を、実際に使う起動の方式と権限モードで確かめる（ユーザーの操作が要る）。デスクトップアプリの自動モードは、済み | [#19](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/19)、[#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
+| 3 | 子 C の残り。2 の結果、ユーザーの対応が必要になったときの扱い（[5.5](flow.md#55-ユーザーの対応が必要になったとき)）、判定を投稿する側の決まり（[5.2](flow.md#52-流れ)）を、ヘルパーと Skill に反映する | [#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
+| 4 | 子 H。ユーザーの最終確認とマージ | [#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23) |
+| 5 | 子 J。Issue からの開始 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
+| 6 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
+| 7 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
 
 ## 12. 決定事項
 
-次の項目は、ユーザーが決定した。1〜15 は 2026-12-09、16 と 17 は 2026-12-11 である。細かい形式の確定が子 Issue に残るものは、その子 Issue を示す。
+次の項目は、ユーザーが決定した。1〜15 は 2026-12-09、16 と 17 は 2026-12-11、18 は 2026-12-12 である。細かい形式の確定が子 Issue に残るものは、その子 Issue を示す。
 
 | # | 決めたこと | 決定 | 理由と補足 |
 | --- | --- | --- | --- |
 | 1 | ヘルパーを書く言語 | Node.js（外部の依存なし） | Codex CLI が npm で配布されており、Codex がある環境には Node.js がある見込みが高い。Windows のプロセス操作の参考実装（codex-plugin-cc）も Node.js である |
 | 2 | 入口の Skill の名前 | `dev-cycle` | Issue の確認からマージまでの 1 周を表す。Issue にも PR にも、特定のエージェントにも偏らない。既存の `pr-*` や `-loop`、Claude Code の組み込みの名前と重ならない |
-| 3 | チャットの単位 | 2 層にする。プロジェクトのチャット（必須）と、PR ごとの一時チャット | [10 章](chats-and-sessions.md#10-チャットの構成) を参照 |
+| 3 | チャットの単位 | 2 層にする。プロジェクトのチャット（登録がなければ、ヘルパーが作る）と、PR ごとの一時チャット | [10 章](chats-and-sessions.md#10-チャットの構成) を参照 |
 | 4 | レビュー中に版が変わったとき、結果を投稿するか | 投稿しない | 古い版への承認を記録に残さないため。出力はログに残し、Claude が参考にできる。新しい版で依頼し直す |
 | 5 | watch／loop の Skill を削除するか | `dev-cycle` の試験版を終えるときに削除する（子 G、[8.1](#81-試験版と自動運用)）。試験版の間は残す | `dev-cycle` が同じ役割を担うので、同じ決まりを 2 系統で保守しない。ただし、1 段階ごとに止まる `dev-cycle` は、自動で繰り返す watch／loop の代わりにならない。2026-12-10 に、ユーザーが「`dev-cycle` の出荷と同時」から変えた。2026-12-11 に、確かめた組み合わせでは止まらないようにした後も、別のリポジトリで 1 周を通すまでは残す。代わりの手段を `docs/migration.md` に書く。戻す必要が出た場合は、削除前の版を Git の履歴から使う（[11 章](chats-and-sessions.md#11-既存の-skill-の扱い)） |
 | 6 | プロジェクトのチャットの記録形式（Issue の事前レビューと、PR の整合性の確認） | [7.2](helper.md#72-issue-の事前レビュー新しく決める) の案で進める | PR の整合性の確認の分は、子 C で、案のまま確定した。Issue の事前レビューの分は子 E で確定する |
@@ -283,6 +284,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 15 | 動作の対象にする OS | ネイティブ Windows だけとする | ヘルパーと `dev-cycle` は、ネイティブ Windows で動けばよい。macOS と Linux での動作は目標にせず、確かめない。受け入れ試験と実機の確認は、ネイティブ Windows で行う。ヘルパーには、Windows 以外のための分岐が一部あるが、確かめておらず、動作を保証しない。対象を広げる場合は、その OS で環境の確認（`check`）と受け入れ試験を通してから決める |
 | 16 | レビューが終わらないときと、修正が合意したことに反するときに、どうするか | 止まらずに、Claude とレビュアーが進め方や計画を見直す。合意したら、計画と Issue を直して続け、最終確認で、変えたことと理由を説明する | `dev-cycle` の目的は、承認まで自動で進めることである。途中で止まると、細かい判断まで、ユーザーが答えることになる。マージの前に必ずユーザーが確かめるので、見直しを誤っても戻せる。本番、保存されたデータ、費用、安全に影響する変更と、合意できない場合は、止まってユーザーに尋ねる（[5.6](flow.md#56-承認までの見直し)） |
 | 17 | コメントに、担当エージェントをどう表示するか | 末尾の 1 行に、役割、担当エージェント、モデルを英語で書く（[7.1](helper.md#71-pr-レビュー既存の形式をそのまま使う)）。`by.Spock`／`by.Scotty` の署名は、これに置き換える | 2 つのエージェントが同じアカウントで投稿し、前の署名からは、担当エージェントもモデルも分からなかった。[Issue #47](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/47) で扱う |
+| 18 | プロジェクトのチャットが登録されていないとき、どうするか | 止まらずにコードレビューへ進み、最初の整合性の確認で、ヘルパーが CLI でチャットを作る。答えが検査を通ったら登録し、使い続ける（[10.2](chats-and-sessions.md#102-決まり)） | Codex は、1 つのチャットに書き込めるプログラムを 1 つに限る。アプリで使っているチャットを登録すると、アプリが開いている間、整合性の確認が止まり、アプリの終了を頼むことになる。登録の手間もなくなる。[Issue #53](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/53) で扱う |
 
 **10 の判断に使った調査**
 
