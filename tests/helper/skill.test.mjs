@@ -286,7 +286,7 @@ test("a problem that does not happen in actual use keeps no approval back, and a
   }
   assert.ok(line(code, "| 事実（").includes("質問。ほかに指摘がなければ、判定は `commented`"));
   assert.ok(line(code, "| 答えがどちらでも、判定は変わらない |").includes("判定には使わない"));
-  assert.ok(line(code, "3. `### 質問`。"));
+  assert.ok(line(code, "4. `### 質問`。"));
   assert.ok(line(code, "| `approved` |").includes("判定を変える質問もない"));
   assert.ok(line(code, "| `changes_requested` |").includes("質問もある場合は、質問も書いて、こちらにする"));
   assert.ok(line(code, "| `commented` |").includes("未解決の指摘はないが"));
@@ -294,7 +294,7 @@ test("a problem that does not happen in actual use keeps no approval back, and a
   assert.ok(code.includes("前の質問への答え"));
   // What the reviewer decides it from is in the request, and the finding shows it.
   assert.ok(line(code, "- 実際の使い方: <"));
-  assert.ok(line(code, "2. 指摘。").includes("どの経路を通って起きるか"));
+  assert.ok(line(code, "3. 指摘。").includes("どの経路を通って起きるか"));
   // The implementer keeps to the same line.
   const skill = await read("skills/dev-cycle/SKILL.md");
   assert.ok(skill.includes("answer its questions, validate, push, and post one response."));
@@ -304,10 +304,43 @@ test("a problem that does not happen in actual use keeps no approval back, and a
   }
 });
 
+test("a review says what it was asked to check, what it checked, and what it could not", async () => {
+  const [code, check] = await templates();
+  const text = await read("skills/dev-cycle/references/request.md");
+  // The scope asked for is in the request, for every kind of code review.
+  assert.ok(code.includes("\n- 依頼する範囲: <この回に確かめてほしい範囲>\n"));
+  const placeholder = line(text, "| 依頼する範囲 |");
+  for (const part of ["The first review: the whole diff", "A re-review: the fixes since the head reviewed last", "After a cleanup: the cleanup since the approved head", "the helper's to say, in its note"]) {
+    assert.ok(placeholder.includes(part), part);
+  }
+  // The answer names the range the helper gave, under the label the helper
+  // writes it with, and the helper posts no answer without it.
+  const [, label] = /- (判定の前に読む差分の範囲): \$\{scope\.from\}\.\.\$\{scope\.head\}/.exec(await read("skills/dev-cycle/scripts/lib/review.mjs"));
+  const scope = line(code, "2. `### 確認した範囲`");
+  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `「${label}」にある \`<比較元の SHA>..<HEAD の SHA>\` を、そのまま書きます`, "書かれていない答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
+    assert.ok(scope.includes(part), part);
+  }
+  const unchecked = line(code, "5. `### 未確認事項`");
+  for (const part of ["内容", "理由（対象外、取得できなかった差分、実行できなかったテスト、権限、Web 検索など）", "判定に影響するかどうか", "影響する場合の扱い"]) {
+    assert.ok(unchecked.includes(part), part);
+  }
+  assert.ok(line(code, "6. `### 検証`").includes("依頼文にある実装側の結果や CI の結果は、自分で実行したものと分けて、参照しただけと書きます"));
+  // A finding outside the scope stays open.
+  assert.ok(line(code, "- **範囲の外の指摘**").includes("解決済みにせず、`open` のままにしてください"));
+  // A review after a cleanup does not pass for one of the whole change.
+  assert.ok(line(text, "3. 見るのは、承認済みの版からいまの HEAD までの差分だけです。").includes("PR 全体を確かめたとは書かないでください"));
+  // A consistency check says what it checked, and what it could not.
+  const shape = line(check, "答えは、コメントの本文だけにします。");
+  for (const part of ["`### 確認した範囲`（HEAD と base の SHA、照合した Issue、計画、関わる変更", "`### 未確認事項`（項目ごとに、内容、理由、判定に影響するかどうか、影響する場合の扱い）"]) {
+    assert.ok(shape.includes(part), part);
+  }
+  assert.ok(!text.includes("確かめられなかったこと"));
+});
+
 test("tests the sandbox kept from running are no finding by themselves, and never count as checked", async () => {
   const [code] = await templates();
   const rule = line(code, "- **動かなかったテスト**");
-  for (const part of ["「確かめられなかったこと」に書いてください", "そのテストが対象の HEAD で成功した", "指摘にはしないでください", "自分で確かめたことにはしないでください", "そのテストの実行結果が書かれていない場合", "ほかのテストだけのもの", "疑う具体的な理由"]) {
+  for (const part of ["「未確認事項」に書いてください", "そのテストが対象の HEAD で成功した", "指摘にはしないでください", "自分で確かめたことにはしないでください", "そのテストの実行結果が書かれていない場合", "ほかのテストだけのもの", "疑う具体的な理由"]) {
     assert.ok(rule.includes(part), part);
   }
   // The rule it falls back to comes right before it.

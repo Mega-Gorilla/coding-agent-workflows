@@ -152,6 +152,7 @@ test("prepares a checkout at the head and the diff from the merge base", async (
     const prepared = await prepareInput({ root, source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.previous, withDiff: true, token: "t0ken" });
     assert.equal(prepared.mergeBase, repo.fork);
     assert.equal(prepared.previousSha, repo.previous);
+    assert.equal(prepared.sinceUnavailable, null);
     // The checkout is the head, byte for byte, and not the base branch.
     assert.deepEqual((await readdir(prepared.checkout)).sort(), [".git", "a.txt", "b.txt"]);
     assert.equal(await readFile(join(prepared.checkout, "b.txt"), "utf8"), "bee\r\nsecond line\r\n");
@@ -184,9 +185,18 @@ test("leaves out what is not asked for or cannot be had", async () => {
     assert.deepEqual((await readdir(plain.input)).sort(), ["checkout", "gitconfig", "no-hooks"]);
     // An earlier head that no longer exists, or that is the head itself, gives no second diff.
     const gone = await prepareInput({ ...common, root: join(directory, "gone"), previousSha: "f".repeat(40), withDiff: true });
-    assert.deepEqual([gone.since, gone.previousSha], [null, null]);
+    assert.deepEqual([gone.since, gone.previousSha, gone.sinceUnavailable], [null, null, "earlier_head_not_fetched"]);
     const same = await prepareInput({ ...common, root: join(directory, "same"), previousSha: repo.head, withDiff: true });
-    assert.deepEqual([same.since, same.previousSha], [null, null]);
+    assert.deepEqual([same.since, same.previousSha, same.sinceUnavailable], [null, null, null]);
+    // Nor does one that is not in the history of the head, as after a
+    // rewrite: a diff from it would show the rewrite, not what changed.
+    const apart = await prepareInput({ ...common, root: join(directory, "apart"), previousSha: repo.base, withDiff: true });
+    assert.deepEqual([apart.since, apart.previousSha, apart.sinceUnavailable], [null, null, "earlier_head_not_ancestor"]);
+    assert.ok(apart.full.length > 0);
+    // Any commit before the head in its history is compared with.
+    const older = await prepareInput({ ...common, root: join(directory, "older"), previousSha: repo.fork, withDiff: true });
+    assert.deepEqual([older.previousSha, older.sinceUnavailable], [repo.fork, null]);
+    assert.ok(older.since[0].text.includes(`since 1/1 ${repo.fork}..${repo.head} begin`));
   });
 });
 

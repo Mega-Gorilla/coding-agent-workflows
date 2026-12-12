@@ -54,7 +54,7 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 
 - It prints one JSON object. Exit code 0: read `state` or `result`. Exit code 1: it could not run; try once more, then report `error`. Exit code 2: the call was wrong; correct it.
 - `review` can take 45 minutes. Run it where no command time limit can stop it, and wait for its end without polling. Until then, do not push to the branch, post on the pull request, or start another review of it.
-- Codex uses the model and the reasoning effort the user chose in `~/.coding-agent-bridge/settings.json`, or its own default. Never change that choice yourself. When you report a review to the user, name the model in `model.used`.
+- Codex uses the model and the reasoning effort the user chose in `~/.coding-agent-bridge/settings.json`, or its own default. Never change that choice yourself. When you report a review to the user, name the model in `model.used`, and for a code review the diff it read: `diff.required`, and `diff.full_reason` when the whole diff was read in place of the step since the last review.
 - Never show a chat ID or the content of a run log on GitHub.
 - It works on native Windows only.
 
@@ -214,7 +214,7 @@ Then report in Japanese:
 
 - first, if there was a rework: what it changed, before and after, why, what is lost, and what of it the user now confirms or undoes;
 - the pull request, and the full `head_sha` and `base_sha` the result holds for;
-- what was reviewed, each finding and what became of it, and the validation that ran;
+- what was reviewed and in which range, each finding and what became of it, and the validation that ran: a review of the cleanup alone covers the cleanup, not the whole change;
 - the cleanup result, and the consistency result or that it was skipped because the size is 小;
 - what the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, and checks that are failing or pending;
 - where the worktree is, if one was made.
