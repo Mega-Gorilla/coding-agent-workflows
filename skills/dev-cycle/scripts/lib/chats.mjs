@@ -401,7 +401,7 @@ export function chatFolder(path, homes) {
 }
 
 // Why the project chat of `repository` cannot be asked, as
-// { reason, detail, revision }, or null. `revision` is the mark of the
+// { reason, detail, revision }, or null. `revision` is the revision of the
 // registration that was read, which removing it is tied to; it is left out
 // when the note cannot be read. This starts no model: Codex is asked
 // in `cwd` whether it still has the chat. An answer that is not understood
@@ -487,7 +487,7 @@ async function whatCodexSaysOfChat(chatId, { cwd, source, platform, run }) {
 //
 // Returns { result: "ok", project_chat, last_message, events } or
 // { result: "failed", reason, detail, events, project_chat }. `project_chat`
-// says which chat was asked: `resumed` (with `revision`, the mark of the
+// says which chat was asked: `resumed` (with `revision`, the revision of the
 // registration that was read), `new`, or `replaced` (a new chat in
 // place of one that is gone), or `none` when a new chat was to be started
 // and Codex did not say that it started one. For a new chat, `registered`

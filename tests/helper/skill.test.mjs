@@ -413,7 +413,7 @@ test("every consistency request carries what a new project chat needs", async ()
 test("the Skill removes only the registration that the user agreed to remove", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   for (const words of [
-    "Run `project-chat --unregister --revision <mark>`",
+    "Run `project-chat --unregister --revision <revision>`",
     "The helper removes nothing without it.",
     "`revision` in the result of `project-chat`, or `project_chat_revision` in that of `review`",
     "When the answer is `registration_changed`, the registration was changed meanwhile",

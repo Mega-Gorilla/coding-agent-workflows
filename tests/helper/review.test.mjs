@@ -9,7 +9,7 @@ import { askProjectChat, chatFolder, searchNotice } from "../../skills/dev-cycle
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
-import { isChatId, noteAsking, readProjectChat, readProjectChatId, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { isChatId, isRevision, noteAsking, readProjectChat, readProjectChatId, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
@@ -812,7 +812,8 @@ test("with everything on this computer gone before each step, the flow goes on f
       // Nothing but the registration of the project chat is missed, and the
       // consistency check starts a new one.
       const { project_chat: chat, ...seen } = await context.status();
-      assert.deepEqual([chat, seen], [{ registered: false, revision: "none" }, (({ project_chat: _, ...rest }) => rest)(before)]);
+      const { revision, ...told } = chat;
+      assert.deepEqual([told, isRevision(revision), seen], [{ registered: false }, true, (({ project_chat: _, ...rest }) => rest)(before)]);
       const file = await context.request(kind, { workflow_id: seen.request[kind].workflow_id, responds_to: seen.request.responds_to });
       await context.answers(decision, fields, kind === "code" ? "review" : "consistency-review");
       return [seen.next, await context.run(file, kind)];
@@ -1306,7 +1307,10 @@ test("a project chat that Codex no longer has does not stop a code review, which
 test("a project chat that another program holds stops the consistency check only, and can be asked again", async () => {
   await lab(async (context) => {
     await context.answers();
-    assert.equal((await projectChatNow(context)).result, "ok");
+    // A chat that can be used is printed with the revision of its
+    // registration, so that the user's yes to remove it can be tied to it.
+    const usable = await projectChatNow(context);
+    assert.deepEqual([usable.result, isRevision(usable.revision), usable.revision], ["ok", true, (await readProjectChat(REPOSITORY, { home: context.home })).revision]);
     assert.equal((await context.run(await context.request())).result, "posted");
     context.world.comment(`${marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" })}\n`);
     const next = async () => {

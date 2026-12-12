@@ -7,7 +7,7 @@
 // asked again. The notes live outside every working tree and are never
 // committed. No command prints a chat id.
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -124,18 +124,31 @@ function registrations(note) {
   return repositories;
 }
 
-// The mark of the registration of each repository. Every change writes a new
-// random mark, so that a run can tell whether the registration it read is
-// still the one there: also after a chat was registered and removed again,
-// and after the note was lost and written anew, which a count would not tell.
-// `none` stands for a registration that no change of this helper wrote. A
-// mark that does not have the form this file gives it counts as a note that
-// cannot be read. A mark says nothing of the chat, so it may be printed.
+// The mark of the registration of each repository. Every change of this
+// helper writes a new random mark, also one that leaves the entry as it was
+// (none registered, then a chat, then none again). `none` stands for a
+// registration that no change of this helper wrote. A mark that does not have
+// the form this file gives it counts as a note that cannot be read.
 const MARK = /^[0-9a-f]{16}$/;
 
-export const isRevision = (value) => value === "none" || (typeof value === "string" && MARK.test(value));
+// A revision is what a registration is known by, so that a run can tell
+// whether the registration it read is still the one there. It is taken from
+// the mark and from the entry itself: whoever changes the entry changes it,
+// also a version of this helper that keeps marks it does not know, and a
+// hand that mends the note. A mark alone would not tell those changes, and an
+// entry alone would not tell one that came back as it was. It is 16
+// hexadecimal digits of a hash, from which the chat id cannot be found, so it
+// may be printed; it is still not posted anywhere.
+export const isRevision = (value) => typeof value === "string" && MARK.test(value);
 
-function revisionOf(note, repository) {
+function revisionOf(note, repositories, repository) {
+  const key = repository.toLowerCase();
+  // No entry is told from any entry: JSON never gives an empty text.
+  const entry = Object.hasOwn(repositories, key) ? JSON.stringify(repositories[key]) : "";
+  return createHash("sha256").update(`${markOf(note, repository)}\n${entry}`).digest("hex").slice(0, 16);
+}
+
+function markOf(note, repository) {
   const marks = note?.revisions === undefined ? {} : note.revisions;
   if (marks === null || typeof marks !== "object" || Array.isArray(marks)) {
     throw new RegistryError("unreadable_note", `the note ${PROJECT_NOTE} exists but cannot be read; fix or remove it, then try again`);
@@ -155,7 +168,7 @@ function revisionOf(note, repository) {
 function changed(note, repositories, repository, entry) {
   const key = repository.toLowerCase();
   const { [key]: _, ...others } = repositories;
-  const before = revisionOf(note, repository);
+  const before = markOf(note, repository);
   let mark = before;
   while (mark === before) {
     mark = randomBytes(8).toString("hex");
@@ -179,8 +192,8 @@ function registeredId(repositories, repository) {
 }
 
 // Returns { chatId, revision } or { chatId: null, problem, revision }: the
-// registered id, or null when there is none, and the mark of the registration.
-// The mark is there also when only the entry of the repository is not
+// registered id, or null when there is none, and the revision of the
+// registration. It is there also when only the entry of the repository is not
 // understood, so that the user can agree to remove that entry. For starting
 // Codex only; the id must not be printed.
 async function projectChatEntry(repository, home) {
@@ -198,7 +211,10 @@ async function projectChatEntry(repository, home) {
       throw error;
     }
   };
-  const marked = whenUnderstood(() => ({ repositories: registrations(note), revision: revisionOf(note, repository) }));
+  const marked = whenUnderstood(() => {
+    const repositories = registrations(note);
+    return { repositories, revision: revisionOf(note, repositories, repository) };
+  });
   if (marked.failed) {
     return marked.failed;
   }
@@ -210,8 +226,8 @@ async function projectChatEntry(repository, home) {
 // Returns { registered, revision } or { registered: false, problem } (with
 // `revision` when only the entry of the repository is not understood). A
 // missing note, or one without an entry for the repository, means "not
-// registered". `revision` is the mark of the registration, which removing it
-// is tied to. The chat id itself is not returned.
+// registered". `revision` is the revision of the registration, which removing
+// it is tied to. The chat id itself is not returned.
 export async function readProjectChat(repository, { home = bridgeHome() } = {}) {
   const { chatId, problem, revision } = await projectChatEntry(repository, home);
   if (problem) {
@@ -261,7 +277,7 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
     throw new RegistryError("invalid_chat_id", "the chat id must be a UUID, as Codex prints it");
   }
   if (replacing !== undefined && !isRevision(revision)) {
-    throw new TypeError("a registration in place of another needs the mark of the registration it was read with");
+    throw new TypeError("a registration in place of another needs the revision of the registration it was read with");
   }
   return changeNotes(home, async () => {
     const note = await readNoteForChange(home, PROJECT_NOTE);
@@ -274,7 +290,7 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
       throw new RegistryError(why, "a tool outside Codex's limits was used in this chat, so it cannot be the project chat; register a new one");
     }
     if (replacing !== undefined) {
-      if (registeredId(repositories, repository) !== (replacing === null ? null : replacing.toLowerCase()) || revisionOf(note, repository) !== revision) {
+      if (registeredId(repositories, repository) !== (replacing === null ? null : replacing.toLowerCase()) || revisionOf(note, repositories, repository) !== revision) {
         throw new RegistryError("registration_changed", "the project chat was registered or removed meanwhile; that registration is kept");
       }
       if (why !== null) {
@@ -305,19 +321,19 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
 // else: the chat itself stays in Codex. Returns { changed }. An entry that is
 // not understood is removed too: that is how the user mends it.
 //
-// With `revision`, the mark that was read with the registration the user
+// With `revision`, the revision that was read with the registration the user
 // agreed to remove, it is removed only while it has not been changed since. A
 // registration made meanwhile, in another session for example, is kept, and
 // { changed: false, kept: true } is returned.
 export async function removeProjectChat(repository, { home = bridgeHome(), revision } = {}) {
   if (revision !== undefined && !isRevision(revision)) {
-    throw new TypeError("the mark of a registration is \"none\" or 16 hexadecimal digits");
+    throw new TypeError("the revision of a registration is 16 hexadecimal digits");
   }
   return changeNotes(home, async () => {
     const note = await readNoteForChange(home, PROJECT_NOTE);
     const key = repository.toLowerCase();
     const repositories = registrations(note);
-    if (revision !== undefined && revisionOf(note, repository) !== revision) {
+    if (revision !== undefined && revisionOf(note, repositories, repository) !== revision) {
       return { changed: false, kept: true };
     }
     if (!Object.hasOwn(repositories, key)) {
