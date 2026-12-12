@@ -401,9 +401,9 @@ export function chatFolder(path, homes) {
 }
 
 // Why the project chat of `repository` cannot be asked, as
-// { reason, detail, revision }, or null. `revision` is the count of changes
-// of the registration that was read, which removing it can be tied to; it is
-// left out when the note cannot be read. This starts no model: Codex is asked
+// { reason, detail, revision }, or null. `revision` is the mark of the
+// registration that was read, which removing it is tied to; it is left out
+// when the note cannot be read. This starts no model: Codex is asked
 // in `cwd` whether it still has the chat. An answer that is not understood
 // does not say that it has.
 export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), source, platform, run }) {
@@ -418,14 +418,27 @@ export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), s
   return why === null ? null : { ...why, revision };
 }
 
-// Why the registered project chat `chatId` cannot be asked, or null. A chat
-// that must not be asked again is reported as such first, also when Codex no
-// longer has it: no new chat is started in its place.
-async function whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run }) {
-  const stopped = await whyProjectChatIsNotAsked(chatId, { home });
-  if (stopped !== null) {
-    return { reason: stopped, detail: NOT_ASKED[stopped] };
+// Why the registered project chat `chatId` cannot be asked, or null. That it
+// must not be asked again comes before what Codex says of it, also when Codex
+// no longer has it: no new chat is started in its place. So the note is
+// looked at before Codex is asked, and again after, because another run may
+// write it meanwhile.
+async function whyChatCannotBeAsked(chatId, { home, ...launch }) {
+  const stopped = async () => {
+    const why = await whyProjectChatIsNotAsked(chatId, { home });
+    return why === null ? null : { reason: why, detail: NOT_ASKED[why] };
+  };
+  const before = await stopped();
+  if (before !== null) {
+    return before;
   }
+  const said = await whatCodexSaysOfChat(chatId, launch);
+  return said === CANCELLED ? said : ((await stopped()) ?? said);
+}
+
+// Why Codex says that the registered project chat `chatId` cannot be asked,
+// or null.
+async function whatCodexSaysOfChat(chatId, { cwd, source, platform, run }) {
   let asked;
   try {
     asked = await askAppServer("thread/read", { threadId: chatId, includeTurns: false }, { cwd, source, platform, run });
@@ -456,9 +469,7 @@ async function whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run }
   if (folder === "archived_sessions") {
     return { reason: "chat_archived", detail: "the registered project chat is archived in Codex" };
   }
-  // Looked at last: another run may have changed this while Codex was asked.
-  const why = await whyProjectChatIsNotAsked(chatId, { home });
-  return why === null ? null : { reason: why, detail: NOT_ASKED[why] };
+  return null;
 }
 
 // Sends one request to the project chat of `repository`. Requests for one
@@ -476,8 +487,8 @@ async function whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run }
 //
 // Returns { result: "ok", project_chat, last_message, events } or
 // { result: "failed", reason, detail, events, project_chat }. `project_chat`
-// says which chat was asked: `resumed` (with `revision`, the count of
-// changes of the registration that was read), `new`, or `replaced` (a new chat in
+// says which chat was asked: `resumed` (with `revision`, the mark of the
+// registration that was read), `new`, or `replaced` (a new chat in
 // place of one that is gone), or `none` when a new chat was to be started
 // and Codex did not say that it started one. For a new chat, `registered`
 // says whether it was registered. With `record: true`, an "ok" result also has `shown` and

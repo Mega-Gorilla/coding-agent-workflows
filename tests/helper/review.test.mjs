@@ -812,7 +812,7 @@ test("with everything on this computer gone before each step, the flow goes on f
       // Nothing but the registration of the project chat is missed, and the
       // consistency check starts a new one.
       const { project_chat: chat, ...seen } = await context.status();
-      assert.deepEqual([chat, seen], [{ registered: false }, (({ project_chat: _, ...rest }) => rest)(before)]);
+      assert.deepEqual([chat, seen], [{ registered: false, revision: "none" }, (({ project_chat: _, ...rest }) => rest)(before)]);
       const file = await context.request(kind, { workflow_id: seen.request[kind].workflow_id, responds_to: seen.request.responds_to });
       await context.answers(decision, fields, kind === "code" ? "review" : "consistency-review");
       return [seen.next, await context.run(file, kind)];
@@ -1322,7 +1322,7 @@ test("a project chat that another program holds stops the consistency check only
     // The result carries the count of changes of the registration, to tie
     // its removal to, if the user agrees to a dedicated chat.
     const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
-    assert.ok(Number.isSafeInteger(revision) && revision > 0);
+    assert.ok(/^[0-9a-f]{16}$/.test(revision));
     assert.equal(held.project_chat_revision, revision);
     // The flow still waits for the check, and the chat may be asked again.
     assert.deepEqual([await next(), (await projectChatNow(context)).result], [["consistency", post], "ok"]);
@@ -1335,18 +1335,25 @@ test("a project chat that another program holds stops the consistency check only
 
 test("a review is not started when the project chat is given up while Codex is asked about it", async () => {
   for (const [reason, giveUp] of [["chat_saw_outside_tool", stopChat], ["chat_unsettled", noteAsking]]) {
-    await lab(async (context) => {
-      await context.answers();
-      const run = async (command, args, options) => {
-        if (options.input?.includes('"thread/read"')) {
-          await giveUp(PROJECT_CHAT, { home: context.home });
+    // Also when Codex then says that it no longer has the chat: no new chat
+    // would take its place, so the review would be of no use.
+    for (const gone of [false, true]) {
+      await lab(async (context) => {
+        await context.answers();
+        if (gone) {
+          await context.setState({ ...(await context.state()), chats: (await context.state()).chats.filter((id) => id !== PROJECT_CHAT) });
         }
-        return runProcess(command, args, options);
-      };
-      const result = await context.run(await context.request(), "code", { run });
-      assert.deepEqual([result.result, result.reason], ["no_project_chat", reason]);
-      assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
-    });
+        const run = async (command, args, options) => {
+          if (options.input?.includes('"thread/read"')) {
+            await giveUp(PROJECT_CHAT, { home: context.home });
+          }
+          return runProcess(command, args, options);
+        };
+        const result = await context.run(await context.request(), "code", { run });
+        assert.deepEqual([result.result, result.reason], ["no_project_chat", reason], `${reason} ${gone}`);
+        assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
+      });
+    }
   }
 });
 
@@ -1371,7 +1378,7 @@ test("no kind of review is started when the project chat cannot be asked", async
       const files = { code: await context.request(), consistency: await context.request("consistency") };
       await lose(context);
       const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
-      assert.ok(Number.isSafeInteger(revision) && revision > 0);
+      assert.ok(/^[0-9a-f]{16}$/.test(revision));
       for (const [kind, file] of Object.entries(files)) {
         const result = await context.run(file, kind);
         assert.deepEqual([result.result, result.reason, result.project_chat_revision], ["no_project_chat", reason, revision], kind);

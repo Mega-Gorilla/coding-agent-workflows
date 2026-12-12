@@ -25,7 +25,7 @@ import { close } from "./lib/close.mjs";
 import { createStopper, runProcess } from "./lib/codex.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
 import { readPullRequest } from "./lib/read.mjs";
-import { bridgeHome, isChatId, readProjectChat, RegistryError, removeProjectChat, writeProjectChat } from "./lib/registry.mjs";
+import { bridgeHome, isChatId, isRevision, readProjectChat, RegistryError, removeProjectChat, writeProjectChat } from "./lib/registry.mjs";
 import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
 import { resultWithoutProjectChat, review } from "./lib/review.mjs";
 import { makeScratch } from "./lib/scratch.mjs";
@@ -39,7 +39,7 @@ export const PROJECT_CHAT_SCHEMA = "coding-agent-bridge/project-chat:v1";
 const USAGE = [
   "usage: node bridge.mjs status <target> [--repo owner/name]",
   "       node bridge.mjs check",
-  "       node bridge.mjs project-chat [<chat-id> | --unregister [--revision <count>]] [--repo owner/name]",
+  "       node bridge.mjs project-chat [<chat-id> | --unregister --revision <mark>] [--repo owner/name]",
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
   "       node bridge.mjs cleanup",
@@ -149,13 +149,16 @@ function parseArguments(argv) {
   if (revision !== undefined && !unregister) {
     throw new UsageError("--revision goes with --unregister");
   }
-  if (revision !== undefined && !/^\d{1,15}$/.test(revision)) {
-    throw new UsageError("invalid --revision: expected the count that project-chat or review printed");
+  if (unregister && revision === undefined) {
+    throw new UsageError("--unregister needs --revision <mark>: the revision that project-chat or review printed for the registration to remove");
+  }
+  if (revision !== undefined && !isRevision(revision)) {
+    throw new UsageError("invalid --revision: expected the revision that project-chat or review printed");
   }
   if (positional.length === 1 && !isChatId(positional[0])) {
     throw new UsageError("invalid chat id: expected the UUID that Codex prints");
   }
-  return { command, chatId: positional[0] ?? null, unregister, ...(revision === undefined ? {} : { revision: Number(revision) }), repository };
+  return { command, chatId: positional[0] ?? null, unregister, ...(revision === undefined ? {} : { revision }), repository };
 }
 
 // Registers the project chat of a repository, removes its registration, or
@@ -164,7 +167,9 @@ function parseArguments(argv) {
 // starts one. Codex is asked about that without a model, in an empty folder,
 // so that no settings of a checkout count. Removing a registration leaves the
 // chat in Codex. With `revision`, the registration is removed only while it
-// has not changed since that count was printed; one made meanwhile is kept.
+// has not changed since that mark was printed; one made meanwhile is kept.
+// What is printed about a registration carries its mark, also when it can be
+// used, so that the user's yes can always be tied to it.
 export async function projectChat(gh, { chatId, unregister = false, revision, repository }, { read = readProjectChat, write = writeProjectChat, remove = removeProjectChat, home = bridgeHome(), tmpRoot = tmpdir(), ...launch } = {}) {
   const { owner, repo } = repository ?? parseRepository(await currentRepository(gh));
   const name = `${owner}/${repo}`;
@@ -177,8 +182,8 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
     return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered: false, changed };
   }
   if (chatId === null) {
-    const { registered, problem } = await read(name, { home });
-    const about = { schema: PROJECT_CHAT_SCHEMA, repository: name, registered, changed: false };
+    const { registered, problem, revision: mark } = await read(name, { home });
+    const about = { schema: PROJECT_CHAT_SCHEMA, repository: name, registered, changed: false, ...(mark === undefined ? {} : { revision: mark }) };
     if (problem) {
       return { ...about, result: "no_project_chat", reason: problem };
     }
@@ -188,7 +193,7 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
     const scratch = await makeScratch(tmpRoot, "chat");
     try {
       const why = await whyNoProjectChat({ ...launch, repository: name, cwd: scratch.path, home });
-      return { ...about, ...(why === null ? { result: "ok" } : { ...resultWithoutProjectChat(why), ...(Number.isSafeInteger(why.revision) ? { revision: why.revision } : {}) }) };
+      return { ...about, ...(why === null ? { result: "ok" } : resultWithoutProjectChat(why)) };
     } finally {
       await scratch.remove();
     }

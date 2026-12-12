@@ -51,9 +51,9 @@ const STARTED_WHEN_ASKED = ["not_registered", "chat_not_found"];
 // What `chat` says for each project chat that `askProjectChat` asked.
 const PROJECT_CHATS = { resumed: "project", new: "project_new", replaced: "project_replaced", none: "none" };
 
-// The count of changes of the registration of the project chat that a result
-// is about, for removing that registration only while it is unchanged.
-const revisionOf = (value) => (Number.isSafeInteger(value?.revision) ? { project_chat_revision: value.revision } : {});
+// The mark of the registration of the project chat that a result is about,
+// for removing that registration only while it is unchanged.
+const revisionOf = (value) => (typeof value?.revision === "string" ? { project_chat_revision: value.revision } : {});
 
 // The result that a project chat which cannot be asked leads to, from what
 // `whyNoProjectChat` says. `will_create` is no reason to stop.
