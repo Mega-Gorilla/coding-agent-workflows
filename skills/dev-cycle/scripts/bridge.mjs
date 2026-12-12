@@ -4,7 +4,7 @@
 //
 //   node bridge.mjs status <target> [--repo owner/name]
 //   node bridge.mjs check
-//   node bridge.mjs project-chat [<chat-id>] [--repo owner/name]
+//   node bridge.mjs project-chat [<chat-id> | --unregister] [--repo owner/name]
 //   node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]
 //   node bridge.mjs close <pull-request> --report <file> [--repo owner/name]
 //   node bridge.mjs cleanup
@@ -25,7 +25,7 @@ import { close } from "./lib/close.mjs";
 import { createStopper, runProcess } from "./lib/codex.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
 import { readPullRequest } from "./lib/read.mjs";
-import { bridgeHome, isChatId, readProjectChat, RegistryError, writeProjectChat } from "./lib/registry.mjs";
+import { bridgeHome, isChatId, readProjectChat, RegistryError, removeProjectChat, writeProjectChat } from "./lib/registry.mjs";
 import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
 import { resultWithoutProjectChat, review } from "./lib/review.mjs";
 import { makeScratch } from "./lib/scratch.mjs";
@@ -39,7 +39,7 @@ export const PROJECT_CHAT_SCHEMA = "coding-agent-bridge/project-chat:v1";
 const USAGE = [
   "usage: node bridge.mjs status <target> [--repo owner/name]",
   "       node bridge.mjs check",
-  "       node bridge.mjs project-chat [<chat-id>] [--repo owner/name]",
+  "       node bridge.mjs project-chat [<chat-id> | --unregister] [--repo owner/name]",
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
   "       node bridge.mjs cleanup",
@@ -49,6 +49,8 @@ const COMMANDS = ["status", "check", "project-chat", "review", "close", "cleanup
 
 // The options that take a value, and the only command each belongs to.
 const OPTIONS = { "--report": "close", "--kind": "review", "--request": "review" };
+// The options that take no value, and the only command each belongs to.
+const FLAGS = { "--unregister": "project-chat" };
 
 // Splits the arguments after the command into positional values, the
 // `--repo` option, and the options of one command.
@@ -70,6 +72,11 @@ function splitArguments(rest) {
       } else {
         options[value] = rest[index];
       }
+    } else if (value in FLAGS) {
+      if (value in options) {
+        throw new UsageError(`${value} is given twice`);
+      }
+      options[value] = true;
     } else if (value.startsWith("--")) {
       throw new UsageError(`unknown option: ${value}`);
     } else {
@@ -86,7 +93,7 @@ function parseArguments(argv) {
   }
   const { positional, repository, options } = splitArguments(rest);
   for (const name of Object.keys(options)) {
-    if (OPTIONS[name] !== command) {
+    if ((OPTIONS[name] ?? FLAGS[name]) !== command) {
       throw new UsageError(`${command} does not take ${name}`);
     }
   }
@@ -134,24 +141,37 @@ function parseArguments(argv) {
   if (positional.length > 1) {
     throw new UsageError("only one chat id is accepted");
   }
+  const unregister = options["--unregister"] === true;
+  if (unregister && positional.length > 0) {
+    throw new UsageError("--unregister takes no chat id");
+  }
   if (positional.length === 1 && !isChatId(positional[0])) {
     throw new UsageError("invalid chat id: expected the UUID that Codex prints");
   }
-  return { command, chatId: positional[0] ?? null, repository };
+  return { command, chatId: positional[0] ?? null, unregister, repository };
 }
 
-// Registers the project chat of a repository, or reports whether one is
-// registered and can be used, with the results that `review` would give. Codex
-// is asked about that without a model, in an empty folder, so that no settings
-// of a checkout count.
-export async function projectChat(gh, { chatId, repository }, { read = readProjectChat, write = writeProjectChat, home = bridgeHome(), tmpRoot = tmpdir(), ...launch } = {}) {
+// Registers the project chat of a repository, removes its registration, or
+// reports whether one is registered and can be used, with the results that
+// `review` would give. `will_create` says that the next consistency check
+// starts one. Codex is asked about that without a model, in an empty folder,
+// so that no settings of a checkout count. Removing a registration leaves the
+// chat in Codex.
+export async function projectChat(gh, { chatId, unregister = false, repository }, { read = readProjectChat, write = writeProjectChat, remove = removeProjectChat, home = bridgeHome(), tmpRoot = tmpdir(), ...launch } = {}) {
   const { owner, repo } = repository ?? parseRepository(await currentRepository(gh));
   const name = `${owner}/${repo}`;
+  if (unregister) {
+    const { changed } = await remove(name, { home });
+    return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered: false, changed };
+  }
   if (chatId === null) {
     const { registered, problem } = await read(name, { home });
     const about = { schema: PROJECT_CHAT_SCHEMA, repository: name, registered, changed: false };
+    if (problem) {
+      return { ...about, result: "no_project_chat", reason: problem };
+    }
     if (!registered) {
-      return { ...about, result: "no_project_chat", reason: problem ?? "not_registered" };
+      return { ...about, result: "will_create", reason: "not_registered" };
     }
     const scratch = await makeScratch(tmpRoot, "chat");
     try {

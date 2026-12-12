@@ -3,7 +3,8 @@
 // permission settings, a working root fixed to a scratch folder, the reduced
 // environment, and an explicit web search setting. A chat is resumed or
 // deleted only by the id in the local note; chats are never looked up by name
-// or title. No function here returns a chat id.
+// or title. A chat that the helper starts is noted by the id Codex reports for
+// it. No function here returns a chat id.
 
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
@@ -15,7 +16,7 @@ import { withLock } from "./lock.mjs";
 import { outsideTools } from "./outside.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
-import { bridgeHome, isChatId, isProjectChat, noteAsking, noteSettled, readProjectChatId, readPullRequestChat, stopChat, updatePullRequestChat, whyNotToAsk } from "./registry.mjs";
+import { bridgeHome, isChatId, isProjectChat, noteAsking, noteSettled, readProjectChatId, readPullRequestChat, stopChat, updatePullRequestChat, whyNotToAsk, writeProjectChat } from "./registry.mjs";
 
 export const SEARCH_SETTINGS = ["live", "disabled"];
 
@@ -178,7 +179,9 @@ const NOT_ASKED = {
 };
 
 const CANCELLED = { reason: "cancelled", detail: "stopped because the run was cancelled" };
-const NOT_REGISTERED = { reason: "no_project_chat", detail: "no project chat is registered for this repository" };
+const NOT_REGISTERED = { reason: "not_registered", detail: "no project chat is registered for this repository" };
+const PROJECT_CHAT_BUSY = { result: "failed", reason: "project_chat_busy", detail: "another helper run is still using the project chat" };
+const unreadableNote = (problem) => ({ reason: problem, detail: "the note of project chats exists but cannot be read, or its entry for this repository is not understood" });
 
 // Why no model may be started in `cwd`, as { reason, detail }, or null: a tool
 // outside the limits would be given to it, or that cannot be ruled out.
@@ -390,7 +393,10 @@ export function chatFolder(path, homes) {
 // whether it still has the chat. An answer that is not understood does not
 // say that it has.
 export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), source, platform, run }) {
-  const chatId = await readProjectChatId(repository, { home });
+  const { chatId, problem } = await readProjectChatId(repository, { home });
+  if (problem) {
+    return unreadableNote(problem);
+  }
   if (chatId === null) {
     return NOT_REGISTERED;
   }
@@ -429,24 +435,66 @@ export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), s
   return why === null ? null : { reason: why, detail: NOT_ASKED[why] };
 }
 
-// Sends one request to the registered project chat of `repository`. Requests
-// to a project chat are made one at a time. The working root is a scratch
-// folder that is removed afterwards.
-// Returns { result: "ok", last_message, events } or
-// { result: "failed", reason, detail, events }. With `record: true`, an "ok"
-// result also has `shown` and `used` (see runChat).
-export async function askProjectChat({ repository, request, search, read = [], home = bridgeHome(), tmpRoot = tmpdir(), lock = {}, ...launch }) {
-  const chatId = await readProjectChatId(repository, { home });
-  if (chatId === null) {
+// Sends one request to the project chat of `repository`. Requests for one
+// repository are made one at a time, and so are those to one chat. The working
+// root is a scratch folder that is removed afterwards.
+//
+// Without `create`, only a registered chat is asked. With it, a new chat is
+// started when none is registered, or when Codex says that the registered one
+// is gone, and the request is its first message. The registration is read
+// again once it is this run's turn, so that two runs that find none start one
+// chat between them. The new chat is registered only when its run ended well
+// and `accept` says yes to what it answered, and only while the registration
+// is still what it was: one the user made meanwhile is kept.
+//
+// Returns { result: "ok", project_chat, last_message, events } or
+// { result: "failed", reason, detail, events, project_chat }. `project_chat`
+// says which chat was asked: `resumed`, `new`, or `replaced` (a new chat in
+// place of one that is gone). For a new chat, `registered` says whether it
+// was registered. With `record: true`, an "ok" result also has `shown` and
+// `used` (see runChat).
+export async function askProjectChat({ repository, request, search, read = [], home = bridgeHome(), now = () => new Date(), tmpRoot = tmpdir(), lock = {}, create = false, accept = async () => true, ...launch }) {
+  const { chatId, problem } = await readProjectChatId(repository, { home });
+  if (problem) {
+    return { result: "failed", ...unreadableNote(problem) };
+  }
+  if (chatId === null && !create) {
     return { result: "failed", ...NOT_REGISTERED };
   }
   const scratch = await makeScratch(tmpRoot, "chat");
-  try {
-    const locked = await withLock(home, lockName("project-chat", chatId), () => runChat({ ...launch, home, request, read, cwd: scratch.path, search, resumeId: chatId }), lock);
-    if (locked.busy) {
-      return { result: "failed", reason: "project_chat_busy", detail: "another helper run is still using the project chat" };
+  const ask = (extra) => runChat({ ...launch, home, now, request, read, cwd: scratch.path, search, ...extra });
+  // A new chat, registered in place of `replacing` (an id, or null for none).
+  const start = async (replacing, mode) => {
+    const outcome = await ask({});
+    if (!outcome.ok) {
+      return failed(outcome, { project_chat: mode, registered: false });
     }
-    return locked.value.ok ? answered(locked.value) : failed(locked.value);
+    const value = answered(outcome, { project_chat: mode });
+    const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing })));
+    return { ...value, registered };
+  };
+  const inTurn = async () => {
+    const current = await readProjectChatId(repository, { home });
+    if (current.problem) {
+      return { result: "failed", ...unreadableNote(current.problem) };
+    }
+    if (current.chatId === null) {
+      return create ? start(null, "new") : { result: "failed", ...NOT_REGISTERED };
+    }
+    const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId }), lock);
+    if (resumed.busy) {
+      return PROJECT_CHAT_BUSY;
+    }
+    const outcome = resumed.value;
+    if (create && outcome.reason === "chat_not_found") {
+      // Codex has no record of the chat, and started none in its place.
+      return start(current.chatId, "replaced");
+    }
+    return outcome.ok ? answered(outcome, { project_chat: "resumed" }) : failed(outcome, { project_chat: "resumed" });
+  };
+  try {
+    const locked = await withLock(home, lockName("project-repository", repository.toLowerCase()), inTurn, lock);
+    return locked.busy ? PROJECT_CHAT_BUSY : locked.value;
   } finally {
     await scratch.remove();
   }

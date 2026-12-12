@@ -1,5 +1,7 @@
 // `close`: what follows a merge. The result of the merge is reported to the
 // project chat, and the temporary chat noted for the pull request is deleted.
+// Without a registered project chat the report is left out: no chat is
+// started for it, and the next consistency check carries what was merged.
 // The two steps are reported separately. A step that is done is kept in the
 // local note, so running the command again does only what is left. Both
 // steps run under the lock of the pull request: a second run that starts
@@ -8,7 +10,7 @@
 import { readFile } from "node:fs/promises";
 import { askProjectChat, deleteNotedChat, keepInNote, withPullRequestLock } from "./chats.mjs";
 import { api, currentRepository } from "./gh.mjs";
-import { bridgeHome, readPullRequestChat } from "./registry.mjs";
+import { bridgeHome, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { readModelChoice } from "./settings.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
@@ -25,6 +27,10 @@ async function report({ name, number, text, home, now, launch, ask }) {
   if (problem) {
     // The step could not be kept, so it would be repeated on every run.
     return { result: "failed", reason: problem, detail: "the note of temporary chats exists but cannot be read" };
+  }
+  const project = await readProjectChat(name, { home });
+  if (!project.registered && !project.problem) {
+    return { result: "skipped", reason: "not_registered" };
   }
   // The project chat keeps to one model: moving it to another one for a
   // report could make Codex shorten what the chat remembers.
@@ -96,7 +102,7 @@ export async function close(gh, { target, repository, reportFile }, { home = bri
     };
   }
   const { reported, removed } = locked.value;
-  const done = ["sent", "already_sent"].includes(reported.result) && ["deleted", "already_deleted", "none_noted"].includes(removed.result);
+  const done = ["sent", "already_sent", "skipped"].includes(reported.result) && ["deleted", "already_deleted", "none_noted"].includes(removed.result);
   return {
     schema: CLOSE_SCHEMA,
     target: { ...described, merge_commit_sha: pull.merge_commit_sha ?? null },

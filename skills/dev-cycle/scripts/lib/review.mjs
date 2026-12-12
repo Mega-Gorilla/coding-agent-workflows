@@ -45,14 +45,20 @@ export function reviewerLine(used) {
 // Why a chat that is noted cannot be asked any more: it is gone or put away,
 // or the helper must not ask it again.
 const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "chat_unsettled"];
-const NO_PROJECT_CHAT = ["no_project_chat", ...LOST_CHAT];
-const noProjectChat = (reason) => ({ reason: reason === "no_project_chat" ? "not_registered" : reason });
+// Why there is no project chat to ask, when the next consistency check starts
+// one: none is registered, or Codex no longer has the registered one.
+const STARTED_WHEN_ASKED = ["not_registered", "chat_not_found"];
+// What `chat` says for each project chat that `askProjectChat` asked.
+const PROJECT_CHATS = { resumed: "project", new: "project_new", replaced: "project_replaced" };
 
 // The result that a project chat which cannot be asked leads to, from what
-// `whyNoProjectChat` says.
+// `whyNoProjectChat` says. `will_create` is no reason to stop.
 export function resultWithoutProjectChat({ reason, detail }) {
-  if (NO_PROJECT_CHAT.includes(reason)) {
-    return { result: "no_project_chat", ...noProjectChat(reason) };
+  if (STARTED_WHEN_ASKED.includes(reason)) {
+    return { result: "will_create", reason };
+  }
+  if (LOST_CHAT.includes(reason)) {
+    return { result: "no_project_chat", reason };
   }
   return { result: reason === "cancelled" ? "cancelled" : "failed", reason, detail };
 }
@@ -191,11 +197,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     ...extra,
   });
 
-  // Every kind of request needs the project chat: the flow does not start
-  // without one.
+  // A note of project chats that cannot be read stops every kind of request:
+  // nothing could be registered in it. Without a registration the flow goes
+  // on, and the first consistency check starts the project chat.
   const projectChat = await readProjectChat(name, { home });
-  if (!projectChat.registered) {
-    return answer("no_project_chat", { reason: projectChat.problem ?? "not_registered" });
+  if (projectChat.problem) {
+    return answer("no_project_chat", { reason: projectChat.problem });
   }
 
   // Compares the request with what GitHub says now: the versions, and the
@@ -275,12 +282,16 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (!baseSha) {
       return answer("failed", { reason: "base_unknown", web_search: search });
     }
-    // A code review goes to another chat, but without the project chat the
+    // A code review goes to another chat, but without a project chat the
     // flow cannot end. So this is found before a review is made, not after.
+    // A chat that is missing is no reason to stop: the consistency check
+    // starts one.
     const unusable = await whyNoProjectChat({ ...launch, repository: name, cwd: root, home });
     if (unusable !== null) {
       const { result, ...why } = resultWithoutProjectChat(unusable);
-      return answer(result, { ...why, web_search: search });
+      if (result !== "will_create") {
+        return answer(result, { ...why, web_search: search });
+      }
     }
     // The head the latest review was of, for the diff "since last time".
     // When that review was of this same head, nothing changed since: the
@@ -301,6 +312,54 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let asked;
     let required = null;
     let chat;
+
+    // What is wrong with an answer, as { stop: [result, extra] }, or
+    // { checked } when nothing is. `diff` says what was read of the diff. The
+    // checks are made once, in this order: a new project chat is registered
+    // only when its answer passes them, and that answer is the one judged.
+    let judged = null;
+    const judge = (value) => (judged ??= judgeAnswer(value));
+    const judgeAnswer = async (value) => {
+      const used = understoodModel(value.used);
+      if (model.model !== null && used !== null && used.model !== model.model) {
+        // The user chose a model, and another one answered.
+        return { stop: ["failed", { reason: "model_not_used" }] };
+      }
+      if (!(await inputIntact(prepared))) {
+        // What Codex was given to read was changed during the run.
+        return { stop: ["failed", { reason: "input_changed" }] };
+      }
+      const checked = checkAnswer({ text: value.last_message, kind, request, headSha, baseSha, known: knownWorkflowIds(snapshot) });
+      if (checked.problems) {
+        return { stop: ["invalid_output", { reason: checked.problems[0], problems: checked.problems, ...(checked.detail ? { detail: checked.detail } : {}) }] };
+      }
+      let diff;
+      if (kind === "code") {
+        const parts = prepared[required];
+        const unread = unreadParts(value.events, parts);
+        if (unread.length > 0) {
+          return { stop: ["invalid_output", { reason: "diff_not_read", diff: { required, files: parts.length, unread: unread.map((part) => part.file) } }] };
+        }
+        // A command that printed a whole file does not show that the model
+        // was given all of it. The record of the chat does. Without that
+        // record nothing is known, and nothing is posted.
+        const shown = value.shown ?? { problem: "record_not_read" };
+        if (shown.problem) {
+          return { stop: ["failed", { reason: "chat_record_unreadable", detail: shown.problem, diff: { required, files: parts.length } }] };
+        }
+        const undelivered = missingParts(shown.texts, parts);
+        if (undelivered.length > 0) {
+          return { stop: ["invalid_output", { reason: "diff_not_delivered", diff: { required, files: parts.length, undelivered: undelivered.map((part) => part.file) } }] };
+        }
+        diff = { required, files: parts.length };
+      }
+      const shapes = secretShapes(value.last_message);
+      if (shapes.length > 0) {
+        return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }], diff };
+      }
+      return { checked, diff };
+    };
+
     if (kind === "code") {
       const { entry } = await readPullRequestChat(name, target.number, { home });
       const noted = Boolean(entry && isChatId(entry.chat_id));
@@ -346,11 +405,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         home,
         tmpRoot,
         lock,
+        create: true,
+        accept: async (value) => (await judge(value)).stop === undefined,
       });
-      chat = "project";
+      chat = PROJECT_CHATS[asked.project_chat] ?? "project";
     }
     const used = understoodModel(asked.used);
-    const about = { chat, web_search: search, model: { requested: model, used } };
+    const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
+    const about = { chat, ...registered, web_search: search, model: { requested: model, used } };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
@@ -364,46 +426,19 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (asked.reason === "cancelled") {
         return done("cancelled", { detail: asked.detail });
       }
-      if (kind === "consistency" && NO_PROJECT_CHAT.includes(asked.reason)) {
-        return done("no_project_chat", noProjectChat(asked.reason));
+      if (kind === "consistency" && LOST_CHAT.includes(asked.reason)) {
+        return done("no_project_chat", { reason: asked.reason });
       }
       return done("failed", { reason: asked.reason, detail: asked.detail });
     }
-    if (model.model !== null && used !== null && used.model !== model.model) {
-      // The user chose a model, and another one answered.
-      return done("failed", { reason: "model_not_used" });
+    const verdict = await judge(asked);
+    if (verdict.diff) {
+      about.diff = verdict.diff;
     }
-    if (!(await inputIntact(prepared))) {
-      // What Codex was given to read was changed during the run.
-      return done("failed", { reason: "input_changed" });
+    if (verdict.stop) {
+      return done(...verdict.stop);
     }
-    const checked = checkAnswer({ text: asked.last_message, kind, request, headSha, baseSha, known: knownWorkflowIds(snapshot) });
-    if (checked.problems) {
-      return done("invalid_output", { reason: checked.problems[0], problems: checked.problems, ...(checked.detail ? { detail: checked.detail } : {}) });
-    }
-    if (kind === "code") {
-      const parts = prepared[required];
-      const unread = unreadParts(asked.events, parts);
-      if (unread.length > 0) {
-        return done("invalid_output", { reason: "diff_not_read", diff: { required, files: parts.length, unread: unread.map((part) => part.file) } });
-      }
-      // A command that printed a whole file does not show that the model
-      // was given all of it. The record of the chat does. Without that
-      // record nothing is known, and nothing is posted.
-      const shown = asked.shown ?? { problem: "record_not_read" };
-      if (shown.problem) {
-        return done("failed", { reason: "chat_record_unreadable", detail: shown.problem, diff: { required, files: parts.length } });
-      }
-      const undelivered = missingParts(shown.texts, parts);
-      if (undelivered.length > 0) {
-        return done("invalid_output", { reason: "diff_not_delivered", diff: { required, files: parts.length, undelivered: undelivered.map((part) => part.file) } });
-      }
-      about.diff = { required, files: parts.length };
-    }
-    const shapes = secretShapes(asked.last_message);
-    if (shapes.length > 0) {
-      return done("unsafe_output", { reason: "secret_like_text", shapes });
-    }
+    const { checked } = verdict;
 
     // Everything is read once more. An answer is not posted when the version
     // is no longer current, or when a trusted post arrived that the request
