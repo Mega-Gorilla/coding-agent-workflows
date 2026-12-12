@@ -494,34 +494,58 @@ async function whatCodexSaysOfChat(chatId, { cwd, source, platform, run }) {
 // and Codex did not say that it started one. For a new chat, `registered`
 // says whether it was registered. With `record: true`, an "ok" result also has `shown` and
 // `used` (see runChat).
-export async function askProjectChat({ repository, request, search, read = [], home = bridgeHome(), now = () => new Date(), tmpRoot = tmpdir(), lock = {}, create = false, accept = async () => true, ...launch }) {
+//
+// With `choose`, the model is chosen once it is clear that Codex is asked:
+// `choose` returns { model, reasoning_effort } or { problem }. Nothing that
+// only asking Codex needs, the scratch folder included, is made before then,
+// so that a run without a chat to ask ends as `not_registered` whatever else
+// would fail.
+export async function askProjectChat({ repository, request, search, read = [], home = bridgeHome(), now = () => new Date(), tmpRoot = tmpdir(), lock = {}, create = false, accept = async () => true, choose, ...launch }) {
   const { problem } = await readProjectChatId(repository, { home });
   if (problem) {
     return { result: "failed", ...unreadableNote(problem) };
   }
   const { longestRunMs = CHAT_TIMEOUT_MS, marginMs = PROJECT_WAIT_MARGIN_MS, ...waitOptions } = lock;
   const waiting = { waitMs: Math.max(longestRunMs, launch.timeoutMs ?? CHAT_TIMEOUT_MS) + marginMs, ...waitOptions };
-  const scratch = await makeScratch(tmpRoot, "chat");
-  const ask = (extra) => runChat({ ...launch, home, now, request, read, cwd: scratch.path, search, ...extra });
-  // A new chat, registered in place of what was read: `replacing` (an id, or
-  // null for none) as it stood at `revision`.
-  const start = async ({ chatId: replacing, revision }, mode) => {
-    const outcome = await ask({});
-    if (!outcome.ok) {
-      // Only a chat that Codex said it started was created.
-      return failed(outcome, { project_chat: outcome.chat_id === null ? "none" : mode, registered: false });
-    }
-    const value = answered(outcome, { project_chat: mode });
-    const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing, revision })));
-    return { ...value, registered };
-  };
   const inTurn = async () => {
     const current = await readProjectChatId(repository, { home });
     if (current.problem) {
       return { result: "failed", ...unreadableNote(current.problem) };
     }
+    if (current.chatId === null && !create) {
+      return { result: "failed", ...NOT_REGISTERED };
+    }
+    let chosen = {};
+    if (choose) {
+      const choice = await choose();
+      if (choice.problem) {
+        return { result: "failed", reason: choice.problem, detail: "the local settings file cannot be read, or holds something that is not understood" };
+      }
+      chosen = { model: choice.model, reasoningEffort: choice.reasoning_effort };
+    }
+    const scratch = await makeScratch(tmpRoot, "chat");
+    try {
+      return await askInTurn(current, (extra) => runChat({ ...launch, ...chosen, home, now, request, read, cwd: scratch.path, search, ...extra }));
+    } finally {
+      await scratch.remove();
+    }
+  };
+  // What this run does in its turn, with `ask` to run Codex in it.
+  const askInTurn = async (current, ask) => {
+    // A new chat, registered in place of what was read: `replacing` (an id,
+    // or null for none) as it stood at `revision`.
+    const start = async ({ chatId: replacing, revision }, mode) => {
+      const outcome = await ask({});
+      if (!outcome.ok) {
+        // Only a chat that Codex said it started was created.
+        return failed(outcome, { project_chat: outcome.chat_id === null ? "none" : mode, registered: false });
+      }
+      const value = answered(outcome, { project_chat: mode });
+      const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing, revision })));
+      return { ...value, registered };
+    };
     if (current.chatId === null) {
-      return create ? start(current, "new") : { result: "failed", ...NOT_REGISTERED };
+      return start(current, "new");
     }
     const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId }), waiting);
     if (resumed.busy) {
@@ -535,12 +559,8 @@ export async function askProjectChat({ repository, request, search, read = [], h
     const asked = { project_chat: "resumed", revision: current.revision };
     return outcome.ok ? answered(outcome, asked) : failed(outcome, asked);
   };
-  try {
-    const locked = await withLock(home, lockName("project-repository", repository.toLowerCase()), inTurn, waiting);
-    return locked.busy ? PROJECT_CHAT_BUSY : locked.value;
-  } finally {
-    await scratch.remove();
-  }
+  const locked = await withLock(home, lockName("project-repository", repository.toLowerCase()), inTurn, waiting);
+  return locked.busy ? PROJECT_CHAT_BUSY : locked.value;
 }
 
 // Keeps a change to the note of a pull request. Returns false when it could

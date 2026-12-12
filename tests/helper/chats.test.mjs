@@ -896,6 +896,43 @@ test("the report of a merge waits for the first consistency check, which starts 
   });
 });
 
+test("without a registered project chat, the report of a merge is left out also when nothing else could be made for it", async () => {
+  await lab(async (context) => {
+    const { run } = await merged(context);
+    await removeProjectChat(REPOSITORY, { home: context.home });
+    const runs = async () => (await context.calls()).filter(({ args }) => args.includes("exec")).length;
+    const ran = await runs();
+    // No scratch folder can be made, and the settings cannot be read.
+    const blocked = join(context.directory, "not-a-folder");
+    await writeFile(blocked, "");
+    await writeFile(join(context.home, "settings.json"), "{ not json");
+    const closed = await run({ tmpRoot: blocked });
+    assert.deepEqual(closed.report, { result: "skipped", reason: "not_registered" });
+    assert.equal(await runs(), ran);
+  });
+});
+
+test("the report of a merge reads the settings once the first consistency check has registered the chat, and can be sent again", async () => {
+  await lab(async (context) => {
+    const { run } = await merged(context);
+    await removeProjectChat(REPOSITORY, { home: context.home });
+    const check = askProject(context, { create: true, run: slowly(1500) });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // The settings are being written while the check runs.
+    await writeFile(join(context.home, "settings.json"), "{ not json");
+    const closed = await run({ lock: { pollMs: 10, marginMs: 0 } });
+    assert.deepEqual([closed.result, closed.report.result, closed.report.reason], ["partial", "failed", "settings_unreadable"]);
+    assert.deepEqual([(await check).project_chat, (await check).registered], ["new", true]);
+    // Once they can be read, the report goes to the chat the check started.
+    await rm(join(context.home, "settings.json"));
+    const again = await run();
+    assert.deepEqual([again.result, again.report.result], ["done", "sent"]);
+    const created = (await readProjectChatId(REPOSITORY, { home: context.home })).chatId;
+    const last = (await context.calls()).filter(({ args }) => args.includes("exec")).at(-1);
+    assert.deepEqual([last.args.includes(created), last.input.startsWith("merged 7")], [true, true]);
+  });
+});
+
 test("tells when an answer names its own chat, and hides the id in the copy for the log", async () => {
   await lab(async (context) => {
     await context.setState({ chats: [], answer: "chat {chat_id}, {CHAT_ID}" });

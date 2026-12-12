@@ -13,7 +13,7 @@
 import { readFile } from "node:fs/promises";
 import { askProjectChat, deleteNotedChat, keepInNote, withPullRequestLock } from "./chats.mjs";
 import { api, currentRepository } from "./gh.mjs";
-import { bridgeHome, readProjectChat, readPullRequestChat } from "./registry.mjs";
+import { bridgeHome, readPullRequestChat } from "./registry.mjs";
 import { readModelChoice } from "./settings.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
@@ -33,19 +33,12 @@ async function report({ name, number, text, home, now, launch, ask }) {
   }
   const skipped = { result: "skipped", reason: "not_registered" };
   // The project chat keeps to one model: moving it to another one for a
-  // report could make Codex shorten what the chat remembers.
-  const choice = await readModelChoice({ home });
-  if (choice.problem) {
-    // No chat is started without readable settings, so none can be on its
-    // way: without a registration, the report is left out as it would be.
-    const project = await readProjectChat(name, { home });
-    if (!project.registered && !project.problem) {
-      return skipped;
-    }
-    return { result: "failed", reason: choice.problem, detail: "the local settings file cannot be read, or holds something that is not understood" };
-  }
-  // A report never needs web search, whatever the local settings say.
-  const outcome = await ask({ ...launch, repository: name, request: text, search: "disabled", model: choice.model, reasoningEffort: choice.reasoning_effort, home, timeoutMs: REPORT_TIMEOUT_MS });
+  // report could make Codex shorten what the chat remembers. The choice is
+  // read once a chat is known to be registered, so that settings that cannot
+  // be read fail only a report that would be sent. A report never needs web
+  // search, whatever the local settings say.
+  const choose = () => readModelChoice({ home });
+  const outcome = await ask({ ...launch, repository: name, request: text, search: "disabled", choose, home, timeoutMs: REPORT_TIMEOUT_MS });
   if (outcome.result !== "ok") {
     return outcome.reason === skipped.reason ? skipped : { result: "failed", reason: outcome.reason, detail: outcome.detail };
   }
