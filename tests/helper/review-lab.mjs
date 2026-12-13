@@ -8,7 +8,6 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { statedMergeBase } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { readProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
@@ -201,20 +200,15 @@ export async function lab(test) {
       const found = world.comments.findLast((item) => item.user.login === "maintainer" && /^<!-- coding-agent-(?:consistency-)?review:v1$/m.test(item.body) && postedRequestId(item.body) === null);
       return found ? `issue_comment:${found.id}` : "none";
     };
-    // The newest code review that was not about the merge base there is now:
-    // one whose answer names another, or none.
-    const otherMergeBaseReview = () => {
-      const now = world.mergeBaseOf(world.base, world.head);
-      const found = world.comments.findLast((item) => {
-        const head = /^<!-- coding-agent-review:v1\n[\s\S]*?^head_sha: ([0-9a-f]{40})$/m.exec(item.body)?.[1];
-        return item.user.login === "maintainer" && head !== undefined && statedMergeBase(item.body, head) !== now;
-      });
+    // The newest code review that someone who can push posted, edited or not.
+    const previousReview = () => {
+      const found = world.comments.findLast((item) => item.user.login === "maintainer" && /^<!-- coding-agent-review:v1$/m.test(item.body));
       return found ? `issue_comment:${found.id}` : "none";
     };
     let files = 0;
     // Writes a request file. `fields` replaces header fields.
     const request = async (kind = "code", fields = {}, text = "この PR をレビューしてください。\n") => {
-      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : { merge_base_sha: world.mergeBaseOf(world.base, world.head), other_merge_base_review: otherMergeBaseReview() }), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", outside_decision: outsideDecision(), ...fields };
+      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : { merge_base_sha: world.mergeBaseOf(world.base, world.head), previous_review: previousReview() }), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", outside_decision: outsideDecision(), ...fields };
       files += 1;
       const file = join(directory, `request-${files}.md`);
       const lines = Object.entries(header).map(([key, value]) => `${key}: ${value}`);

@@ -50,7 +50,7 @@ const FIELDS = {
   head_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
   base_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
   merge_base_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
-  other_merge_base_review: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
+  previous_review: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
   workflow_id: (value) => (value === "new" || UUID.test(value) ? null : "must be a lowercase UUID or new"),
   responds_to: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
   outside_decision: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
@@ -60,13 +60,13 @@ const FIELDS = {
 // Which fields each kind has. A code review depends on the merge base as
 // well, where the whole diff of the pull request starts: when the base branch
 // changes, the same head can have another diff. It also names the newest code
-// review that was about another merge base, so that a review asked for again
-// after the base branch went back to an earlier one is not taken for the one
-// answered then. A consistency check depends
+// review before it, so that a review asked for again after the base branch
+// went back to an earlier merge base is not taken for the one answered then.
+// A consistency check depends
 // on the tip of the base branch, and always continues the workflow that was
 // approved.
 const REQUIRED = {
-  code: ["kind", "head_sha", "merge_base_sha", "other_merge_base_review", "workflow_id", "responds_to", "outside_decision"],
+  code: ["kind", "head_sha", "merge_base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
   consistency: ["kind", "head_sha", "base_sha", "workflow_id", "responds_to", "outside_decision"],
 };
 // Fields a request may leave out. Without `carried_findings`, it carries none.
@@ -76,8 +76,8 @@ const OPTIONAL = ["carried_findings"];
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 
 // Reads the header of a request file. Returns its fields, with base_sha null
-// for a code review, and merge_base_sha and other_merge_base_review null for
-// a consistency check. Throws a UsageError that names what is wrong; the
+// for a code review, and merge_base_sha and previous_review null for a
+// consistency check. Throws a UsageError that names what is wrong; the
 // request text is not returned, because the whole file is what Codex is
 // given.
 export function parseRequest(text) {
@@ -130,7 +130,7 @@ export function parseRequest(text) {
     head_sha: data.head_sha,
     base_sha: data.base_sha ?? null,
     merge_base_sha: data.merge_base_sha ?? null,
-    other_merge_base_review: data.other_merge_base_review ?? null,
+    previous_review: data.previous_review ?? null,
     workflow_id: data.workflow_id,
     responds_to: data.responds_to,
     outside_decision: data.outside_decision,
@@ -144,17 +144,16 @@ export function parseRequest(text) {
 // the merge base was. Answers to such requests are still on GitHub. With the
 // merge base, a review that the same head needs again after the base branch
 // changed is another request than the one answered before. With the newest
-// review about another merge base, so is one needed after the base branch
-// went back to an earlier merge base: the review about the other one came
-// in between.
-export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, other_merge_base_review: otherReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside }) {
+// code review before it, so is one needed after the base branch went back to
+// an earlier merge base: the review about the other one came in between.
+export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside }) {
   const parts = [kind, `${repository.toLowerCase()}#${number}`, workflow, head, base ?? "-", respondsTo];
   parts.unshift(`coding-agent-request:${mergeBase !== null ? "v3" : outside === undefined ? "v1" : "v2"}`);
   if (outside !== undefined) {
     parts.push(outside);
   }
   if (mergeBase !== null) {
-    parts.push(mergeBase, otherReview ?? "none");
+    parts.push(mergeBase, previousReview ?? "none");
   }
   return createHash("sha256").update(parts.join("\n")).digest("hex").slice(0, 32);
 }

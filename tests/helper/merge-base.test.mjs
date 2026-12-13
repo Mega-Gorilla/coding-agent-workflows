@@ -44,12 +44,16 @@ async function startOnB(context) {
 }
 
 // A code review through the helper, with the header taken from `status`. A
-// new workflow takes an id that no record has used.
+// new workflow takes an id that no record has used, and gives the findings
+// it carries the IDs F1, F2, and so on.
 async function review(context, decision = "approved", fields = {}) {
   const now = await context.status();
-  const fresh = now.request.code.workflow_id === "new" && context.world.comments.some((comment) => comment.body.includes(WORKFLOW));
-  await context.answers(decision, { workflow_id: now.request.code.workflow_id === "new" ? (fresh ? randomUUID() : WORKFLOW) : now.request.code.workflow_id, ...fields });
-  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to, other_merge_base_review: now.request.code.other_merge_base_review });
+  const { workflow_id: workflow, carried } = now.request.code;
+  assert.ok(carried.length === 0 || workflow === "new");
+  const fresh = workflow === "new" && context.world.comments.some((comment) => comment.body.includes(WORKFLOW));
+  await context.answers(decision, { workflow_id: workflow === "new" ? (fresh ? randomUUID() : WORKFLOW) : workflow, ...fields });
+  const carriedFindings = carried.length > 0 ? carried.map((item, index) => `F${index + 1}=${item.event}/${item.id}`).join(",") : "none";
+  const file = await context.request("code", { workflow_id: workflow, responds_to: now.request.responds_to, previous_review: now.request.code.previous_review, carried_findings: carriedFindings });
   const result = await context.run(file);
   return { ...result, file };
 }
@@ -243,7 +247,7 @@ test("a base branch that goes back to an earlier merge base is reviewed again, a
     // request names the review about A, and is not the one answered first.
     context.world.base = B;
     const back = await context.status();
-    assert.deepEqual([back.state, back.state_reasons, back.request.code.other_merge_base_review], ["waiting_review", ["merge_base_changed"], second.comment.id]);
+    assert.deepEqual([back.state, back.state_reasons, back.request.code.previous_review], ["waiting_review", ["merge_base_changed"], second.comment.id]);
     const third = await review(context);
     assert.equal(third.result, "posted", third.reason);
     assert.ok(![first.request_id, second.request_id].includes(third.request_id));
@@ -281,4 +285,56 @@ test("a version that cannot be read after the post is not called a change", asyn
     const check = await context.run(file, "consistency");
     assert.deepEqual([check.result, check.reason, check.stage, check.current.base_sha], ["stale", "base_unknown", "after_post", null]);
   });
+});
+
+test("an edit or a deletion of an earlier answer does not bring back an older approval", async () => {
+  for (const [change, cleaned] of [["edited", true], ["deleted", true], ["deleted", false]]) {
+    await lab(async (context) => {
+      const { A, B } = await startOnB(context);
+      // Approved on B, cleaned up, approved on A, and then on B again the
+      // review asks for changes. That request named the review on A.
+      const first = await review(context);
+      if (cleaned) {
+        settle(context);
+      }
+      context.world.base = A;
+      const second = await review(context);
+      context.world.base = B;
+      const third = await review(context, "changes_requested", { finding_statuses: "F1=open" });
+      assert.deepEqual([first.result, second.result, third.result], ["posted", "posted", "posted"], change);
+      const asked = await context.status();
+      assert.deepEqual([asked.state, asked.review.latest.event], ["waiting_fix", third.comment.id]);
+
+      // The answer on A is edited, or deleted.
+      const id = Number(second.comment.id.split(":")[1]);
+      if (change === "edited") {
+        context.world.edited.add(`IC_${id}`);
+      } else {
+        context.world.comments.splice(context.world.comments.findIndex((comment) => comment.id === id), 1);
+      }
+      const now = await context.status();
+      assert.ok(!now.events.find((event) => event.id === second.comment.id)?.used);
+      if (change === "edited") {
+        // An edit does not change which review came before the third one:
+        // its request is still known, and its findings stay open.
+        assert.deepEqual([now.state, now.state_reasons, now.review.latest.event, now.review.findings.map(({ id, status }) => `${id}=${status}`), now.review.unverified_answers], ["waiting_fix", ["findings_open"], third.comment.id, ["F1=open"], []]);
+        return;
+      }
+      // After a deletion, the request of the third answer cannot be told from
+      // the records. Its decision is not used, but the approval before it does
+      // not count either, and its finding goes with the next request.
+      assert.deepEqual([now.state, now.state_reasons, now.review.latest.event, now.review.unverified_answers, now.request.consistency], ["waiting_review", ["later_answer_unverified"], first.comment.id, [third.comment.id], null]);
+      assert.deepEqual(now.request.code.carried, [{ event: third.comment.id, id: "F1", workflow_id: third.workflow_id }]);
+      assert.equal(now.ready_if_consistency_is_skipped, undefined);
+      // That request is not the first one again, also with nothing posted in
+      // between: the third review came after it. It reads the whole diff.
+      assert.equal(now.request.code.previous_review, third.comment.id);
+      const next = await review(context, "changes_requested", { finding_statuses: "F1=open" });
+      assert.equal(next.result, "posted", next.reason);
+      assert.ok(![first, second, third].map((item) => item.request_id).includes(next.request_id));
+      assert.deepEqual([next.diff.required, next.diff.from, next.diff.full_reason], ["full", B, "same_head"]);
+      const after = await context.status();
+      assert.deepEqual([after.state, after.review.latest.event, after.review.findings.map(({ id, status }) => `${id}=${status}`), after.review.unverified_answers], ["waiting_fix", next.comment.id, ["F1=open"], []]);
+    });
+  }
 });

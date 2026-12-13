@@ -66,7 +66,7 @@ const issueVersion = (issue) => `${issue.edited_at} ${issue.comments.at(-1)?.id 
 async function reviewNow(context, setting, answer) {
   const now = await context.status();
   await context.setState({ answer: answer(now.target.head_sha) });
-  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to, other_merge_base_review: now.request.code.other_merge_base_review });
+  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to, previous_review: now.request.code.previous_review });
   return context.run(file, "code", { fetchFrom: setting.remote });
 }
 
@@ -92,8 +92,9 @@ function agreement(context) {
 }
 
 // Rework, step 3, of the `dev-cycle` Skill: the agreement holds only while the
-// review that gave it is the newest one and about the current head and the
-// merge base there is now, which has to be known, while
+// review that gave it is the newest one, with no later answer that cannot be
+// placed, and about the current head and the merge base there is now, which
+// has to be known, while
 // nothing stops the flow, and while the Issue is the version the proposal
 // named. That is checked before anything is done, and once more right before
 // each write to an Issue: the edit of the named one, and the one opened for
@@ -104,7 +105,7 @@ async function carryOut(context, setting, { named, checkout, meanwhile = async (
   const agreed = agreement(context);
   const stillHolds = async () => {
     const now = await context.status();
-    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && issueVersion(setting.issue) === named;
+    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && now.review.unverified_answers.length === 0 && issueVersion(setting.issue) === named;
   };
   if (!(await stillHolds())) {
     return { carried: false, stopped: "before_start" };
@@ -314,5 +315,22 @@ test("83: an agreement that names no merge base is not carried out while the bas
     assert.deepEqual(result, { carried: false, stopped: "before_start" });
     nothingWritten(setting);
     assert.equal(context.world.head, a);
+  });
+});
+
+test("83: an agreement followed by an answer that cannot be placed is not carried out", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    // Another answer of the helper came after the agreement, for a request
+    // that the records do not give, as after a post before it was deleted.
+    // What it said is not used, but it may have taken the agreement back.
+    context.world.comment(`${asksForChanges("F1=open")(a)}\nReviewer: Codex (model-x.1)\n\n${requestIdLine("0".repeat(32))}\n`);
+    const now = await context.status();
+    // The agreement is still the latest review that is used.
+    assert.deepEqual([now.review.latest.event, now.review.for_current_head, now.review.unverified_answers.length], [agreement(context), true, 1]);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(result, { carried: false, stopped: "before_start" });
+    nothingWritten(setting);
   });
 });

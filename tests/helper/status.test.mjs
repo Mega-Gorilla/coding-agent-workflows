@@ -336,7 +336,7 @@ test("an approval does not hide findings that it passed over", () => {
   const again = computeStatus(snapshot([raised, approved("F1=resolved"), answered]));
   assert.deepEqual([again.state, again.state_reasons, again.next], ["waiting_review", ["passed_over_findings_answered"], "review"]);
   // The next request carries the finding under an ID of its own.
-  assert.deepEqual(again.request.code, { workflow_id: "new", other_merge_base_review: "none", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
+  assert.deepEqual(again.request.code, { workflow_id: "new", previous_review: "issue_comment:101", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
   assert.equal(again.review.passed_over[0].followup, "issue_comment:102");
   assert.equal(state([raised, approved("F1=resolved"), answered, approved("none", { workflow_id: WF2 })])[0], "approved_waiting_cleanup");
   // A follow-up of another workflow, or about another head, is no answer.
@@ -776,4 +776,37 @@ test("the same records give the same answer, in any input order", () => {
   assert.deepEqual(computeStatus(shuffled), computeStatus(first));
   assert.equal(computeStatus(first).state, "ready");
   assert.equal(computeStatus(first).review.workflow_id, WF);
+});
+
+test("an answer of the helper after an approval that cannot be placed keeps the approval from counting, and its findings are carried", () => {
+  // The helper posted it, but the request it answers is not the one the
+  // records before it give: a post it was based on was edited or deleted.
+  const unplaced = (body) => `${body}\n${requestIdLine("0".repeat(32))}\n`;
+  const later = unplaced(review("changes_requested", "F1=open,F2=resolved", { workflow_id: WF2 }));
+  const result = state([review("approved"), cleanup("clean"), later]);
+  assert.deepEqual([result.state, result.state_reasons, result.next], ["waiting_review", ["later_answer_unverified"], "review"]);
+  assert.equal(result.review.latest.event, "issue_comment:100");
+  assert.deepEqual(result.review.unverified_answers, ["issue_comment:102"]);
+  assert.equal(result.request.consistency, null);
+  assert.deepEqual(result.request.code, { workflow_id: "new", previous_review: "issue_comment:102", carried: [{ event: "issue_comment:102", id: "F1", workflow_id: WF2 }] });
+  assert.deepEqual(result.diagnostics.map((item) => item.problem), ["outdated_request"]);
+  // In the workflow of the request, a finding keeps its ID.
+  const same = state([review("changes_requested", "F1=open", { head_sha: OLD }), followup("applied", "F1=applied"), unplaced(review("changes_requested", "F1=resolved,F2=open"))]);
+  assert.deepEqual([same.state, same.state_reasons, same.request.code.carried], ["waiting_review", ["followup_recorded"], [{ event: "issue_comment:102", id: "F2", workflow_id: WF }]]);
+  // Before the approval, such an answer changes nothing: the approval came later.
+  const earlier = state([unplaced(review("changes_requested", "F1=open", { workflow_id: WF2 })), review("approved"), cleanup("clean")]);
+  assert.deepEqual([earlier.state, earlier.review.unverified_answers, earlier.request.code.carried], ["waiting_consistency", [], []]);
+  // An answer that is used after it places the decision again.
+  const placed = state([review("approved"), later, review("approved", "none", { workflow_id: "33333333-3333-4333-8333-333333333333" }), cleanup("clean")]);
+  assert.deepEqual([placed.state, placed.review.unverified_answers], ["waiting_consistency", []]);
+});
+
+test("a consistency check after which an answer cannot be placed is not valid, and may not be skipped", () => {
+  const unplaced = `${consistency("changes_requested", { finding_statuses: "F1=open" })}\n${requestIdLine("0".repeat(32))}\n`;
+  const result = state([review("approved"), cleanup("clean"), consistency("approved"), unplaced]);
+  assert.deepEqual([result.state, result.state_reasons, result.next, result.ready_if_consistency_is_skipped], ["waiting_consistency", ["later_answer_unverified"], "consistency", false]);
+  assert.deepEqual([result.consistency.valid, result.consistency.unverified_answers], [false, ["issue_comment:103"]]);
+  assert.deepEqual(result.request.consistency, { workflow_id: WF, carried: [{ event: "issue_comment:103", id: "F1", workflow_id: WF }] });
+  // Without it, the check holds.
+  assert.equal(state([review("approved"), cleanup("clean"), consistency("approved")]).state, "ready");
 });

@@ -504,7 +504,10 @@ test("a trusted post that arrives while Codex is working stops the answer from b
     const seen = await context.status();
     assert.equal(seen.review.latest.event, `issue_comment:${context.gh.posted.at(-2).id}`);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${reply.id}`, `issue_comment:${overtaking.id}`]);
-    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", other_merge_base_review: "none", carried: [] }, consistency: { workflow_id: WORKFLOW, carried: [] } });
+    // What it decided is not known, so the approval before it does not count
+    // either: the next step is a review, and no consistency check.
+    assert.deepEqual([seen.state, seen.state_reasons, seen.review.unverified_answers], ["waiting_review", ["later_answer_unverified"], [raced.comment.id]]);
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", previous_review: raced.comment.id, carried: [] }, consistency: null });
     assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
     assert.equal(seen.events.find((event) => event.id === raced.comment.id).used, false);
     // The same request again is not answered from the answer that was set aside.
@@ -541,7 +544,7 @@ test("an approval that a trusted post overtook is posted, and a fresh status doe
     assert.deepEqual([seen.state, seen.state_reasons, seen.next], ["waiting_review", ["no_review_record"], "review"]);
     assert.equal(seen.review.latest, null);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${overtaking.id}`]);
-    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", other_merge_base_review: "none", carried: [] }, consistency: null });
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", previous_review: raced.comment.id, carried: [] }, consistency: null });
     assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
 
     // The next request knows the comment, and its answer is the decision.
@@ -639,11 +642,12 @@ for (const kind of ["code", "consistency"]) {
 test("a question answered by a comment is reviewed again on the same head under a new identifier", async () => {
   await lab(async (context) => {
     await context.answers("commented");
-    const first = await context.run(await context.request());
+    const asked = await context.request();
+    const first = await context.run(asked);
     assert.equal(first.result, "posted");
 
-    // Without a new post, the same header is the same request.
-    assert.equal((await context.run(await context.request())).result, "duplicate");
+    // The same request again, as after an interruption, is answered already.
+    assert.equal((await context.run(asked)).result, "duplicate");
 
     const reply = context.world.comment("質問への回答です。\n");
     const file = await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${reply.id}` });

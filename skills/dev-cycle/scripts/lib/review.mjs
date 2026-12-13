@@ -333,12 +333,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // written before something changed: a review arrived, or a trusted post.
     const expected = status.request[kind];
     const workflows = expected ? [expected.workflow_id, ...(expected.resumable_workflow_id ? [expected.resumable_workflow_id] : [])] : [];
-    // A code review names the newest review about another merge base too: a
-    // new one came in between when the base branch changed back and forth.
-    const otherReview = kind === "code" && expected ? { other_merge_base_review: expected.other_merge_base_review } : {};
-    if (!workflows.includes(request.workflow_id) || request.responds_to !== status.request.responds_to || (kind === "code" && expected && request.other_merge_base_review !== expected.other_merge_base_review)) {
+    // A code review names the newest code review before it too: another one
+    // may have come in between, for another merge base.
+    const previous = kind === "code" && expected ? { previous_review: expected.previous_review } : {};
+    if (!workflows.includes(request.workflow_id) || request.responds_to !== status.request.responds_to || (kind === "code" && expected && request.previous_review !== expected.previous_review)) {
       const reason = expected ? "records_changed" : kind === "consistency" ? "head_not_approved" : "workflow_unclear";
-      return ["stale", { reason, stage, current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null, ...otherReview } }];
+      return ["stale", { reason, stage, current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null, ...previous } }];
     }
     // The findings it carries are the ones `status` names now. One left out
     // would not be asked about, and the answer could not be checked for it.

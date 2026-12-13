@@ -29,7 +29,7 @@ async function templates() {
     block
       .replace("<head_sha>", HEAD)
       .replace("<merge_base_sha>", MERGE_BASE)
-      .replace("<other_merge_base_review>", "issue_comment:8")
+      .replace("<previous_review>", "issue_comment:8")
       .replace("<base_sha>", BASE)
       .replace("<new か ID>", "new")
       .replace("<workflow_id>", WF)
@@ -53,8 +53,8 @@ const answer = (template) =>
 test("the request templates have a header the helper accepts", async () => {
   const [code, check, ...more] = await templates();
   assert.deepEqual(more, []);
-  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, merge_base_sha: MERGE_BASE, other_merge_base_review: "issue_comment:8", workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
-  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, merge_base_sha: null, other_merge_base_review: null, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, merge_base_sha: MERGE_BASE, previous_review: "issue_comment:8", workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, merge_base_sha: null, previous_review: null, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
 });
 
 test("a request carries the findings status names, under IDs of its own", async () => {
@@ -209,7 +209,7 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("3. **Agreed:**", "unless something stops the run, carry it out before any other step, also in a new session", "what an interrupted run already did", "name the review that agreed");
   // An agreement is worth nothing for a version the reviewer did not see.
   has("   - The agreement holds only for what the reviewer saw.", "a new `status`", "reading the named Issue again", "before you start, and once more right before each write to an Issue, the edit of the named one and the Issue you open");
-  has("   - Find the very review that says 「合意」.", "It has to be the newest one", "`review.latest.event` names its comment, `review.for_current_head` is true, and `review.merge_base_sha` is `target.merge_base_sha`, and not null", "`consistency.record.event` and `consistency.valid`", "The other values alone show nothing: a later review makes them true again without agreeing to anything.");
+  has("   - Find the very review that says 「合意」.", "It has to be the newest one", "`review.latest.event` names its comment, `review.for_current_head` is true, `review.merge_base_sha` is `target.merge_base_sha`, and not null", "and `review.unverified_answers` is empty", "`consistency.record.event` and `consistency.valid`", "The other values alone show nothing: a later review makes them true again without agreeing to anything.");
   has("   - Otherwise, after another push for example,", "the agreement no longer holds", "Edit no Issue, open none, and push nothing of it, not even on top of that push.", "Do what `next` says.", "carries the proposal again if it is still needed, and only the new answer counts");
   has("   - If the terms in the Issue,", "a decision about them, changed since the version you named", "other than by such a run", "edit nothing and propose again");
   has("   - Change the code,", "the plan on the branch", "Push nothing yet.");

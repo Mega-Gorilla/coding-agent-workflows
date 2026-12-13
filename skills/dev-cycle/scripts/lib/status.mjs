@@ -81,14 +81,11 @@ const KIND_OF_RECORD = Object.fromEntries(Object.entries(KINDS).map(([kind, { re
 // Its merge base is the one its answer says the decision is for, which the
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
-// those, so their answers are read as they were then. `earlier` holds the
-// records used before the answer, which give the newest code review about
-// another merge base.
-function possibleRequestIds(snapshot, marker, before, body, earlier) {
+// those, so their answers are read as they were then.
+function possibleRequestIds(snapshot, marker, before, body) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
-  const otherReview = mergeBase === null ? null : otherMergeBaseReview(earlier, mergeBase);
   return workflows.flatMap((workflow) => {
     const fields = {
       repository: snapshot.repository,
@@ -100,16 +97,8 @@ function possibleRequestIds(snapshot, marker, before, body, earlier) {
       responds_to: before.responds_to,
     };
     const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
-    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, other_merge_base_review: otherReview }), ...ids];
+    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
   });
-}
-
-// The newest code review among `records` that was not about `mergeBase`:
-// one whose answer names another merge base, or none. A request names it, so
-// that a review asked for again after the base branch went back to an earlier
-// merge base is not the request answered before the other review came.
-function otherMergeBaseReview(records, mergeBase) {
-  return records.findLast((record) => record.type === "review" && statedMergeBase(record.event.body, record.data.head_sha) !== mergeBase)?.event.id ?? "none";
 }
 
 // Reads every post in time order. A record is used only when its post is
@@ -118,14 +107,18 @@ function otherMergeBaseReview(records, mergeBase) {
 function readRecords(snapshot) {
   const diagnostics = [];
   const records = [];
+  // Answers the helper posted whose request is not the one the records before
+  // them give. They are not used, but they were decisions all the same.
+  const unverified = [];
   const answered = new Set();
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
   const decisions = [];
   // What a request written at this point is based on: the newest trusted
-  // post so far that is not from the review side, which it responds to, and
-  // the newest decision that came from outside the helper.
-  const basis = { responds_to: "none", outside_decision: "none" };
+  // post so far that is not from the review side, which it responds to, the
+  // newest decision that came from outside the helper, and for a code review
+  // the newest code review there is.
+  const basis = { responds_to: "none", outside_decision: "none", previous_review: "none" };
   const events = [...snapshot.events].sort(byTime).map((event) => {
     const reasons = distrust(event, snapshot.permissions);
     const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
@@ -140,6 +133,14 @@ function readRecords(snapshot) {
         // did not know about it.
         basis.outside_decision = event.id;
       }
+    }
+    // A code review asked for after another one is another request, also
+    // when nothing else changed: the base branch may have gone back to an
+    // earlier merge base meanwhile. The review counts whether its record is
+    // used or not, and also once it is edited, so that an edit does not make
+    // the answers after it unknown; only who posted it matters.
+    if (markers.some((marker) => marker.type === "review") && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
+      basis.previous_review = event.id;
     }
     const summary = {
       id: event.id,
@@ -176,8 +177,9 @@ function readRecords(snapshot) {
         // unanswered.
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, event.body, records).includes(posted)) {
-          diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, ...before });
+        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) {
+          diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
+          unverified.push({ type: marker.type, data: marker.data, event });
         } else {
           if (posted !== null) {
             answered.add(posted);
@@ -198,7 +200,7 @@ function readRecords(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics, decisions, basis };
+  return { events, records, diagnostics, decisions, basis, unverified };
 }
 
 // The records the status is decided from, oldest first: one per trusted post
@@ -264,23 +266,29 @@ function pullRequestTrust(snapshot) {
 // The findings the next request carries from other records, each named by
 // the post that holds it, its ID there, and the workflow of that post: those
 // still open in the latest record when that is of another workflow than the
-// request, and every one that a later approval passed over. The request
+// request, every one that a later approval passed over, and those still open
+// in an answer after the latest record that cannot be placed. The request
 // gives each an ID in its header, and the helper posts no answer that leaves
 // one of them out.
-function carriedFrom(latest, workflowId, findings, passed) {
+function carriedFrom(latest, workflowId, findings, passed, unverified = []) {
   const open = latest && latest.workflow_id !== workflowId ? findings.filter((finding) => finding.status === "open").map(({ id }) => ({ event: latest.event, id, workflow_id: latest.workflow_id })) : [];
-  return [...open, ...passed.map(({ event, id, workflow_id }) => ({ event, id, workflow_id }))];
+  const unplaced = unverified.flatMap((record) =>
+    parseStatusList(record.data.finding_statuses)
+      .filter((finding) => finding.status === "open")
+      .map(({ id }) => ({ event: record.event.id, id, workflow_id: record.data.workflow_id })),
+  );
+  return [...open, ...passed.map(({ event, id, workflow_id }) => ({ event, id, workflow_id })), ...unplaced];
 }
 
-function requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, otherReview }) {
+function requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified }) {
   const { workflow, latestReview, ambiguous } = selection;
   const decision = latestReview ? latestReview.data.decision : null;
   const unfinished = Boolean(workflow) && (decision === null || decision === "changes_requested" || decision === "commented");
   let code = null;
   if (!ambiguous) {
-    code = { workflow_id: unfinished ? workflow.id : "new", other_merge_base_review: otherReview };
+    code = { workflow_id: unfinished ? workflow.id : "new", previous_review: basis.previous_review };
     const latest = latestReview ? { event: latestReview.event.id, workflow_id: latestReview.data.workflow_id } : null;
-    code.carried = carriedFrom(latest, code.workflow_id, latestReview ? parseStatusList(latestReview.data.finding_statuses) : [], skipped);
+    code.carried = carriedFrom(latest, code.workflow_id, latestReview ? parseStatusList(latestReview.data.finding_statuses) : [], skipped, unverified.code);
     if (decision === "blocked") {
       // A blocked workflow may be taken up again when the user says so.
       code.resumable_workflow_id = workflow.id;
@@ -288,9 +296,10 @@ function requestFields({ snapshot, basis, selection, skipped, consistency, appro
   }
   const approvedHere = decision === "approved" && approvalCovers;
   return {
-    ...basis,
+    responds_to: basis.responds_to,
+    outside_decision: basis.outside_decision,
     code,
-    consistency: approvedHere && snapshot.base_sha ? { workflow_id: workflow.id, carried: carriedFrom(consistency.record, workflow.id, consistency.findings, consistency.passed_over) } : null,
+    consistency: approvedHere && snapshot.base_sha ? { workflow_id: workflow.id, carried: carriedFrom(consistency.record, workflow.id, consistency.findings, consistency.passed_over, unverified.consistency) } : null,
   };
 }
 
@@ -451,10 +460,10 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
 // the same workflow, posted later and written about the same head. It stays
 // with the findings when the head moves on, because the next check needs it,
 // but only while its result is the current head does it decide the state.
-function consistencyState(snapshot, reviews, followups) {
+function consistencyState(snapshot, reviews, followups, unverified) {
   const head = snapshot.pr.head_sha;
   const latestReview = reviews.at(-1) ?? null;
-  const consistency = { valid: false, reason: null, record: reference(latestReview), findings: [], followup: null, followup_for_current_head: false, passed_over: [] };
+  const consistency = { valid: false, reason: null, record: reference(latestReview), findings: [], followup: null, followup_for_current_head: false, passed_over: [], unverified_answers: unverified.map((record) => record.event.id) };
   if (!latestReview) {
     consistency.reason = "no_record";
     return consistency;
@@ -475,6 +484,11 @@ function consistencyState(snapshot, reviews, followups) {
     consistency.reason = "base_unknown";
   } else if (base_sha !== snapshot.base_sha) {
     consistency.reason = "base_advanced";
+  } else if (unverified.length > 0 && latestReview.data.decision === "approved") {
+    // A later check was answered for a request the records do not give. It
+    // may have raised something, so the approval does not hold. A check that
+    // raised findings still has them to fix.
+    consistency.reason = "later_answer_unverified";
   } else {
     consistency.valid = true;
   }
@@ -616,7 +630,7 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
 }
 
 // The state the records lead to when nothing stops the flow, with its reason.
-function flowState({ head, mergeBase, reviewedFrom, selection, skipped, later, blockingReview, boundary, cleanup, consistency, consistencyRecord }) {
+function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified, later, blockingReview, boundary, cleanup, consistency, consistencyRecord }) {
   const { latestReview, answer, answerIsCurrent } = selection;
   const unanswered = (findings) => findings.some((finding) => !finding.followup);
   if (!latestReview) {
@@ -645,6 +659,14 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, later, b
   // first, so that the next decision sees the answers.
   if (unanswered(skipped)) {
     return ["waiting_fix", "passed_over_findings"];
+  }
+  // The helper posted another answer after this approval, for a request the
+  // records before it do not give: a post that request was based on was
+  // edited or deleted, or a newer one overtook it. Its decision may have
+  // been anything, so the approval does not count until a review is placed
+  // after it. The findings it left open are carried.
+  if (unverified.length > 0) {
+    return ["waiting_review", "later_answer_unverified"];
   }
   // An approval is for the diff from the merge base its answer names. When
   // the base branch changed, the same head can have changes it did not see,
@@ -697,8 +719,10 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, later, b
 
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {
   const head = snapshot.pr.head_sha;
-  const { events, records, diagnostics, decisions, basis } = readRecords(snapshot);
+  const { events, records, diagnostics, decisions, basis, unverified: unplaced } = readRecords(snapshot);
   const of = (type) => records.filter((record) => record.type === type);
+  // Answers that cannot be placed and came after the record in effect.
+  const unverifiedAfter = (type, record) => unplaced.filter((item) => item.type === type && (!record || after(item, record)));
 
   const consistencyReviews = of("consistency-review");
   // A follow-up in a workflow that has only consistency checks answers a
@@ -712,7 +736,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   // that is the whole diff there is now.
   const mergeBase = snapshot.merge_base_sha ?? null;
   const reviewedFrom = latestReview ? statedMergeBase(latestReview.event.body, latestReview.data.head_sha) : null;
-  const approvalCovers = Boolean(latestReview && latestReview.data.head_sha === head && mergeBase && reviewedFrom === mergeBase);
+  const unverified = { code: unverifiedAfter("review", latestReview) };
+  const approvalCovers = Boolean(latestReview && latestReview.data.head_sha === head && mergeBase && reviewedFrom === mergeBase && unverified.code.length === 0);
 
   // Posts after the latest review record that carry no record of their own.
   // The agents read these; the helper only lists them.
@@ -726,7 +751,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const { cleanup, compare } = cleanupState(snapshot, cleanupRecord, boundary, ancestry);
 
   const consistencyRecord = consistencyReviews.at(-1) ?? null;
-  const consistency = consistencyState(snapshot, consistencyReviews, of("followup"));
+  unverified.consistency = unverifiedAfter("consistency-review", consistencyRecord);
+  const consistency = consistencyState(snapshot, consistencyReviews, of("followup"), unverified.consistency);
   const userRequests = userRequestStates(of("user-request"), diagnostics);
   // The user's latest answer to a required request.
   const decided = userRequests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
@@ -752,7 +778,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     state_reasons: [],
     next: null,
     project_chat: projectChat,
-    request: requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, otherReview: otherMergeBaseReview(of("review"), mergeBase) }),
+    request: requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified }),
     // Whether a review of this pull request may use web search. `review`
     // starts Codex with exactly this setting.
     web_search: decideSearch({ kind: "code", trusted: pullRequestTrust(snapshot).trusted, visibility: snapshot.pr.visibility ?? null, choice: search.choice ?? null, problem: search.problem ?? null }),
@@ -763,6 +789,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       merge_base_sha: reviewedFrom,
       findings: findingStates(selection),
       passed_over: skipped,
+      unverified_answers: unverified.code.map((record) => record.event.id),
       changes_requested_in_a_row: changesRequestedInARow(of("review"), lastDecided),
     },
     followup: { latest: reference(answer), for_current_head: answerIsCurrent },
@@ -782,7 +809,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   }
 
   const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests });
-  const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
+  const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified: unverified.code, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
   if (stops.length > 0) {
     result.state = "stopped";
     result.state_reasons = stops;
@@ -799,8 +826,9 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     // Everything else is in place. A small change may skip this check; that
     // choice belongs to the entry Skill, not to the helper. Once a check has
     // raised something, skipping would drop it, so that is not offered, for
-    // whichever version it was raised.
-    result.ready_if_consistency_is_skipped = (!consistencyRecord || consistencyRecord.data.decision === "approved") && consistency.passed_over.length === 0;
+    // whichever version it was raised. Nor is it after a check whose answer
+    // cannot be placed: what it raised is not known.
+    result.ready_if_consistency_is_skipped = (!consistencyRecord || consistencyRecord.data.decision === "approved") && consistency.passed_over.length === 0 && consistency.unverified_answers.length === 0;
   }
   if (compare.length > 0) {
     result.needs = { compare };

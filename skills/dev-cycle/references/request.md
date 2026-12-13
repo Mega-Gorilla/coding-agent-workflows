@@ -15,7 +15,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 | Placeholder | Where it comes from |
 | --- | --- |
-| header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.other_merge_base_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
+| header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.previous_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
 | header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
 | 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. When `state_reasons` has `merge_base_changed`: the whole diff again, because a change of the base branch changed what the pull request holds; name the merge base the last review named and the one now. With `review_scope_unknown`: the whole diff again, because the last review does not say which diff its decision was for. Which diff the reviewer reads is the helper's to say, in its note |
@@ -27,7 +27,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
 
-`target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.other_merge_base_review` names the newest code review that was about another merge base, or `none`; copy it as it is.
+`target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.previous_review` names the newest code review on the pull request, or `none`; copy it as it is.
 
 ## Findings that are still open
 
@@ -35,13 +35,14 @@ The reviewer judges only what the request names. So put every finding that is st
 
 | Request | Findings | Where they and your answers are |
 | --- | --- | --- |
-| code review | the `open` ones in `review.findings`, and all in `review.passed_over` | `review.latest` and `followup.latest` |
-| consistency check | the `open` ones in `consistency.findings`, and all in `consistency.passed_over` | `consistency.record` and `consistency.followup` |
+| code review | the `open` ones in `review.findings`, all in `review.passed_over`, and the `open` ones in the posts of `review.unverified_answers` | `review.latest` and `followup.latest` |
+| consistency check | the `open` ones in `consistency.findings`, all in `consistency.passed_over`, and the `open` ones in the posts of `consistency.unverified_answers` | `consistency.record` and `consistency.followup` |
 
 - An entry of `passed_over` names its own posts instead: `event` holds the finding, `followup` your answer. When `followup` is null, answer it before you ask (Findings in the Skill).
+- `unverified_answers` names answers the helper posted after the latest record, for a request that the records no longer give, because a post before them was deleted or edited, or a newer one overtook them. `status` does not use their decisions, and an approval before them does not hold until a new review: what they raised is not known.
 - Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.
 - The ID of a finding from another workflow than the one in the header means nothing in this one. Give it the next free ID, and name the post it came from in 「根拠」.
-- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, and those in `passed_over`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), and one that breaks these ID rules is `stale` too (`carried_id_conflict`). No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2) before Codex starts. An answer that does not name each of their IDs is not posted.
+- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, those in `passed_over`, and those still open in `unverified_answers`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), and one that breaks these ID rules is `stale` too (`carried_id_conflict`). No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2) before Codex starts. An answer that does not name each of their IDs is not posted.
 
 ## Code review
 
@@ -52,7 +53,7 @@ Use this for the first review and for every re-review.
 kind: code
 head_sha: <head_sha>
 merge_base_sha: <merge_base_sha>
-other_merge_base_review: <other_merge_base_review>
+previous_review: <previous_review>
 workflow_id: <new か ID>
 responds_to: <responds_to>
 outside_decision: <outside_decision>
