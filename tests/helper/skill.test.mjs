@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { BASE, HEAD, REQ, WF, cleanup, consistency, review, snapshot } from "./fixtures.mjs";
+import { BASE, HEAD, MERGE_BASE, REQ, WF, cleanup, consistency, review, snapshot } from "./fixtures.mjs";
 
 const read = async (path) => (await readFile(new URL(`../../${path}`, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
@@ -28,6 +28,7 @@ async function templates() {
   return blocks.map((block) =>
     block
       .replace("<head_sha>", HEAD)
+      .replace("<merge_base_sha>", MERGE_BASE)
       .replace("<base_sha>", BASE)
       .replace("<new か ID>", "new")
       .replace("<workflow_id>", WF)
@@ -51,8 +52,8 @@ const answer = (template) =>
 test("the request templates have a header the helper accepts", async () => {
   const [code, check, ...more] = await templates();
   assert.deepEqual(more, []);
-  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
-  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, merge_base_sha: MERGE_BASE, workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, merge_base_sha: null, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
 });
 
 test("a request carries the findings status names, under IDs of its own", async () => {
@@ -207,7 +208,7 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("3. **Agreed:**", "unless something stops the run, carry it out before any other step, also in a new session", "what an interrupted run already did", "name the review that agreed");
   // An agreement is worth nothing for a version the reviewer did not see.
   has("   - The agreement holds only for what the reviewer saw.", "a new `status`", "reading the named Issue again", "before you start, and once more right before each write to an Issue, the edit of the named one and the Issue you open");
-  has("   - Find the very review that says 「合意」.", "It has to be the newest one", "`review.latest.event` names its comment and `review.for_current_head` is true", "`consistency.record.event` and `consistency.valid`", "The second value alone shows nothing: a later review makes it true again without agreeing to anything.");
+  has("   - Find the very review that says 「合意」.", "It has to be the newest one", "`review.latest.event` names its comment, `review.for_current_head` is true, and `review.merge_base_sha` is `target.merge_base_sha`", "`consistency.record.event` and `consistency.valid`", "The other values alone show nothing: a later review makes them true again without agreeing to anything.");
   has("   - Otherwise, after another push for example,", "the agreement no longer holds", "Edit no Issue, open none, and push nothing of it, not even on top of that push.", "Do what `next` says.", "carries the proposal again if it is still needed, and only the new answer counts");
   has("   - If the terms in the Issue,", "a decision about them, changed since the version you named", "other than by such a run", "edit nothing and propose again");
   has("   - Change the code,", "the plan on the branch", "Push nothing yet.");
@@ -333,10 +334,13 @@ test("a review says what it was asked to check, what it checked, and what it cou
   // writes it with, on the one line the helper looks for, and the helper
   // posts no answer without it.
   const helper = await read("skills/dev-cycle/scripts/lib/review.mjs");
+  const markers = await read("skills/dev-cycle/scripts/lib/markers.mjs");
   const [, label] = /- (判定の前に読む差分の範囲): \$\{scope\.from\}\.\.\$\{scope\.head\}/.exec(helper);
-  const [, stated] = /const RANGE_LINE = \/\^- (.+?): \(\.\*\)\$\/;/.exec(helper);
+  const [, wholeLabel] = /- (PR 全体の差分の範囲（共通祖先から HEAD まで）): \$\{prepared\.mergeBase\}\.\.\$\{headSha\}/.exec(helper);
+  const [, stated] = /export const READ_RANGE = "(.+?)";/.exec(markers);
+  const [, whole] = /export const PULL_REQUEST_RANGE = "(.+?)";/.exec(markers);
   const scope = line(code, "2. `### 確認した範囲`");
-  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `\`- ${stated}: <比較元の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${label}」にあるものを、そのまま写します`, "この形の行は、答え全体で 1 つだけにし、この見出しの下に書きます", "HTML コメントとコードブロックの中の行は、数えません", "この行がない答えと、範囲が違う答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
+  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `\`- ${stated}: <比較元の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${label}」にあるものを、そのまま写します`, `\`- ${whole}: <共通祖先の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${wholeLabel}」にあるものを、そのまま写します`, "前回からの差分だけを読んだ場合も書きます", "どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます", "HTML コメントとコードブロックの中の行は、数えません", "どちらかの行がない答えと、範囲が違う答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
     assert.ok(scope.includes(part), part);
   }
   const unchecked = line(code, "5. `### 未確認事項`");
@@ -372,7 +376,9 @@ test("every reason for reading the whole diff is told in the note and in docs/he
   const [, table] = /const WHY_FULL = \{([\s\S]*?)\n\};/.exec(helper);
   const told = [...table.matchAll(/^ {2}([a-z_]+):/gm)].map(([, reason]) => reason);
   const row = line(docs, "| `full_reason` |");
-  for (const reason of [...given, "no_earlier_review", "same_head", "new_chat"]) {
+  const scope = [...new Set([...input.matchAll(/"(earlier_scope_unknown|merge_base_changed)"/g)].map(([, reason]) => reason))].sort();
+  assert.deepEqual(scope, ["earlier_scope_unknown", "merge_base_changed"]);
+  for (const reason of [...given, ...scope, "no_earlier_review", "same_head", "new_chat"]) {
     assert.ok(told.includes(reason), reason);
     assert.ok(row.includes(`\`${reason}\``), reason);
   }

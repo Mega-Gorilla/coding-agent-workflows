@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import {
   BASE2,
   HEAD,
+  MERGE_BASE,
   NEWER,
   OLD,
   REQ,
@@ -33,6 +35,58 @@ test("an approval of an older head is not an approval of the current head", () =
   assert.equal(result.state, "waiting_review");
   assert.deepEqual(result.state_reasons, ["head_changed_after_approval"]);
   assert.equal(result.review.for_current_head, false);
+});
+
+test("an approval counts only for the merge base its answer names", () => {
+  const settled = [review("approved"), cleanup("clean"), consistency("approved")];
+  const ready = state(settled);
+  assert.deepEqual([ready.state, ready.target.merge_base_sha, ready.review.merge_base_sha], ["ready", MERGE_BASE, MERGE_BASE]);
+  // The base branch moved on, and the merge base is the same: the approval
+  // stands, and only the consistency check is done again.
+  const advanced = state(settled, { base_sha: BASE2 });
+  assert.deepEqual([advanced.state, advanced.state_reasons], ["waiting_consistency", ["base_advanced"]]);
+  // The merge base changed: the same head has another diff.
+  const changed = state(settled, { merge_base_sha: OLD });
+  assert.deepEqual([changed.state, changed.state_reasons, changed.next], ["waiting_review", ["merge_base_changed"], "review"]);
+  assert.deepEqual([changed.review.for_current_head, changed.review.merge_base_sha, changed.target.merge_base_sha], [true, MERGE_BASE, OLD]);
+  assert.deepEqual([changed.request.code.workflow_id, changed.request.consistency], ["new", null]);
+  // Unknown while the tip of the base branch is.
+  const unknown = state(settled, { base_sha: null, merge_base_sha: null });
+  assert.deepEqual([unknown.state, unknown.state_reasons], ["waiting_review", ["merge_base_unknown"]]);
+  // A line that is missing, ends at another head, sits in an example or a
+  // comment, or comes twice names nothing.
+  const line = `- PR 全体の差分: ${MERGE_BASE}..${HEAD}`;
+  const record = review("approved", "none", {}, { mergeBase: null });
+  for (const body of [
+    record,
+    `### 確認した範囲\n\n- PR 全体の差分: ${MERGE_BASE}..${OLD}\n\n${record}`,
+    `### 確認した範囲\n\n\`\`\`text\n${line}\n\`\`\`\n\n${record}`,
+    `### 確認した範囲\n\n<!-- ${line} -->\n\n${record}`,
+    `### 確認した範囲\n\n${line}\n${line}\n\n${record}`,
+    `### 検証\n\n${line}\n\n${record}`,
+  ]) {
+    const result = state([body, cleanup("clean")]);
+    assert.deepEqual([result.state, result.state_reasons, result.review.merge_base_sha], ["waiting_review", ["review_scope_unknown"], null], body);
+  }
+  // A review that asks for changes keeps its findings, whatever the merge base.
+  const open = state([review("changes_requested", "F1=open")], { merge_base_sha: OLD });
+  assert.deepEqual([open.state, open.state_reasons], ["waiting_fix", ["findings_open"]]);
+});
+
+test("the identifier of a code review posted by the helper is computed with the merge base its answer names", () => {
+  const fields = { repository: "example/project", number: 7, kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "none", outside_decision: "none" };
+  const posted = (id, mergeBase = MERGE_BASE) => `${review("approved", "none", {}, { mergeBase })}\n\nReviewer: Codex (model unknown)\n\n${requestIdLine(id)}\n`;
+  const id = requestId({ ...fields, merge_base_sha: MERGE_BASE });
+  const used = state([posted(id)]);
+  assert.deepEqual([used.state, used.review.latest.request_id], ["approved_waiting_cleanup", id]);
+  // An answer whose line names another merge base than its request did is
+  // not used. (The helper does not post one.)
+  const other = state([posted(requestId({ ...fields, merge_base_sha: OLD }))]);
+  assert.deepEqual([other.review.latest, other.diagnostics.map((entry) => entry.problem)], [null, ["outdated_request"]]);
+  // Answers to requests from before the merge base was part of one are read
+  // as they were, and their approval does not count without the line.
+  const older = state([posted(requestId(fields), null)]);
+  assert.deepEqual([older.state, older.state_reasons, older.diagnostics], ["waiting_review", ["review_scope_unknown"], []]);
 });
 
 test("records from an edited comment, an author without push, a bot, or an unverified author are not used", () => {

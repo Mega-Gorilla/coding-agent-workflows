@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { main, PROJECT_CHAT_SCHEMA, projectChat, status } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { isProjectChat, isRevision, noteAsking, readProjectChat, readProjectChatId, RegistryError, removeProjectChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { parseTarget, UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
-import { BASE, BASE2, HEAD, NEWER, OLD, WF2, cleanup, consistency, review } from "./fixtures.mjs";
+import { BASE, BASE2, HEAD, MERGE_BASE, NEWER, OLD, WF2, cleanup, consistency, review } from "./fixtures.mjs";
 
 const REPO = "repos/example/project";
 const user = (login, type = "User") => ({ login, type });
@@ -42,7 +42,7 @@ function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
     }
     const [path, query = ""] = args.at(-1).split("?");
     reads.set(path, (reads.get(path) ?? 0) + 1);
-    const value = typeof routes[path] === "function" ? routes[path](reads.get(path)) : routes[path];
+    const value = (typeof routes[path] === "function" ? routes[path](reads.get(path)) : routes[path]) ?? routes.fallback?.(path);
     if (value === undefined) {
       return { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
     }
@@ -78,6 +78,12 @@ function routes(comments = [], extra = {}) {
     [`${REPO}/pulls/7/reviews`]: [],
     [`${REPO}/pulls/7/comments`]: [],
     [`${REPO}/collaborators/maintainer/permission`]: { permission: "admin", user: { permissions: { push: true } } },
+    // The merge base of a tip of the base branch and the head, whichever
+    // they are. A comparison with a commit of the cleanup is left to each test.
+    fallback: (path) => {
+      const compared = /\/compare\/([0-9a-f]{40})\.\.\.[0-9a-f]{40}$/.exec(path);
+      return compared && ![NEWER, OLD].includes(compared[1]) ? { status: "diverged", merge_base_commit: { sha: MERGE_BASE } } : undefined;
+    },
     ...extra,
   };
 }

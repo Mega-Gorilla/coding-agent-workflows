@@ -593,3 +593,38 @@ node --test tests/helper/rework.test.mjs
 - 実際の GitHub での Issue の編集と作成。Issue の更新には、期待した版と一致するときだけ書き込む仕組みがない。そのため、書き込みの直前の確かめから書き込みまでの間に入った変更は、防げない。
 - Issue を作った後、push するまでの間に、別の push が入る場合。push は Git が拒むが、Issue の編集と作成は残る。
 - 実際の Codex とモデル。
+
+## 共通祖先が変わったときの承認の扱いの再現（2026-12-13）
+
+[受け入れ試験](acceptance-tests.md#9-受け入れ試験) の 91、コードレビューの承認を PR の共通祖先（merge base）に結び付ける決まり（[#57](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/57)）を、繰り返し実行できる試験にした。Issue の表の 4 つの場面を、共通祖先を実際に変えて確かめる。
+
+実行の方法は、次のコマンドである。ネイティブ Windows で、使い捨ての一時フォルダーだけを使う。
+
+```text
+node --test tests/helper/merge-base.test.mjs tests/helper/status.test.mjs tests/helper/diff.test.mjs
+```
+
+| 部分 | 実際に動かしたか |
+| --- | --- |
+| Git | 実際に動かした。使い捨ての裸のリポジトリに `A → B → H` の履歴を作る。B は app.js を、H は values.js を変える。共通祖先は、Git の `merge-base` で求める |
+| ヘルパー | 実際に動かした。`status` と `review` を、そのまま使う。レビューは、リモートから版を取得して差分を作り、答えを照合して投稿する |
+| Codex | 模擬した。テスト用の Codex（`tests/helper/fake-codex.mjs`）が、案内に書かれた範囲を写した答えを返し、読ませた差分を実行のログに残す。モデルは使っていない |
+| GitHub | 模擬した。PR の `HEAD` と base ブランチの先頭を、テストの中で変える。比較（`compare`）の共通祖先は、上の Git から求める |
+
+| 場面 | 結果 |
+| --- | --- |
+| B を base にして承認した後、比較先を A に変える。`HEAD` は H のまま | `status` は「レビュー待ち」（`merge_base_changed`）で、整合性の確認の依頼を返さず、規模が「小」でも最後に進めない。承認に基づく整合性の確認は `stale` になる。次のレビューは新しい依頼識別子になり、A から H の差分（app.js を含む）を読み、理由（`merge_base_changed`）が案内と結果に出る |
+| 修正を求められた後、比較先を A に変え、H の子 H2 を push する | 同じ一時チャットを再開しても、H から H2 の差分ではなく、A から H2 の全体の差分を読む |
+| 比較先を、H と別の方向に進んだ B の子に変える。共通祖先は B のまま | 承認は保たれ、「整合性の確認待ち」（`base_advanced`）になる。コードレビューは求めない |
+| Codex の実行中に、比較先を A に変える | 投稿しない（`stale`、`merge_base_changed`、`after_review`）。同じ依頼をやり直すと、Codex を起動せずに `stale`（`before_review`）になる |
+| 投稿の直前の確かめの後、投稿の前に、比較先を A に変える | 投稿は残るが `stale`（`after_post`）を返し、`status` はそれを承認として使わない |
+| B に戻して、同じ依頼をやり直す | `duplicate` で、判定は 1 つのままである |
+| 共通祖先が書かれていない承認がある。手元のログとチャットの控えを消す | どちらでも「レビュー待ち」（`review_scope_unknown`）で、`status` の出力は同じだった。次のレビューは全体の差分を読み、理由は `earlier_scope_unknown` になる |
+
+このほかに、ヘルパーのテストで次を確かめた。共通祖先の行が、別の `HEAD` で終わる場合、コードブロックや HTML コメントの中にしかない場合、2 つある場合、別の見出しの下にある場合は、書かれていないものとする。base ブランチの先頭が分からない間は `merge_base_unknown` とする。交差したマージで共通祖先が 2 つあるときは、GitHub が示したどちらでも全体の差分を作り、Git の共通祖先でないものは `merge_base_mismatch` で拒む。
+
+確かめた範囲は、模擬の GitHub と Codex を使った、ヘルパーの判定と Git の動きである。次は確かめていない。
+
+- 実際の GitHub の比較（`compare`）が返す `merge_base_commit` と、Git の `merge-base` が、実際の PR で一致すること。交差したマージの場面は、使い捨てのリポジトリだけで確かめた。
+- 実際の Codex が、案内の「PR 全体の差分の範囲」の行を写して答えること。最初の実際のレビュー（この変更の PR のレビューを含む）で確かめる。
+- 実際の Claude が、Skill の「Rework」の手順で、共通祖先の一致も確かめること。

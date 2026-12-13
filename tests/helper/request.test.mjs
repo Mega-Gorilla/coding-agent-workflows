@@ -9,15 +9,15 @@ import { decideSearch, readSearchChoice } from "../../skills/dev-cycle/scripts/l
 import { secretShapes } from "../../skills/dev-cycle/scripts/lib/secrets.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
-import { BASE, HEAD, OLD, WF, WF2, cleanup, consistency, followup, review, snapshot } from "./fixtures.mjs";
+import { BASE, HEAD, MERGE_BASE, OLD, WF, WF2, cleanup, consistency, followup, review, snapshot } from "./fixtures.mjs";
 
 const header = (fields) => `<!-- coding-agent-request:v1\n${Object.entries(fields).map(([key, value]) => `${key}: ${value}`).join("\n")}\n-->\n\n本文\n`;
-const code = { kind: "code", head_sha: HEAD, workflow_id: "new", responds_to: "none", outside_decision: "none" };
+const code = { kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE, workflow_id: "new", responds_to: "none", outside_decision: "none" };
 const check = { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "issue_comment:10" };
 
 test("reads the header of a request file", () => {
   assert.deepEqual(parseRequest(header(code)), { ...code, base_sha: null, carried: [] });
-  assert.deepEqual(parseRequest(header(check)), { ...check, carried: [] });
+  assert.deepEqual(parseRequest(header(check)), { ...check, merge_base_sha: null, carried: [] });
   // Line endings and a byte order mark from a Windows editor do not matter.
   assert.deepEqual(parseRequest(`${String.fromCharCode(0xfeff)}${header(code).replace(/\n/g, "\r\n")}`), { ...code, base_sha: null, carried: [] });
   assert.deepEqual(parseRequest(`\n\n${header(code)}`), { ...code, base_sha: null, carried: [] });
@@ -48,6 +48,9 @@ test("refuses a request file whose header is missing or wrong", () => {
     ["no word on outside decisions", header(code).replace("\noutside_decision: none", "")],
     ["repeated field", header(code).replace("responds_to: none", "responds_to: none\nresponds_to: none")],
     ["base in a code request", header({ ...code, base_sha: BASE })],
+    ["code without merge base", header({ ...code, merge_base_sha: undefined }).replace("merge_base_sha: undefined\n", "")],
+    ["short merge base", header({ ...code, merge_base_sha: MERGE_BASE.slice(0, 12) })],
+    ["merge base in a consistency request", header({ ...check, merge_base_sha: MERGE_BASE })],
     ["consistency without base", header({ ...check, base_sha: undefined }).replace("base_sha: undefined\n", "")],
     ["consistency starting a workflow", header({ ...check, workflow_id: "new" })],
     ["bad event id", header({ ...code, responds_to: "comment 12" })],
@@ -73,12 +76,17 @@ test("the same request always has the same identifier, and any difference change
     { workflow_id: WF },
     { responds_to: "issue_comment:12" },
     { outside_decision: "issue_comment:12" },
+    // The same head with another merge base has another diff.
+    { merge_base_sha: OLD },
   ];
   assert.equal(new Set([id, ...others.map((change) => requestId({ ...base, ...change }))]).size, others.length + 1);
   // A request made before outside decisions were part of one has an
   // identifier of its own, the one that answers on GitHub carry.
   assert.equal(requestId({ repository: "example/project", number: 7, kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "none" }), "d38910d6c78465006e5c877b2273c1ec");
   assert.notEqual(id, "d38910d6c78465006e5c877b2273c1ec");
+  // So has one made before the merge base was part of a code review.
+  assert.notEqual(requestId({ ...base, merge_base_sha: null }), id);
+  assert.equal(requestId({ ...base, merge_base_sha: null }), requestId({ ...base, merge_base_sha: undefined }));
 });
 
 test("the identifier line is read from the last line only and is not a record", () => {

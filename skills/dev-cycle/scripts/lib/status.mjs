@@ -2,7 +2,7 @@
 // This module is pure: it reads nothing and keeps nothing, so the same records
 // always give the same answer.
 
-import { parseMarkers, parseStatusList } from "./markers.mjs";
+import { parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
 import { KINDS, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
@@ -78,11 +78,14 @@ const KIND_OF_RECORD = Object.fromEntries(Object.entries(KINDS).map(([kind, { re
 // kind, the versions and the workflow, and the posts before the answer give
 // the post it responds to and the newest decision from outside the helper.
 // A code review may also be the first of its workflow, written with "new".
-// Requests made before outside decisions were part of them say nothing about
+// Its merge base is the one its answer says the decision is for, which the
+// helper checked against the request before posting it. Requests made before
+// outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before) {
+function possibleRequestIds(snapshot, marker, before, body) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
+  const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
   return workflows.flatMap((workflow) => {
     const fields = {
       repository: snapshot.repository,
@@ -93,7 +96,8 @@ function possibleRequestIds(snapshot, marker, before) {
       workflow_id: workflow,
       responds_to: before.responds_to,
     };
-    return [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
+    const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
+    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase }), ...ids];
   });
 }
 
@@ -161,7 +165,7 @@ function readRecords(snapshot) {
         // unanswered.
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before).includes(posted)) {
+        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, ...before });
         } else {
           if (posted !== null) {
@@ -257,7 +261,7 @@ function carriedFrom(latest, workflowId, findings, passed) {
   return [...open, ...passed.map(({ event, id, workflow_id }) => ({ event, id, workflow_id }))];
 }
 
-function requestFields({ snapshot, basis, selection, skipped, consistency }) {
+function requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers }) {
   const { workflow, latestReview, ambiguous } = selection;
   const decision = latestReview ? latestReview.data.decision : null;
   const unfinished = Boolean(workflow) && (decision === null || decision === "changes_requested" || decision === "commented");
@@ -271,7 +275,7 @@ function requestFields({ snapshot, basis, selection, skipped, consistency }) {
       code.resumable_workflow_id = workflow.id;
     }
   }
-  const approvedHere = decision === "approved" && latestReview.data.head_sha === snapshot.pr.head_sha;
+  const approvedHere = decision === "approved" && approvalCovers;
   return {
     ...basis,
     code,
@@ -601,7 +605,7 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
 }
 
 // The state the records lead to when nothing stops the flow, with its reason.
-function flowState({ head, selection, skipped, later, blockingReview, boundary, cleanup, consistency, consistencyRecord }) {
+function flowState({ head, mergeBase, reviewedFrom, selection, skipped, later, blockingReview, boundary, cleanup, consistency, consistencyRecord }) {
   const { latestReview, answer, answerIsCurrent } = selection;
   const unanswered = (findings) => findings.some((finding) => !finding.followup);
   if (!latestReview) {
@@ -633,6 +637,19 @@ function flowState({ head, selection, skipped, later, blockingReview, boundary, 
   }
   if (latestReview.data.head_sha !== head) {
     return ["waiting_review", "head_changed_after_approval"];
+  }
+  // An approval is for the diff from the merge base its answer names. When
+  // the base branch changed, the same head can have changes it did not see,
+  // or fewer. A review that names none, or a merge base that cannot be read,
+  // shows nothing of the kind, so the whole diff is reviewed again.
+  if (!mergeBase) {
+    return ["waiting_review", "merge_base_unknown"];
+  }
+  if (reviewedFrom === null) {
+    return ["waiting_review", "review_scope_unknown"];
+  }
+  if (reviewedFrom !== mergeBase) {
+    return ["waiting_review", "merge_base_changed"];
   }
   if (blockingReview) {
     return ["waiting_fix", "formal_review_requests_changes"];
@@ -678,6 +695,11 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const selection = selectWorkflow(of("review"), codeFollowups, head, diagnostics);
   const { workflow, latestReview, answer, answerIsCurrent, anchor } = selection;
   const skipped = passedOver(of("review"), of("followup"), latestReview, head);
+  // The merge base the latest code review says it was about, and whether
+  // that is the whole diff there is now.
+  const mergeBase = snapshot.merge_base_sha ?? null;
+  const reviewedFrom = latestReview ? statedMergeBase(latestReview.event.body, latestReview.data.head_sha) : null;
+  const approvalCovers = Boolean(latestReview && latestReview.data.head_sha === head && mergeBase && reviewedFrom === mergeBase);
 
   // Posts after the latest review record that carry no record of their own.
   // The agents read these; the helper only lists them.
@@ -708,6 +730,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       draft: snapshot.pr.draft,
       base_ref: snapshot.pr.base_ref,
       base_sha: snapshot.base_sha,
+      merge_base_sha: mergeBase,
       head_ref: snapshot.pr.head_ref,
       head_sha: head,
     },
@@ -716,7 +739,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     state_reasons: [],
     next: null,
     project_chat: projectChat,
-    request: requestFields({ snapshot, basis, selection, skipped, consistency }),
+    request: requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers }),
     // Whether a review of this pull request may use web search. `review`
     // starts Codex with exactly this setting.
     web_search: decideSearch({ kind: "code", trusted: pullRequestTrust(snapshot).trusted, visibility: snapshot.pr.visibility ?? null, choice: search.choice ?? null, problem: search.problem ?? null }),
@@ -724,6 +747,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       workflow_id: workflow ? workflow.id : null,
       latest: reference(latestReview),
       for_current_head: Boolean(latestReview && latestReview.data.head_sha === head),
+      merge_base_sha: reviewedFrom,
       findings: findingStates(selection),
       passed_over: skipped,
       changes_requested_in_a_row: changesRequestedInARow(of("review"), lastDecided),
@@ -745,7 +769,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   }
 
   const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests });
-  const [state, reason] = flowState({ head, selection, skipped, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
+  const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
   if (stops.length > 0) {
     result.state = "stopped";
     result.state_reasons = stops;

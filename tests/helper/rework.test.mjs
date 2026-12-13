@@ -40,6 +40,7 @@ async function world(context) {
     execFileSync("git", ["clone", "-q", "-b", "feature", remote, checkouts[name]], { env });
   }
   Object.defineProperty(context.world, "head", { get: () => git(remote, "rev-parse", "refs/heads/feature"), set: () => {}, configurable: true });
+  context.world.mergeBaseOf = (base, head) => git(remote, "merge-base", base, head);
 
   const issue = { number: 9, body: ISSUE_TEXT, edited_at: "2026-01-01T00:00:00Z", comments: [], edits: [], created: [] };
   const commit = async (where, file, text) => {
@@ -71,7 +72,7 @@ async function reviewNow(context, setting, answer) {
 
 const record = (head, findings) => marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "changes_requested", head_sha: head, finding_statuses: findings });
 // What every answer has besides its findings.
-const SECTIONS = "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n差分を読んだ。\n\n";
+const SECTIONS = "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n- PR 全体の差分: {pr_range}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n差分を読んだ。\n\n";
 const asksForChanges = (findings) => (head) => `## レビュー結果\n\n### [F1] 中: 直す\n\n内容です。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, findings)}\n`;
 const agrees = (head) =>
   `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, "F1=open")}\n`;
@@ -102,7 +103,7 @@ async function carryOut(context, setting, { named, checkout, meanwhile = async (
   const agreed = agreement(context);
   const stillHolds = async () => {
     const now = await context.status();
-    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && issueVersion(setting.issue) === named;
+    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.review.merge_base_sha === now.target.merge_base_sha && issueVersion(setting.issue) === named;
   };
   if (!(await stillHolds())) {
     return { carried: false, stopped: "before_start" };

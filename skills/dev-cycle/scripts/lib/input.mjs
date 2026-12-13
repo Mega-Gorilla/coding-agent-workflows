@@ -31,17 +31,23 @@ const firstLine = (text) => String(text).trim().split(/\r?\n/)[0].slice(0, 300);
 
 // Fetches, checks out, and writes the diff files. `source` is where the
 // commits are fetched from: the clone address of the repository the pull
-// request is against. `previousSha` is the head of the latest earlier review,
-// when there is one; a diff from it is added when that commit can be had and
-// comes before the head in its history.
+// request is against. `mergeBase` is where GitHub starts the whole diff of
+// the pull request; the diff starts there too, once Git confirms it is a
+// merge base of the base tip and the head. Without it, the one Git gives is
+// used. `previousSha` is the head of the latest earlier review, when there is
+// one, and `previousMergeBase` the merge base that review names; a diff from
+// that head is added when that commit can be had, comes before the head in
+// its history, and the merge base is still the same. Otherwise the step since
+// then would not make up the whole diff.
 // Returns { root, input, checkout, work, gitConfig, mergeBase, full, since,
 // previousSha, sinceUnavailable } where `full` and `since` are lists of diff
 // files (`since` is null when there is no earlier version to compare with).
 // `sinceUnavailable` says why an earlier version that was given is not
-// compared with: `earlier_head_not_fetched`, `earlier_head_not_ancestor`, or
-// `earlier_head_unverified`.
-export async function prepareInput({ root, source, headSha, baseSha, previousSha = null, withDiff, token = randomBytes(8).toString("hex"), env = process.env, run = runProcess }) {
-  for (const sha of [headSha, baseSha, ...(previousSha === null ? [] : [previousSha])]) {
+// compared with: `earlier_head_not_fetched`, `earlier_head_not_ancestor`,
+// `earlier_head_unverified`, `earlier_scope_unknown` (the earlier review
+// names no merge base), or `merge_base_changed`.
+export async function prepareInput({ root, source, headSha, baseSha, mergeBase: expectedMergeBase = null, previousSha = null, previousMergeBase = null, withDiff, token = randomBytes(8).toString("hex"), env = process.env, run = runProcess }) {
+  for (const sha of [headSha, baseSha, ...(previousSha === null ? [] : [previousSha]), ...(expectedMergeBase === null ? [] : [expectedMergeBase])]) {
     if (!SHA.test(sha)) {
       throw new InputError("invalid_commit", "a commit must be named by its complete SHA");
     }
@@ -122,9 +128,21 @@ export async function prepareInput({ root, source, headSha, baseSha, previousSha
   if (!withDiff) {
     return prepared;
   }
-  const mergeBase = (await must("no_merge_base", ["merge-base", baseSha, headSha])).trim();
-  if (!SHA.test(mergeBase)) {
+  // After criss-cross merges there can be more than one merge base, and Git
+  // and GitHub need not pick the same. The diff starts where GitHub starts
+  // it, because that is the merge base `status` compares with.
+  const mergeBases = (await must("no_merge_base", ["merge-base", "--all", baseSha, headSha])).split("\n").map((line) => line.trim()).filter(Boolean);
+  if (mergeBases.length === 0 || !mergeBases.every((sha) => SHA.test(sha))) {
     throw new InputError("no_merge_base", "the base branch and the head have no common commit");
+  }
+  const mergeBase = expectedMergeBase ?? mergeBases[0];
+  if (!mergeBases.includes(mergeBase)) {
+    throw new InputError("merge_base_mismatch", `GitHub starts the diff at ${mergeBase}, which Git does not find to be a merge base of the base branch and the head`);
+  }
+  if (previous !== null && previousMergeBase !== mergeBase) {
+    previous = null;
+    prepared.previousSha = null;
+    prepared.sinceUnavailable = previousMergeBase === null ? "earlier_scope_unknown" : "merge_base_changed";
   }
   // Git ending normally is what says the diff is whole: a diff that was cut
   // short comes with a failure.

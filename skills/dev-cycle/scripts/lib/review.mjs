@@ -14,7 +14,7 @@ import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } f
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList, withoutFences } from "./markers.mjs";
+import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
@@ -78,16 +78,20 @@ export function showCommand(path) {
 // request itself is passed on as it was written.
 // Why the whole diff is read and not the one since the earlier review, in
 // the words of the note. Nothing when there was no earlier review.
+// `earlier` is the head reviewed last, and `earlierBase` the merge base that
+// review names.
 const WHY_FULL = {
   no_earlier_review: () => "",
+  earlier_scope_unknown: () => "。前回のレビューの答えに、判定がどの PR 差分に対するものか（共通祖先）が書かれていないので、全体の差分を読みます",
+  merge_base_changed: ({ earlierBase, mergeBase }) => `。前回のレビューの後に、PR 全体の差分の起点（共通祖先）が ${earlierBase} から ${mergeBase} に変わり、前回の判定が見ていない差分があるかもしれないので、全体の差分を読みます`,
   same_head: () => "。前回のレビューと同じ版なので、全体の差分を読みます",
   new_chat: () => "。このチャットは前回のレビューを見ていないので、全体の差分を読みます",
-  earlier_head_not_fetched: (earlier) => `。前回レビューした版（${earlier}）を取得できなかったので、前回からの差分は作っていません`,
-  earlier_head_not_ancestor: (earlier) => `。前回レビューした版（${earlier}）は、この HEAD の履歴にない（履歴が書き換えられた）ので、前回からの差分は作っていません`,
-  earlier_head_unverified: (earlier) => `。前回レビューした版（${earlier}）が、この HEAD の履歴にあるかどうかを確かめられなかったので、前回からの差分は作っていません`,
+  earlier_head_not_fetched: ({ earlier }) => `。前回レビューした版（${earlier}）を取得できなかったので、前回からの差分は作っていません`,
+  earlier_head_not_ancestor: ({ earlier }) => `。前回レビューした版（${earlier}）は、この HEAD の履歴にない（履歴が書き換えられた）ので、前回からの差分は作っていません`,
+  earlier_head_unverified: ({ earlier }) => `。前回レビューした版（${earlier}）が、この HEAD の履歴にあるかどうかを確かめられなかったので、前回からの差分は作っていません`,
 };
 
-function locationNote({ kind, prepared, headSha, scope = null, earlier = null }) {
+function locationNote({ kind, prepared, headSha, scope = null, earlier = {} }) {
   const lines = [
     "（ヘルパーからの補足）このレビューのために、次の場所を用意しました。どれも読み取り専用です。書き込めるのは、現在の作業フォルダーだけです。",
     "",
@@ -100,11 +104,12 @@ function locationNote({ kind, prepared, headSha, scope = null, earlier = null })
   }
   const range = (parts) => (parts.length === 1 ? `${parts[0].path}（1 個）` : `${parts[0].path} から ${parts.at(-1).file} まで（${parts.length} 個）`);
   lines.push(`- コードの差分（${prepared.mergeBase} から ${headSha} まで）: ${range(prepared.full)}`);
+  lines.push(`- PR 全体の差分の範囲（共通祖先から HEAD まで）: ${prepared.mergeBase}..${headSha}`);
   if (prepared.since) {
     lines.push(`- 前回レビューした版からの差分（${prepared.previousSha} から ${headSha} まで）: ${range(prepared.since)}`);
   }
   const name = scope.required === "since" ? "前回レビューした版からの差分" : "コードの差分";
-  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason](earlier) : ""}。`);
+  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason]({ ...earlier, mergeBase: prepared.mergeBase }) : ""}。`);
   lines.push(
     `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[scope.required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
@@ -114,51 +119,9 @@ function locationNote({ kind, prepared, headSha, scope = null, earlier = null })
   return lines.join("\n");
 }
 
-// A code span, or an HTML comment, whichever starts first. A code span is a
-// run of backticks up to the next run of the same length within the
-// paragraph; "<!--" in it is shown as it is. A comment that is not closed
-// hides the rest.
-const SPAN_OR_COMMENT = /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/g;
-
-// The lines of an answer that are read as what it says: not those in a code
-// block, which show an example, and not those in an HTML comment, which
-// GitHub does not show.
-function shownLines(text) {
-  return withoutFences(String(text ?? "").replace(/\r\n?/g, "\n"))
-    .replace(SPAN_OR_COMMENT, (found) => (found.startsWith("<!--") ? "" : found))
-    .split("\n")
-    .map((line) => line.trimEnd());
-}
-
 // The headings every answer has, also when there is nothing to put under
 // them: what was checked, what was not, and who ran which test.
 const REQUIRED_SECTIONS = ["### 確認した範囲", "### 未確認事項", "### 検証"];
-
-// The lines under one heading, up to the next heading of the same level or
-// above, for each place the heading is used.
-function sectionLines(lines, heading) {
-  const found = [];
-  let inside = false;
-  for (const line of lines) {
-    if (/^#{1,3} /.test(line)) {
-      inside = line === heading;
-    } else if (inside) {
-      found.push(line);
-    }
-  }
-  return found;
-}
-
-// The range a code review says it read: the value of its one line
-// "- 読んだ差分: <from>..<head>", or null. The answer has no other such line
-// anywhere, and this one is in the section of what it checked.
-const RANGE_LINE = /^- 読んだ差分: (.*)$/;
-function statedRange(text) {
-  const lines = shownLines(text);
-  const anywhere = lines.filter((line) => RANGE_LINE.test(line));
-  const there = sectionLines(lines, REQUIRED_SECTIONS[0]).map((line) => RANGE_LINE.exec(line)).filter(Boolean);
-  return anywhere.length === 1 && there.length === 1 ? there[0][1].trim() : null;
-}
 
 // The findings a new answer has to name, as open or resolved: those still
 // open in the latest record of the request's workflow, and those the request
@@ -339,7 +302,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
   // Codex is started and again before its answer is posted, because a push
   // or a trusted post can arrive while Codex is working.
   const mismatch = ({ snapshot, status }, stage) => {
-    const current = { head_sha: snapshot.pr.head_sha, base_sha: snapshot.base_sha };
+    const current = { head_sha: snapshot.pr.head_sha, base_sha: snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: snapshot.merge_base_sha ?? null } : {}) };
     if (snapshot.pr.state !== "open") {
       return ["failed", { reason: "pull_request_not_open", current }];
     }
@@ -357,6 +320,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     if (kind === "consistency" && request.base_sha !== current.base_sha) {
       return ["stale", { reason: current.base_sha ? "base_changed" : "base_unknown", stage, current }];
+    }
+    // The same head with another merge base has another diff. An answer
+    // about the one the request names is not about the one there is now.
+    if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
+      return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
     if (existing) {
       return ["duplicate", described(existing)];
@@ -431,14 +399,18 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         return answer(result, { ...why, ...revisionOf(unusable), web_search: search });
       }
     }
-    // The head the latest review was of, for the diff "since last time".
-    // When that review was of this same head, nothing changed since: the
-    // whole diff is read again, not the step before it.
-    const lastReviewed = usedRecords(snapshot).findLast((record) => record.type === "review")?.data.head_sha ?? null;
+    // The head the latest review was of, for the diff "since last time", and
+    // the merge base that review names. When that review was of this same
+    // head, nothing changed since: the whole diff is read again, not the step
+    // before it. When it names another merge base, or none, the step since
+    // then does not make up the whole diff there is now.
+    const lastReview = usedRecords(snapshot).findLast((record) => record.type === "review") ?? null;
+    const lastReviewed = lastReview?.data.head_sha ?? null;
+    const earlierBase = lastReview ? statedMergeBase(lastReview.event.body, lastReviewed) : null;
     const previousSha = kind === "code" && lastReviewed !== headSha ? lastReviewed : null;
     let prepared;
     try {
-      prepared = await prepare({ root, source, headSha, baseSha, previousSha, withDiff: kind === "code", run: launch.run });
+      prepared = await prepare({ root, source, headSha, baseSha, mergeBase: kind === "code" ? request.merge_base_sha : null, previousSha, previousMergeBase: earlierBase, withDiff: kind === "code", run: launch.run });
     } catch (error) {
       if (error instanceof InputError) {
         return answer(error.code === "cancelled" ? "cancelled" : "failed", { reason: error.code, detail: error.message, web_search: search });
@@ -454,11 +426,21 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let scope = null;
     const diffScope = (resuming) => {
       const required = resuming && prepared.since ? "since" : "full";
-      const fullReason = lastReviewed === null ? "no_earlier_review" : lastReviewed === headSha ? "same_head" : (prepared.sinceUnavailable ?? "new_chat");
+      const fullReason =
+        lastReviewed === null
+          ? "no_earlier_review"
+          : earlierBase === null
+            ? "earlier_scope_unknown"
+            : earlierBase !== prepared.mergeBase
+              ? "merge_base_changed"
+              : lastReviewed === headSha
+                ? "same_head"
+                : (prepared.sinceUnavailable ?? "new_chat");
       return {
         required,
         from: required === "since" ? prepared.previousSha : prepared.mergeBase,
         head: headSha,
+        merge_base: prepared.mergeBase,
         files: prepared[required].length,
         ...(required === "full" ? { full_reason: fullReason } : {}),
       };
@@ -510,11 +492,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           return { stop: ["invalid_output", { reason: "diff_not_delivered", diff: { ...scope, undelivered: undelivered.map((part) => part.file) } }] };
         }
         diff = scope;
-        if (statedRange(value.last_message) !== `${scope.from}..${scope.head}`) {
-          // What was read has to be on GitHub with the review. Only the
-          // helper knows it, and it posts the answer as it is. The range has
-          // to be on its own line, so that a right range elsewhere in the
-          // answer does not stand for a wrong one there.
+        if (statedValue(value.last_message, READ_RANGE) !== `${scope.from}..${scope.head}` || statedValue(value.last_message, PULL_REQUEST_RANGE) !== `${prepared.mergeBase}..${scope.head}`) {
+          // What was read, and which whole diff the decision is for, have to
+          // be on GitHub with the review: `status` counts an approval only
+          // for that merge base. Only the helper knows them, and it posts the
+          // answer as it is. Each range has to be on its own line, so that a
+          // right range elsewhere in the answer does not stand for a wrong
+          // one there.
           return { stop: ["invalid_output", { reason: "diff_range_not_stated" }], diff };
         }
       }
@@ -533,7 +517,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           ...started,
           repository: name,
           number: target.number,
-          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, earlier: lastReviewed })}`,
+          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, earlier: { earlier: lastReviewed, earlierBase } })}`,
           search: search.setting,
           read: [prepared.input],
           cwd: prepared.work,
@@ -645,7 +629,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       const again = await read();
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
-      latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
+      latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
       outside = request.outside_decision !== latest.outside_decision;
       // A trusted post that the request did not know about was made before
       // this answer. `status` sees that from the records alone, and does
@@ -678,7 +662,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (!first) {
       return done("failed", { reason: "post_not_verified", comment: mine });
     }
-    const moved = latest.head_sha !== headSha ? "head_changed" : kind === "consistency" && latest.base_sha !== baseSha ? "base_changed" : null;
+    const moved =
+      latest.head_sha !== headSha
+        ? "head_changed"
+        : kind === "consistency" && latest.base_sha !== baseSha
+          ? "base_changed"
+          : kind === "code" && latest.merge_base_sha !== prepared.mergeBase
+            ? "merge_base_changed"
+            : null;
     if (moved) {
       return done("stale", { reason: moved, stage: "after_post", current: latest, ...outcome });
     }
