@@ -15,7 +15,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 | Placeholder | Where it comes from |
 | --- | --- |
-| header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
+| header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.other_merge_base_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
 | header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
 | 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. When `state_reasons` has `merge_base_changed`: the whole diff again, because a change of the base branch changed what the pull request holds; name the merge base the last review named and the one now. With `review_scope_unknown`: the whole diff again, because the last review does not say which diff its decision was for. Which diff the reviewer reads is the helper's to say, in its note |
@@ -27,7 +27,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
 
-`target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it.
+`target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.other_merge_base_review` names the newest code review that was about another merge base, or `none`; copy it as it is.
 
 ## Findings that are still open
 
@@ -52,6 +52,7 @@ Use this for the first review and for every re-review.
 kind: code
 head_sha: <head_sha>
 merge_base_sha: <merge_base_sha>
+other_merge_base_review: <other_merge_base_review>
 workflow_id: <new か ID>
 responds_to: <responds_to>
 outside_decision: <outside_decision>
@@ -169,7 +170,7 @@ finding_statuses: <F1=open,F2=resolved のような一覧。指摘が一度も�
 
 ### After a cleanup
 
-When `cleanup.record` is the only change since the approval (its `before_head_sha` is the approved SHA and its `after_head_sha` is the current HEAD), narrow the review. Replace 「この変更」 and step 3 of 進め方:
+When `cleanup.record` is the only change since the approval (its `before_head_sha` is the approved SHA and its `after_head_sha` is the current HEAD), and the approval was for the merge base there is now (`review.merge_base_sha` is `target.merge_base_sha`, and not null), narrow the review. Replace 「この変更」 and step 3 of 進め方:
 
 ```markdown
 ## この変更
@@ -187,7 +188,7 @@ When `cleanup.record` is the only change since the approval (its `before_head_sh
 3. 見るのは、承認済みの版からいまの HEAD までの差分だけです。観点は 2 つです。動作が変わっていないか。整理の範囲を超えていないか。「確認した範囲」には、整理差分だけを確かめたことと、動作が保たれたと判断した根拠を書いてください。PR 全体を確かめたとは書かないでください。「PR 全体の差分」の行は、判定の対象を示すものなので、ほかのレビューと同じように書いてください。
 ```
 
-If anything else was pushed after the approval, ask for an ordinary review.
+If anything else was pushed after the approval, or the merge base is not the one the approval names, ask for an ordinary review: the step since the approved head would then leave part of the pull request unreviewed.
 
 ### While a rework is proposed
 

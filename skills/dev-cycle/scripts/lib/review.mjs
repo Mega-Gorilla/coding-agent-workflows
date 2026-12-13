@@ -333,9 +333,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // written before something changed: a review arrived, or a trusted post.
     const expected = status.request[kind];
     const workflows = expected ? [expected.workflow_id, ...(expected.resumable_workflow_id ? [expected.resumable_workflow_id] : [])] : [];
-    if (!workflows.includes(request.workflow_id) || request.responds_to !== status.request.responds_to) {
+    // A code review names the newest review about another merge base too: a
+    // new one came in between when the base branch changed back and forth.
+    const otherReview = kind === "code" && expected ? { other_merge_base_review: expected.other_merge_base_review } : {};
+    if (!workflows.includes(request.workflow_id) || request.responds_to !== status.request.responds_to || (kind === "code" && expected && request.other_merge_base_review !== expected.other_merge_base_review)) {
       const reason = expected ? "records_changed" : kind === "consistency" ? "head_not_approved" : "workflow_unclear";
-      return ["stale", { reason, stage, current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null } }];
+      return ["stale", { reason, stage, current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null, ...otherReview } }];
     }
     // The findings it carries are the ones `status` names now. One left out
     // would not be asked about, and the answer could not be checked for it.
@@ -662,13 +665,19 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (!first) {
       return done("failed", { reason: "post_not_verified", comment: mine });
     }
+    // As before posting, a version that cannot be read now is not called a
+    // change.
     const moved =
       latest.head_sha !== headSha
         ? "head_changed"
         : kind === "consistency" && latest.base_sha !== baseSha
-          ? "base_changed"
+          ? latest.base_sha
+            ? "base_changed"
+            : "base_unknown"
           : kind === "code" && latest.merge_base_sha !== prepared.mergeBase
-            ? "merge_base_changed"
+            ? latest.merge_base_sha
+              ? "merge_base_changed"
+              : "merge_base_unknown"
             : null;
     if (moved) {
       return done("stale", { reason: moved, stage: "after_post", current: latest, ...outcome });

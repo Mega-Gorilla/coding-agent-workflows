@@ -64,7 +64,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 - **記録の読み方** — 記録は、コメントの本文にある `<!-- coding-agent-…:v1 … -->` です。項目が欠けている、値の形が違う、1 つのコメントに複数ある、といった記録は使わず、`diagnostics` に出します。コードブロックの中に例として書かれた記録は、記録として読みません。
 - **読み取りの途中の変化** — 最初に `HEAD` と base の先頭を読み、最後にもう一度読みます。途中で変わっていたら、最初から読み直します。3 回続けて変わった場合は、状態を返さず、エラー（`changed_while_reading`）にします。`status` が返った後に版が変わることは防げません。`ready` を受けて進む側は、`target` の 2 つの版を固定して、確かめ直します。
 - **流れの選び方** — 完了していない流れが 1 つあれば、その流れを使います。以前に承認された別の流れがあっても、追い越しません。レビュー記録がまだない流れは、`waiting_review` になります。整合性の確認だけがある流れへの対応記録は、確認への対応なので、流れとして数えません。完了していない流れがなければ、最も新しい記録の流れを使います。
-- **承認** — `head_sha` が現在の `HEAD` と一致し、答えに書かれた共通祖先が現在の共通祖先と一致する承認だけを、承認として扱います。そうでない場合は、`waiting_review` を返し、PR 全体の差分を読み直すレビューを求めます。理由は、共通祖先が変わった（`merge_base_changed`）、答えに共通祖先が書かれていない（`review_scope_unknown`。この決まりより前のヘルパーの答えと、ヘルパーを通さずに投稿された答えを含む）、現在の共通祖先を読めない（`merge_base_unknown`）のどれかです。
+- **承認** — `head_sha` が現在の `HEAD` と一致し、答えに書かれた共通祖先が現在の共通祖先と一致する承認だけを、承認として扱います。そうでない場合は、`waiting_review` を返し、PR 全体の差分を読み直すレビューを求めます。理由は、共通祖先が変わった（`merge_base_changed`）、答えに共通祖先が書かれていない（`review_scope_unknown`。この決まりより前のヘルパーの答えと、ヘルパーを通さずに投稿された答えを含む）、現在の共通祖先を読めない（`merge_base_unknown`）、`HEAD` が変わった（`head_changed_after_approval`）のどれかです。共通祖先は、`HEAD` より先に照合します。承認の後に整理などを push し、同じ間に共通祖先も変わった場合に、整理差分だけのレビューで済ませないためです。
 - **共通祖先** — PR 全体の差分は、`HEAD` と base ブランチの現在の先頭の共通祖先から始まります。base ブランチが変わると、`HEAD` が同じでも、差分が増えたり減ったりします。`status` は、GitHub の比較（`compare/<base の先頭>...<HEAD>`）から共通祖先を読みます。読めない場合は、GitHub を読めなかったものとして、終了コード 1 にします。base ブランチの先頭を読めない場合だけ、`null` にします。コードレビューの答えは、判定の対象を `- PR 全体の差分: <共通祖先>..<HEAD>` の行で示します（下の「`review`」の「差分を読んだことの確認」）。base ブランチが進んでも共通祖先が変わらなければ、PR の差分は同じなので、承認はそのまま使います（整合性の確認は、base の先頭が変わったので、やり直します）。
 - **古い `HEAD` へのレビュー** — 最新のレビュー記録が古い `HEAD` を対象にした指摘か質問で、対応の記録がない場合は、`waiting_review` を返します。現在の `HEAD` にはレビューがないためです。指摘の一覧は、出力に残します。
 - **対応の記録** — `reviewed_head_sha` がレビュー記録の `head_sha` と一致する記録だけを、そのレビューへの対応として扱います。一致しない記録は使わず、`diagnostics` に出します。`result_head_sha` が現在の `HEAD` と一致しない対応は、現在の結果として扱いません。この場合は、`blocked` でも停止にせず、`waiting_review` を返します。
@@ -240,6 +240,7 @@ Git が必要です。レビュー用チェックアウトと差分を、Git で
 kind: code
 head_sha: 0000000000000000000000000000000000000000
 merge_base_sha: 1111111111111111111111111111111111111111
+other_merge_base_review: none
 workflow_id: new
 responds_to: issue_comment:123
 outside_decision: none
@@ -254,6 +255,7 @@ carried_findings: none
 | `kind` | `code` か `consistency`。`--kind` と同じ値 | — |
 | `head_sha` | 完全な `HEAD` SHA | `target.head_sha` |
 | `merge_base_sha` | PR 全体の差分の起点（共通祖先）の SHA。`code` のときだけ書く | `target.merge_base_sha` |
+| `other_merge_base_review` | いまの共通祖先と違う共通祖先を対象にした（または対象を書いていない）コードレビューの記録のうち、最も新しいものの ID。なければ `none`。`code` のときだけ書く | `request.code.other_merge_base_review` |
 | `base_sha` | base ブランチの先頭の SHA。`consistency` のときだけ書く | `target.base_sha` |
 | `workflow_id` | 続ける流れの ID。新しい流れを始めるコードレビューでは `new` | `request.code.workflow_id`、または `request.consistency.workflow_id` |
 | `responds_to` | この依頼が応える、最新の信頼できる投稿の ID。なければ `none` | `request.responds_to` |
@@ -272,7 +274,7 @@ carried_findings: none
 
 ### 依頼識別子
 
-依頼識別子は、依頼の種類、リポジトリと PR 番号、`workflow_id`、`head_sha`、`base_sha`、`responds_to`、`outside_decision`、コードレビューでは `merge_base_sha` から計算した、32 文字の値です。同じ依頼からは、いつも同じ値ができます。どの値も GitHub の記録から読み直せるので、手元の情報を失っても、同じ依頼かどうかを見分けられます。
+依頼識別子は、依頼の種類、リポジトリと PR 番号、`workflow_id`、`head_sha`、`base_sha`、`responds_to`、`outside_decision`、コードレビューでは `merge_base_sha` と `other_merge_base_review` から計算した、32 文字の値です。同じ依頼からは、いつも同じ値ができます。どの値も GitHub の記録から読み直せるので、手元の情報を失っても、同じ依頼かどうかを見分けられます。
 
 ヘルパーは、投稿するコメントの末尾に、依頼識別子を 1 行で加えます。
 
@@ -284,9 +286,9 @@ carried_findings: none
 - この 1 行は、複数行で書く記録とは形が違うので、記録としては読まれません。1 つのコメントにある記録は、1 つのままです。
 - 依頼識別子として読むのは、コメントの最後の行だけです。Codex の答えにこの形の行が含まれている場合は、投稿しません。
 - 同じ依頼識別子の答えが複数ある場合は、最初の 1 件だけを使います。`status` は、後の答えを使わず、`diagnostics` に `repeated_request` として出します。
-- 依頼識別子は、答えの記録（種類、`HEAD`、base、`workflow_id`）、コードレビューでは答えに書かれた共通祖先と、答えより前にある最も新しい信頼できる投稿、外からの判定から、計算し直せます。`status` は、計算し直した値と合わない答えを使いません（`outdated_request`）。package 0.5.0 までのヘルパーは、`outside_decision` を含めずに計算していました。package 0.10.0 までのヘルパーは、コードレビューの `merge_base_sha` を含めずに計算していました。それらの値が付いた答えも、これまでどおりに読みます。ただし、共通祖先が書かれていない承認は、承認として扱いません（上の「`status`」の「承認」）。
+- 依頼識別子は、答えの記録（種類、`HEAD`、base、`workflow_id`）、コードレビューでは答えに書かれた共通祖先と、答えより前にある、別の共通祖先を対象にした最も新しいコードレビュー、答えより前にある最も新しい信頼できる投稿、外からの判定から、計算し直せます。`status` は、計算し直した値と合わない答えを使いません（`outdated_request`）。package 0.5.0 までのヘルパーは、`outside_decision` を含めずに計算していました。package 0.10.0 までのヘルパーは、コードレビューの `merge_base_sha` を含めずに計算していました。それらの値が付いた答えも、これまでどおりに読みます。ただし、共通祖先が書かれていない承認は、承認として扱いません（上の「`status`」の「承認」）。
 
-コミットが変わらない再レビュー（Codex の質問にコメントで回答した後など）は、`responds_to` が変わるので、新しい依頼識別子になります。base ブランチが変わって共通祖先が変わった後の再レビューは、`merge_base_sha` が変わるので、投稿がなくても新しい依頼識別子になり、`duplicate` で止まりません。同じ `HEAD` と共通祖先で、新しい投稿がないまま依頼し直した場合は、同じ依頼として扱い、既存の答えを返します。
+コミットが変わらない再レビュー（Codex の質問にコメントで回答した後など）は、`responds_to` が変わるので、新しい依頼識別子になります。base ブランチが変わって共通祖先が変わった後の再レビューは、`merge_base_sha` が変わるので、投稿がなくても新しい依頼識別子になり、`duplicate` で止まりません。base ブランチを元に戻して、前の共通祖先に戻った場合も、その間に別の共通祖先のレビューがあれば、`other_merge_base_review` が変わるので、新しい依頼識別子になります。同じ `HEAD` と共通祖先で、新しい投稿がないまま依頼し直した場合は、同じ依頼として扱い、既存の答えを返します。
 
 ### 答えたモデルの表示
 
@@ -312,7 +314,7 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 2. その PR のロックを取ります。同じ PR のレビューとマージ後の処理は、1 件ずつ行います。
 3. GitHub の記録を読み直します。PR が開いていること、依頼の `head_sha`（コードレビューでは `merge_base_sha`、整合性の確認では `base_sha` も）が現在の値と同じことを確かめます。
 4. 同じ依頼識別子の答えが既にあれば、投稿せずに、その答えを返します（`duplicate`）。
-5. 依頼の `workflow_id`、`responds_to`、`outside_decision` が、現在の記録から決まる値と同じことを確かめます。違う場合は、依頼を書いた後に記録が変わっているので、Codex を起動しません（`stale`）。
+5. 依頼の `workflow_id`、`responds_to`、`outside_decision`（コードレビューでは `other_merge_base_review` も）が、現在の記録から決まる値と同じことを確かめます。違う場合は、依頼を書いた後に記録が変わっているので、Codex を起動しません（`stale`）。
 6. プロジェクトのチャットを使えることを確かめます（下の「[チャットの扱い](#チャットの扱いlibchatsmjs)」）。コードレビューは一時チャットで行いますが、その先に進むにはプロジェクトのチャットが要るので、使えない場合は、どの種類のレビューも始めません（`no_project_chat`）。登録がない場合と、登録したチャットを Codex が持っていない場合は、進みます。整合性の確認で作ります。
 7. レビュー用チェックアウトと、コードレビューでは差分のファイルを用意します。全体の差分は、依頼の共通祖先から作ります。Git でも、それが base の先頭と `HEAD` の共通祖先の 1 つであることを確かめます（そうでなければ `merge_base_mismatch`）。前回からの差分は、前回のレビューの答えに書かれた共通祖先が同じ場合だけ作ります。
 8. 種類に合うチャットを再開（または作成）し、依頼文を渡します（プロジェクトのチャットは「[プロジェクトのチャットを作る](#プロジェクトのチャットを作る)」）。権限の設定、絞った環境、作業ルート、Web 検索の設定は、毎回同じ方法で渡します。
@@ -353,11 +355,11 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 | `reason` | `result` | 意味 |
 | --- | --- | --- |
 | `head_changed`、`base_changed`、`base_unknown` | `stale` | `HEAD` か base ブランチの先頭が、依頼と違う。base の先頭を読めない |
-| `merge_base_changed`、`merge_base_unknown` | `stale` | コードレビューで、PR 全体の差分の起点（共通祖先）が、依頼と違う。または、base の先頭を読めず、共通祖先が分からない。投稿の後に変わった場合は、答えは残るが、`status` はそれを承認として使わない |
+| `merge_base_changed`、`merge_base_unknown` | `stale` | コードレビューで、PR 全体の差分の起点（共通祖先）が、依頼と違う。または、base の先頭を読めず、共通祖先が分からない。投稿の後に変わった場合は、答えは残るが、`status` はそれを承認として使わない。投稿の後に読めなくなった場合も、変わったとは言わず、`merge_base_unknown` を返す（整合性の確認の base も同じで、`base_unknown`） |
 | `outside_decision` | `stale` | 依頼を書いた後に、ヘルパーの外から判定が投稿された。種類、流れ、判定の内容は問わない。ほかの理由より先に返す。`dev-cycle` は、止まってユーザーに尋ねる |
 | `carried_findings_changed` | `stale` | 依頼の `carried_findings` が引き継ぐ指摘が、`status` の `carried` と合わない。欠けた指摘はレビュアーに渡らず、答えも確かめられないので、Codex を起動しない。`current.carried` に、引き継ぐべき指摘（`<投稿の ID>/<ID>`）を出す |
 | `carried_id_conflict` | `stale` | 依頼の `carried_findings` が付けた ID が、決まりに合わない。依頼と同じ流れの指摘の ID を変えた。または、別の流れの指摘に、依頼の流れの記録が使う ID を付けた。Codex を起動しない。`current.conflicts` に、合わない項目（`<付けた ID>=<投稿の ID>/<そこでの ID>`）を出す |
-| `records_changed` | `stale` | 依頼の `workflow_id` か `responds_to` が、現在の記録と合わない。依頼を書いた後や、Codex の実行中に、信頼できる投稿が加わった |
+| `records_changed` | `stale` | 依頼の `workflow_id` か `responds_to`（コードレビューでは `other_merge_base_review` も）が、現在の記録と合わない。依頼を書いた後や、Codex の実行中に、信頼できる投稿が加わった |
 | `head_not_approved` | `stale` | 整合性の確認を依頼したが、現在の `HEAD` が承認されていない |
 | `workflow_unclear` | `stale` | 完了していない流れが複数ある |
 | `no_record`、`multiple_records`、`wrong_record_type`、`malformed_record`、`empty_answer` | `invalid_output` | 記録がない、複数ある、種類が依頼と違う、形が正しくない、答えが空である |

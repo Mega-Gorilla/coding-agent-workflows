@@ -17,7 +17,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { marker } from "./fixtures.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
@@ -66,7 +66,7 @@ const issueVersion = (issue) => `${issue.edited_at} ${issue.comments.at(-1)?.id 
 async function reviewNow(context, setting, answer) {
   const now = await context.status();
   await context.setState({ answer: answer(now.target.head_sha) });
-  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to });
+  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to, other_merge_base_review: now.request.code.other_merge_base_review });
   return context.run(file, "code", { fetchFrom: setting.remote });
 }
 
@@ -92,7 +92,8 @@ function agreement(context) {
 }
 
 // Rework, step 3, of the `dev-cycle` Skill: the agreement holds only while the
-// review that gave it is the newest one and about the current head, while
+// review that gave it is the newest one and about the current head and the
+// merge base there is now, which has to be known, while
 // nothing stops the flow, and while the Issue is the version the proposal
 // named. That is checked before anything is done, and once more right before
 // each write to an Issue: the edit of the named one, and the one opened for
@@ -103,7 +104,7 @@ async function carryOut(context, setting, { named, checkout, meanwhile = async (
   const agreed = agreement(context);
   const stillHolds = async () => {
     const now = await context.status();
-    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.review.merge_base_sha === now.target.merge_base_sha && issueVersion(setting.issue) === named;
+    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && issueVersion(setting.issue) === named;
   };
   if (!(await stillHolds())) {
     return { carried: false, stopped: "before_start" };
@@ -284,6 +285,31 @@ test("83: an Issue changed since the version the proposal named is not edited", 
     const setting = await world(context);
     const { a, named } = await agreedOnA(context, setting);
     setting.issue.comments.push({ id: 900, body: "条件を足します。" });
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(result, { carried: false, stopped: "before_start" });
+    nothingWritten(setting);
+    assert.equal(context.world.head, a);
+  });
+});
+
+test("83: an agreement that names no merge base is not carried out while the base branch cannot be read", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const a = context.world.head;
+    const first = await reviewNow(context, setting, asksForChanges("F1=open"));
+    assert.equal(first.result, "posted", first.reason);
+    const named = propose(context, setting, a);
+    // An agreement in the form of the helpers before the merge base was
+    // written: no line for the diff of the pull request, and the identifier
+    // of a request without it.
+    const now = await context.status();
+    const id = requestId({ repository: now.target.repository, number: now.target.number, kind: "code", head_sha: a, base_sha: null, workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to, outside_decision: now.request.outside_decision });
+    context.world.comment(`${agrees(a).replace("- PR 全体の差分: {pr_range}\n", "").replace("{diff_range}", `${now.target.merge_base_sha}..${a}`)}\nReviewer: Codex (model-x.1)\n\n${requestIdLine(id)}\n`);
+    // The tip of the base branch cannot be read: neither merge base is known,
+    // and the two are equal only as nothing.
+    context.world.base = null;
+    const unknown = await context.status();
+    assert.deepEqual([unknown.next, unknown.review.latest.event, agreement(context), unknown.review.for_current_head, unknown.review.merge_base_sha, unknown.target.merge_base_sha], ["followup", agreement(context), `issue_comment:${context.world.comments.at(-1).id}`, true, null, null]);
     const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(result, { carried: false, stopped: "before_start" });
     nothingWritten(setting);

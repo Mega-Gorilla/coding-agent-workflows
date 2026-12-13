@@ -81,11 +81,14 @@ const KIND_OF_RECORD = Object.fromEntries(Object.entries(KINDS).map(([kind, { re
 // Its merge base is the one its answer says the decision is for, which the
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
-// those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body) {
+// those, so their answers are read as they were then. `earlier` holds the
+// records used before the answer, which give the newest code review about
+// another merge base.
+function possibleRequestIds(snapshot, marker, before, body, earlier) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
+  const otherReview = mergeBase === null ? null : otherMergeBaseReview(earlier, mergeBase);
   return workflows.flatMap((workflow) => {
     const fields = {
       repository: snapshot.repository,
@@ -97,8 +100,16 @@ function possibleRequestIds(snapshot, marker, before, body) {
       responds_to: before.responds_to,
     };
     const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
-    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase }), ...ids];
+    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, other_merge_base_review: otherReview }), ...ids];
   });
+}
+
+// The newest code review among `records` that was not about `mergeBase`:
+// one whose answer names another merge base, or none. A request names it, so
+// that a review asked for again after the base branch went back to an earlier
+// merge base is not the request answered before the other review came.
+function otherMergeBaseReview(records, mergeBase) {
+  return records.findLast((record) => record.type === "review" && statedMergeBase(record.event.body, record.data.head_sha) !== mergeBase)?.event.id ?? "none";
 }
 
 // Reads every post in time order. A record is used only when its post is
@@ -165,7 +176,7 @@ function readRecords(snapshot) {
         // unanswered.
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) {
+        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, event.body, records).includes(posted)) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, ...before });
         } else {
           if (posted !== null) {
@@ -261,13 +272,13 @@ function carriedFrom(latest, workflowId, findings, passed) {
   return [...open, ...passed.map(({ event, id, workflow_id }) => ({ event, id, workflow_id }))];
 }
 
-function requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers }) {
+function requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, otherReview }) {
   const { workflow, latestReview, ambiguous } = selection;
   const decision = latestReview ? latestReview.data.decision : null;
   const unfinished = Boolean(workflow) && (decision === null || decision === "changes_requested" || decision === "commented");
   let code = null;
   if (!ambiguous) {
-    code = { workflow_id: unfinished ? workflow.id : "new" };
+    code = { workflow_id: unfinished ? workflow.id : "new", other_merge_base_review: otherReview };
     const latest = latestReview ? { event: latestReview.event.id, workflow_id: latestReview.data.workflow_id } : null;
     code.carried = carriedFrom(latest, code.workflow_id, latestReview ? parseStatusList(latestReview.data.finding_statuses) : [], skipped);
     if (decision === "blocked") {
@@ -635,13 +646,12 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, later, b
   if (unanswered(skipped)) {
     return ["waiting_fix", "passed_over_findings"];
   }
-  if (latestReview.data.head_sha !== head) {
-    return ["waiting_review", "head_changed_after_approval"];
-  }
   // An approval is for the diff from the merge base its answer names. When
   // the base branch changed, the same head can have changes it did not see,
   // or fewer. A review that names none, or a merge base that cannot be read,
-  // shows nothing of the kind, so the whole diff is reviewed again.
+  // shows nothing of the kind, so the whole diff is reviewed again. This comes
+  // before a new head: a review of what was pushed since, such as a cleanup,
+  // would leave the rest of the new diff unseen.
   if (!mergeBase) {
     return ["waiting_review", "merge_base_unknown"];
   }
@@ -650,6 +660,9 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, later, b
   }
   if (reviewedFrom !== mergeBase) {
     return ["waiting_review", "merge_base_changed"];
+  }
+  if (latestReview.data.head_sha !== head) {
+    return ["waiting_review", "head_changed_after_approval"];
   }
   if (blockingReview) {
     return ["waiting_fix", "formal_review_requests_changes"];
@@ -739,7 +752,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     state_reasons: [],
     next: null,
     project_chat: projectChat,
-    request: requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers }),
+    request: requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, otherReview: otherMergeBaseReview(of("review"), mergeBase) }),
     // Whether a review of this pull request may use web search. `review`
     // starts Codex with exactly this setting.
     web_search: decideSearch({ kind: "code", trusted: pullRequestTrust(snapshot).trusted, visibility: snapshot.pr.visibility ?? null, choice: search.choice ?? null, problem: search.problem ?? null }),

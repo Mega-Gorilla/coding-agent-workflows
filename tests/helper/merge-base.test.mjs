@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
@@ -49,8 +49,9 @@ async function review(context, decision = "approved", fields = {}) {
   const now = await context.status();
   const fresh = now.request.code.workflow_id === "new" && context.world.comments.some((comment) => comment.body.includes(WORKFLOW));
   await context.answers(decision, { workflow_id: now.request.code.workflow_id === "new" ? (fresh ? randomUUID() : WORKFLOW) : now.request.code.workflow_id, ...fields });
-  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to });
-  return context.run(file);
+  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to, other_merge_base_review: now.request.code.other_merge_base_review });
+  const result = await context.run(file);
+  return { ...result, file };
 }
 
 // The records that follow an approval: a cleanup with nothing to clean, and
@@ -173,22 +174,111 @@ test("a merge base that changes during a review, or before a run is repeated, do
   });
 });
 
-test("an approval that names no merge base is reviewed again on the whole diff, also after local notes are lost", async () => {
+test("an approval that names no merge base is reviewed again on the whole diff, and the records alone decide it", async () => {
   await lab(async (context) => {
-    const { B, H } = await startOnB(context);
+    const { A, B, H } = await startOnB(context);
     // An approval posted without the helper, or by one from before the line
     // was asked for, does not say which diff it was about.
     context.world.comment(`${marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: H, finding_statuses: "none" })}\n`);
     const before = await context.status();
     assert.deepEqual([before.state, before.state_reasons, before.review.merge_base_sha, before.request.consistency], ["waiting_review", ["review_scope_unknown"], null, null]);
-    // Nothing kept on this computer is needed to tell.
-    await rm(join(context.home, "logs"), { recursive: true, force: true });
-    await rm(join(context.home, "pull-request-chats.json"), { force: true });
-    assert.deepEqual(await context.status(), before);
 
     const next = await review(context);
     assert.deepEqual([next.result, next.diff.from, next.diff.merge_base, next.diff.full_reason], ["posted", B, B, "earlier_scope_unknown"]);
     assert.ok(rangeLine((await starts(context)).at(-1).input).endsWith("前回のレビューの答えに、判定がどの PR 差分に対するものか（共通祖先）が書かれていないので、全体の差分を読みます。"));
-    assert.equal((await context.status()).state, "approved_waiting_cleanup");
+    const after = await context.status();
+    assert.deepEqual([after.state, after.review.merge_base_sha], ["approved_waiting_cleanup", B]);
+
+    // The run left its log and the note of its chat. Without them, the
+    // records on GitHub say the same, also once the merge base changes.
+    const kept = await readdir(context.home);
+    assert.ok(kept.includes("logs") && kept.includes("pr-chats.json"), kept.join(", "));
+    await rm(join(context.home, "logs"), { recursive: true, force: true });
+    await rm(join(context.home, "pr-chats.json"), { force: true });
+    await rm(join(context.home, "stopped-chats.json"), { force: true });
+    assert.deepEqual(await context.status(), after);
+    context.world.base = A;
+    const moved = await context.status();
+    assert.deepEqual([moved.state, moved.state_reasons, moved.review.merge_base_sha], ["waiting_review", ["merge_base_changed"], B]);
+  });
+});
+
+test("a cleanup pushed while the merge base changed is not reviewed as the cleanup alone", async () => {
+  await lab(async (context) => {
+    const { A, B, H } = await startOnB(context);
+    assert.equal((await review(context)).result, "posted");
+    // The cleanup after the approval pushes H2, and says so.
+    const H2 = await context.origin.commit("feature", "tidy.js", "export const tidy = 1;\n");
+    context.world.head = H2;
+    context.world.comment(`${marker("cleanup", { status: "cleaned", before_head_sha: H, after_head_sha: H2, cleanup_items: "none" })}\n`);
+    // With the same merge base, the review after the cleanup may be narrowed
+    // to it: the approval covered the rest.
+    const same = await context.status();
+    assert.deepEqual([same.state_reasons, same.cleanup.record.before_head_sha, same.cleanup.record.after_head_sha, same.review.merge_base_sha, same.target.merge_base_sha], [["head_changed_after_approval"], H, H2, B, B]);
+
+    // The base branch becomes A meanwhile. The cleanup is still the only
+    // push since the approval, but A..B is new to the pull request: the
+    // reason says so, and the approval does not name the merge base there is
+    // now, so the request is not narrowed to the cleanup.
+    context.world.base = A;
+    const moved = await context.status();
+    assert.deepEqual([moved.state, moved.state_reasons, moved.cleanup.record.after_head_sha, moved.review.merge_base_sha, moved.target.merge_base_sha], ["waiting_review", ["merge_base_changed"], H2, B, A]);
+    const next = await review(context);
+    assert.deepEqual([next.result, next.diff.required, next.diff.from, next.diff.head, next.diff.full_reason], ["posted", "full", A, H2, "merge_base_changed"]);
+    const read = await given(next);
+    assert.ok(read.includes("a/app.js") && read.includes("b/tidy.js"));
+  });
+});
+
+test("a base branch that goes back to an earlier merge base is reviewed again, and a retry is still answered once", async () => {
+  await lab(async (context) => {
+    const { A, B } = await startOnB(context);
+    const first = await review(context);
+    context.world.base = A;
+    const second = await review(context);
+    assert.deepEqual([first.result, second.result, second.diff.full_reason], ["posted", "posted", "merge_base_changed"]);
+    assert.notEqual(second.request_id, first.request_id);
+
+    // Back on B. The last approval is about A, so B is reviewed again: the
+    // request names the review about A, and is not the one answered first.
+    context.world.base = B;
+    const back = await context.status();
+    assert.deepEqual([back.state, back.state_reasons, back.request.code.other_merge_base_review], ["waiting_review", ["merge_base_changed"], second.comment.id]);
+    const third = await review(context);
+    assert.equal(third.result, "posted", third.reason);
+    assert.ok(![first.request_id, second.request_id].includes(third.request_id));
+    const after = await context.status();
+    assert.deepEqual([after.state, after.review.merge_base_sha, after.review.latest.event, after.diagnostics.filter((entry) => entry.event)], ["approved_waiting_cleanup", B, third.comment.id, []]);
+
+    // The same request run again finds its answer, and makes no other.
+    const posted = context.gh.posted.length;
+    const again = await context.run(third.file);
+    assert.deepEqual([again.result, again.comment.id], ["duplicate", third.comment.id]);
+    assert.equal(context.gh.posted.length, posted);
+  });
+});
+
+test("a version that cannot be read after the post is not called a change", async () => {
+  await lab(async (context) => {
+    await startOnB(context);
+    await context.answers("approved");
+    const file = await context.request();
+    context.world.onPost = () => (context.world.base = null);
+    const result = await context.run(file);
+    assert.deepEqual([result.result, result.reason, result.stage, result.current.merge_base_sha], ["stale", "merge_base_unknown", "after_post", null]);
+    const now = await context.status();
+    assert.deepEqual([now.state, now.state_reasons, now.request.consistency], ["waiting_review", ["merge_base_unknown"], null]);
+  });
+  // The same for the tip of the base branch after a consistency check.
+  await lab(async (context) => {
+    await startOnB(context);
+    assert.equal((await review(context)).result, "posted");
+    settle(context);
+    const now = await context.status();
+    await context.answers("approved", {}, "consistency-review");
+    const file = await context.request("consistency", { workflow_id: now.request.consistency.workflow_id, responds_to: now.request.responds_to });
+    context.world.onPost = () => (context.world.base = null);
+    const check = await context.run(file, "consistency");
+    assert.deepEqual([check.result, check.reason, check.stage, check.current.base_sha], ["stale", "base_unknown", "after_post", null]);
   });
 });

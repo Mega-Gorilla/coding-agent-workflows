@@ -68,6 +68,12 @@ test("an approval counts only for the merge base its answer names", () => {
     const result = state([body, cleanup("clean")]);
     assert.deepEqual([result.state, result.state_reasons, result.review.merge_base_sha], ["waiting_review", ["review_scope_unknown"], null], body);
   }
+  // A new head and a changed merge base together: the merge base comes
+  // first, so that a cleanup pushed meanwhile is not all that gets reviewed.
+  const cleaned = [review("approved", "none", { head_sha: OLD }), cleanup("cleaned", { before_head_sha: OLD, after_head_sha: HEAD })];
+  assert.deepEqual(state(cleaned).state_reasons, ["head_changed_after_approval"]);
+  assert.deepEqual(state(cleaned, { merge_base_sha: NEWER }).state_reasons, ["merge_base_changed"]);
+  assert.deepEqual(state([review("approved", "none", { head_sha: OLD }, { mergeBase: null }), cleanup("cleaned", { before_head_sha: OLD, after_head_sha: HEAD })]).state_reasons, ["review_scope_unknown"]);
   // A review that asks for changes keeps its findings, whatever the merge base.
   const open = state([review("changes_requested", "F1=open")], { merge_base_sha: OLD });
   assert.deepEqual([open.state, open.state_reasons], ["waiting_fix", ["findings_open"]]);
@@ -330,7 +336,7 @@ test("an approval does not hide findings that it passed over", () => {
   const again = computeStatus(snapshot([raised, approved("F1=resolved"), answered]));
   assert.deepEqual([again.state, again.state_reasons, again.next], ["waiting_review", ["passed_over_findings_answered"], "review"]);
   // The next request carries the finding under an ID of its own.
-  assert.deepEqual(again.request.code, { workflow_id: "new", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
+  assert.deepEqual(again.request.code, { workflow_id: "new", other_merge_base_review: "none", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
   assert.equal(again.review.passed_over[0].followup, "issue_comment:102");
   assert.equal(state([raised, approved("F1=resolved"), answered, approved("none", { workflow_id: WF2 })])[0], "approved_waiting_cleanup");
   // A follow-up of another workflow, or about another head, is no answer.
