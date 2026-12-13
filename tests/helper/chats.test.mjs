@@ -47,6 +47,8 @@ const askProject = (context, extra = {}) =>
   askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
 const remove = (context, number) => deletePullRequestChat({ repository: REPOSITORY, number, home: context.home, source: context.source });
 const noted = async (context, number) => (await readPullRequestChat(REPOSITORY, number, { home: context.home })).entry;
+// The revision of the registration of the project chat.
+const revision = async (context) => (await readProjectChatId(REPOSITORY, { home: context.home })).revision;
 // Puts `run` in the place of a run of a model. What Codex is asked before it
 // is still answered by the stand-in.
 const inPlaceOfRun = (run) => (command, args, options) => (args.includes("features") || args.includes("app-server") ? runProcess(command, args, options) : run(command, args, options));
@@ -129,7 +131,7 @@ test("refuses to start without an explicit search setting or by a chat name", ()
 test("starts a temporary chat on the first review and resumes the same chat afterwards", async () => {
   await lab(async (context) => {
     const first = await ask(context, 7);
-    assert.deepEqual(plain(first), { result: "ok", mode: "new", last_message: "answer 1" });
+    assert.deepEqual(plain(first), { result: "ok", mode: "new", last_message: "answer 1", logged_message: "answer 1", mentions_chat: false });
     // The event log is returned for the run log, with the chat id taken out.
     assert.ok(first.events.includes('"thread_id":"<chat>"'));
     const entry = await noted(context, 7);
@@ -137,7 +139,7 @@ test("starts a temporary chat on the first review and resumes the same chat afte
     assert.deepEqual((await context.state()).chats, [entry.chat_id]);
 
     const second = await ask(context, 7, { search: "live" });
-    assert.deepEqual(plain(second), { result: "ok", mode: "resumed", last_message: "answer 2" });
+    assert.deepEqual(plain(second), { result: "ok", mode: "resumed", last_message: "answer 2", logged_message: "answer 2", mentions_chat: false });
     assert.equal((await noted(context, 7)).chat_id, entry.chat_id);
     assert.equal((await context.state()).chats.length, 1);
     // No result carries the chat id.
@@ -318,7 +320,7 @@ test("never resumes a project chat in which a tool outside the limits was used",
 
     await context.behave({});
     const starts = (await context.calls()).length;
-    assert.deepEqual(plain(await check()), { ...SAW_OUTSIDE, project_chat: "resumed" });
+    assert.deepEqual(plain(await check()), { ...SAW_OUTSIDE, project_chat: "resumed", revision: await revision(context) });
     assert.equal((await context.calls()).length, starts);
     // The report of a merge is not sent to it, and the rest goes on.
     const closed = await run();
@@ -465,7 +467,7 @@ test("asks a chat again only when its last run told its end", async () => {
         assert.deepEqual([first.result, first.last_message], accepted ? ["ok", "an answer"] : ["failed", undefined], what);
 
         const starts = (await context.calls()).length;
-        const { mode, project_chat, ...next } = plain(await send({}));
+        const { mode, project_chat, revision, ...next } = plain(await send({}));
         if (free) {
           assert.deepEqual([next.result, (await context.calls()).length], ["ok", starts + 1], what);
         } else {
@@ -520,7 +522,7 @@ test("does not resume a chat when the end of its last run could not be noted", a
           // not started, and nothing is told of the chat but that.
           await context.behave({});
           const starts = (await context.calls()).length;
-          const { mode, project_chat, ...refused } = plain(await send({}));
+          const { mode, project_chat, revision, ...refused } = plain(await send({}));
           assert.deepEqual(refused, UNSETTLED);
           assert.equal((await context.calls()).length, starts);
           assert.deepEqual(Object.keys(await stoppedChats(context)).includes(chat), true);
@@ -601,7 +603,7 @@ test("does not resume a chat after a run on it that was killed, until the user r
     await assert.rejects(check(killed), /killed/);
     const starts = (await context.calls()).length;
     assert.deepEqual(plain(await ask(context, 7)), { ...UNSETTLED, mode: "resumed" });
-    assert.deepEqual(plain(await check()), { ...UNSETTLED, project_chat: "resumed" });
+    assert.deepEqual(plain(await check()), { ...UNSETTLED, project_chat: "resumed", revision: await revision(context) });
     assert.equal((await context.calls()).length, starts);
 
     // The user, who knows the chat, may say to go on with it. That holds for
@@ -636,9 +638,14 @@ test("starts no model unless Codex says that it would give no tool outside its l
       // A chat that is resumed, a new one, and the project chat.
       assert.deepEqual(plain(await ask(context, 7)), { ...refused, mode: "resumed" });
       assert.deepEqual(plain(await ask(context, 8)), { ...refused, mode: "new" });
-      assert.deepEqual(plain(await check()), { ...refused, project_chat: "resumed" });
+      assert.deepEqual(plain(await check()), { ...refused, project_chat: "resumed", revision: await revision(context) });
       assert.equal(await noted(context, 8), null);
     }
+    // No chat is started in place of none, and none is said to be.
+    await removeProjectChat(REPOSITORY, { home: context.home });
+    const fresh = await askProject(context, { create: true });
+    assert.deepEqual([fresh.reason, fresh.project_chat, fresh.registered], ["outside_tools_not_ruled_out", "none", false]);
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
     // The report of a merge is not sent either. Deleting a chat starts no model.
     const closed = await run();
     assert.deepEqual([closed.report.reason, closed.temporary_chat.result], ["outside_tools_not_ruled_out", "deleted"]);
@@ -742,7 +749,7 @@ test("asks the registered project chat in a scratch folder that is removed", asy
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
     await context.setState({ chats: [PROJECT_CHAT] });
     const answered = await askProjectChat(options);
-    assert.deepEqual(plain(answered), { result: "ok", project_chat: "resumed", last_message: "answer 1" });
+    assert.deepEqual(plain(answered), { result: "ok", project_chat: "resumed", revision: await revision(context), last_message: "answer 1", logged_message: "answer 1", mentions_chat: false });
     assert.ok(!answered.events.includes(PROJECT_CHAT));
     const [call] = await context.calls();
     assert.deepEqual(call.args.slice(-3), ["resume", PROJECT_CHAT, "-"]);
@@ -761,7 +768,7 @@ test("two first requests for one repository start one project chat between them"
   await lab(async (context) => {
     // Each run takes a while, so that the second one starts meanwhile.
     const slow = async (command, args, options) => {
-      if (args[0] === "exec") {
+      if (args.includes("exec")) {
         await new Promise((resolve) => setTimeout(resolve, 300));
       }
       return runProcess(command, args, options);
@@ -824,7 +831,128 @@ test("a project chat that the helper starts does not take the place of a registr
     };
     const second = await askProject(context, { create: true, accept: removeIt });
     assert.deepEqual([second.result, second.project_chat, second.registered], ["ok", "replaced", false]);
-    assert.deepEqual(await readProjectChatId(REPOSITORY, { home: context.home }), { chatId: null });
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
+
+    // None is registered, and the user registers a chat and removes it again
+    // while a new one is asked. The registration is none again, as it was
+    // read, but the removal is the user's and is kept.
+    const registerAndRemove = async () => (await registerOther()) && removeIt();
+    const third = await askProject(context, { create: true, accept: registerAndRemove });
+    assert.deepEqual([third.result, third.project_chat, third.registered], ["ok", "new", false]);
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
+  });
+});
+
+// A run of Codex that takes `ms` longer than it would.
+const slowly = (ms) => async (command, args, options) => {
+  if (args.includes("exec")) {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+  return runProcess(command, args, options);
+};
+
+test("a request to the project chat waits for another one as long as the longest run for that chat may take", async () => {
+  await lab(async (context) => {
+    const first = askProject(context, { create: true, run: slowly(2500), timeoutMs: 60_000 });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // Waiting has a limit.
+    const short = await askProject(context, { create: true, timeoutMs: 200, lock: { pollMs: 10, longestRunMs: 200, marginMs: 0 } });
+    assert.deepEqual([short.result, short.reason], ["failed", "project_chat_busy"]);
+    // A request whose own run may take less than the first one, as the
+    // report after a merge, still waits as long as the longest run for the
+    // chat may take, and then asks the chat that the first one started.
+    const second = askProject(context, { create: true, timeoutMs: 1500, lock: { pollMs: 10, marginMs: 0 } });
+    const both = await Promise.all([first, second]);
+    assert.deepEqual(both.map((result) => [result.result, result.project_chat]), [["ok", "new"], ["ok", "resumed"]]);
+  });
+});
+
+test("the report of a merge waits for a consistency check that is asking the project chat, and then goes to it", async () => {
+  await lab(async (context) => {
+    const { run } = await merged(context);
+    const check = askProject(context, { run: slowly(1500) });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const closed = await run({ lock: { pollMs: 10, marginMs: 0 } });
+    assert.deepEqual([closed.result, closed.report.result], ["done", "sent"]);
+    assert.deepEqual([(await check).result, (await check).project_chat], ["ok", "resumed"]);
+    const runs = (await context.calls()).filter(({ args }) => args.includes("exec"));
+    assert.deepEqual(runs.slice(-2).map(({ args, input }) => [args.at(-2), input.startsWith("merged 7")]), [[PROJECT_CHAT, false], [PROJECT_CHAT, true]]);
+  });
+});
+
+test("the report of a merge waits for the first consistency check, which starts the project chat, and then goes to it", async () => {
+  await lab(async (context) => {
+    const { run } = await merged(context);
+    await removeProjectChat(REPOSITORY, { home: context.home });
+    const check = askProject(context, { create: true, run: slowly(1500) });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const closed = await run({ lock: { pollMs: 10, marginMs: 0 } });
+    assert.deepEqual([closed.result, closed.report.result], ["done", "sent"]);
+    const first = await check;
+    assert.deepEqual([first.result, first.project_chat, first.registered], ["ok", "new", true]);
+    const created = (await readProjectChatId(REPOSITORY, { home: context.home })).chatId;
+    const runs = (await context.calls()).filter(({ args }) => args.includes("exec"));
+    assert.deepEqual(runs.slice(-2).map(({ args, input }) => [args.includes(created), input.startsWith("merged 7")]), [[false, false], [true, true]]);
+  });
+});
+
+test("without a registered project chat, the report of a merge is left out also when nothing else could be made for it", async () => {
+  await lab(async (context) => {
+    const { run } = await merged(context);
+    await removeProjectChat(REPOSITORY, { home: context.home });
+    const runs = async () => (await context.calls()).filter(({ args }) => args.includes("exec")).length;
+    const ran = await runs();
+    // No scratch folder can be made, and the settings cannot be read.
+    const blocked = join(context.directory, "not-a-folder");
+    await writeFile(blocked, "");
+    await writeFile(join(context.home, "settings.json"), "{ not json");
+    const closed = await run({ tmpRoot: blocked });
+    assert.deepEqual(closed.report, { result: "skipped", reason: "not_registered" });
+    assert.equal(await runs(), ran);
+  });
+});
+
+test("the report of a merge reads the settings once the first consistency check has registered the chat, and can be sent again", async () => {
+  await lab(async (context) => {
+    const { run } = await merged(context);
+    await removeProjectChat(REPOSITORY, { home: context.home });
+    const check = askProject(context, { create: true, run: slowly(1500) });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // The settings are being written while the check runs.
+    await writeFile(join(context.home, "settings.json"), "{ not json");
+    const closed = await run({ lock: { pollMs: 10, marginMs: 0 } });
+    assert.deepEqual([closed.result, closed.report.result, closed.report.reason], ["partial", "failed", "settings_unreadable"]);
+    assert.deepEqual([(await check).project_chat, (await check).registered], ["new", true]);
+    // Once they can be read, the report goes to the chat the check started.
+    await rm(join(context.home, "settings.json"));
+    const again = await run();
+    assert.deepEqual([again.result, again.report.result], ["done", "sent"]);
+    const created = (await readProjectChatId(REPOSITORY, { home: context.home })).chatId;
+    const last = (await context.calls()).filter(({ args }) => args.includes("exec")).at(-1);
+    assert.deepEqual([last.args.includes(created), last.input.startsWith("merged 7")], [true, true]);
+  });
+});
+
+test("finds the chat's own id in an answer also where other digits of its shape run on into it", async () => {
+  await lab(async (context) => {
+    await context.setState({ chats: [], answer: "記録 aaaaaaaa-bbbb-4ccc-8ddd-eeee{chat_id} と {CHAT_ID}1 です" });
+    const temporary = await ask(context, 7);
+    assert.deepEqual([temporary.mentions_chat, temporary.logged_message], [true, "記録 aaaaaaaa-bbbb-4ccc-8ddd-eeee<chat> と <chat>1 です"]);
+  });
+});
+
+test("tells when an answer names its own chat, and hides the id in the copy for the log", async () => {
+  await lab(async (context) => {
+    await context.setState({ chats: [], answer: "chat {chat_id}, {CHAT_ID}" });
+    const temporary = await ask(context, 7);
+    const id = (await noted(context, 7)).chat_id;
+    assert.deepEqual([temporary.mentions_chat, temporary.logged_message, temporary.last_message], [true, "chat <chat>, <chat>", `chat ${id}, ${id.toUpperCase()}`]);
+    const project = await askProject(context, { create: true });
+    assert.deepEqual([project.result, project.mentions_chat, project.logged_message], ["ok", true, "chat <chat>, <chat>"]);
+    // The id of another chat is not the chat's own.
+    await context.setState({ ...(await context.state()), answer: `chat ${id}` });
+    const other = await askProject(context);
+    assert.deepEqual([other.project_chat, other.mentions_chat, other.logged_message], ["resumed", false, `chat ${id}`]);
   });
 });
 

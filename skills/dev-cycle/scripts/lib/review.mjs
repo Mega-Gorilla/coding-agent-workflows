@@ -49,7 +49,11 @@ const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "
 // one: none is registered, or Codex no longer has the registered one.
 const STARTED_WHEN_ASKED = ["not_registered", "chat_not_found"];
 // What `chat` says for each project chat that `askProjectChat` asked.
-const PROJECT_CHATS = { resumed: "project", new: "project_new", replaced: "project_replaced" };
+const PROJECT_CHATS = { resumed: "project", new: "project_new", replaced: "project_replaced", none: "none" };
+
+// The revision of the registration of the project chat that a result is about,
+// for removing that registration only while it is unchanged.
+const revisionOf = (value) => (typeof value?.revision === "string" ? { project_chat_revision: value.revision } : {});
 
 // The result that a project chat which cannot be asked leads to, from what
 // `whyNoProjectChat` says. `will_create` is no reason to stop.
@@ -107,6 +111,17 @@ function locationNote({ kind, prepared, headSha, scope = null, earlier = null })
     lines.push("- 1 つのファイルに収まらない長い行は、途中で分けてあります。分けた場所には、「the line above is cut here and continues on the next line」と書いた行があります。その行は、差分の内容ではありません。");
   }
   return lines.join("\n");
+}
+
+// The range a code review says it read: the value of its one line
+// "- 読んだ差分: <from>..<head>", or null when it has no such line, or more than
+// one. Lines in an HTML comment do not count, because GitHub does not show
+// them; a comment that is not closed hides the rest.
+const RANGE_LINE = /^- 読んだ差分: (.*)$/gm;
+function statedRange(text) {
+  const shown = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+  const lines = [...shown.matchAll(RANGE_LINE)];
+  return lines.length === 1 ? lines[0][1].trim() : null;
 }
 
 // Checks the form of an answer against the request. Returns { record } or
@@ -301,7 +316,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (unusable !== null) {
       const { result, ...why } = resultWithoutProjectChat(unusable);
       if (result !== "will_create") {
-        return answer(result, { ...why, web_search: search });
+        return answer(result, { ...why, ...revisionOf(unusable), web_search: search });
       }
     }
     // The head the latest review was of, for the diff "since last time".
@@ -353,6 +368,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         // What Codex was given to read was changed during the run.
         return { stop: ["failed", { reason: "input_changed" }] };
       }
+      // An answer that names its own chat would show the id on GitHub. This
+      // comes before the form is checked, because a fault in the form is told
+      // with a piece of the answer, which must then show nothing of the kind.
+      const shapes = [...secretShapes(value.last_message), ...(value.mentions_chat ? ["chat_id"] : [])];
+      if (shapes.length > 0) {
+        return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }] };
+      }
       const checked = checkAnswer({ text: value.last_message, kind, request, headSha, baseSha, known: knownWorkflowIds(snapshot) });
       if (checked.problems) {
         return { stop: ["invalid_output", { reason: checked.problems[0], problems: checked.problems, ...(checked.detail ? { detail: checked.detail } : {}) }] };
@@ -376,15 +398,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           return { stop: ["invalid_output", { reason: "diff_not_delivered", diff: { ...scope, undelivered: undelivered.map((part) => part.file) } }] };
         }
         diff = scope;
-        if (!value.last_message.includes(`${scope.from}..${scope.head}`)) {
+        if (statedRange(value.last_message) !== `${scope.from}..${scope.head}`) {
           // What was read has to be on GitHub with the review. Only the
-          // helper knows it, and it posts the answer as it is.
+          // helper knows it, and it posts the answer as it is. The range has
+          // to be on its own line, so that a right range elsewhere in the
+          // answer does not stand for a wrong one there.
           return { stop: ["invalid_output", { reason: "diff_range_not_stated" }], diff };
         }
-      }
-      const shapes = secretShapes(value.last_message);
-      if (shapes.length > 0) {
-        return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }], diff };
       }
       return { checked, diff };
     };
@@ -441,8 +461,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
-    const about = { chat, ...registered, web_search: search, model: { requested: model, used } };
-    const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.last_message, result });
+    const about = { chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used } };
+    const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.logged_message ?? asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
       return { ...value, log: await log(value) };

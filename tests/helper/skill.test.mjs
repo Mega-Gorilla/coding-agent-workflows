@@ -314,10 +314,13 @@ test("a review says what it was asked to check, what it checked, and what it cou
     assert.ok(placeholder.includes(part), part);
   }
   // The answer names the range the helper gave, under the label the helper
-  // writes it with, and the helper posts no answer without it.
-  const [, label] = /- (判定の前に読む差分の範囲): \$\{scope\.from\}\.\.\$\{scope\.head\}/.exec(await read("skills/dev-cycle/scripts/lib/review.mjs"));
+  // writes it with, on the one line the helper looks for, and the helper
+  // posts no answer without it.
+  const helper = await read("skills/dev-cycle/scripts/lib/review.mjs");
+  const [, label] = /- (判定の前に読む差分の範囲): \$\{scope\.from\}\.\.\$\{scope\.head\}/.exec(helper);
+  const [, stated] = /const RANGE_LINE = \/\^- (.+?): \(\.\*\)\$\/gm;/.exec(helper);
   const scope = line(code, "2. `### 確認した範囲`");
-  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `「${label}」にある \`<比較元の SHA>..<HEAD の SHA>\` を、そのまま書きます`, "書かれていない答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
+  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `\`- ${stated}: <比較元の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${label}」にあるものを、そのまま写します`, "この行は 1 つだけにし、HTML コメントの中には書かないでください", "この行がない答えと、範囲が違う答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
     assert.ok(scope.includes(part), part);
   }
   const unchecked = line(code, "5. `### 未確認事項`");
@@ -425,4 +428,35 @@ test("the cleanup record for nothing to clean is one the helper accepts", async 
   assert.deepEqual(more, []);
   assert.equal(marker.type, "cleanup");
   assert.equal(marker.valid, true);
+});
+
+test("every consistency request carries what a new project chat needs", async () => {
+  const text = await read("skills/dev-cycle/references/request.md");
+  for (const words of [
+    "with the decisions that bear on this pull request",
+    "and at least the ten newest",
+    "also after `project-chat` said `ok`, so the list never depends on what `project-chat` said",
+    "- 計画: <計画の文書のパス（チェックアウトで読めます）と、この PR に関わる方針と決定の要点。",
+    "## 最近マージされた PR（前回の依頼の後のものすべてと、少なくとも新しい順に 10 件）",
+  ]) {
+    assert.ok(text.includes(words), words);
+  }
+  assert.ok(!text.includes("When `project-chat` returned `will_create`"));
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  assert.ok(skill.includes("Every such request carries what a new chat needs"));
+});
+
+test("the Skill removes only the registration that the user agreed to remove", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  for (const words of [
+    "Run `project-chat --unregister --revision <revision>`",
+    "The helper removes nothing without it.",
+    "`revision` in the result of `project-chat`, or `project_chat_revision` in that of `review`",
+    "When the answer is `registration_changed`, the registration was changed meanwhile",
+    "remove the registration (below) and repeat the check",
+  ]) {
+    assert.ok(skill.includes(words), words);
+  }
+  assert.ok(!skill.includes("run `project-chat --unregister` and repeat"));
+  assert.ok(!skill.includes("Leave `--revision` out"));
 });

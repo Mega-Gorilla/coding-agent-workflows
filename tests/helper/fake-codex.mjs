@@ -10,7 +10,9 @@
 // When the folder next to the working folder holds diff files (as in a
 // review run), it "reads" them: it prints one command event per file, as
 // `behavior.read` says. `answer` replaces the last message it writes; in it,
-// `{diff_range}` stands for the range of the diff the request asks it to read.
+// `{diff_range}` stands for the range of the diff the request asks it to
+// read, `{chat_id}` for the id of the chat, and `{CHAT_ID}` for the same in
+// capitals.
 //
 // Like Codex, it keeps a record of each chat under CODEX_HOME, with what the
 // model was given as the output of each command. `behavior.shown` says how
@@ -297,7 +299,7 @@ if (args[0] === "exec") {
     // Copies the range of the diff from the note of the helper, as the
     // template asks a reviewer to.
     const range = /判定の前に読む差分の範囲: ([0-9a-f]{40}\.\.[0-9a-f]{40})/.exec(input)?.[1] ?? "no-range-asked";
-    writeFileSync(args[args.indexOf("-o") + 1], (state.answer ?? `answer ${state.answers}`).replaceAll("{diff_range}", range));
+    writeFileSync(args[args.indexOf("-o") + 1], (state.answer ?? `answer ${state.answers}`).replaceAll("{diff_range}", range).replaceAll("{chat_id}", id).replaceAll("{CHAT_ID}", id.toUpperCase()));
   }
   process.exit(0);
 }
