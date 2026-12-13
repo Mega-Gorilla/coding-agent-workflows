@@ -809,4 +809,8 @@ test("a consistency check after which an answer cannot be placed is not valid, a
   assert.deepEqual(result.request.consistency, { workflow_id: WF, carried: [{ event: "issue_comment:103", id: "F1", workflow_id: WF }] });
   // Without it, the check holds.
   assert.equal(state([review("approved"), cleanup("clean"), consistency("approved")]).state, "ready");
+  // After a check that raised findings, those come first, and the answer is
+  // still named: an agreement to a rework in that check does not hold.
+  const raised = state([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" }), unplaced]);
+  assert.deepEqual([raised.state, raised.state_reasons, raised.consistency.valid, raised.consistency.unverified_answers], ["waiting_fix", ["consistency_findings"], true, ["issue_comment:103"]]);
 });
