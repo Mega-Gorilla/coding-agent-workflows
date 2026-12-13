@@ -11,7 +11,7 @@ import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/co
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
 import { isChatId, isRevision, noteAsking, readProjectChat, readProjectChatId, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
+import { carriedConflicts, idsInWorkflow, REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { marker } from "./fixtures.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, sections, WORKFLOW } from "./review-lab.mjs";
@@ -1113,6 +1113,79 @@ test("an answer without the sections every answer has is not posted", async () =
   });
 });
 
+test("a finding carried from its own workflow keeps its ID, and one from another gets an ID its new workflow does not use", () => {
+  const here = "66666666-6666-4666-8666-666666666666";
+  const other = "77777777-7777-4777-8777-777777777777";
+  const record = (workflow_id, finding_statuses) => ({ data: { workflow_id, finding_statuses } });
+  // Every ID a record of the workflow uses counts, open or not, also in an
+  // answer to it. Records of other workflows, and records without findings,
+  // do not.
+  const records = [record(here, "F1=open,F2=resolved"), record(here, "none"), record(here, "F3=applied"), record(other, "F9=open"), { data: { workflow_id: here, items: "F8" } }];
+  assert.deepEqual([...idsInWorkflow(records, here)].sort(), ["F1", "F2", "F3"]);
+  assert.deepEqual([...idsInWorkflow(records, "new")], []);
+  const used = idsInWorkflow(records, here);
+  const fromOther = { event: "issue_comment:1", id: "F1", workflow_id: other };
+  const fromHere = { event: "issue_comment:2", id: "F2", workflow_id: here };
+  const expected = [fromOther, fromHere];
+  const carry = (id, source) => ({ id, event: source.event, from: source.id });
+  for (const [what, carried, workflow, conflicts] of [
+    ["another workflow, an unused ID", [carry("F4", fromOther), carry("F2", fromHere)], here, []],
+    ["another workflow, the ID of an open finding here", [carry("F1", fromOther), carry("F2", fromHere)], here, ["F1=issue_comment:1/F1"]],
+    ["another workflow, the ID of a resolved finding here", [carry("F2", fromOther)], here, ["F2=issue_comment:1/F1"]],
+    ["another workflow, an ID used only in an answer here", [carry("F3", fromOther)], here, ["F3=issue_comment:1/F1"]],
+    ["another workflow, its own ID when no record here uses it", [carry("F1", fromOther)], "new", []],
+    ["this workflow, the ID it has", [carry("F4", fromOther), carry("F2", fromHere)], here, []],
+    ["this workflow, another ID", [carry("F4", fromOther), carry("F5", fromHere)], here, ["F5=issue_comment:2/F2"]],
+    ["both wrong", [carry("F3", fromOther), carry("F4", fromHere)], here, ["F3=issue_comment:1/F1", "F4=issue_comment:2/F2"]],
+  ]) {
+    assert.deepEqual(carriedConflicts(carried, expected, workflow === "new" ? idsInWorkflow(records, "new") : used, workflow), conflicts, what);
+  }
+  // A blocked workflow taken up again: its open findings are its own, and
+  // keep their IDs. In a new workflow they get new ones, which nothing uses.
+  const blocked = { event: "issue_comment:3", id: "F1", workflow_id: here };
+  assert.deepEqual(carriedConflicts([carry("F1", blocked)], [blocked], used, here), []);
+  assert.deepEqual(carriedConflicts([carry("F7", blocked)], [blocked], used, here), ["F7=issue_comment:3/F1"]);
+  assert.deepEqual(carriedConflicts([carry("F1", blocked)], [blocked], new Set(), "new"), []);
+});
+
+test("a request that gives a carried finding an ID its workflow uses is not run, and the right IDs are all asked for", async () => {
+  await lab(async (context) => {
+    const other = "55555555-5555-4555-8555-555555555555";
+    const check = (workflow, decision, findings) => marker("consistency-review", { workflow_id: workflow, decision, head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings });
+    const answered = (workflow) => marker("followup", { workflow_id: workflow, origin_event_id: "none", status: "not_applied", reviewed_head_sha: context.world.head, result_head_sha: context.world.head, finding_statuses: "F1=not_applied" });
+    context.world.comment(`${reviewRecord(context)}\n`);
+    // A check in another workflow raised F1, and an approval in this one
+    // passed over it. A later check here raised another F1. Both were
+    // answered.
+    const raised = context.world.comment(`${check(other, "changes_requested", "F1=open")}\n`);
+    context.world.comment(`${check(WORKFLOW, "approved", "none")}\n`);
+    context.world.comment(`${check(WORKFLOW, "changes_requested", "F1=open")}\n`);
+    context.world.comment(`${answered(other)}\n`);
+    context.world.comment(`${answered(WORKFLOW)}\n`);
+    const now = await context.status();
+    const from = `issue_comment:${raised.id}`;
+    assert.deepEqual(now.request.consistency, { workflow_id: WORKFLOW, carried: [{ event: from, id: "F1", workflow_id: other }] });
+    assert.deepEqual(now.consistency.findings.map(({ id, status }) => [id, status]), [["F1", "open"]]);
+    const fields = { responds_to: now.request.responds_to };
+
+    // Named F1, the carried finding would be taken for the one open here.
+    const wrong = await context.run(await context.request("consistency", { ...fields, carried_findings: `F1=${from}/F1` }), "consistency");
+    assert.deepEqual([wrong.result, wrong.reason, wrong.current.conflicts], ["stale", "carried_id_conflict", [`F1=${from}/F1`]]);
+    assert.equal((await context.calls()).length, 0);
+    // Named F2, the answer names both.
+    const file = await context.request("consistency", { ...fields, carried_findings: `F2=${from}/F1` });
+    const reply = (findings) => `## 整合性の確認\n\n${sections("consistency-review")}${check(WORKFLOW, "approved", findings)}\n`;
+    for (const [findings, left] of [["F1=resolved", "F2"], ["F2=resolved", "F1"]]) {
+      await context.setState({ answer: reply(findings) });
+      const refused = await context.run(file, "consistency");
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "open_finding_not_named", `open findings not named: ${left}`], findings);
+    }
+    assert.deepEqual(context.gh.posted, []);
+    await context.setState({ answer: reply("F1=resolved,F2=resolved") });
+    assert.equal((await context.run(file, "consistency")).result, "posted");
+  });
+});
+
 test("a consistency check carries the open findings of an earlier one in another workflow, and names each", async () => {
   await lab(async (context) => {
     const next = "44444444-4444-4444-8444-444444444444";
@@ -1125,7 +1198,7 @@ test("a consistency check carries the open findings of an earlier one in another
     context.world.comment(`${reviewRecord(context, { workflow_id: next })}\n`);
     const now = await context.status();
     const from = `issue_comment:${raised.id}`;
-    assert.deepEqual(now.request.consistency, { workflow_id: next, carried: [{ event: from, id: "F1" }, { event: from, id: "F2" }] });
+    assert.deepEqual(now.request.consistency, { workflow_id: next, carried: [{ event: from, id: "F1", workflow_id: WORKFLOW }, { event: from, id: "F2", workflow_id: WORKFLOW }] });
     const answer = (findings) =>
       `## 整合性の確認\n\n${sections("consistency-review")}${marker("consistency-review", { workflow_id: next, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings })}\n`;
     const fields = { workflow_id: next, responds_to: now.request.responds_to };

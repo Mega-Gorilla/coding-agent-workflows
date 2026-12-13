@@ -58,13 +58,16 @@ test("the request templates have a header the helper accepts", async () => {
 test("a request carries the findings status names, under IDs of its own", async () => {
   const text = await read("skills/dev-cycle/references/request.md");
   const rule = line(text, "- `carried` in `request.code` or `request.consistency`");
-  for (const part of ["still open in the latest record of another workflow", "those in `passed_over`", "`carried_findings: <ID in this request>=<event>/<ID there>`", "keeps its ID", "`carried_findings: none`", "is `stale`", "an answer that does not name each of their IDs is not posted"]) {
+  for (const part of ["still open in the latest record of another workflow", "those in `passed_over`", "`carried_findings: <ID in this request>=<event>/<ID there>`", "An entry whose `workflow_id` is the one in the header keeps its ID", "the open finding of a blocked workflow you take up again", "An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer", "No two entries share an ID.", "`carried_findings: none`", "`carried_findings_changed`", "`carried_id_conflict`", "an answer that does not name each of their IDs is not posted"]) {
     assert.ok(rule.includes(part), part);
   }
   for (const start of ["| header of a code review |", "| header of a consistency check |"]) {
     assert.ok(line(text, start).includes("`carried_findings` from"), start);
   }
-  assert.ok(line(await read("docs/helper.md"), "| `carried_findings_changed` |").includes("`stale`"));
+  const docs = await read("docs/helper.md");
+  for (const reason of ["carried_findings_changed", "carried_id_conflict"]) {
+    assert.ok(line(docs, `| \`${reason}\` |`).includes("`stale`"), reason);
+  }
 });
 
 test("the answers the templates ask for carry one valid record of the right type", async () => {
@@ -333,7 +336,7 @@ test("a review says what it was asked to check, what it checked, and what it cou
   const [, label] = /- (判定の前に読む差分の範囲): \$\{scope\.from\}\.\.\$\{scope\.head\}/.exec(helper);
   const [, stated] = /const RANGE_LINE = \/\^- (.+?): \(\.\*\)\$\/;/.exec(helper);
   const scope = line(code, "2. `### 確認した範囲`");
-  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `\`- ${stated}: <比較元の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${label}」にあるものを、そのまま写します`, "この行は、この見出しの下に 1 つだけ書きます", "HTML コメントとコードブロックの中の行は、数えません", "この行がない答えと、範囲が違う答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
+  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `\`- ${stated}: <比較元の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${label}」にあるものを、そのまま写します`, "この形の行は、答え全体で 1 つだけにし、この見出しの下に書きます", "HTML コメントとコードブロックの中の行は、数えません", "この行がない答えと、範囲が違う答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
     assert.ok(scope.includes(part), part);
   }
   const unchecked = line(code, "5. `### 未確認事項`");

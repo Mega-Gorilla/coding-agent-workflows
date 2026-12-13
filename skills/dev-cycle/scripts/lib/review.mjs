@@ -174,6 +174,37 @@ export function findingsToName(status, kind, request) {
 // The findings the request carries, as "<event>/<id>", in one order.
 const carriedKeys = (list) => list.map(({ event, id }) => `${event}/${id}`).sort();
 
+// The finding IDs that the records of one workflow use: its reviews, its
+// consistency checks, and the answers to them. Nothing for a new workflow.
+export function idsInWorkflow(records, workflowId) {
+  const ids = new Set();
+  for (const record of records) {
+    if (workflowId !== "new" && record.data.workflow_id === workflowId && typeof record.data.finding_statuses === "string") {
+      parseStatusList(record.data.finding_statuses).forEach(({ id }) => ids.add(id));
+    }
+  }
+  return ids;
+}
+
+// The IDs a request gives to the findings it carries, against the rule that
+// keeps one finding from standing in for another. A finding of the request's
+// own workflow keeps its ID: it was passed over there, or the request takes
+// up a blocked workflow again. A finding of another workflow gets an ID that
+// no record of the request's workflow uses, open or not. Two findings never
+// share an ID within the list either; the header is refused for that.
+// `expected` is what `status` says the request carries, and `used` the IDs
+// of the request's workflow. Returns the entries that break the rule, as
+// "<id>=<event>/<id there>".
+export function carriedConflicts(carried, expected, used, workflowId) {
+  const sources = new Map(expected.map((entry) => [`${entry.event}/${entry.id}`, entry]));
+  return carried
+    .filter(({ id, event, from }) => {
+      const source = sources.get(`${event}/${from}`);
+      return source.workflow_id === workflowId ? id !== from : used.has(id);
+    })
+    .map(({ id, event, from }) => `${id}=${event}/${from}`);
+}
+
 // Checks the form of an answer against the request. Returns { record } or
 // { problems }. What the answer says about the code is not looked at.
 // `mustName` are the findings it has to name (`findingsToName`).
@@ -343,6 +374,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const carried = carriedKeys(expected.carried);
     if (carriedKeys(request.carried.map(({ event, from }) => ({ event, id: from }))).join(",") !== carried.join(",")) {
       return ["stale", { reason: "carried_findings_changed", stage, current: { ...current, carried } }];
+    }
+    const conflicts = carriedConflicts(request.carried, expected.carried, idsInWorkflow(usedRecords(snapshot), request.workflow_id), request.workflow_id);
+    if (conflicts.length > 0) {
+      return ["stale", { reason: "carried_id_conflict", stage, current: { ...current, conflicts } }];
     }
     return null;
   };

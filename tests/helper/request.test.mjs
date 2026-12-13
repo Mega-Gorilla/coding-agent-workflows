@@ -118,18 +118,18 @@ test("status gives the fields of the next request", () => {
   // another one, under IDs of its own: the open findings of a blocked review,
   // those of a consistency check whose fix went back to a code review, and
   // those an approval passed over.
-  assert.deepEqual(fields([review("blocked", "F1=open,F2=resolved")]).code.carried, [{ event: "issue_comment:100", id: "F1" }]);
+  assert.deepEqual(fields([review("blocked", "F1=open,F2=resolved")]).code.carried, [{ event: "issue_comment:100", id: "F1", workflow_id: WF }]);
   const checked = [
     review("approved", "none", { head_sha: OLD }),
     consistency("changes_requested", { head_sha: OLD, finding_statuses: "F1=open,F2=open" }),
     followup("partially_applied", "F1=applied,F2=not_applied"),
     review("approved", "none", { workflow_id: WF2 }),
   ];
-  assert.deepEqual(fields(checked).consistency, { workflow_id: WF2, carried: [{ event: "issue_comment:101", id: "F1" }, { event: "issue_comment:101", id: "F2" }] });
+  assert.deepEqual(fields(checked).consistency, { workflow_id: WF2, carried: [{ event: "issue_comment:101", id: "F1", workflow_id: WF }, { event: "issue_comment:101", id: "F2", workflow_id: WF }] });
   // In the workflow of the record, the findings keep their IDs and are not carried.
   assert.deepEqual(fields([review("approved"), consistency("changes_requested", { finding_statuses: "F1=open" })]).consistency, { workflow_id: WF, carried: [] });
   const passed = fields([review("changes_requested", "F1=resolved,F2=open"), review("approved", "F1=resolved"), followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD })]);
-  assert.deepEqual(passed.code, { workflow_id: "new", carried: [{ event: "issue_comment:100", id: "F2" }] });
+  assert.deepEqual(passed.code, { workflow_id: "new", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
   // The newest trusted decision that the helper did not post, whether its
   // record can be read or not.
   assert.equal(fields([review("approved"), `${review("approved")}\n${requestIdLine("0".repeat(32))}`]).outside_decision, "issue_comment:100");

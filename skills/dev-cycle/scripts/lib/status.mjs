@@ -247,13 +247,14 @@ function pullRequestTrust(snapshot) {
 // the review side: a follow-up, a reply, a cleanup record, and so on.
 // `outside_decision` is the newest decision the helper did not post.
 // The findings the next request carries from other records, each named by
-// the post that holds it and its ID there: those still open in the latest
-// record when that is of another workflow than the request, and every one
-// that a later approval passed over. The request gives each an ID of its
-// own, and the helper posts no answer that leaves one of them out.
+// the post that holds it, its ID there, and the workflow of that post: those
+// still open in the latest record when that is of another workflow than the
+// request, and every one that a later approval passed over. The request
+// gives each an ID in its header, and the helper posts no answer that leaves
+// one of them out.
 function carriedFrom(latest, workflowId, findings, passed) {
-  const open = latest && latest.workflow_id !== workflowId ? findings.filter((finding) => finding.status === "open").map(({ id }) => ({ event: latest.event, id })) : [];
-  return [...open, ...passed.map(({ event, id }) => ({ event, id }))];
+  const open = latest && latest.workflow_id !== workflowId ? findings.filter((finding) => finding.status === "open").map(({ id }) => ({ event: latest.event, id, workflow_id: latest.workflow_id })) : [];
+  return [...open, ...passed.map(({ event, id, workflow_id }) => ({ event, id, workflow_id }))];
 }
 
 function requestFields({ snapshot, basis, selection, skipped, consistency }) {

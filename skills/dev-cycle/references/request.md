@@ -39,7 +39,7 @@ The reviewer judges only what the request names. So put every finding that is st
 - An entry of `passed_over` names its own posts instead: `event` holds the finding, `followup` your answer. When `followup` is null, answer it before you ask (Findings in the Skill).
 - Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.
 - The ID of a finding from another workflow than the one in the header means nothing in this one. Give it the next free ID, and name the post it came from in 「根拠」.
-- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, and those in `passed_over`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. A finding passed over in the workflow of the header keeps its ID: `F2=issue_comment:123/F2`. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale`, and an answer that does not name each of their IDs is not posted.
+- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, and those in `passed_over`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. No two entries share an ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), one that breaks these ID rules is `stale` too (`carried_id_conflict`), and an answer that does not name each of their IDs is not posted.
 
 ## Code review
 
@@ -118,7 +118,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。次の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。
 
 1. `## レビュー結果`
-2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。この行は、この見出しの下に 1 つだけ書きます。HTML コメントとコードブロックの中の行は、数えません。この行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。
+2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。この形の行は、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。この行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。
 3. 指摘。重い順に、`### [F1] 高: 題名` の形で、場所（`ファイル:行`）、起きる条件、影響、直し方を書きます。起きる条件には、実際の使い方で、どの経路を通って起きるかを書きます。影響には、どの受け入れ条件や、いままでの動作が、どう損なわれるかを書きます。ID を付けるのは、下の表で「指摘」に当たる問題だけです。前と同じ問題には同じ ID を使い、解決したものは「解決済み」と書きます。`### 任意の提案` は、ID を付けずに、指摘の後に分けます。
 4. `### 質問`。答えによって判定が変わる質問がある場合だけ。
 5. `### 未確認事項`。項目ごとに、内容、理由（対象外、取得できなかった差分、実行できなかったテスト、権限、Web 検索など）、判定に影響するかどうか、影響する場合の扱い（指摘にした、質問にした、など）を書きます。なければ「なし」と書きます。

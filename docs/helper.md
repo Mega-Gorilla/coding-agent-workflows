@@ -255,7 +255,7 @@ carried_findings: none
 | `workflow_id` | 続ける流れの ID。新しい流れを始めるコードレビューでは `new` | `request.code.workflow_id`、または `request.consistency.workflow_id` |
 | `responds_to` | この依頼が応える、最新の信頼できる投稿の ID。なければ `none` | `request.responds_to` |
 | `outside_decision` | 最も新しい、外からの判定の投稿の ID。なければ `none` | `request.outside_decision` |
-| `carried_findings` | ほかの記録から引き継ぐ指摘と、この依頼で付けた ID。`<この依頼の ID>=<投稿の ID>/<そこでの ID>` をコンマで並べる（例: `F7=issue_comment:123/F2`）。なければ `none`。省いた場合も `none` と同じ | `request.code.carried`、または `request.consistency.carried` |
+| `carried_findings` | ほかの記録から引き継ぐ指摘と、この依頼で付けた ID。`<この依頼の ID>=<投稿の ID>/<そこでの ID>` をコンマで並べる（例: `F7=issue_comment:123/F2`）。なければ `none`。省いた場合も `none` と同じ。同じ ID か同じ指摘を 2 回書いた見出しは、使い方の誤り | `request.code.carried`、または `request.consistency.carried` |
 
 - 項目が欠けている、余分な項目がある、値の形が違う、といった依頼ファイルは、使い方の誤り（終了コード 2）にします。
 - 項目より後ろが依頼文です。ヘルパーは、依頼ファイルの全体を、変えずに Codex に渡します。末尾に加えるのは、用意した場所の案内（下の「用意する場所」）と、Web 検索を使えるかどうかの 1 行だけです。
@@ -263,7 +263,8 @@ carried_findings: none
 - `request.code` が `null` の場合は、完了していない流れが複数あり、どの流れを続けるかを決められません（`status` は `stopped` を返します）。
 - `request.consistency` が `null` の場合は、現在の `HEAD` が承認されていないか、base ブランチの先頭を読めていません。整合性の確認は、依頼できません。
 - 最新のレビュー記録が `blocked` の場合は、`request.code.resumable_workflow_id` に、その流れの ID が入ります。ユーザーが再開を指示したときは、`workflow_id` にこの値を書けます。
-- `request.code.carried` と `request.consistency.carried` は、次の依頼が引き継ぐ指摘の一覧です（`event` と `id`）。最新の記録が依頼と別の流れのものである場合の、その記録の `open` の指摘と、後の承認が読み飛ばした指摘（`passed_over`）です。別の流れの指摘 ID は、この流れでは意味を持たないので、依頼が新しい ID を付けて、`carried_findings` に書きます。依頼の `carried_findings` が、この一覧と同じでなければ、`stale`（`carried_findings_changed`）を返します。答えの記録が、付けた ID のどれかを欠いていれば、投稿しません（`open_finding_not_named`）。`carried_findings` は依頼識別子に含めません。
+- `request.code.carried` と `request.consistency.carried` は、次の依頼が引き継ぐ指摘の一覧です（`event`、`id`、その記録の `workflow_id`）。最新の記録が依頼と別の流れのものである場合の、その記録の `open` の指摘と、後の承認が読み飛ばした指摘（`passed_over`）です。依頼は、それぞれに ID を付けて、`carried_findings` に書きます。依頼の `carried_findings` が、この一覧と同じでなければ、`stale`（`carried_findings_changed`）を返します。
+- 付ける ID には決まりがあります。依頼と同じ流れの記録から来た指摘（その流れで読み飛ばされた指摘と、`blocked` の流れを再開するときの、その記録の `open` の指摘）は、元の ID のままにします。別の流れの指摘には、依頼の流れのどの記録（レビュー、整合性の確認、対応記録）でも使われていない ID を付けます。`open` の指摘の ID だけでなく、解決済みの指摘の ID と、対応記録だけにある ID も使えません。この決まりに合わない依頼では、Codex を起動せずに `stale`（`carried_id_conflict`）を返します。2 つの指摘が 1 つの ID を分け合うと、片方だけを確かめた答えが、両方を書いたように見えるからです。この照合は、Codex を起動する前と、答えを投稿する前の両方で行います。答えの記録が、付けた ID のどれかを欠いていれば、投稿しません（`open_finding_not_named`）。`carried_findings` は依頼識別子に含めません。
 
 ### 依頼識別子
 
@@ -350,6 +351,7 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 | `head_changed`、`base_changed`、`base_unknown` | `stale` | `HEAD` か base ブランチの先頭が、依頼と違う。base の先頭を読めない |
 | `outside_decision` | `stale` | 依頼を書いた後に、ヘルパーの外から判定が投稿された。種類、流れ、判定の内容は問わない。ほかの理由より先に返す。`dev-cycle` は、止まってユーザーに尋ねる |
 | `carried_findings_changed` | `stale` | 依頼の `carried_findings` が引き継ぐ指摘が、`status` の `carried` と合わない。欠けた指摘はレビュアーに渡らず、答えも確かめられないので、Codex を起動しない。`current.carried` に、引き継ぐべき指摘（`<投稿の ID>/<ID>`）を出す |
+| `carried_id_conflict` | `stale` | 依頼の `carried_findings` が付けた ID が、決まりに合わない。依頼と同じ流れの指摘の ID を変えた。または、別の流れの指摘に、依頼の流れの記録が使う ID を付けた。Codex を起動しない。`current.conflicts` に、合わない項目（`<付けた ID>=<投稿の ID>/<そこでの ID>`）を出す |
 | `records_changed` | `stale` | 依頼の `workflow_id` か `responds_to` が、現在の記録と合わない。依頼を書いた後や、Codex の実行中に、信頼できる投稿が加わった |
 | `head_not_approved` | `stale` | 整合性の確認を依頼したが、現在の `HEAD` が承認されていない |
 | `workflow_unclear` | `stale` | 完了していない流れが複数ある |
