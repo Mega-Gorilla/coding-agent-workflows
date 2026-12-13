@@ -952,6 +952,39 @@ test("an answer that names its own chat is neither posted nor registered, and it
   });
 });
 
+test("an answer that names its own chat is unsafe also when its record is malformed, and no result shows the id", async () => {
+  await lab(async (context) => {
+    // A line of the record that is not "key: value" is told with its start.
+    const malformed = (record) => record.replace("\n", "\n{chat_id}\n");
+    const hides = async (result, id) => {
+      for (const text of [JSON.stringify(result), await readFile(join(result.log, "result.json"), "utf8")]) {
+        assert.ok(!text.includes(id) && !text.includes(id.toUpperCase()));
+      }
+    };
+    // A code review, in a new temporary chat of the pull request.
+    await context.setState({ answer: `${malformed(reviewRecord(context))}\n` });
+    const code = await context.run(await context.request());
+    assert.deepEqual([code.result, code.reason, code.shapes, code.chat], ["unsafe_output", "secret_like_text", ["chat_id"], "new"]);
+    await hides(code, (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id);
+
+    // A consistency check, in the registered project chat it resumes.
+    context.world.comment(`${reviewRecord(context)}\n`);
+    const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
+    await context.setState({ answer: `## 整合性の確認\n\n${malformed(record)}\n` });
+    const resumed = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([resumed.result, resumed.shapes, resumed.chat], ["unsafe_output", ["chat_id"], "project"]);
+    await hides(resumed, PROJECT_CHAT);
+
+    // The first consistency check, in a project chat it starts.
+    await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
+    const check = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([check.result, check.shapes, check.chat, check.project_chat_registered], ["unsafe_output", ["chat_id"], "project_new", false]);
+    await hides(check, (await context.state()).chats.at(-1));
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
+    assert.deepEqual(context.gh.posted, []);
+  });
+});
+
 test("a consistency check that starts no model says that no project chat was started", async () => {
   await lab(async (context) => {
     await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));

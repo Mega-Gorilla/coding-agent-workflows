@@ -333,6 +333,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         // What Codex was given to read was changed during the run.
         return { stop: ["failed", { reason: "input_changed" }] };
       }
+      // An answer that names its own chat would show the id on GitHub. This
+      // comes before the form is checked, because a fault in the form is told
+      // with a piece of the answer, which must then show nothing of the kind.
+      const shapes = [...secretShapes(value.last_message), ...(value.mentions_chat ? ["chat_id"] : [])];
+      if (shapes.length > 0) {
+        return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }] };
+      }
       const checked = checkAnswer({ text: value.last_message, kind, request, headSha, baseSha, known: knownWorkflowIds(snapshot) });
       if (checked.problems) {
         return { stop: ["invalid_output", { reason: checked.problems[0], problems: checked.problems, ...(checked.detail ? { detail: checked.detail } : {}) }] };
@@ -356,11 +363,6 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           return { stop: ["invalid_output", { reason: "diff_not_delivered", diff: { required, files: parts.length, undelivered: undelivered.map((part) => part.file) } }] };
         }
         diff = { required, files: parts.length };
-      }
-      // An answer that names its own chat would show the id on GitHub.
-      const shapes = [...secretShapes(value.last_message), ...(value.mentions_chat ? ["chat_id"] : [])];
-      if (shapes.length > 0) {
-        return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }], diff };
       }
       return { checked, diff };
     };
