@@ -246,13 +246,26 @@ function pullRequestTrust(snapshot) {
 // `responds_to` is the newest trusted post that is not itself an answer from
 // the review side: a follow-up, a reply, a cleanup record, and so on.
 // `outside_decision` is the newest decision the helper did not post.
-function requestFields({ snapshot, basis, selection }) {
+// The findings the next request carries from other records, each named by
+// the post that holds it, its ID there, and the workflow of that post: those
+// still open in the latest record when that is of another workflow than the
+// request, and every one that a later approval passed over. The request
+// gives each an ID in its header, and the helper posts no answer that leaves
+// one of them out.
+function carriedFrom(latest, workflowId, findings, passed) {
+  const open = latest && latest.workflow_id !== workflowId ? findings.filter((finding) => finding.status === "open").map(({ id }) => ({ event: latest.event, id, workflow_id: latest.workflow_id })) : [];
+  return [...open, ...passed.map(({ event, id, workflow_id }) => ({ event, id, workflow_id }))];
+}
+
+function requestFields({ snapshot, basis, selection, skipped, consistency }) {
   const { workflow, latestReview, ambiguous } = selection;
   const decision = latestReview ? latestReview.data.decision : null;
   const unfinished = Boolean(workflow) && (decision === null || decision === "changes_requested" || decision === "commented");
   let code = null;
   if (!ambiguous) {
     code = { workflow_id: unfinished ? workflow.id : "new" };
+    const latest = latestReview ? { event: latestReview.event.id, workflow_id: latestReview.data.workflow_id } : null;
+    code.carried = carriedFrom(latest, code.workflow_id, latestReview ? parseStatusList(latestReview.data.finding_statuses) : [], skipped);
     if (decision === "blocked") {
       // A blocked workflow may be taken up again when the user says so.
       code.resumable_workflow_id = workflow.id;
@@ -262,7 +275,7 @@ function requestFields({ snapshot, basis, selection }) {
   return {
     ...basis,
     code,
-    consistency: approvedHere && snapshot.base_sha ? { workflow_id: workflow.id } : null,
+    consistency: approvedHere && snapshot.base_sha ? { workflow_id: workflow.id, carried: carriedFrom(consistency.record, workflow.id, consistency.findings, consistency.passed_over) } : null,
   };
 }
 
@@ -703,7 +716,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     state_reasons: [],
     next: null,
     project_chat: projectChat,
-    request: requestFields({ snapshot, basis, selection }),
+    request: requestFields({ snapshot, basis, selection, skipped, consistency }),
     // Whether a review of this pull request may use web search. `review`
     // starts Codex with exactly this setting.
     web_search: decideSearch({ kind: "code", trusted: pullRequestTrust(snapshot).trusted, visibility: snapshot.pr.visibility ?? null, choice: search.choice ?? null, problem: search.problem ?? null }),

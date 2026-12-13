@@ -117,7 +117,7 @@ test("every run of Codex uses the chosen model and effort, and the result names 
     assert.deepEqual([first.result, first.chat, first.model], ["posted", "new", { requested: CHOICE, used: CHOICE }]);
 
     const followup = context.world.comment("修正しました。\n");
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     const second = await context.run(await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` }));
     assert.deepEqual([second.result, second.chat, second.model], ["posted", "resumed", { requested: CHOICE, used: CHOICE }]);
 
@@ -193,7 +193,9 @@ for (const kind of ["code", "consistency"]) {
         for (const hidden of [SECRET, PROJECT_CHAT]) {
           assert.ok(!JSON.stringify([result, context.gh.posted]).includes(hidden));
         }
-        const { answer } = await context.state();
+        // The stand-in Codex writes the range of the diff as a reviewer does.
+        const range = result.diff ? `${result.diff.from}..${result.diff.head}` : "";
+        const answer = (await context.state()).answer.replaceAll("{diff_range}", range);
         const [comment, ...more] = context.gh.posted;
         assert.deepEqual(more, []);
         assert.equal(comment.body, `${answer}\nReviewer: Codex (${name})\n\n${requestIdLine(result.request_id)}\n`);

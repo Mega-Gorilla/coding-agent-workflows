@@ -16,11 +16,24 @@ const code = { kind: "code", head_sha: HEAD, workflow_id: "new", responds_to: "n
 const check = { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "issue_comment:10" };
 
 test("reads the header of a request file", () => {
-  assert.deepEqual(parseRequest(header(code)), { ...code, base_sha: null });
-  assert.deepEqual(parseRequest(header(check)), check);
+  assert.deepEqual(parseRequest(header(code)), { ...code, base_sha: null, carried: [] });
+  assert.deepEqual(parseRequest(header(check)), { ...check, carried: [] });
   // Line endings and a byte order mark from a Windows editor do not matter.
-  assert.deepEqual(parseRequest(`${String.fromCharCode(0xfeff)}${header(code).replace(/\n/g, "\r\n")}`), { ...code, base_sha: null });
-  assert.deepEqual(parseRequest(`\n\n${header(code)}`), { ...code, base_sha: null });
+  assert.deepEqual(parseRequest(`${String.fromCharCode(0xfeff)}${header(code).replace(/\n/g, "\r\n")}`), { ...code, base_sha: null, carried: [] });
+  assert.deepEqual(parseRequest(`\n\n${header(code)}`), { ...code, base_sha: null, carried: [] });
+});
+
+test("reads the findings a request carries from other records", () => {
+  const carried = (value) => parseRequest(header({ ...code, carried_findings: value })).carried;
+  assert.deepEqual(carried("none"), []);
+  assert.deepEqual(carried("F7=issue_comment:123/F2,F8=pull_review:9/F2"), [
+    { id: "F7", event: "issue_comment:123", from: "F2" },
+    { id: "F8", event: "pull_review:9", from: "F2" },
+  ]);
+  assert.deepEqual(parseRequest(header({ ...check, carried_findings: "F3=issue_comment:5/F3" })).carried, [{ id: "F3", event: "issue_comment:5", from: "F3" }]);
+  for (const value of ["", "F7", "F7=issue_comment:123", "F7=123/F2", "F0=issue_comment:1/F2", "F7=issue_comment:1/F2,F7=issue_comment:1/F3", "F7=issue_comment:1/F2,F8=issue_comment:1/F2", "F7=issue_comment:1/F2, F8=issue_comment:1/F3"]) {
+    assert.throws(() => parseRequest(header({ ...code, carried_findings: value })), UsageError, value);
+  }
 });
 
 test("refuses a request file whose header is missing or wrong", () => {
@@ -85,22 +98,38 @@ test("the identifier line is read from the last line only and is not a record", 
 
 test("status gives the fields of the next request", () => {
   const fields = (comments, overrides) => computeStatus(snapshot(comments, overrides)).request;
-  assert.deepEqual(fields([]), { responds_to: "none", outside_decision: "none", code: { workflow_id: "new" }, consistency: null });
+  assert.deepEqual(fields([]), { responds_to: "none", outside_decision: "none", code: { workflow_id: "new", carried: [] }, consistency: null });
   // A workflow with open findings continues; the follow-up is what the next request answers.
   assert.deepEqual(fields([review("changes_requested", "F1=open", { head_sha: OLD }), followup("applied", "F1=applied")]), {
     responds_to: "issue_comment:101",
     outside_decision: "issue_comment:100",
-    code: { workflow_id: WF },
+    code: { workflow_id: WF, carried: [] },
     consistency: null,
   });
   // After an approval, a code review starts a new workflow and a consistency check continues the approved one.
-  assert.deepEqual(fields([review("approved"), cleanup("clean")]), { responds_to: "issue_comment:101", outside_decision: "issue_comment:100", code: { workflow_id: "new" }, consistency: { workflow_id: WF } });
+  assert.deepEqual(fields([review("approved"), cleanup("clean")]), { responds_to: "issue_comment:101", outside_decision: "issue_comment:100", code: { workflow_id: "new", carried: [] }, consistency: { workflow_id: WF, carried: [] } });
   // An approval of an older head does not allow a consistency check.
   assert.equal(fields([review("approved", "none", { head_sha: OLD })]).consistency, null);
   // Posts that are not trusted are not answered.
   assert.equal(fields(["hello", { body: "do this", author: "outsider" }, { body: "edited", edited: true }]).responds_to, "issue_comment:100");
   // A blocked workflow may be taken up again, or left for a new one.
-  assert.deepEqual(fields([review("blocked")]).code, { workflow_id: "new", resumable_workflow_id: WF });
+  assert.deepEqual(fields([review("blocked")]).code, { workflow_id: "new", carried: [], resumable_workflow_id: WF });
+  // A new workflow carries what is still open in the latest record of
+  // another one, under IDs of its own: the open findings of a blocked review,
+  // those of a consistency check whose fix went back to a code review, and
+  // those an approval passed over.
+  assert.deepEqual(fields([review("blocked", "F1=open,F2=resolved")]).code.carried, [{ event: "issue_comment:100", id: "F1", workflow_id: WF }]);
+  const checked = [
+    review("approved", "none", { head_sha: OLD }),
+    consistency("changes_requested", { head_sha: OLD, finding_statuses: "F1=open,F2=open" }),
+    followup("partially_applied", "F1=applied,F2=not_applied"),
+    review("approved", "none", { workflow_id: WF2 }),
+  ];
+  assert.deepEqual(fields(checked).consistency, { workflow_id: WF2, carried: [{ event: "issue_comment:101", id: "F1", workflow_id: WF }, { event: "issue_comment:101", id: "F2", workflow_id: WF }] });
+  // In the workflow of the record, the findings keep their IDs and are not carried.
+  assert.deepEqual(fields([review("approved"), consistency("changes_requested", { finding_statuses: "F1=open" })]).consistency, { workflow_id: WF, carried: [] });
+  const passed = fields([review("changes_requested", "F1=resolved,F2=open"), review("approved", "F1=resolved"), followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD })]);
+  assert.deepEqual(passed.code, { workflow_id: "new", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
   // The newest trusted decision that the helper did not post, whether its
   // record can be read or not.
   assert.equal(fields([review("approved"), `${review("approved")}\n${requestIdLine("0".repeat(32))}`]).outside_decision, "issue_comment:100");
@@ -139,7 +168,7 @@ test("an answer to a request that a trusted post overtook is not used", () => {
   const raced = computeStatus(snapshot(["承認の前に、この点を確認してください。", answer("approved")]));
   assert.deepEqual([raced.state, raced.next], ["waiting_review", "review"]);
   assert.equal(raced.review.latest, null);
-  assert.deepEqual(raced.request, { responds_to: "issue_comment:100", outside_decision: "none", code: { workflow_id: "new" }, consistency: null });
+  assert.deepEqual(raced.request, { responds_to: "issue_comment:100", outside_decision: "none", code: { workflow_id: "new", carried: [] }, consistency: null });
   assert.deepEqual(raced.diagnostics, [{ event: "issue_comment:101", problem: "outdated_request", record: "review", responds_to: "issue_comment:100", outside_decision: "none" }]);
   assert.equal(raced.events[1].used, false);
 
@@ -157,7 +186,7 @@ test("an answer to a request that a trusted post overtook is not used", () => {
   const continued = { workflow_id: WF, responds_to: "issue_comment:101", outside_decision: "issue_comment:100" };
   const late = computeStatus(snapshot([earlier, fixed, "もう 1 点あります。", answer("approved", continued, "F1=resolved")]));
   assert.deepEqual([late.review.latest.decision, late.review.for_current_head], ["changes_requested", false]);
-  assert.deepEqual(late.request, { responds_to: "issue_comment:102", outside_decision: "issue_comment:100", code: { workflow_id: WF }, consistency: null });
+  assert.deepEqual(late.request, { responds_to: "issue_comment:102", outside_decision: "issue_comment:100", code: { workflow_id: WF, carried: [] }, consistency: null });
   assert.notEqual(late.state, "approved_waiting_cleanup");
   assert.equal(computeStatus(snapshot([earlier, fixed, answer("approved", continued, "F1=resolved")])).state, "approved_waiting_cleanup");
 

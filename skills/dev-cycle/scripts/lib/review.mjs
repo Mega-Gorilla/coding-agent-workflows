@@ -14,7 +14,7 @@ import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } f
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList } from "./markers.mjs";
+import { parseMarkers, parseStatusList, withoutFences } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
@@ -76,7 +76,18 @@ export function showCommand(path) {
 
 // What the helper adds below the request: where the things to read are. The
 // request itself is passed on as it was written.
-function locationNote({ kind, prepared, headSha, required }) {
+// Why the whole diff is read and not the one since the earlier review, in
+// the words of the note. Nothing when there was no earlier review.
+const WHY_FULL = {
+  no_earlier_review: () => "",
+  same_head: () => "。前回のレビューと同じ版なので、全体の差分を読みます",
+  new_chat: () => "。このチャットは前回のレビューを見ていないので、全体の差分を読みます",
+  earlier_head_not_fetched: (earlier) => `。前回レビューした版（${earlier}）を取得できなかったので、前回からの差分は作っていません`,
+  earlier_head_not_ancestor: (earlier) => `。前回レビューした版（${earlier}）は、この HEAD の履歴にない（履歴が書き換えられた）ので、前回からの差分は作っていません`,
+  earlier_head_unverified: (earlier) => `。前回レビューした版（${earlier}）が、この HEAD の履歴にあるかどうかを確かめられなかったので、前回からの差分は作っていません`,
+};
+
+function locationNote({ kind, prepared, headSha, scope = null, earlier = null }) {
   const lines = [
     "（ヘルパーからの補足）このレビューのために、次の場所を用意しました。どれも読み取り専用です。書き込めるのは、現在の作業フォルダーだけです。",
     "",
@@ -92,19 +103,112 @@ function locationNote({ kind, prepared, headSha, required }) {
   if (prepared.since) {
     lines.push(`- 前回レビューした版からの差分（${prepared.previousSha} から ${headSha} まで）: ${range(prepared.since)}`);
   }
-  const name = required === "since" ? "前回レビューした版からの差分" : "コードの差分";
+  const name = scope.required === "since" ? "前回レビューした版からの差分" : "コードの差分";
+  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason](earlier) : ""}。`);
   lines.push(
-    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
+    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[scope.required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
-  if (prepared[required].some((part) => part.cut)) {
+  if (prepared[scope.required].some((part) => part.cut)) {
     lines.push("- 1 つのファイルに収まらない長い行は、途中で分けてあります。分けた場所には、「the line above is cut here and continues on the next line」と書いた行があります。その行は、差分の内容ではありません。");
   }
   return lines.join("\n");
 }
 
+// A code span, or an HTML comment, whichever starts first. A code span is a
+// run of backticks up to the next run of the same length within the
+// paragraph; "<!--" in it is shown as it is. A comment that is not closed
+// hides the rest.
+const SPAN_OR_COMMENT = /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/g;
+
+// The lines of an answer that are read as what it says: not those in a code
+// block, which show an example, and not those in an HTML comment, which
+// GitHub does not show.
+function shownLines(text) {
+  return withoutFences(String(text ?? "").replace(/\r\n?/g, "\n"))
+    .replace(SPAN_OR_COMMENT, (found) => (found.startsWith("<!--") ? "" : found))
+    .split("\n")
+    .map((line) => line.trimEnd());
+}
+
+// The headings every answer has, also when there is nothing to put under
+// them: what was checked, what was not, and who ran which test.
+const REQUIRED_SECTIONS = ["### 確認した範囲", "### 未確認事項", "### 検証"];
+
+// The lines under one heading, up to the next heading of the same level or
+// above, for each place the heading is used.
+function sectionLines(lines, heading) {
+  const found = [];
+  let inside = false;
+  for (const line of lines) {
+    if (/^#{1,3} /.test(line)) {
+      inside = line === heading;
+    } else if (inside) {
+      found.push(line);
+    }
+  }
+  return found;
+}
+
+// The range a code review says it read: the value of its one line
+// "- 読んだ差分: <from>..<head>", or null. The answer has no other such line
+// anywhere, and this one is in the section of what it checked.
+const RANGE_LINE = /^- 読んだ差分: (.*)$/;
+function statedRange(text) {
+  const lines = shownLines(text);
+  const anywhere = lines.filter((line) => RANGE_LINE.test(line));
+  const there = sectionLines(lines, REQUIRED_SECTIONS[0]).map((line) => RANGE_LINE.exec(line)).filter(Boolean);
+  return anywhere.length === 1 && there.length === 1 ? there[0][1].trim() : null;
+}
+
+// The findings a new answer has to name, as open or resolved: those still
+// open in the latest record of the request's workflow, and those the request
+// carries from other records under the IDs it gave them. Otherwise a review
+// that looked only at part of the change could leave one out, and a later
+// approval would pass over it.
+function findingsToName(status, kind, request) {
+  const side = kind === "code" ? { workflow: status.review.workflow_id, findings: status.review.findings } : { workflow: status.consistency.record?.workflow_id ?? null, findings: status.consistency.findings };
+  const open = request.workflow_id === "new" || side.workflow !== request.workflow_id ? [] : side.findings.filter((finding) => finding.status === "open").map((finding) => finding.id);
+  return [...new Set([...open, ...request.carried.map((item) => item.id)])];
+}
+
+// The findings the request carries, as "<event>/<id>", in one order.
+const carriedKeys = (list) => list.map(({ event, id }) => `${event}/${id}`).sort();
+
+// The finding IDs that the records of one workflow use: its reviews, its
+// consistency checks, and the answers to them. Nothing for a new workflow.
+export function idsInWorkflow(records, workflowId) {
+  const ids = new Set();
+  for (const record of records) {
+    if (workflowId !== "new" && record.data.workflow_id === workflowId && typeof record.data.finding_statuses === "string") {
+      parseStatusList(record.data.finding_statuses).forEach(({ id }) => ids.add(id));
+    }
+  }
+  return ids;
+}
+
+// The IDs a request gives to the findings it carries, against the rule that
+// keeps one finding from standing in for another. A finding of the request's
+// own workflow keeps its ID: it was passed over there, or the request takes
+// up a blocked workflow again. A finding of another workflow gets an ID that
+// no record of the request's workflow uses, open or not. Two findings never
+// share an ID within the list either; the header is refused for that.
+// `expected` is what `status` says the request carries, and `used` the IDs
+// of the request's workflow. Returns the entries that break the rule, as
+// "<id>=<event>/<id there>".
+export function carriedConflicts(carried, expected, used, workflowId) {
+  const sources = new Map(expected.map((entry) => [`${entry.event}/${entry.id}`, entry]));
+  return carried
+    .filter(({ id, event, from }) => {
+      const source = sources.get(`${event}/${from}`);
+      return source.workflow_id === workflowId ? id !== from : used.has(id);
+    })
+    .map(({ id, event, from }) => `${id}=${event}/${from}`);
+}
+
 // Checks the form of an answer against the request. Returns { record } or
 // { problems }. What the answer says about the code is not looked at.
-function checkAnswer({ text, kind, request, headSha, baseSha, known }) {
+// `mustName` are the findings it has to name (`findingsToName`).
+function checkAnswer({ text, kind, request, headSha, baseSha, known, mustName = [] }) {
   if (String(text ?? "").trim() === "") {
     return { problems: ["empty_answer"] };
   }
@@ -137,7 +241,27 @@ function checkAnswer({ text, kind, request, headSha, baseSha, known }) {
   } else if (marker.data.workflow_id !== request.workflow_id) {
     problems.push("record_for_another_workflow");
   }
-  return problems.length > 0 ? { problems } : { record: marker.data };
+  const named = parseStatusList(marker.data.finding_statuses);
+  const notNamed = mustName.filter((id) => !named.some((item) => item.id === id));
+  const detail = [];
+  if (notNamed.length > 0) {
+    problems.push("open_finding_not_named");
+    detail.push(`open findings not named: ${notNamed.join(",")}`);
+  }
+  if (kind === "consistency" && marker.data.decision === "approved" && named.some((item) => item.status === "open")) {
+    // A code review record says the same by its form.
+    problems.push("approved_with_open_finding");
+  }
+  const lines = shownLines(text);
+  const missing = REQUIRED_SECTIONS.filter((heading) => !lines.includes(heading));
+  if (missing.length > 0) {
+    problems.push("section_missing");
+    detail.push(`sections missing: ${missing.join(", ")}`);
+  }
+  if (problems.length === 0) {
+    return { record: marker.data };
+  }
+  return detail.length > 0 ? { problems, detail: detail.join("; ") } : { problems };
 }
 
 // Keeps what Codex printed and answered, so that a run that was not posted
@@ -245,6 +369,16 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       const reason = expected ? "records_changed" : kind === "consistency" ? "head_not_approved" : "workflow_unclear";
       return ["stale", { reason, stage, current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null } }];
     }
+    // The findings it carries are the ones `status` names now. One left out
+    // would not be asked about, and the answer could not be checked for it.
+    const carried = carriedKeys(expected.carried);
+    if (carriedKeys(request.carried.map(({ event, from }) => ({ event, id: from }))).join(",") !== carried.join(",")) {
+      return ["stale", { reason: "carried_findings_changed", stage, current: { ...current, carried } }];
+    }
+    const conflicts = carriedConflicts(request.carried, expected.carried, idsInWorkflow(usedRecords(snapshot), request.workflow_id), request.workflow_id);
+    if (conflicts.length > 0) {
+      return ["stale", { reason: "carried_id_conflict", stage, current: { ...current, conflicts } }];
+    }
     return null;
   };
 
@@ -273,14 +407,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read });
+      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, model, source, root, read }) => {
+  const run = async ({ snapshot, search, model, source, root, read, mustName }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -314,8 +448,21 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const environment = { GIT_CONFIG_GLOBAL: prepared.gitConfig };
     const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
     let asked;
-    let required = null;
     let chat;
+    // The diff a code review is to read: { required, from, head, files }, and
+    // for the whole diff, why it is not the one since the earlier review.
+    let scope = null;
+    const diffScope = (resuming) => {
+      const required = resuming && prepared.since ? "since" : "full";
+      const fullReason = lastReviewed === null ? "no_earlier_review" : lastReviewed === headSha ? "same_head" : (prepared.sinceUnavailable ?? "new_chat");
+      return {
+        required,
+        from: required === "since" ? prepared.previousSha : prepared.mergeBase,
+        head: headSha,
+        files: prepared[required].length,
+        ...(required === "full" ? { full_reason: fullReason } : {}),
+      };
+    };
 
     // What is wrong with an answer, as { stop: [result, extra] }, or
     // { checked } when nothing is. `diff` says what was read of the diff. The
@@ -340,29 +487,36 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (shapes.length > 0) {
         return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }] };
       }
-      const checked = checkAnswer({ text: value.last_message, kind, request, headSha, baseSha, known: knownWorkflowIds(snapshot) });
+      const checked = checkAnswer({ text: value.last_message, kind, request, headSha, baseSha, known: knownWorkflowIds(snapshot), mustName });
       if (checked.problems) {
         return { stop: ["invalid_output", { reason: checked.problems[0], problems: checked.problems, ...(checked.detail ? { detail: checked.detail } : {}) }] };
       }
       let diff;
       if (kind === "code") {
-        const parts = prepared[required];
+        const parts = prepared[scope.required];
         const unread = unreadParts(value.events, parts);
         if (unread.length > 0) {
-          return { stop: ["invalid_output", { reason: "diff_not_read", diff: { required, files: parts.length, unread: unread.map((part) => part.file) } }] };
+          return { stop: ["invalid_output", { reason: "diff_not_read", diff: { ...scope, unread: unread.map((part) => part.file) } }] };
         }
         // A command that printed a whole file does not show that the model
         // was given all of it. The record of the chat does. Without that
         // record nothing is known, and nothing is posted.
         const shown = value.shown ?? { problem: "record_not_read" };
         if (shown.problem) {
-          return { stop: ["failed", { reason: "chat_record_unreadable", detail: shown.problem, diff: { required, files: parts.length } }] };
+          return { stop: ["failed", { reason: "chat_record_unreadable", detail: shown.problem, diff: scope }] };
         }
         const undelivered = missingParts(shown.texts, parts);
         if (undelivered.length > 0) {
-          return { stop: ["invalid_output", { reason: "diff_not_delivered", diff: { required, files: parts.length, undelivered: undelivered.map((part) => part.file) } }] };
+          return { stop: ["invalid_output", { reason: "diff_not_delivered", diff: { ...scope, undelivered: undelivered.map((part) => part.file) } }] };
         }
-        diff = { required, files: parts.length };
+        diff = scope;
+        if (statedRange(value.last_message) !== `${scope.from}..${scope.head}`) {
+          // What was read has to be on GitHub with the review. Only the
+          // helper knows it, and it posts the answer as it is. The range has
+          // to be on its own line, so that a right range elsewhere in the
+          // answer does not stand for a wrong one there.
+          return { stop: ["invalid_output", { reason: "diff_range_not_stated" }], diff };
+        }
       }
       return { checked, diff };
     };
@@ -373,13 +527,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       const ask = (resuming, extra = {}) => {
         // A chat that already saw this pull request reads what changed since
         // then. A new chat has seen nothing and reads the whole diff.
-        required = resuming && prepared.since ? "since" : "full";
+        scope = diffScope(resuming);
         return askNotedChat({
           ...launch,
           ...started,
           repository: name,
           number: target.number,
-          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, required })}`,
+          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, earlier: lastReviewed })}`,
           search: search.setting,
           read: [prepared.input],
           cwd: prepared.work,
@@ -405,7 +559,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         ...launch,
         ...started,
         repository: name,
-        request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, required })}`,
+        request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha })}`,
         search: search.setting,
         read: [prepared.input],
         environment,

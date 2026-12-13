@@ -54,7 +54,7 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 
 - It prints one JSON object. Exit code 0: read `state` or `result`. Exit code 1: it could not run; try once more, then report `error`. Exit code 2: the call was wrong; correct it.
 - `review` can take 45 minutes, and a consistency check up to 90 minutes when it waits for another one of the same repository. Run it where no command time limit can stop it, and wait for its end without polling. Until then, do not push to the branch, post on the pull request, or start another review of it.
-- Codex uses the model and the reasoning effort the user chose in `~/.coding-agent-bridge/settings.json`, or its own default. Never change that choice yourself. When you report a review to the user, name the model in `model.used`.
+- Codex uses the model and the reasoning effort the user chose in `~/.coding-agent-bridge/settings.json`, or its own default. Never change that choice yourself. When you report a review to the user, name the model in `model.used`, and for a code review the diff it read: `diff.required`, and `diff.full_reason` when the whole diff was read in place of the step since the last review.
 - Never show a chat ID or the content of a run log on GitHub.
 - It works on native Windows only.
 
@@ -160,12 +160,12 @@ A rework changes the approach, or what was agreed, instead of fixing one more fi
 1. **Propose.** Find out why findings keep coming, or why the fix goes against what was agreed. Choose the smallest change that settles it: undo an earlier fix, narrow the scope, move a part to another Issue, or change what the Issue asks for. Push nothing of it yet. Put it into the response to the findings, under 「見直しの案」: what changes, before and after, why, what is lost, and what becomes of each finding. A finding that waits for it is `not_applied`, which here is no dispute. For each changed term, name the Issue it stands in and the version you read: when the body was last edited, and the newest comment. If it is not clear which Issue that is, name none and edit none later; the final report says so.
 2. **Ask.** The next request carries the proposal ([references/request.md](references/request.md)). The review answers it under 「見直しの案への答え」. To agree is not to approve: the findings it concerns stay open until a later review has seen it carried out. If the review that agrees says `approved` all the same, that approval does not count: request another review once it is carried out, even when `next` is `cleanup`, `consistency`, or `final_confirmation`.
 3. **Agreed:** unless something stops the run, carry it out before any other step, also in a new session. See first what an interrupted run already did: its commit and the Issue name the review that agreed.
-   - The agreement holds only for what the reviewer saw. Check that with a new `status` and by reading the named Issue again, before you start and once more before you edit the Issue.
+   - The agreement holds only for what the reviewer saw. Check that with a new `status` and by reading the named Issue again: before you start, and once more right before each write to an Issue, the edit of the named one and the Issue you open.
    - Find the very review that says 「合意」. It has to be the newest one, and about what is there now: `review.latest.event` names its comment and `review.for_current_head` is true. For a consistency check these are `consistency.record.event` and `consistency.valid`, which covers the base too. The second value alone shows nothing: a later review makes it true again without agreeing to anything.
    - Otherwise, after another push for example, the agreement no longer holds. Edit no Issue, open none, and push nothing of it, not even on top of that push. Do what `next` says. The next request carries the proposal again if it is still needed, and only the new answer counts.
    - If the terms in the Issue, or a decision about them, changed since the version you named, other than by such a run, edit nothing and propose again from what holds now: the reviewer agreed to something else.
    - Change the code, and the plan on the branch, and validate it. Push nothing yet.
-   - In the named Issue, and no other, keep the original words, mark what changed, and add a section 「見直しの記録」 with before, after, the reason, and the review that agreed. Open an Issue for what moved out.
+   - In the named Issue, and no other, keep the original words, mark what changed, and add a section 「見直しの記録」 with before, after, the reason, and the review that agreed. Open an Issue for what moved out. If the agreement stops holding after the edit, open no Issue and push nothing; say in the response what was edited, so that the next proposal starts from the Issue as it is.
    - Push last, and name the review that agreed in the commit message. Say in the response what you carried out, also when nothing was pushed, and go on with the Loop. The next review confirms it.
 4. **Not agreed:** take up what the reviewer proposes, or propose something better, once. If the Issue already carries what was not agreed, undo it there. If you still do not agree, stop, as a required step.
 
@@ -216,7 +216,7 @@ Then report in Japanese:
 
 - first, if there was a rework: what it changed, before and after, why, what is lost, and what of it the user now confirms or undoes;
 - the pull request, and the full `head_sha` and `base_sha` the result holds for;
-- what was reviewed, each finding and what became of it, and the validation that ran;
+- what was reviewed and in which range, each finding and what became of it, and the validation that ran: a review of the cleanup alone covers the cleanup, not the whole change;
 - the cleanup result, and the consistency result or that it was skipped because the size is 小;
 - what the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, and checks that are failing or pending;
 - where the worktree is, if one was made.

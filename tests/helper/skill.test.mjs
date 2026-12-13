@@ -32,7 +32,8 @@ async function templates() {
       .replace("<new か ID>", "new")
       .replace("<workflow_id>", WF)
       .replace("<responds_to>", "issue_comment:12")
-      .replace("<outside_decision>", "none"),
+      .replace("<outside_decision>", "none")
+      .replace("<none か、引き継ぐ指摘の一覧>", "F7=issue_comment:9/F2"),
   );
 }
 
@@ -50,8 +51,23 @@ const answer = (template) =>
 test("the request templates have a header the helper accepts", async () => {
   const [code, check, ...more] = await templates();
   assert.deepEqual(more, []);
-  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none" });
-  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none" });
+  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+});
+
+test("a request carries the findings status names, under IDs of its own", async () => {
+  const text = await read("skills/dev-cycle/references/request.md");
+  const rule = line(text, "- `carried` in `request.code` or `request.consistency`");
+  for (const part of ["still open in the latest record of another workflow", "those in `passed_over`", "`carried_findings: <ID in this request>=<event>/<ID there>`", "An entry whose `workflow_id` is the one in the header keeps its ID", "the open finding of a blocked workflow you take up again", "An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer", "No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2)", "`carried_findings: none`", "`carried_findings_changed`", "`carried_id_conflict`", "An answer that does not name each of their IDs is not posted"]) {
+    assert.ok(rule.includes(part), part);
+  }
+  for (const start of ["| header of a code review |", "| header of a consistency check |"]) {
+    assert.ok(line(text, start).includes("`carried_findings` from"), start);
+  }
+  const docs = await read("docs/helper.md");
+  for (const reason of ["carried_findings_changed", "carried_id_conflict"]) {
+    assert.ok(line(docs, `| \`${reason}\` |`).includes("`stale`"), reason);
+  }
 });
 
 test("the answers the templates ask for carry one valid record of the right type", async () => {
@@ -190,12 +206,12 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("2. **Ask.**", "「見直しの案への答え」", "To agree is not to approve", "until a later review has seen it carried out", "that approval does not count: request another review once it is carried out");
   has("3. **Agreed:**", "unless something stops the run, carry it out before any other step, also in a new session", "what an interrupted run already did", "name the review that agreed");
   // An agreement is worth nothing for a version the reviewer did not see.
-  has("   - The agreement holds only for what the reviewer saw.", "a new `status`", "reading the named Issue again", "before you start and once more before you edit the Issue");
+  has("   - The agreement holds only for what the reviewer saw.", "a new `status`", "reading the named Issue again", "before you start, and once more right before each write to an Issue, the edit of the named one and the Issue you open");
   has("   - Find the very review that says 「合意」.", "It has to be the newest one", "`review.latest.event` names its comment and `review.for_current_head` is true", "`consistency.record.event` and `consistency.valid`", "The second value alone shows nothing: a later review makes it true again without agreeing to anything.");
   has("   - Otherwise, after another push for example,", "the agreement no longer holds", "Edit no Issue, open none, and push nothing of it, not even on top of that push.", "Do what `next` says.", "carries the proposal again if it is still needed, and only the new answer counts");
   has("   - If the terms in the Issue,", "a decision about them, changed since the version you named", "other than by such a run", "edit nothing and propose again");
   has("   - Change the code,", "the plan on the branch", "Push nothing yet.");
-  has("   - In the named Issue, and no other,", "keep the original words", "「見直しの記録」");
+  has("   - In the named Issue, and no other,", "keep the original words", "「見直しの記録」", "If the agreement stops holding after the edit, open no Issue and push nothing", "say in the response what was edited");
   has("   - Push last,", "name the review that agreed in the commit message", "Say in the response what you carried out, also when nothing was pushed", "go on with the Loop");
   // The versions are checked before anything is written, and the push comes
   // last: until then the head is the one the reviewer agreed on, so a run that
@@ -286,7 +302,7 @@ test("a problem that does not happen in actual use keeps no approval back, and a
   }
   assert.ok(line(code, "| 事実（").includes("質問。ほかに指摘がなければ、判定は `commented`"));
   assert.ok(line(code, "| 答えがどちらでも、判定は変わらない |").includes("判定には使わない"));
-  assert.ok(line(code, "3. `### 質問`。"));
+  assert.ok(line(code, "4. `### 質問`。"));
   assert.ok(line(code, "| `approved` |").includes("判定を変える質問もない"));
   assert.ok(line(code, "| `changes_requested` |").includes("質問もある場合は、質問も書いて、こちらにする"));
   assert.ok(line(code, "| `commented` |").includes("未解決の指摘はないが"));
@@ -294,7 +310,7 @@ test("a problem that does not happen in actual use keeps no approval back, and a
   assert.ok(code.includes("前の質問への答え"));
   // What the reviewer decides it from is in the request, and the finding shows it.
   assert.ok(line(code, "- 実際の使い方: <"));
-  assert.ok(line(code, "2. 指摘。").includes("どの経路を通って起きるか"));
+  assert.ok(line(code, "3. 指摘。").includes("どの経路を通って起きるか"));
   // The implementer keeps to the same line.
   const skill = await read("skills/dev-cycle/SKILL.md");
   assert.ok(skill.includes("answer its questions, validate, push, and post one response."));
@@ -304,10 +320,68 @@ test("a problem that does not happen in actual use keeps no approval back, and a
   }
 });
 
+test("a review says what it was asked to check, what it checked, and what it could not", async () => {
+  const [code, check] = await templates();
+  const text = await read("skills/dev-cycle/references/request.md");
+  // The scope asked for is in the request, for every kind of code review.
+  assert.ok(code.includes("\n- 依頼する範囲: <この回に確かめてほしい範囲>\n"));
+  const placeholder = line(text, "| 依頼する範囲 |");
+  for (const part of ["The first review: the whole diff", "A re-review: the fixes since the head reviewed last", "After a cleanup: the cleanup since the approved head", "the helper's to say, in its note"]) {
+    assert.ok(placeholder.includes(part), part);
+  }
+  // The answer names the range the helper gave, under the label the helper
+  // writes it with, on the one line the helper looks for, and the helper
+  // posts no answer without it.
+  const helper = await read("skills/dev-cycle/scripts/lib/review.mjs");
+  const [, label] = /- (判定の前に読む差分の範囲): \$\{scope\.from\}\.\.\$\{scope\.head\}/.exec(helper);
+  const [, stated] = /const RANGE_LINE = \/\^- (.+?): \(\.\*\)\$\/;/.exec(helper);
+  const scope = line(code, "2. `### 確認した範囲`");
+  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `\`- ${stated}: <比較元の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${label}」にあるものを、そのまま写します`, "この形の行は、答え全体で 1 つだけにし、この見出しの下に書きます", "HTML コメントとコードブロックの中の行は、数えません", "この行がない答えと、範囲が違う答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
+    assert.ok(scope.includes(part), part);
+  }
+  const unchecked = line(code, "5. `### 未確認事項`");
+  for (const part of ["内容", "理由（対象外、取得できなかった差分、実行できなかったテスト、権限、Web 検索など）", "判定に影響するかどうか", "影響する場合の扱い"]) {
+    assert.ok(unchecked.includes(part), part);
+  }
+  assert.ok(line(code, "6. `### 検証`").includes("依頼文にある実装側の結果や CI の結果は、自分で実行したものと分けて、参照しただけと書きます"));
+  // A finding outside the scope stays open, and the record names every
+  // open one, or the helper does not post it.
+  for (const part of ["解決済みにせず、`open` のままにしてください", "これまでの未解決の指摘を、今回確かめなかったものも含めて、すべて書いてください", "1 つでも欠けた答えは、投稿されません"]) {
+    assert.ok(line(code, "- **範囲の外の指摘**").includes(part), part);
+  }
+  // The headings the helper looks for are the ones both templates ask for.
+  const [, required] = /const REQUIRED_SECTIONS = \[(.*?)\];/.exec(helper);
+  const headings = [...required.matchAll(/"(### [^"]+)"/g)].map(([, heading]) => heading);
+  assert.deepEqual(headings, ["### 確認した範囲", "### 未確認事項", "### 検証"]);
+  const must = `${headings.map((heading) => `\`${heading}\``).join("、")} の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。`;
+  assert.ok(line(code, "答えは、コメントの本文だけにします。").includes(must));
+  // A review after a cleanup does not pass for one of the whole change.
+  assert.ok(line(text, "3. 見るのは、承認済みの版からいまの HEAD までの差分だけです。").includes("PR 全体を確かめたとは書かないでください"));
+  // A consistency check says what it checked, and what it could not.
+  const shape = line(check, "答えは、コメントの本文だけにします。");
+  for (const part of ["`### 確認した範囲`（HEAD と base の SHA、照合した Issue、計画、関わる変更", "`### 未確認事項`（項目ごとに、内容、理由、判定に影響するかどうか、影響する場合の扱い）", "`### 検証`（自分で実行したコマンドと結果。依頼文にある実装側の結果や CI の結果は、自分で実行したものと分けて、参照しただけと書く。何も実行していなければ、そのことを書く）", must, "`approved` の記録には、`open` の指摘を含めないでください"]) {
+    assert.ok(shape.includes(part), part);
+  }
+  assert.ok(!text.includes("確かめられなかったこと"));
+});
+
+test("every reason for reading the whole diff is told in the note and in docs/helper.md", async () => {
+  const [input, helper, docs] = await Promise.all(["skills/dev-cycle/scripts/lib/input.mjs", "skills/dev-cycle/scripts/lib/review.mjs", "docs/helper.md"].map(read));
+  const given = [...new Set([...input.matchAll(/"(earlier_head_[a-z_]+)"/g)].map(([, reason]) => reason))].sort();
+  assert.deepEqual(given, ["earlier_head_not_ancestor", "earlier_head_not_fetched", "earlier_head_unverified"]);
+  const [, table] = /const WHY_FULL = \{([\s\S]*?)\n\};/.exec(helper);
+  const told = [...table.matchAll(/^ {2}([a-z_]+):/gm)].map(([, reason]) => reason);
+  const row = line(docs, "| `full_reason` |");
+  for (const reason of [...given, "no_earlier_review", "same_head", "new_chat"]) {
+    assert.ok(told.includes(reason), reason);
+    assert.ok(row.includes(`\`${reason}\``), reason);
+  }
+});
+
 test("tests the sandbox kept from running are no finding by themselves, and never count as checked", async () => {
   const [code] = await templates();
   const rule = line(code, "- **動かなかったテスト**");
-  for (const part of ["「確かめられなかったこと」に書いてください", "そのテストが対象の HEAD で成功した", "指摘にはしないでください", "自分で確かめたことにはしないでください", "そのテストの実行結果が書かれていない場合", "ほかのテストだけのもの", "疑う具体的な理由"]) {
+  for (const part of ["「未確認事項」に書いてください", "そのテストが対象の HEAD で成功した", "指摘にはしないでください", "自分で確かめたことにはしないでください", "そのテストの実行結果が書かれていない場合", "ほかのテストだけのもの", "疑う具体的な理由"]) {
     assert.ok(rule.includes(part), part);
   }
   // The rule it falls back to comes right before it.

@@ -25,6 +25,25 @@ const SHA = /^[0-9a-f]{40}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EVENT = /^(?:none|(?:issue_comment|pull_review|review_comment):[1-9][0-9]*)$/;
 const HEADER = /^<!-- coding-agent-request:v1[ \t]*\n([\s\S]*?)\n-->[ \t]*(?:\n|$)/;
+const CARRIED = /^(F[1-9][0-9]*)=((?:issue_comment|pull_review|review_comment):[1-9][0-9]*)\/(F[1-9][0-9]*)$/;
+
+// The findings a request carries from records of other workflows, or that a
+// later approval passed over: "none", or a list such as
+// "F7=issue_comment:123/F2", which gives the finding F2 of that post the ID F7
+// in this request. Returns [{ id, event, from }], or null when the value is
+// not such a list, or names an ID or a finding twice.
+function carriedFindings(value) {
+  if (value === "none") {
+    return [];
+  }
+  const found = value.split(",").map((part) => CARRIED.exec(part));
+  if (found.some((match) => !match)) {
+    return null;
+  }
+  const list = found.map(([, id, event, from]) => ({ id, event, from }));
+  const distinct = (key) => new Set(list.map(key)).size === list.length;
+  return distinct((item) => item.id) && distinct((item) => `${item.event}/${item.from}`) ? list : null;
+}
 
 const FIELDS = {
   kind: (value) => (value in KINDS ? null : `must be one of ${Object.keys(KINDS).join(", ")}`),
@@ -33,6 +52,7 @@ const FIELDS = {
   workflow_id: (value) => (value === "new" || UUID.test(value) ? null : "must be a lowercase UUID or new"),
   responds_to: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
   outside_decision: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
+  carried_findings: (value) => (carriedFindings(value) ? null : "must be none or a list such as F7=issue_comment:123/F2, naming each ID and each finding once"),
 };
 
 // Which fields each kind has. A consistency check depends on the tip of the
@@ -41,6 +61,8 @@ const REQUIRED = {
   code: ["kind", "head_sha", "workflow_id", "responds_to", "outside_decision"],
   consistency: ["kind", "head_sha", "base_sha", "workflow_id", "responds_to", "outside_decision"],
 };
+// Fields a request may leave out. Without `carried_findings`, it carries none.
+const OPTIONAL = ["carried_findings"];
 
 // A file saved by a Windows editor may start with a byte order mark.
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -80,7 +102,7 @@ export function parseRequest(text) {
     }
   }
   for (const name of Object.keys(data)) {
-    if (!required.includes(name)) {
+    if (!required.includes(name) && !OPTIONAL.includes(name)) {
       problems.push(`${name} does not belong in a ${data.kind} request`);
     }
   }
@@ -101,6 +123,7 @@ export function parseRequest(text) {
     workflow_id: data.workflow_id,
     responds_to: data.responds_to,
     outside_decision: data.outside_decision,
+    carried: carriedFindings(data.carried_findings ?? "none"),
   };
 }
 

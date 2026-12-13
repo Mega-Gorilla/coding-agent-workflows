@@ -275,14 +275,17 @@ test("an approval does not hide findings that it passed over", () => {
   // Answered after the approval: a new decision has to look at it.
   const again = computeStatus(snapshot([raised, approved("F1=resolved"), answered]));
   assert.deepEqual([again.state, again.state_reasons, again.next], ["waiting_review", ["passed_over_findings_answered"], "review"]);
-  assert.deepEqual(again.request.code, { workflow_id: "new" });
+  // The next request carries the finding under an ID of its own.
+  assert.deepEqual(again.request.code, { workflow_id: "new", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
   assert.equal(again.review.passed_over[0].followup, "issue_comment:102");
   assert.equal(state([raised, approved("F1=resolved"), answered, approved("none", { workflow_id: WF2 })])[0], "approved_waiting_cleanup");
   // A follow-up of another workflow, or about another head, is no answer.
   assert.deepEqual(state([raised, approved("F1=resolved"), followup("applied", "F2=applied", { workflow_id: WF2, reviewed_head_sha: HEAD }), approved("F1=resolved")])[0], "waiting_review");
   assert.deepEqual(state([raised, approved("F1=resolved"), followup("applied", "F2=applied")]), open);
   // In the ordinary flow the approval names the finding, or comes after
-  // the follow-up.
+  // the follow-up. The helper no longer posts an answer that leaves out a
+  // finding still open in its workflow (open_finding_not_named), but such a
+  // record, posted earlier or from outside, is read as before.
   for (const ordinary of [
     [raised, approved("F1=resolved,F2=resolved")],
     [raised, answered, approved("F1=resolved")],
@@ -389,6 +392,11 @@ test("a consistency approval does not hide findings that it passed over", () => 
   const hidden = status([raised, consistency("approved")]);
   assert.deepEqual([hidden.state, hidden.state_reasons, hidden.next], ["waiting_fix", ["passed_over_consistency_findings"], "followup"]);
   assert.deepEqual(hidden.consistency.passed_over, [{ id: "F1", event: "issue_comment:102", workflow_id: WF2, head_sha: HEAD, followup: null }]);
+  // The next check carries it, with its workflow, also when this workflow
+  // has an F1 of its own: the request has to give it another ID.
+  const twice = status([raised, consistency("approved"), consistency("changes_requested", { finding_statuses: "F1=open" }), answered]);
+  assert.deepEqual(twice.request.consistency, { workflow_id: WF, carried: [{ event: "issue_comment:102", id: "F1", workflow_id: WF2 }] });
+  assert.deepEqual(twice.consistency.findings.map(({ id, status }) => [id, status]), [["F1", "open"]]);
   // An answer to a check does not ask for a code review, also in a
   // workflow of its own.
   const usual = status([raised, answered]);

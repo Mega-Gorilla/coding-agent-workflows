@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { buildParts, commandOutputs, missingParts, PART_MAX_BYTES, PART_MAX_LINES, splitLines, unreadParts } from "../../skills/dev-cycle/scripts/lib/diff.mjs";
 import { inputIntact, InputError, prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 
@@ -152,6 +153,7 @@ test("prepares a checkout at the head and the diff from the merge base", async (
     const prepared = await prepareInput({ root, source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.previous, withDiff: true, token: "t0ken" });
     assert.equal(prepared.mergeBase, repo.fork);
     assert.equal(prepared.previousSha, repo.previous);
+    assert.equal(prepared.sinceUnavailable, null);
     // The checkout is the head, byte for byte, and not the base branch.
     assert.deepEqual((await readdir(prepared.checkout)).sort(), [".git", "a.txt", "b.txt"]);
     assert.equal(await readFile(join(prepared.checkout, "b.txt"), "utf8"), "bee\r\nsecond line\r\n");
@@ -184,9 +186,40 @@ test("leaves out what is not asked for or cannot be had", async () => {
     assert.deepEqual((await readdir(plain.input)).sort(), ["checkout", "gitconfig", "no-hooks"]);
     // An earlier head that no longer exists, or that is the head itself, gives no second diff.
     const gone = await prepareInput({ ...common, root: join(directory, "gone"), previousSha: "f".repeat(40), withDiff: true });
-    assert.deepEqual([gone.since, gone.previousSha], [null, null]);
+    assert.deepEqual([gone.since, gone.previousSha, gone.sinceUnavailable], [null, null, "earlier_head_not_fetched"]);
     const same = await prepareInput({ ...common, root: join(directory, "same"), previousSha: repo.head, withDiff: true });
-    assert.deepEqual([same.since, same.previousSha], [null, null]);
+    assert.deepEqual([same.since, same.previousSha, same.sinceUnavailable], [null, null, null]);
+    // Nor does one that is not in the history of the head, as after a
+    // rewrite: a diff from it would show the rewrite, not what changed.
+    const apart = await prepareInput({ ...common, root: join(directory, "apart"), previousSha: repo.base, withDiff: true });
+    assert.deepEqual([apart.since, apart.previousSha, apart.sinceUnavailable], [null, null, "earlier_head_not_ancestor"]);
+    assert.ok(apart.full.length > 0);
+    // Any commit before the head in its history is compared with.
+    const older = await prepareInput({ ...common, root: join(directory, "older"), previousSha: repo.fork, withDiff: true });
+    assert.deepEqual([older.previousSha, older.sinceUnavailable], [repo.fork, null]);
+    assert.ok(older.since[0].text.includes(`since 1/1 ${repo.fork}..${repo.head} begin`));
+  });
+});
+
+test("an earlier head whose place in the history cannot be checked is not called a rewrite", async () => {
+  await scratch(async (directory, repo) => {
+    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.fork, withDiff: true };
+    // Git runs as usual, except the question whether the earlier head comes
+    // before this one, which ends as given.
+    const ancestry = (ending) => async (command, args, options) =>
+      args.includes("--is-ancestor") ? { code: null, signal: null, stdout: "", stderr: "", timed_out: false, ...ending } : runProcess(command, args, options);
+    for (const [name, ending, why] of [
+      ["no", { code: 1 }, "earlier_head_not_ancestor"],
+      ["broken", { code: 128, stderr: "fatal: bad object" }, "earlier_head_unverified"],
+      ["slow", { timed_out: true }, "earlier_head_unverified"],
+      ["yes", { code: 0 }, null],
+    ]) {
+      const prepared = await prepareInput({ ...common, root: join(directory, name), run: ancestry(ending) });
+      assert.equal(prepared.sinceUnavailable, why, name);
+      assert.equal(prepared.since === null, why !== null, name);
+      assert.equal(prepared.previousSha, why === null ? repo.fork : null, name);
+      assert.ok(prepared.full.length > 0, name);
+    }
   });
 });
 

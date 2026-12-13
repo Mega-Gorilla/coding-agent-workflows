@@ -11,10 +11,10 @@ import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/co
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
 import { isChatId, isRevision, noteAsking, readProjectChat, readProjectChatId, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
+import { carriedConflicts, idsInWorkflow, REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { marker } from "./fixtures.mjs";
-import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
+import { lab, PROJECT_CHAT, REPOSITORY, sections, WORKFLOW } from "./review-lab.mjs";
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const starts = async (context) => (await context.calls()).filter((call) => call.args[0] === "exec");
@@ -70,6 +70,11 @@ async function afterMerge(context) {
   return close(context.gh, { target: { number: 7 }, repository: null, reportFile }, { home: context.home, tmpRoot: context.tmpRoot, source: context.source });
 }
 const cleanRecord = (context) => marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" });
+// The whole diff of a first review, as the result describes it.
+const firstDiff = (context, extra = {}) => ({ required: "full", from: context.origin.base, head: context.world.head, files: 3, full_reason: "no_earlier_review", ...extra });
+// The answer as it was posted: the stand-in Codex fills in the range.
+const posted = async (context, result) => (await context.state()).answer.replaceAll("{diff_range}", `${result.diff.from}..${result.diff.head}`);
+
 const reviewRecord = (context, fields = {}) =>
   marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: context.world.head, finding_statuses: "none", ...fields });
 
@@ -87,12 +92,12 @@ test("posts the first code review once, from a new temporary chat", async () => 
     assert.equal(result.workflow_id, WORKFLOW);
     assert.equal(result.chat, "new");
     assert.deepEqual(result.web_search, { setting: "live", reasons: ["public_repository"] });
-    assert.deepEqual(result.diff, { required: "full", files: 3 });
+    assert.deepEqual(result.diff, firstDiff(context));
 
     // One comment: the answer as Codex wrote it, then who answered, then the
     // request identifier.
     assert.equal(context.gh.posted.length, 1);
-    const { answer } = await context.state();
+    const answer = await posted(context, result);
     assert.equal(context.gh.posted[0].body, `${answer}\nReviewer: Codex (model-by-default)\n\n${requestIdLine(result.request_id)}\n`);
     assert.equal(postedRequestId(context.gh.posted[0].body), result.request_id);
     assert.equal(result.comment.id, `issue_comment:${context.gh.posted[0].id}`);
@@ -290,7 +295,7 @@ test("a review that continues a workflow must carry its id, and a new one must n
 
     await context.answers("approved", { workflow_id: "22222222-2222-4222-8222-222222222222" });
     assert.deepEqual([(await context.run(file)).reason], ["record_for_another_workflow"]);
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     assert.equal((await context.run(file)).result, "posted");
 
     // After the approval, the next review starts a new workflow.
@@ -330,14 +335,14 @@ test("a diff that a command printed in full but the model was given in part is n
       await context.setState({ behavior: { shown } });
       const blind = await context.run(file);
       assert.deepEqual([blind.result, blind.reason, blind.detail], ["failed", "chat_record_unreadable", problem]);
-      assert.deepEqual(blind.diff, { required: "full", files: 3 });
+      assert.deepEqual(blind.diff, firstDiff(context));
     }
     // Every command printed its whole file, and the log says so. The record
     // shows that the middle of each output did not reach the model.
     await context.setState({ behavior: { shown: "cut" } });
     const cut = await context.run(file);
     assert.deepEqual([cut.result, cut.reason], ["invalid_output", "diff_not_delivered"]);
-    assert.deepEqual(cut.diff, { required: "full", files: 3, undelivered: ["full-001-of-003.txt", "full-002-of-003.txt", "full-003-of-003.txt"] });
+    assert.deepEqual(cut.diff, firstDiff(context, { undelivered: ["full-001-of-003.txt", "full-002-of-003.txt", "full-003-of-003.txt"] }));
     const events = await readFile(join(cut.log, "events.jsonl"), "utf8");
     for (const at of [1, 2, 3]) {
       assert.ok(events.includes(` full ${at}/3 end]`), `the log holds the end of file ${at}`);
@@ -349,7 +354,7 @@ test("a diff that a command printed in full but the model was given in part is n
     // The same output stored as plain text is read as well.
     await context.setState({ behavior: { shown: "plain" } });
     const whole = await context.run(file);
-    assert.deepEqual([whole.result, whole.diff], ["posted", { required: "full", files: 3 }]);
+    assert.deepEqual([whole.result, whole.diff], ["posted", firstDiff(context)]);
   });
 });
 
@@ -362,7 +367,7 @@ test("a diff the model was given whole is posted, whatever items Codex keeps the
       const file = await context.request();
       await context.setState({ behavior: { shown } });
       const result = await context.run(file);
-      assert.deepEqual([result.result, result.diff], ["posted", { required: "full", files: 3 }], shown);
+      assert.deepEqual([result.result, result.diff], ["posted", firstDiff(context)], shown);
       assert.equal(context.gh.posted.length, 1, shown);
     });
   }
@@ -376,7 +381,7 @@ test("a diff the model was given whole is posted, whatever items Codex keeps the
       await context.setState({ behavior: { shown } });
       const result = await context.run(file);
       assert.deepEqual([result.result, result.reason], ["invalid_output", "diff_not_delivered"], shown);
-      assert.deepEqual(result.diff, { required: "full", files: 3, undelivered }, shown);
+      assert.deepEqual(result.diff, firstDiff(context, { undelivered }), shown);
       assert.deepEqual(context.gh.posted, [], shown);
     });
   }
@@ -407,7 +412,7 @@ test("a later review resumes the chat and reads what changed since the last one"
     const followup = context.world.comment("修正しました。\n");
     const fields = { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` };
     const file = await context.request("code", fields);
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
 
     // Reading only the whole diff is not enough for a chat that reviewed before.
     await context.setState({ behavior: { read: "full" } });
@@ -437,7 +442,7 @@ test("a re-review of a head that was already reviewed reads the whole diff, not 
     assert.equal((await context.run(await context.request())).result, "posted");
     context.world.head = context.origin.head;
     const followup = context.world.comment("修正しました。\n");
-    await context.answers("commented");
+    await context.answers("commented", { finding_statuses: "F1=resolved" });
     await context.setState({ behavior: { read: "since" } });
     const second = await context.run(await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` }));
     assert.deepEqual([second.result, second.chat, second.diff.required], ["posted", "resumed", "since"]);
@@ -447,7 +452,7 @@ test("a re-review of a head that was already reviewed reads the whole diff, not 
     // concern any part of the change.
     const reply = context.world.comment("質問への回答です。\n");
     const file = await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${reply.id}` });
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     const partly = await context.run(file);
     assert.deepEqual([partly.result, partly.reason, partly.diff.required], ["invalid_output", "diff_not_read", "full"]);
     const asked = (await starts(context)).at(-1).input;
@@ -462,7 +467,7 @@ test("a re-review of a head that was already reviewed reads the whole diff, not 
 
 test("a trusted post that arrives while Codex is working stops the answer from being posted", async () => {
   await lab(async (context) => {
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     const file = await context.request();
     let late;
     const result = await context.run(file, "code", during(() => (late = context.world.comment("承認の前に、この点を確認してください。\n"))));
@@ -498,7 +503,7 @@ test("a trusted post that arrives while Codex is working stops the answer from b
     const seen = await context.status();
     assert.equal(seen.review.latest.event, `issue_comment:${context.gh.posted.at(-2).id}`);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${reply.id}`, `issue_comment:${overtaking.id}`]);
-    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new" }, consistency: { workflow_id: WORKFLOW } });
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", carried: [] }, consistency: { workflow_id: WORKFLOW, carried: [] } });
     assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
     assert.equal(seen.events.find((event) => event.id === raced.comment.id).used, false);
     // The same request again is not answered from the answer that was set aside.
@@ -535,7 +540,7 @@ test("an approval that a trusted post overtook is posted, and a fresh status doe
     assert.deepEqual([seen.state, seen.state_reasons, seen.next], ["waiting_review", ["no_review_record"], "review"]);
     assert.equal(seen.review.latest, null);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${overtaking.id}`]);
-    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new" }, consistency: null });
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", carried: [] }, consistency: null });
     assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
 
     // The next request knows the comment, and its answer is the decision.
@@ -914,10 +919,21 @@ test("a review starts no model with tools outside the limits, and goes on in ano
   });
 });
 
+test("an answer with something shaped like a secret is unsafe also when it does not name the diff it read", async () => {
+  await lab(async (context) => {
+    const secret = `ghp_${"a1B2".repeat(9)}`;
+    await context.setState({ answer: `## レビュー結果\n\nトークンは ${secret} でした。\n\n${reviewRecord(context)}\n` });
+    const result = await context.run(await context.request());
+    assert.deepEqual([result.result, result.reason, result.shapes], ["unsafe_output", "secret_like_text", ["github_token"]]);
+    assert.ok(!JSON.stringify(result).includes(secret));
+    assert.deepEqual(context.gh.posted, []);
+  });
+});
+
 test("an answer with something shaped like a secret is not posted", async () => {
   await lab(async (context) => {
     const secret = `ghp_${"a1B2".repeat(9)}`;
-    await context.setState({ answer: `トークンは ${secret} でした。\n\n${reviewRecord(context)}\n` });
+    await context.setState({ answer: `トークンは ${secret} でした。差分は {diff_range} です。\n\n${reviewRecord(context)}\n` });
     const result = await context.run(await context.request());
     assert.deepEqual([result.result, result.reason], ["unsafe_output", "secret_like_text"]);
     assert.deepEqual(result.shapes, ["github_token"]);
@@ -1009,6 +1025,201 @@ test("an answer that names its own chat right after other digits of its shape is
     await hides(check, (await context.state()).chats.at(-1));
     assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
     assert.deepEqual(context.gh.posted, []);
+  });
+});
+
+test("an answer in a workflow that leaves out a finding still open there is not posted", async () => {
+  await lab(async (context) => {
+    // A review of the previous head raised two findings, and one of them was
+    // answered as not applied.
+    context.world.comment(`${reviewRecord(context, { decision: "changes_requested", head_sha: context.origin.previous, finding_statuses: "F1=open,F2=open" })}\n`);
+    const followup = context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "partially_applied", reviewed_head_sha: context.origin.previous, result_head_sha: context.world.head, finding_statuses: "F1=applied,F2=not_applied" })}\n`);
+    const file = await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` });
+    // A review that looked only at F1 says nothing of F2, and its approval
+    // would pass over it.
+    for (const [decision, findings, left] of [
+      ["approved", "F1=resolved", "F2"],
+      ["changes_requested", "F1=open", "F2"],
+      ["approved", "none", "F1,F2"],
+    ]) {
+      await context.answers(decision, { finding_statuses: findings });
+      const refused = await context.run(file);
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "open_finding_not_named", `open findings not named: ${left}`], findings);
+    }
+    assert.deepEqual(context.gh.posted, []);
+    // Named, as open or resolved, the answer is posted.
+    await context.answers("changes_requested", { finding_statuses: "F1=resolved,F2=open" });
+    assert.equal((await context.run(file)).result, "posted");
+    // The latest record of the workflow decides: F2 is still open there.
+    const next = context.world.comment("修正しました。\n");
+    const other = await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${next.id}` });
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
+    assert.deepEqual([(await context.run(other)).reason], ["open_finding_not_named"]);
+  });
+});
+
+test("a consistency check that approves with a finding still open, or leaves out one, is not posted", async () => {
+  await lab(async (context) => {
+    context.world.comment(`${reviewRecord(context)}\n`);
+    const answer = (decision, findings) => `## 整合性の確認\n\n${sections("consistency-review")}${marker("consistency-review", { workflow_id: WORKFLOW, decision, head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings })}\n`;
+    await context.setState({ answer: answer("approved", "F1=open") });
+    const open = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([open.result, open.reason], ["invalid_output", "approved_with_open_finding"]);
+    assert.deepEqual(context.gh.posted, []);
+
+    // A check that asks for changes is posted with its finding open.
+    await context.setState({ answer: answer("changes_requested", "F1=open,F2=open") });
+    assert.equal((await context.run(await context.request("consistency"), "consistency")).result, "posted");
+    // Asked again in the same workflow, it names both.
+    const reply = context.world.comment("確認しました。\n");
+    const again = await context.request("consistency", { responds_to: `issue_comment:${reply.id}` });
+    await context.setState({ answer: answer("approved", "F1=resolved") });
+    const partial = await context.run(again, "consistency");
+    assert.deepEqual([partial.result, partial.reason, partial.detail], ["invalid_output", "open_finding_not_named", "open findings not named: F2"]);
+    await context.setState({ answer: answer("approved", "F1=resolved,F2=resolved") });
+    assert.equal((await context.run(again, "consistency")).result, "posted");
+  });
+});
+
+test("an answer without the sections every answer has is not posted", async () => {
+  await lab(async (context) => {
+    const range = "- 読んだ差分: {diff_range}";
+    const code = (body) => `## レビュー結果\n\n${body}${reviewRecord(context)}\n`;
+    const file = await context.request();
+    for (const [body, missing] of [
+      [`### 確認した範囲\n\n${range}\n\n`, "### 未確認事項, ### 検証"],
+      [`### 確認した範囲\n\n${range}\n\n### 未確認事項\n\nなし\n\n`, "### 検証"],
+      [`### 確認した範囲\n\n${range}\n\n### 未確認\n\nなし\n\n#### 検証\n\n読みました。\n\n`, "### 未確認事項, ### 検証"],
+      // Headings shown only as an example, or hidden in a comment, are not there.
+      [`### 確認した範囲\n\n${range}\n\n\`\`\`markdown\n### 未確認事項\n\n### 検証\n\`\`\`\n\n`, "### 未確認事項, ### 検証"],
+      [`### 確認した範囲\n\n${range}\n\n<!--\n### 未確認事項\n-->\n\n### 検証\n\n読みました。\n\n`, "### 未確認事項"],
+    ]) {
+      await context.setState({ answer: code(body) });
+      const refused = await context.run(file);
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "section_missing", `sections missing: ${missing}`], body);
+    }
+    assert.deepEqual(context.gh.posted, []);
+    // "<!--" in inline code is shown as it is, and hides nothing.
+    await context.setState({ answer: code(`### [F1] 中: 記録\n\n\`<!--\` で始まる行と \`\` <!-- \`\` を説明します。\n\n${sections()}`) });
+    assert.equal((await context.run(file)).result, "posted");
+
+    // A consistency check has them too: what it ran itself is under 検証.
+    const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
+    await context.setState({ answer: `## 整合性の確認\n\n### 確認した範囲\n\nHEAD と base です。\n\n### 未確認事項\n\nなし\n\n${record}\n` });
+    const check = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([check.result, check.reason, check.detail], ["invalid_output", "section_missing", "sections missing: ### 検証"]);
+    await context.setState({ answer: `## 整合性の確認\n\n${sections("consistency-review")}${record}\n` });
+    assert.equal((await context.run(await context.request("consistency"), "consistency")).result, "posted");
+  });
+});
+
+test("a finding carried from its own workflow keeps its ID, and one from another gets an ID its new workflow does not use", () => {
+  const here = "66666666-6666-4666-8666-666666666666";
+  const other = "77777777-7777-4777-8777-777777777777";
+  const record = (workflow_id, finding_statuses) => ({ data: { workflow_id, finding_statuses } });
+  // Every ID a record of the workflow uses counts, open or not, also in an
+  // answer to it. Records of other workflows, and records without findings,
+  // do not.
+  const records = [record(here, "F1=open,F2=resolved"), record(here, "none"), record(here, "F3=applied"), record(other, "F9=open"), { data: { workflow_id: here, items: "F8" } }];
+  assert.deepEqual([...idsInWorkflow(records, here)].sort(), ["F1", "F2", "F3"]);
+  assert.deepEqual([...idsInWorkflow(records, "new")], []);
+  const used = idsInWorkflow(records, here);
+  const fromOther = { event: "issue_comment:1", id: "F1", workflow_id: other };
+  const fromHere = { event: "issue_comment:2", id: "F2", workflow_id: here };
+  const expected = [fromOther, fromHere];
+  const carry = (id, source) => ({ id, event: source.event, from: source.id });
+  for (const [what, carried, workflow, conflicts] of [
+    ["another workflow, an unused ID", [carry("F4", fromOther), carry("F2", fromHere)], here, []],
+    ["another workflow, the ID of an open finding here", [carry("F1", fromOther), carry("F2", fromHere)], here, ["F1=issue_comment:1/F1"]],
+    ["another workflow, the ID of a resolved finding here", [carry("F2", fromOther)], here, ["F2=issue_comment:1/F1"]],
+    ["another workflow, an ID used only in an answer here", [carry("F3", fromOther)], here, ["F3=issue_comment:1/F1"]],
+    ["another workflow, its own ID when no record here uses it", [carry("F1", fromOther)], "new", []],
+    ["this workflow, the ID it has", [carry("F4", fromOther), carry("F2", fromHere)], here, []],
+    ["this workflow, another ID", [carry("F4", fromOther), carry("F5", fromHere)], here, ["F5=issue_comment:2/F2"]],
+    ["both wrong", [carry("F3", fromOther), carry("F4", fromHere)], here, ["F3=issue_comment:1/F1", "F4=issue_comment:2/F2"]],
+  ]) {
+    assert.deepEqual(carriedConflicts(carried, expected, workflow === "new" ? idsInWorkflow(records, "new") : used, workflow), conflicts, what);
+  }
+  // A blocked workflow taken up again: its open findings are its own, and
+  // keep their IDs. In a new workflow they get new ones, which nothing uses.
+  const blocked = { event: "issue_comment:3", id: "F1", workflow_id: here };
+  assert.deepEqual(carriedConflicts([carry("F1", blocked)], [blocked], used, here), []);
+  assert.deepEqual(carriedConflicts([carry("F7", blocked)], [blocked], used, here), ["F7=issue_comment:3/F1"]);
+  assert.deepEqual(carriedConflicts([carry("F1", blocked)], [blocked], new Set(), "new"), []);
+});
+
+test("a request that gives a carried finding an ID its workflow uses is not run, and the right IDs are all asked for", async () => {
+  await lab(async (context) => {
+    const other = "55555555-5555-4555-8555-555555555555";
+    const check = (workflow, decision, findings) => marker("consistency-review", { workflow_id: workflow, decision, head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings });
+    const answered = (workflow) => marker("followup", { workflow_id: workflow, origin_event_id: "none", status: "not_applied", reviewed_head_sha: context.world.head, result_head_sha: context.world.head, finding_statuses: "F1=not_applied" });
+    context.world.comment(`${reviewRecord(context)}\n`);
+    // A check in another workflow raised F1, and an approval in this one
+    // passed over it. A later check here raised another F1. Both were
+    // answered.
+    const raised = context.world.comment(`${check(other, "changes_requested", "F1=open")}\n`);
+    context.world.comment(`${check(WORKFLOW, "approved", "none")}\n`);
+    context.world.comment(`${check(WORKFLOW, "changes_requested", "F1=open")}\n`);
+    context.world.comment(`${answered(other)}\n`);
+    context.world.comment(`${answered(WORKFLOW)}\n`);
+    const now = await context.status();
+    const from = `issue_comment:${raised.id}`;
+    assert.deepEqual(now.request.consistency, { workflow_id: WORKFLOW, carried: [{ event: from, id: "F1", workflow_id: other }] });
+    assert.deepEqual(now.consistency.findings.map(({ id, status }) => [id, status]), [["F1", "open"]]);
+    const fields = { responds_to: now.request.responds_to };
+
+    // Named F1, the carried finding would be taken for the one open here.
+    const wrong = await context.run(await context.request("consistency", { ...fields, carried_findings: `F1=${from}/F1` }), "consistency");
+    assert.deepEqual([wrong.result, wrong.reason, wrong.current.conflicts], ["stale", "carried_id_conflict", [`F1=${from}/F1`]]);
+    assert.equal((await context.calls()).length, 0);
+    // Named F2, the answer names both.
+    const file = await context.request("consistency", { ...fields, carried_findings: `F2=${from}/F1` });
+    const reply = (findings) => `## 整合性の確認\n\n${sections("consistency-review")}${check(WORKFLOW, "approved", findings)}\n`;
+    for (const [findings, left] of [["F1=resolved", "F2"], ["F2=resolved", "F1"]]) {
+      await context.setState({ answer: reply(findings) });
+      const refused = await context.run(file, "consistency");
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "open_finding_not_named", `open findings not named: ${left}`], findings);
+    }
+    assert.deepEqual(context.gh.posted, []);
+    await context.setState({ answer: reply("F1=resolved,F2=resolved") });
+    assert.equal((await context.run(file, "consistency")).result, "posted");
+  });
+});
+
+test("a consistency check carries the open findings of an earlier one in another workflow, and names each", async () => {
+  await lab(async (context) => {
+    const next = "44444444-4444-4444-8444-444444444444";
+    // A check of the previous head raised two findings. One was fixed in the
+    // head, the other answered as not applied.
+    context.world.comment(`${reviewRecord(context, { head_sha: context.origin.previous })}\n`);
+    const raised = context.world.comment(`${marker("consistency-review", { workflow_id: WORKFLOW, decision: "changes_requested", head_sha: context.origin.previous, base_sha: context.world.base, finding_statuses: "F1=open,F2=open" })}\n`);
+    context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "partially_applied", reviewed_head_sha: context.origin.previous, result_head_sha: context.world.head, finding_statuses: "F1=applied,F2=not_applied" })}\n`);
+    // The fix went back to a code review, and a new workflow approved it.
+    context.world.comment(`${reviewRecord(context, { workflow_id: next })}\n`);
+    const now = await context.status();
+    const from = `issue_comment:${raised.id}`;
+    assert.deepEqual(now.request.consistency, { workflow_id: next, carried: [{ event: from, id: "F1", workflow_id: WORKFLOW }, { event: from, id: "F2", workflow_id: WORKFLOW }] });
+    const answer = (findings) =>
+      `## 整合性の確認\n\n${sections("consistency-review")}${marker("consistency-review", { workflow_id: next, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings })}\n`;
+    const fields = { workflow_id: next, responds_to: now.request.responds_to };
+
+    // A request that does not carry them, or carries only one, is not run.
+    await context.setState({ answer: answer("none") });
+    for (const carried of [{}, { carried_findings: `F3=${from}/F1` }]) {
+      const stale = await context.run(await context.request("consistency", { ...fields, ...carried }), "consistency");
+      assert.deepEqual([stale.result, stale.reason, stale.current.carried], ["stale", "carried_findings_changed", [`${from}/F1`, `${from}/F2`]]);
+    }
+    assert.equal((await context.calls()).length, 0);
+    // Carried as F3 and F4, the answer names both.
+    const file = await context.request("consistency", { ...fields, carried_findings: `F3=${from}/F1,F4=${from}/F2` });
+    for (const [findings, left] of [["F3=resolved", "F4"], ["none", "F3,F4"]]) {
+      await context.setState({ answer: answer(findings) });
+      const refused = await context.run(file, "consistency");
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "open_finding_not_named", `open findings not named: ${left}`], findings);
+    }
+    assert.deepEqual(context.gh.posted, []);
+    await context.setState({ answer: answer("F3=resolved,F4=resolved") });
+    assert.equal((await context.run(file, "consistency")).result, "posted");
   });
 });
 
@@ -1589,6 +1800,119 @@ test("a post that cannot be made or confirmed is reported as a failure", async (
     const unconfirmed = await context.run(await context.request());
     assert.deepEqual([unconfirmed.result, unconfirmed.reason], ["failed", "post_not_verified"]);
     assert.equal(unconfirmed.comment.id, `issue_comment:${context.gh.posted[0].id}`);
+  });
+});
+
+// The header of the next code request, as `status` gives it.
+const nextCode = async (context) => {
+  const now = await context.status();
+  return { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to };
+};
+// The line of the note that names the diff to read.
+const rangeLine = (input) => input.split("\n").find((line) => line.startsWith("- 判定の前に読む差分の範囲: "));
+
+test("a code review is posted only when the answer names the diff it was asked to read", async () => {
+  await lab(async (context) => {
+    context.world.head = context.origin.previous;
+    await context.answers("changes_requested");
+    const first = await context.run(await context.request());
+    assert.deepEqual([first.result, first.diff], ["posted", firstDiff(context, { files: 1 })]);
+    assert.equal(rangeLine((await starts(context)).at(-1).input), `- 判定の前に読む差分の範囲: ${context.origin.base}..${context.origin.previous}（「コードの差分」）。`);
+    assert.ok(context.gh.posted[0].body.includes(`${context.origin.base}..${context.origin.previous}`));
+
+    // A re-review of a chat that saw the earlier head reads what changed since.
+    context.world.head = context.origin.head;
+    context.world.comment("修正しました。\n");
+    const file = await context.request("code", await nextCode(context));
+    await context.setState({ behavior: { read: "since" } });
+    const since = `${context.origin.previous}..${context.origin.head}`;
+    // An answer is posted only with the one line that names it. Not when the
+    // line is missing or names another range, not when the range is right
+    // only elsewhere in the answer, only in a comment that GitHub does not
+    // show, or only in a code block that shows an example, and not when
+    // there are two such lines. The line belongs under the heading of what
+    // was checked.
+    const right = `- 読んだ差分: ${since}`;
+    const wrong = `- 読んだ差分: ${context.origin.base}..${context.origin.head}`;
+    const answer = (scope, checked = "読みました。") =>
+      `## レビュー結果\n\n### 確認した範囲\n\n${scope}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n${checked}\n\n${reviewRecord(context, { workflow_id: WORKFLOW, finding_statuses: "F1=resolved" })}\n`;
+    for (const scope of [
+      "",
+      `- 読んだ差分: ${context.origin.base}..${context.origin.head}`,
+      `- 読んだ差分: ${context.origin.previous}`,
+      `- 依頼された範囲: ${since}\n- 読んだ差分: ${context.origin.base}..${context.origin.head}`,
+      `読んだ差分は ${since} です。`,
+      `<!--\n${right}\n-->`,
+      `${right}\n- 読んだ差分: ${context.origin.base}..${context.origin.head}`,
+      `${right} と、その前の版`,
+      "```text\n" + right + "\n```",
+      `- 読んだ差分：${since}\n\n~~~\n${right}\n~~~`,
+      ["全体を読みました。", right],
+      // A line under another heading that says something else.
+      [right, wrong],
+      // A comment that is not closed hides the headings after it too.
+      [`<!-- ${right}`, "読みました。", "section_missing"],
+    ]) {
+      const [checkedScope, checked, reason = "diff_range_not_stated"] = Array.isArray(scope) ? scope : [scope];
+      await context.setState({ answer: answer(checkedScope, checked) });
+      const refused = await context.run(file);
+      assert.deepEqual([refused.result, refused.reason], ["invalid_output", reason], String(scope));
+      // A fault in the form is found before the diff is looked at.
+      assert.deepEqual(refused.diff, reason === "diff_range_not_stated" ? { required: "since", from: context.origin.previous, head: context.origin.head, files: 3 } : undefined);
+    }
+    assert.equal(context.gh.posted.length, 1);
+    assert.equal(rangeLine((await starts(context)).at(-1).input), `- 判定の前に読む差分の範囲: ${since}（「前回レビューした版からの差分」）。`);
+    // An example in a code block does not count against the one line.
+    await context.setState({ answer: answer(`${right}\n\n書き方の例です。\n\n\`\`\`text\n${wrong}\n\`\`\``) });
+    const second = await context.run(file);
+    assert.deepEqual([second.result, second.chat, second.diff], ["posted", "resumed", { required: "since", from: context.origin.previous, head: context.origin.head, files: 3 }]);
+    assert.ok(context.gh.posted[1].body.includes(since));
+
+    // Asked again about the same head, it reads the whole diff, and is told why.
+    context.world.comment("質問への回答です。\n");
+    await context.setState({ behavior: { read: "full" } });
+    // The approval ended that workflow, so the next review starts another.
+    await context.answers("approved", { workflow_id: "44444444-4444-4444-8444-444444444444" });
+    const again = await context.run(await context.request("code", await nextCode(context)));
+    assert.deepEqual([again.result, again.diff], ["posted", firstDiff(context, { full_reason: "same_head" })]);
+    assert.ok(rangeLine((await starts(context)).at(-1).input).endsWith("（「コードの差分」）。前回のレビューと同じ版なので、全体の差分を読みます。"));
+  });
+});
+
+test("the whole diff is read when the one since the last review cannot be, and the request says why", async () => {
+  await lab(async (context) => {
+    context.world.head = context.origin.previous;
+    await context.answers("changes_requested");
+    assert.equal((await context.run(await context.request())).result, "posted");
+    const reason = async () => rangeLine((await starts(context)).at(-1).input);
+    await context.setState({ behavior: { read: "full" } });
+
+    // A new chat has not seen the earlier review.
+    context.world.head = context.origin.head;
+    context.world.comment("修正しました。\n");
+    await context.answers("changes_requested");
+    await context.setState({ chats: [PROJECT_CHAT] });
+    const fresh = await context.run(await context.request("code", await nextCode(context)));
+    assert.deepEqual([fresh.result, fresh.chat, fresh.diff], ["posted", "replaced", firstDiff(context, { full_reason: "new_chat" })]);
+    assert.ok((await reason()).endsWith("このチャットは前回のレビューを見ていないので、全体の差分を読みます。"));
+
+    // The branch is rewritten: the head reviewed last is not in its history.
+    context.origin.git("branch", "-q", "rewritten", context.origin.base);
+    context.world.head = await context.origin.commit("rewritten", "app.js", "export const one = 1;\nexport const three = 3;\n");
+    context.world.comment("履歴を書き換えました。\n");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
+    const rewritten = await context.run(await context.request("code", await nextCode(context)));
+    assert.deepEqual([rewritten.result, rewritten.chat, rewritten.diff], ["posted", "resumed", firstDiff(context, { files: 1, full_reason: "earlier_head_not_ancestor" })]);
+    assert.ok((await reason()).endsWith(`前回レビューした版（${context.origin.head}）は、この HEAD の履歴にない（履歴が書き換えられた）ので、前回からの差分は作っていません。`));
+    assert.deepEqual(await leftovers(context), []);
+
+    // A review of a commit that cannot be had any more.
+    const gone = "f".repeat(40);
+    context.world.comment(`${reviewRecord(context, { head_sha: gone, decision: "changes_requested", finding_statuses: "F1=open" })}\n`);
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
+    const lost = await context.run(await context.request("code", await nextCode(context)));
+    assert.deepEqual([lost.result, lost.diff], ["posted", firstDiff(context, { files: 1, full_reason: "earlier_head_not_fetched" })]);
+    assert.ok((await reason()).endsWith(`前回レビューした版（${gone}）を取得できなかったので、前回からの差分は作っていません。`));
   });
 });
 

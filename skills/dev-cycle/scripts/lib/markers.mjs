@@ -154,7 +154,7 @@ const SCHEMAS = {
 
 // Removes fenced code blocks, so that a record quoted as an example is not
 // read as a record.
-function withoutFences(text) {
+export function withoutFences(text) {
   const kept = [];
   let fence = null;
   for (const line of text.split("\n")) {
