@@ -1081,8 +1081,9 @@ test("a cancelled review stops Codex and every program behind it, posts nothing,
     await until(() => programs.every((program) => !alive(program.pid)), "the programs to end");
     assert.deepEqual(context.gh.posted, []);
     assert.deepEqual(await leftovers(context), []);
-    // The chat that was started is noted, so that a later review resumes it
-    // and the close deletes it.
+    // The chat that was started is noted, so that it is not lost: a later
+    // review does not resume it, and the close deletes it while it is still
+    // the one noted.
     assert.ok(isChatId((await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id));
 
     // Cancelled before anything was started: nothing is fetched, and no
