@@ -97,6 +97,9 @@ function possibleRequestIds(snapshot, marker, before, body) {
       responds_to: before.responds_to,
     };
     const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
+    if (kind === "consistency") {
+      return [requestId({ ...fields, outside_decision: before.outside_decision, previous_review: before.previous_check }), ...ids];
+    }
     return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
   });
 }
@@ -116,9 +119,9 @@ function readRecords(snapshot) {
   const decisions = [];
   // What a request written at this point is based on: the newest trusted
   // post so far that is not from the review side, which it responds to, the
-  // newest decision that came from outside the helper, and for a code review
-  // the newest code review there is.
-  const basis = { responds_to: "none", outside_decision: "none", previous_review: "none" };
+  // newest decision that came from outside the helper, and the newest review
+  // of each kind there is.
+  const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
   const events = [...snapshot.events].sort(byTime).map((event) => {
     const reasons = distrust(event, snapshot.permissions);
     const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
@@ -134,13 +137,18 @@ function readRecords(snapshot) {
         basis.outside_decision = event.id;
       }
     }
-    // A code review asked for after another one is another request, also
-    // when nothing else changed: the base branch may have gone back to an
-    // earlier merge base meanwhile. The review counts whether its record is
-    // used or not, and also once it is edited, so that an edit does not make
-    // the answers after it unknown; only who posted it matters.
-    if (markers.some((marker) => marker.type === "review") && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
-      basis.previous_review = event.id;
+    // A review asked for after another one of its kind is another request,
+    // also when nothing else changed: the base branch may have gone back
+    // meanwhile. The review counts whether its record is used or not, and
+    // also once it is edited, so that an edit does not make the answers after
+    // it unknown; only who posted it matters.
+    if (reasons.every((reason) => EDIT_REASONS.includes(reason))) {
+      if (markers.some((marker) => marker.type === "review")) {
+        basis.previous_review = event.id;
+      }
+      if (markers.some((marker) => marker.type === "consistency-review")) {
+        basis.previous_check = event.id;
+      }
     }
     const summary = {
       id: event.id,
@@ -272,12 +280,19 @@ function pullRequestTrust(snapshot) {
 // one of them out.
 function carriedFrom(latest, workflowId, findings, passed, unverified = []) {
   const open = latest && latest.workflow_id !== workflowId ? findings.filter((finding) => finding.status === "open").map(({ id }) => ({ event: latest.event, id, workflow_id: latest.workflow_id })) : [];
+  const skipped = passed.map(({ event, id, workflow_id }) => ({ event, id, workflow_id }));
   const unplaced = unverified.flatMap((record) =>
     parseStatusList(record.data.finding_statuses)
       .filter((finding) => finding.status === "open")
       .map(({ id }) => ({ event: record.event.id, id, workflow_id: record.data.workflow_id })),
   );
-  return [...open, ...passed.map(({ event, id, workflow_id }) => ({ event, id, workflow_id })), ...unplaced];
+  // One finding of one workflow is carried once, from the newest post that
+  // left it open: a request can give it one ID only. The findings passed over
+  // come before the latest record, and the answers that cannot be placed
+  // after it. The same ID in another workflow is another finding.
+  const key = (entry) => `${entry.workflow_id}\n${entry.id}`;
+  const newest = new Map([...skipped, ...open, ...unplaced].map((entry) => [key(entry), entry]));
+  return [...open, ...skipped, ...unplaced].filter((entry) => newest.get(key(entry)) === entry);
 }
 
 function requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified }) {
@@ -299,7 +314,7 @@ function requestFields({ snapshot, basis, selection, skipped, consistency, appro
     responds_to: basis.responds_to,
     outside_decision: basis.outside_decision,
     code,
-    consistency: approvedHere && snapshot.base_sha ? { workflow_id: workflow.id, carried: carriedFrom(consistency.record, workflow.id, consistency.findings, consistency.passed_over, unverified.consistency) } : null,
+    consistency: approvedHere && snapshot.base_sha ? { workflow_id: workflow.id, previous_review: basis.previous_check, carried: carriedFrom(consistency.record, workflow.id, consistency.findings, consistency.passed_over, unverified.consistency) } : null,
   };
 }
 

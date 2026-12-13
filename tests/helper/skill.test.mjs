@@ -54,7 +54,7 @@ test("the request templates have a header the helper accepts", async () => {
   const [code, check, ...more] = await templates();
   assert.deepEqual(more, []);
   assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, merge_base_sha: MERGE_BASE, previous_review: "issue_comment:8", workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
-  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, merge_base_sha: null, previous_review: null, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, merge_base_sha: null, previous_review: "issue_comment:8", workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
 });
 
 test("a request carries the findings status names, under IDs of its own", async () => {

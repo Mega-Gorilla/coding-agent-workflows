@@ -59,15 +59,14 @@ const FIELDS = {
 
 // Which fields each kind has. A code review depends on the merge base as
 // well, where the whole diff of the pull request starts: when the base branch
-// changes, the same head can have another diff. It also names the newest code
-// review before it, so that a review asked for again after the base branch
-// went back to an earlier merge base is not taken for the one answered then.
-// A consistency check depends
+// changes, the same head can have another diff. A consistency check depends
 // on the tip of the base branch, and always continues the workflow that was
-// approved.
+// approved. Both name the newest review of their kind before them, so that a
+// review asked for again after the base branch went back is not taken for the
+// one answered then: another review came in between.
 const REQUIRED = {
   code: ["kind", "head_sha", "merge_base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
-  consistency: ["kind", "head_sha", "base_sha", "workflow_id", "responds_to", "outside_decision"],
+  consistency: ["kind", "head_sha", "base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
 };
 // Fields a request may leave out. Without `carried_findings`, it carries none.
 const OPTIONAL = ["carried_findings"];
@@ -76,8 +75,7 @@ const OPTIONAL = ["carried_findings"];
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 
 // Reads the header of a request file. Returns its fields, with base_sha null
-// for a code review, and merge_base_sha and previous_review null for a
-// consistency check. Throws a UsageError that names what is wrong; the
+// for a code review, and merge_base_sha null for a consistency check. Throws a UsageError that names what is wrong; the
 // request text is not returned, because the whole file is what Codex is
 // given.
 export function parseRequest(text) {
@@ -140,20 +138,25 @@ export function parseRequest(text) {
 
 // The identifier of one request: 32 lowercase hexadecimal characters. Without
 // `outside_decision` it is the identifier of a request made before that was
-// part of one, and without `merge_base_sha` that of a code review made before
-// the merge base was. Answers to such requests are still on GitHub. With the
-// merge base, a review that the same head needs again after the base branch
-// changed is another request than the one answered before. With the newest
-// code review before it, so is one needed after the base branch went back to
-// an earlier merge base: the review about the other one came in between.
+// part of one, and without `previous_review` (and for a code review
+// `merge_base_sha`) that of a request made before those were. Answers to such
+// requests are still on GitHub. With the merge base, a review that the same
+// head needs again after the base branch changed is another request than the
+// one answered before. With the newest review of the same kind before it, so
+// is one needed after the base branch went back: the review about the other
+// base came in between.
 export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside }) {
   const parts = [kind, `${repository.toLowerCase()}#${number}`, workflow, head, base ?? "-", respondsTo];
-  parts.unshift(`coding-agent-request:${mergeBase !== null ? "v3" : outside === undefined ? "v1" : "v2"}`);
+  const third = mergeBase !== null || previousReview !== null;
+  parts.unshift(`coding-agent-request:${third ? "v3" : outside === undefined ? "v1" : "v2"}`);
   if (outside !== undefined) {
     parts.push(outside);
   }
-  if (mergeBase !== null) {
-    parts.push(mergeBase, previousReview ?? "none");
+  if (third) {
+    if (kind === "code") {
+      parts.push(mergeBase);
+    }
+    parts.push(previousReview ?? "none");
   }
   return createHash("sha256").update(parts.join("\n")).digest("hex").slice(0, 32);
 }

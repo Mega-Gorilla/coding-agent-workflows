@@ -16,7 +16,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | Placeholder | Where it comes from |
 | --- | --- |
 | header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.previous_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
-| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
+| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.previous_review`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
 | 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. When `state_reasons` has `merge_base_changed`: the whole diff again, because a change of the base branch changed what the pull request holds; name the merge base the last review named and the one now. With `review_scope_unknown`: the whole diff again, because the last review does not say which diff its decision was for. Which diff the reviewer reads is the helper's to say, in its note |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
@@ -27,7 +27,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
 
-`target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.previous_review` names the newest code review on the pull request, or `none`; copy it as it is.
+`target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.previous_review` names the newest code review on the pull request, or `none`, and `request.consistency.previous_review` the newest consistency check; copy them as they are.
 
 ## Findings that are still open
 
@@ -227,6 +227,7 @@ Every request gives the plan and the Epic in short, with the decisions that bear
 kind: consistency
 head_sha: <head_sha>
 base_sha: <base_sha>
+previous_review: <previous_review>
 workflow_id: <workflow_id>
 responds_to: <responds_to>
 outside_decision: <outside_decision>

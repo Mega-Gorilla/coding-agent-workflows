@@ -200,15 +200,17 @@ export async function lab(test) {
       const found = world.comments.findLast((item) => item.user.login === "maintainer" && /^<!-- coding-agent-(?:consistency-)?review:v1$/m.test(item.body) && postedRequestId(item.body) === null);
       return found ? `issue_comment:${found.id}` : "none";
     };
-    // The newest code review that someone who can push posted, edited or not.
-    const previousReview = () => {
-      const found = world.comments.findLast((item) => item.user.login === "maintainer" && /^<!-- coding-agent-review:v1$/m.test(item.body));
+    // The newest review of a kind that someone who can push posted, edited
+    // or not.
+    const previousReview = (kind) => {
+      const pattern = kind === "consistency" ? /^<!-- coding-agent-consistency-review:v1$/m : /^<!-- coding-agent-review:v1$/m;
+      const found = world.comments.findLast((item) => item.user.login === "maintainer" && pattern.test(item.body));
       return found ? `issue_comment:${found.id}` : "none";
     };
     let files = 0;
     // Writes a request file. `fields` replaces header fields.
     const request = async (kind = "code", fields = {}, text = "この PR をレビューしてください。\n") => {
-      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : { merge_base_sha: world.mergeBaseOf(world.base, world.head), previous_review: previousReview() }), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", outside_decision: outsideDecision(), ...fields };
+      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : { merge_base_sha: world.mergeBaseOf(world.base, world.head) }), previous_review: previousReview(kind), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", outside_decision: outsideDecision(), ...fields };
       files += 1;
       const file = join(directory, `request-${files}.md`);
       const lines = Object.entries(header).map(([key, value]) => `${key}: ${value}`);

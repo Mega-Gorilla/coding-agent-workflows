@@ -333,10 +333,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // written before something changed: a review arrived, or a trusted post.
     const expected = status.request[kind];
     const workflows = expected ? [expected.workflow_id, ...(expected.resumable_workflow_id ? [expected.resumable_workflow_id] : [])] : [];
-    // A code review names the newest code review before it too: another one
-    // may have come in between, for another merge base.
-    const previous = kind === "code" && expected ? { previous_review: expected.previous_review } : {};
-    if (!workflows.includes(request.workflow_id) || request.responds_to !== status.request.responds_to || (kind === "code" && expected && request.previous_review !== expected.previous_review)) {
+    // A request names the newest review of its kind before it too: another
+    // one may have come in between, for another base.
+    const previous = expected ? { previous_review: expected.previous_review } : {};
+    if (!workflows.includes(request.workflow_id) || request.responds_to !== status.request.responds_to || (expected && request.previous_review !== expected.previous_review)) {
       const reason = expected ? "records_changed" : kind === "consistency" ? "head_not_approved" : "workflow_unclear";
       return ["stale", { reason, stage, current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null, ...previous } }];
     }

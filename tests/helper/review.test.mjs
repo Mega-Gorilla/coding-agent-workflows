@@ -1169,7 +1169,7 @@ test("a request that gives a carried finding an ID its workflow uses is not run,
     context.world.comment(`${answered(WORKFLOW)}\n`);
     const now = await context.status();
     const from = `issue_comment:${raised.id}`;
-    assert.deepEqual(now.request.consistency, { workflow_id: WORKFLOW, carried: [{ event: from, id: "F1", workflow_id: other }] });
+    assert.deepEqual(now.request.consistency, { workflow_id: WORKFLOW, previous_review: `issue_comment:${context.world.comments.findLast((comment) => comment.body.includes("coding-agent-consistency-review:v1")).id}`, carried: [{ event: from, id: "F1", workflow_id: other }] });
     assert.deepEqual(now.consistency.findings.map(({ id, status }) => [id, status]), [["F1", "open"]]);
     const fields = { responds_to: now.request.responds_to };
 
@@ -1203,7 +1203,7 @@ test("a consistency check carries the open findings of an earlier one in another
     context.world.comment(`${context.scope()}${reviewRecord(context, { workflow_id: next })}\n`);
     const now = await context.status();
     const from = `issue_comment:${raised.id}`;
-    assert.deepEqual(now.request.consistency, { workflow_id: next, carried: [{ event: from, id: "F1", workflow_id: WORKFLOW }, { event: from, id: "F2", workflow_id: WORKFLOW }] });
+    assert.deepEqual(now.request.consistency, { workflow_id: next, previous_review: from, carried: [{ event: from, id: "F1", workflow_id: WORKFLOW }, { event: from, id: "F2", workflow_id: WORKFLOW }] });
     const answer = (findings) =>
       `## 整合性の確認\n\n${sections("consistency-review")}${marker("consistency-review", { workflow_id: next, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings })}\n`;
     const fields = { workflow_id: next, responds_to: now.request.responds_to };

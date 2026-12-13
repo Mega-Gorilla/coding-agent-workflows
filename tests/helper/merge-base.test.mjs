@@ -338,3 +338,68 @@ test("an edit or a deletion of an earlier answer does not bring back an older ap
     });
   }
 });
+
+// A consistency check through the helper, with the header taken from
+// `status`. The findings it carries keep their IDs: they are all of the
+// approved workflow here.
+async function check(context, decision = "approved", fields = {}) {
+  const now = await context.status();
+  const { workflow_id: workflow, previous_review: previous, carried } = now.request.consistency;
+  await context.answers(decision, { workflow_id: workflow, ...fields }, "consistency-review");
+  const carriedFindings = carried.length > 0 ? carried.map((item) => `${item.id}=${item.event}/${item.id}`).join(",") : "none";
+  const file = await context.request("consistency", { workflow_id: workflow, responds_to: now.request.responds_to, previous_review: previous, carried_findings: carriedFindings });
+  const result = await context.run(file, "consistency");
+  return { ...result, file };
+}
+
+test("a consistency check needed again after the base branch went back is not taken for the first one", async () => {
+  // The check on the other tip asks for changes. Its answer is placed, or
+  // the comment it was based on is edited or deleted afterwards.
+  for (const change of ["none", "edited", "deleted"]) {
+    await lab(async (context) => {
+      const { B } = await startOnB(context);
+      assert.equal((await review(context)).result, "posted");
+      settle(context);
+      const first = await check(context);
+      assert.equal(first.result, "posted", change);
+      assert.equal((await context.status()).state, "ready");
+
+      // The base branch moves to C, a child of B apart from H: the merge base
+      // is still B. The check there asks for changes.
+      context.origin.git("branch", "-q", "side", B);
+      context.world.base = await context.origin.commit("side", "side.js", "export const side = 1;\n");
+      const asked = change === "none" ? null : context.world.comment("整合性をもう一度確かめてください。\n");
+      const onC = await check(context, "changes_requested", { finding_statuses: "F1=open" });
+      assert.equal(onC.result, "posted", change);
+      if (asked && change === "edited") {
+        context.world.edited.add(`IC_${asked.id}`);
+      } else if (asked) {
+        context.world.comments.splice(context.world.comments.findIndex((comment) => comment.id === asked.id), 1);
+      }
+
+      // Back to B, with nothing posted in between.
+      context.world.base = B;
+      const now = await context.status();
+      if (change === "none") {
+        assert.deepEqual([now.state, now.state_reasons, now.consistency.record.event, now.consistency.unverified_answers], ["waiting_consistency", ["base_advanced"], onC.comment.id, []], change);
+      } else {
+        // The check on C cannot be placed any more. The approval on B does
+        // not count, and its finding is carried.
+        assert.deepEqual([now.state, now.state_reasons, now.consistency.record.event, now.consistency.unverified_answers], ["waiting_consistency", ["later_answer_unverified"], first.comment.id, [onC.comment.id]], change);
+        assert.deepEqual(now.request.consistency.carried, [{ event: onC.comment.id, id: "F1", workflow_id: WORKFLOW }], change);
+      }
+      assert.equal(now.ready_if_consistency_is_skipped, false, change);
+      // The request names the check on C, so it is not the first request
+      // again: a new check is run and posted.
+      assert.equal(now.request.consistency.previous_review, onC.comment.id, change);
+      const again = await check(context, "changes_requested", { finding_statuses: "F1=open" });
+      assert.equal(again.result, "posted", `${change}: ${again.reason}`);
+      assert.ok(![first.request_id, onC.request_id].includes(again.request_id), change);
+      const after = await context.status();
+      assert.deepEqual([after.state, after.consistency.record.event, after.consistency.findings.map(({ id, status }) => `${id}=${status}`), after.consistency.unverified_answers], ["waiting_fix", again.comment.id, ["F1=open"], []], change);
+      // Only that request, run once more, is the same one.
+      const repeated = await context.run(again.file, "consistency");
+      assert.deepEqual([repeated.result, repeated.comment.id], ["duplicate", again.comment.id], change);
+    });
+  }
+});

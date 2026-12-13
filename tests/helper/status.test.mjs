@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { requestId, requestIdLine, parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import {
   BASE2,
@@ -455,7 +455,7 @@ test("a consistency approval does not hide findings that it passed over", () => 
   // The next check carries it, with its workflow, also when this workflow
   // has an F1 of its own: the request has to give it another ID.
   const twice = status([raised, consistency("approved"), consistency("changes_requested", { finding_statuses: "F1=open" }), answered]);
-  assert.deepEqual(twice.request.consistency, { workflow_id: WF, carried: [{ event: "issue_comment:102", id: "F1", workflow_id: WF2 }] });
+  assert.deepEqual(twice.request.consistency, { workflow_id: WF, previous_review: "issue_comment:104", carried: [{ event: "issue_comment:102", id: "F1", workflow_id: WF2 }] });
   assert.deepEqual(twice.consistency.findings.map(({ id, status }) => [id, status]), [["F1", "open"]]);
   // An answer to a check does not ask for a code review, also in a
   // workflow of its own.
@@ -801,12 +801,47 @@ test("an answer of the helper after an approval that cannot be placed keeps the 
   assert.deepEqual([placed.state, placed.review.unverified_answers], ["waiting_consistency", []]);
 });
 
+test("one finding that several answers left open is carried once, from the newest of them", () => {
+  const unplaced = (body) => `${body}\n${requestIdLine("0".repeat(32))}\n`;
+  const WF3 = "33333333-3333-4333-8333-333333333333";
+  // Two answers of the same workflow that cannot be placed both leave F1
+  // open; so does one of a third workflow, whose F1 is another finding.
+  const comments = [
+    review("approved"),
+    cleanup("clean"),
+    unplaced(review("changes_requested", "F1=open", { workflow_id: WF2 })),
+    unplaced(review("changes_requested", "F1=open,F2=open", { workflow_id: WF2 })),
+    unplaced(review("changes_requested", "F1=open", { workflow_id: WF3 })),
+  ];
+  const result = state(comments);
+  assert.deepEqual(result.review.unverified_answers, ["issue_comment:102", "issue_comment:103", "issue_comment:104"]);
+  assert.deepEqual(result.request.code.carried, [
+    { event: "issue_comment:103", id: "F1", workflow_id: WF2 },
+    { event: "issue_comment:103", id: "F2", workflow_id: WF2 },
+    { event: "issue_comment:104", id: "F1", workflow_id: WF3 },
+  ]);
+  // A request written from it can be read.
+  const header = `<!-- coding-agent-request:v1\nkind: code\nhead_sha: ${HEAD}\nmerge_base_sha: ${MERGE_BASE}\nprevious_review: ${result.request.code.previous_review}\nworkflow_id: new\nresponds_to: ${result.request.responds_to}\noutside_decision: ${result.request.outside_decision}\ncarried_findings: F1=issue_comment:103/F1,F2=issue_comment:103/F2,F3=issue_comment:104/F1\n-->\n\n本文\n`;
+  assert.equal(parseRequest(header).carried.length, 3);
+  // A finding passed over is carried from the newest post too.
+  const passed = state([review("changes_requested", "F1=open", { workflow_id: WF2 }), review("approved", "none", { workflow_id: WF2 }), unplaced(review("changes_requested", "F1=open", { workflow_id: WF2 }))]);
+  assert.deepEqual(passed.request.code.carried.filter(({ workflow_id, id }) => workflow_id === WF2 && id === "F1"), [{ event: "issue_comment:102", id: "F1", workflow_id: WF2 }]);
+});
+
+test("an answer that cannot be placed after an approval is told before a change of the merge base", () => {
+  const unplaced = `${review("changes_requested", "F1=open", { workflow_id: WF2 })}\n${requestIdLine("0".repeat(32))}\n`;
+  // The approval does not count at all, so that comes first.
+  const result = state([review("approved"), cleanup("clean"), unplaced], { merge_base_sha: OLD });
+  assert.deepEqual([result.state, result.state_reasons], ["waiting_review", ["later_answer_unverified"]]);
+  assert.deepEqual(state([review("approved"), cleanup("clean")], { merge_base_sha: OLD }).state_reasons, ["merge_base_changed"]);
+});
+
 test("a consistency check after which an answer cannot be placed is not valid, and may not be skipped", () => {
   const unplaced = `${consistency("changes_requested", { finding_statuses: "F1=open" })}\n${requestIdLine("0".repeat(32))}\n`;
   const result = state([review("approved"), cleanup("clean"), consistency("approved"), unplaced]);
   assert.deepEqual([result.state, result.state_reasons, result.next, result.ready_if_consistency_is_skipped], ["waiting_consistency", ["later_answer_unverified"], "consistency", false]);
   assert.deepEqual([result.consistency.valid, result.consistency.unverified_answers], [false, ["issue_comment:103"]]);
-  assert.deepEqual(result.request.consistency, { workflow_id: WF, carried: [{ event: "issue_comment:103", id: "F1", workflow_id: WF }] });
+  assert.deepEqual(result.request.consistency, { workflow_id: WF, previous_review: "issue_comment:103", carried: [{ event: "issue_comment:103", id: "F1", workflow_id: WF }] });
   // Without it, the check holds.
   assert.equal(state([review("approved"), cleanup("clean"), consistency("approved")]).state, "ready");
   // After a check that raised findings, those come first, and the answer is

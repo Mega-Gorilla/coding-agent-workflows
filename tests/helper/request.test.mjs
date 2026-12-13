@@ -13,11 +13,11 @@ import { BASE, HEAD, MERGE_BASE, OLD, WF, WF2, cleanup, consistency, followup, r
 
 const header = (fields) => `<!-- coding-agent-request:v1\n${Object.entries(fields).map(([key, value]) => `${key}: ${value}`).join("\n")}\n-->\n\n本文\n`;
 const code = { kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE, previous_review: "none", workflow_id: "new", responds_to: "none", outside_decision: "none" };
-const check = { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "issue_comment:10" };
+const check = { kind: "consistency", head_sha: HEAD, base_sha: BASE, previous_review: "issue_comment:11", workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "issue_comment:10" };
 
 test("reads the header of a request file", () => {
   assert.deepEqual(parseRequest(header(code)), { ...code, base_sha: null, carried: [] });
-  assert.deepEqual(parseRequest(header(check)), { ...check, merge_base_sha: null, previous_review: null, carried: [] });
+  assert.deepEqual(parseRequest(header(check)), { ...check, merge_base_sha: null, carried: [] });
   assert.equal(parseRequest(header({ ...code, previous_review: "issue_comment:9" })).previous_review, "issue_comment:9");
   // Line endings and a byte order mark from a Windows editor do not matter.
   assert.deepEqual(parseRequest(`${String.fromCharCode(0xfeff)}${header(code).replace(/\n/g, "\r\n")}`), { ...code, base_sha: null, carried: [] });
@@ -54,7 +54,8 @@ test("refuses a request file whose header is missing or wrong", () => {
     ["merge base in a consistency request", header({ ...check, merge_base_sha: MERGE_BASE })],
     ["code without the previous review", header({ ...code, previous_review: undefined }).replace("previous_review: undefined\n", "")],
     ["bad id of the previous review", header({ ...code, previous_review: "12" })],
-    ["previous review in a consistency request", header({ ...check, previous_review: "none" })],
+    ["consistency without the previous review", header({ ...check, previous_review: undefined }).replace("previous_review: undefined\n", "")],
+    ["bad id of the previous check", header({ ...check, previous_review: "11" })],
     ["consistency without base", header({ ...check, base_sha: undefined }).replace("base_sha: undefined\n", "")],
     ["consistency starting a workflow", header({ ...check, workflow_id: "new" })],
     ["bad event id", header({ ...code, responds_to: "comment 12" })],
@@ -87,6 +88,11 @@ test("the same request always has the same identifier, and any difference change
     { previous_review: "issue_comment:12" },
   ];
   assert.equal(new Set([id, ...others.map((change) => requestId({ ...base, ...change }))]).size, others.length + 1);
+  // So for a consistency check: another check came in between, for another
+  // tip of the base branch.
+  const checkBase = { repository: "Example/Project", number: 7, ...check, merge_base_sha: null };
+  assert.notEqual(requestId({ ...checkBase, previous_review: "issue_comment:13" }), requestId(checkBase));
+  assert.notEqual(requestId({ ...checkBase, previous_review: "none" }), requestId(checkBase));
   // A request made before outside decisions were part of one has an
   // identifier of its own, the one that answers on GitHub carry.
   assert.equal(requestId({ repository: "example/project", number: 7, kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "none" }), "d38910d6c78465006e5c877b2273c1ec");
@@ -94,7 +100,10 @@ test("the same request always has the same identifier, and any difference change
   // So has one made before the merge base was part of a code review.
   assert.notEqual(requestId({ ...base, merge_base_sha: null }), id);
   assert.equal(requestId({ ...base, merge_base_sha: null }), requestId({ ...base, merge_base_sha: undefined }));
-  assert.equal(requestId({ ...base, merge_base_sha: null }), requestId({ ...base, merge_base_sha: null, previous_review: "issue_comment:12" }));
+  // And one made before the previous review was part of a consistency
+  // check.
+  assert.notEqual(requestId({ ...checkBase, previous_review: null }), requestId(checkBase));
+  assert.equal(requestId({ ...checkBase, previous_review: null }), requestId({ ...checkBase, previous_review: undefined }));
 });
 
 test("the identifier line is read from the last line only and is not a record", () => {
@@ -123,7 +132,7 @@ test("status gives the fields of the next request", () => {
     consistency: null,
   });
   // After an approval, a code review starts a new workflow and a consistency check continues the approved one.
-  assert.deepEqual(fields([review("approved"), cleanup("clean")]), { responds_to: "issue_comment:101", outside_decision: "issue_comment:100", code: { workflow_id: "new", previous_review: "issue_comment:100", carried: [] }, consistency: { workflow_id: WF, carried: [] } });
+  assert.deepEqual(fields([review("approved"), cleanup("clean")]), { responds_to: "issue_comment:101", outside_decision: "issue_comment:100", code: { workflow_id: "new", previous_review: "issue_comment:100", carried: [] }, consistency: { workflow_id: WF, previous_review: "none", carried: [] } });
   // An approval of an older head does not allow a consistency check.
   assert.equal(fields([review("approved", "none", { head_sha: OLD })]).consistency, null);
   // Posts that are not trusted are not answered.
@@ -141,9 +150,9 @@ test("status gives the fields of the next request", () => {
     followup("partially_applied", "F1=applied,F2=not_applied"),
     review("approved", "none", { workflow_id: WF2 }),
   ];
-  assert.deepEqual(fields(checked).consistency, { workflow_id: WF2, carried: [{ event: "issue_comment:101", id: "F1", workflow_id: WF }, { event: "issue_comment:101", id: "F2", workflow_id: WF }] });
+  assert.deepEqual(fields(checked).consistency, { workflow_id: WF2, previous_review: "issue_comment:101", carried: [{ event: "issue_comment:101", id: "F1", workflow_id: WF }, { event: "issue_comment:101", id: "F2", workflow_id: WF }] });
   // In the workflow of the record, the findings keep their IDs and are not carried.
-  assert.deepEqual(fields([review("approved"), consistency("changes_requested", { finding_statuses: "F1=open" })]).consistency, { workflow_id: WF, carried: [] });
+  assert.deepEqual(fields([review("approved"), consistency("changes_requested", { finding_statuses: "F1=open" })]).consistency, { workflow_id: WF, previous_review: "issue_comment:101", carried: [] });
   const passed = fields([review("changes_requested", "F1=resolved,F2=open"), review("approved", "F1=resolved"), followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD })]);
   assert.deepEqual(passed.code, { workflow_id: "new", previous_review: "issue_comment:101", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
   // The newest code review, whether its record is used or not and whether it
@@ -154,6 +163,14 @@ test("status gives the fields of the next request", () => {
   assert.equal(fields([review("approved"), `${review("approved")}\n${requestIdLine("0".repeat(32))}`]).code.previous_review, "issue_comment:101");
   assert.equal(fields([review("approved"), { body: review("approved"), author: "outsider" }]).code.previous_review, "issue_comment:100");
   assert.equal(fields([consistency("approved")]).code.previous_review, "none");
+  // For a consistency check, the newest consistency check in the same way.
+  const checks = (comments) => fields([review("approved"), cleanup("clean"), ...comments]).consistency.previous_review;
+  assert.equal(checks([]), "none");
+  assert.equal(checks([consistency("approved", { base_sha: OLD }), consistency("approved")]), "issue_comment:103");
+  assert.equal(checks([consistency("approved"), "コメントです。"]), "issue_comment:102");
+  assert.equal(checks([consistency("approved"), { body: consistency("approved"), edited: true }]), "issue_comment:103");
+  assert.equal(checks([consistency("approved"), `${consistency("approved")}\n${requestIdLine("0".repeat(32))}`]), "issue_comment:103");
+  assert.equal(checks([consistency("approved"), { body: consistency("approved"), author: "outsider" }]), "issue_comment:102");
   // The newest trusted decision that the helper did not post, whether its
   // record can be read or not.
   assert.equal(fields([review("approved"), `${review("approved")}\n${requestIdLine("0".repeat(32))}`]).outside_decision, "issue_comment:100");
