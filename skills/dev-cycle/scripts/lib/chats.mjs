@@ -144,12 +144,17 @@ function ranToItsEnd(result) {
   return end?.type === (result.code === 0 ? "turn.completed" : "turn.failed");
 }
 
-const CHAT_ID_TEXT = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+// A text with every chat id hidden. A whole run of hex digits and hyphens
+// that holds the shape of an id somewhere is hidden, so that an id which runs
+// on from other digits is not cut short by a match that starts before it.
+const HEX_RUN = /[0-9a-f-]{36,}/gi;
+const CHAT_ID_SHAPE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const hideChatIds = (text) => text.replace(HEX_RUN, (run) => (CHAT_ID_SHAPE.test(run) ? "<chat>" : run));
 
 // What Codex said on failure, in one line, with chat ids removed.
 function detail(result) {
   const line = (result.cancelled ? "stopped because the run was cancelled" : eventFailure(result.stdout) ?? result.stderr.trim().split(/\r?\n/)[0]) || (result.timed_out ? "stopped for taking too long" : result.signal ? `stopped by ${result.signal}` : `exit code ${result.code}`);
-  return line.replace(CHAT_ID_TEXT, "<chat>").slice(0, 300);
+  return hideChatIds(line).slice(0, 300);
 }
 
 function failureReason(result) {
@@ -213,9 +218,10 @@ export function withPullRequestLock(repository, number, action, { home, lock = {
 
 // A text of a run with the id of its chat hidden, so that the event log, and
 // the copy of the answer in the run log, can be kept and passed around like
-// any other result.
+// any other result. The id itself is looked for, in either case, wherever it
+// stands: also where other digits of the same shape run on into it.
 function hideChatId(text, chatId) {
-  return chatId === null ? text : text.replace(CHAT_ID_TEXT, (found) => (found.toLowerCase() === chatId ? "<chat>" : found));
+  return chatId === null ? text : text.replace(new RegExp(chatId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "<chat>");
 }
 
 // What the record of the chat says, or { problem }.
@@ -452,7 +458,7 @@ async function whatCodexSaysOfChat(chatId, { cwd, source, platform, run }) {
     return CANCELLED;
   }
   const { result, error } = asked.answer ?? {};
-  const said = typeof error?.message === "string" ? error.message.replace(CHAT_ID_TEXT, "<chat>").slice(0, 300) : null;
+  const said = typeof error?.message === "string" ? hideChatIds(error.message).slice(0, 300) : null;
   if (said !== null && /^thread not loaded\b/i.test(said)) {
     return { reason: "chat_not_found", detail: "Codex does not have the registered project chat" };
   }

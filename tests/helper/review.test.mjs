@@ -985,6 +985,33 @@ test("an answer that names its own chat is unsafe also when its record is malfor
   });
 });
 
+test("an answer that names its own chat right after other digits of its shape is neither posted nor registered", async () => {
+  await lab(async (context) => {
+    const answer = (record) => `記録 aaaaaaaa-bbbb-4ccc-8ddd-eeee{chat_id} を見ました。\n\n${record}\n`;
+    const hides = async (result, id) => {
+      const logged = await readFile(join(result.log, "last-message.md"), "utf8");
+      assert.ok(logged.includes("aaaaaaaa-bbbb-4ccc-8ddd-eeee<chat>"));
+      for (const text of [JSON.stringify(result), logged, await readFile(join(result.log, "result.json"), "utf8")]) {
+        assert.ok(!text.includes(id) && !text.includes(id.toUpperCase()));
+      }
+    };
+    await context.setState({ answer: answer(reviewRecord(context)) });
+    const code = await context.run(await context.request());
+    assert.deepEqual([code.result, code.shapes, code.chat], ["unsafe_output", ["chat_id"], "new"]);
+    await hides(code, (await readPullRequestChat(REPOSITORY, 7, { home: context.home })).entry.chat_id);
+
+    await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
+    context.world.comment(`${reviewRecord(context)}\n`);
+    const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
+    await context.setState({ answer: answer(record) });
+    const check = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([check.result, check.shapes, check.chat, check.project_chat_registered], ["unsafe_output", ["chat_id"], "project_new", false]);
+    await hides(check, (await context.state()).chats.at(-1));
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
+    assert.deepEqual(context.gh.posted, []);
+  });
+});
+
 test("a consistency check that starts no model says that no project chat was started", async () => {
   await lab(async (context) => {
     await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
@@ -1464,6 +1491,7 @@ test("a review is not started when Codex does not say whether it has the project
     // Not every refusal of the question says that the chat is gone.
     [error("Invalid request: unknown variant `thread/read`"), "Invalid request: unknown variant `thread/read`"],
     [error(`synthetic trouble with ${PROJECT_CHAT}`), "synthetic trouble with <chat>"],
+    [error(`synthetic trouble with aaaaaaaa-bbbb-4ccc-8ddd-eeee${PROJECT_CHAT}`), "synthetic trouble with <chat>"],
     [{ error: {} }, "Codex did not tell whether it has the chat"],
     [{ result: {} }, "Codex did not tell whether it has the chat"],
     [{ result: { thread: { id: "88888888-aaaa-4bbb-8ccc-dddddddddddd" } } }, "Codex did not tell whether it has the chat"],

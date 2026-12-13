@@ -933,6 +933,14 @@ test("the report of a merge reads the settings once the first consistency check 
   });
 });
 
+test("finds the chat's own id in an answer also where other digits of its shape run on into it", async () => {
+  await lab(async (context) => {
+    await context.setState({ chats: [], answer: "記録 aaaaaaaa-bbbb-4ccc-8ddd-eeee{chat_id} と {CHAT_ID}1 です" });
+    const temporary = await ask(context, 7);
+    assert.deepEqual([temporary.mentions_chat, temporary.logged_message], [true, "記録 aaaaaaaa-bbbb-4ccc-8ddd-eeee<chat> と <chat>1 です"]);
+  });
+});
+
 test("tells when an answer names its own chat, and hides the id in the copy for the log", async () => {
   await lab(async (context) => {
     await context.setState({ chats: [], answer: "chat {chat_id}, {CHAT_ID}" });
