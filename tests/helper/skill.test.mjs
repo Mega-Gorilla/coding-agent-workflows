@@ -348,7 +348,7 @@ test("the Skill says what to do for every next step and every review result", as
 test("every run begins by finding out whether the project chat can be used", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const start = /\n## Start\n([\s\S]*?)\n## /.exec(skill)[1];
-  for (const word of ["Run `status` and `project-chat`", "`pr_trust.trusted` is true and the `result` of `project-chat` is `ok`", "at the start of every run", "not even a fix, the cleanup, or a post", "For `no_project_chat`, stop and ask the user which Codex chat", "For `failed` or `cancelled`, stop"]) {
+  for (const word of ["Run `status` and `project-chat`", "`pr_trust.trusted` is true and the `result` of `project-chat` is `ok` or `will_create`", "at the start of every run", "not even a fix, the cleanup, or a post", "For `will_create`, say in one line", "Ask for no chat", "For `no_project_chat`, stop and ask the user what to do", "only when the user agrees to it here", "For `failed` or `cancelled`, stop"]) {
     assert.ok(start.includes(word), word);
   }
 });
@@ -392,4 +392,35 @@ test("the cleanup record for nothing to clean is one the helper accepts", async 
   assert.deepEqual(more, []);
   assert.equal(marker.type, "cleanup");
   assert.equal(marker.valid, true);
+});
+
+test("every consistency request carries what a new project chat needs", async () => {
+  const text = await read("skills/dev-cycle/references/request.md");
+  for (const words of [
+    "with the decisions that bear on this pull request",
+    "and at least the ten newest",
+    "also after `project-chat` said `ok`, so the list never depends on what `project-chat` said",
+    "- 計画: <計画の文書のパス（チェックアウトで読めます）と、この PR に関わる方針と決定の要点。",
+    "## 最近マージされた PR（前回の依頼の後のものすべてと、少なくとも新しい順に 10 件）",
+  ]) {
+    assert.ok(text.includes(words), words);
+  }
+  assert.ok(!text.includes("When `project-chat` returned `will_create`"));
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  assert.ok(skill.includes("Every such request carries what a new chat needs"));
+});
+
+test("the Skill removes only the registration that the user agreed to remove", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  for (const words of [
+    "Run `project-chat --unregister --revision <revision>`",
+    "The helper removes nothing without it.",
+    "`revision` in the result of `project-chat`, or `project_chat_revision` in that of `review`",
+    "When the answer is `registration_changed`, the registration was changed meanwhile",
+    "remove the registration (below) and repeat the check",
+  ]) {
+    assert.ok(skill.includes(words), words);
+  }
+  assert.ok(!skill.includes("run `project-chat --unregister` and repeat"));
+  assert.ok(!skill.includes("Leave `--revision` out"));
 });

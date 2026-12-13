@@ -209,7 +209,7 @@ Keep the rest of the template, and leave 「今回の判定に使う条件」 as
 
 The project chat looks at how the pull request fits the whole, not at the code line by line. The code was already reviewed.
 
-Include what was merged since this chat was last asked, so that it knows even when a report was missed. The last `coding-agent-consistency-review:v1` comment in the repository shows when that was. If you cannot tell, list the ten newest merged pull requests.
+Every request gives the plan and the Epic in short, with the decisions that bear on this pull request, so that a chat that is new, or that was created anew, has the grounds of earlier decisions. It also lists the merged pull requests: all those merged since this chat was last asked, so that it knows even when a report was missed, and at least the ten newest. The helper may create a new chat in place of one that is gone, also after `project-chat` said `ok`, so the list never depends on what `project-chat` said. The last `coding-agent-consistency-review:v1` comment in the repository shows when the chat was last asked. Take all of it from trusted records only.
 
 ````markdown
 <!-- coding-agent-request:v1
@@ -231,6 +231,11 @@ outside_decision: <outside_decision>
 - HEAD: <完全な SHA>
 - base: <ブランチ名> の <完全な SHA>
 
+## プロジェクトの経緯
+
+- 計画: <計画の文書のパス（チェックアウトで読めます）と、この PR に関わる方針と決定の要点。なければ「なし」>
+- Epic: <番号と題名。目的と、子 Issue の順番の要点。なければ「なし」>
+
 ## Issue の意図
 
 <Issue の番号、目的、範囲、ユーザーの決定>
@@ -247,7 +252,7 @@ outside_decision: <outside_decision>
 
 <要点。Issue の範囲から外したことと理由。レビューの結果。整理で残した項目>
 
-## 前回の依頼の後にマージされた PR
+## 最近マージされた PR（前回の依頼の後のものすべてと、少なくとも新しい順に 10 件）
 
 - #<番号> <題名>: <要点>
 

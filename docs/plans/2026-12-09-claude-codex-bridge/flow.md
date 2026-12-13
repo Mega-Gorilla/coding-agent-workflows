@@ -70,7 +70,7 @@ sequenceDiagram
 
     U->>C: Issue を指定
     C->>H: プロジェクトのチャットを確認
-    Note over C,H: 登録されていなければ、ここで止まる
+    Note over C,H: 使えず、作ることもできなければ、ここで止まる
     C->>U: 規模と理由を示す
     rect rgba(128, 128, 128, 0.12)
         Note over C,G: 第 2 段階 — Issue の事前レビュー
