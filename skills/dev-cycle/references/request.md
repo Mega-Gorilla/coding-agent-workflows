@@ -15,8 +15,8 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 | Placeholder | Where it comes from |
 | --- | --- |
-| header of a code review | `target.head_sha`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision` |
-| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision` |
+| header of a code review | `target.head_sha`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
+| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
 | 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. Which diff the reviewer reads is the helper's to say, in its note |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
@@ -39,6 +39,7 @@ The reviewer judges only what the request names. So put every finding that is st
 - An entry of `passed_over` names its own posts instead: `event` holds the finding, `followup` your answer. When `followup` is null, answer it before you ask (Findings in the Skill).
 - Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.
 - The ID of a finding from another workflow than the one in the header means nothing in this one. Give it the next free ID, and name the post it came from in 「根拠」.
+- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, and those in `passed_over`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. A finding passed over in the workflow of the header keeps its ID: `F2=issue_comment:123/F2`. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale`, and an answer that does not name each of their IDs is not posted.
 
 ## Code review
 
@@ -51,6 +52,7 @@ head_sha: <head_sha>
 workflow_id: <new か ID>
 responds_to: <responds_to>
 outside_decision: <outside_decision>
+carried_findings: <none か、引き継ぐ指摘の一覧>
 -->
 
 # コードレビューの依頼
@@ -108,7 +110,7 @@ outside_decision: <outside_decision>
 - **権限を広げません。** 権限が足りずに確かめられないことは、確かめたことにせず、「未確認事項」に、内容、必須かどうか、必要な操作を書いてください。受け入れ条件の判定に欠かせないものは、指摘 ID を付けた未解決の指摘とし、判定を `changes_requested` にしてください。
 - **動かなかったテスト** — 制限のために動かなかったテストは、「未確認事項」に書いてください。そのテストが対象の HEAD で成功したという実装側の実行結果がこの依頼文にあれば、動かなかったことだけを理由に、指摘にはしないでください。ただし、その結果を自分で確かめたことにはしないでください。そのテストの実行結果が書かれていない場合（書かれた結果が、ほかのテストだけのものである場合を含みます）と、書かれた結果を疑う具体的な理由がある場合は、上の決まりに従ってください。
 - **Web 検索** — 末尾の補足に「使えます」とある場合は、仕様、非推奨、脆弱性など、記憶だけでは誤りやすい点を検索で確かめ、根拠にした URL を「根拠」に書いてください。検索語に、非公開の名前、コードに固有の文字列、公開前の脆弱性の内容を入れないでください。「使えません」とある場合は、確かめられなかった点を「未確認事項」に書いてください。
-- **範囲の外の指摘** — 今回の範囲で確かめなかった、これまでの未解決の指摘は、解決済みにせず、`open` のままにしてください。記録の `finding_statuses` には、これまでの未解決の指摘を、今回確かめなかったものも含めて、すべて書いてください。1 つでも欠けた答えは、投稿されません。
+- **範囲の外の指摘** — 今回の範囲で確かめなかった、これまでの未解決の指摘は、解決済みにせず、`open` のままにしてください。記録の `finding_statuses` には、これまでの未解決の指摘を、今回確かめなかったものも含めて、すべて書いてください。ほかの記録から引き継いだ指摘は、この依頼で付けた ID で書きます。1 つでも欠けた答えは、投稿されません。
 - **秘密を書きません。** 秘密らしい値を見つけたら、値は書かず、場所だけを書いてください。
 
 ## 答えの形
@@ -223,6 +225,7 @@ base_sha: <base_sha>
 workflow_id: <workflow_id>
 responds_to: <responds_to>
 outside_decision: <outside_decision>
+carried_findings: <none か、引き継ぐ指摘の一覧>
 -->
 
 # 整合性の確認の依頼

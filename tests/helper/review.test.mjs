@@ -503,7 +503,7 @@ test("a trusted post that arrives while Codex is working stops the answer from b
     const seen = await context.status();
     assert.equal(seen.review.latest.event, `issue_comment:${context.gh.posted.at(-2).id}`);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${reply.id}`, `issue_comment:${overtaking.id}`]);
-    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new" }, consistency: { workflow_id: WORKFLOW } });
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", carried: [] }, consistency: { workflow_id: WORKFLOW, carried: [] } });
     assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
     assert.equal(seen.events.find((event) => event.id === raced.comment.id).used, false);
     // The same request again is not answered from the answer that was set aside.
@@ -540,7 +540,7 @@ test("an approval that a trusted post overtook is posted, and a fresh status doe
     assert.deepEqual([seen.state, seen.state_reasons, seen.next], ["waiting_review", ["no_review_record"], "review"]);
     assert.equal(seen.review.latest, null);
     assert.deepEqual(seen.later_feedback, [`issue_comment:${overtaking.id}`]);
-    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new" }, consistency: null });
+    assert.deepEqual(seen.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", carried: [] }, consistency: null });
     assert.deepEqual(seen.diagnostics, [{ event: raced.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
 
     // The next request knows the comment, and its answer is the decision.
@@ -1099,7 +1099,8 @@ test("an answer without the sections every answer has is not posted", async () =
       assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "section_missing", `sections missing: ${missing}`], body);
     }
     assert.deepEqual(context.gh.posted, []);
-    await context.setState({ answer: code(sections()) });
+    // "<!--" in inline code is shown as it is, and hides nothing.
+    await context.setState({ answer: code(`### [F1] 中: 記録\n\n\`<!--\` で始まる行と \`\` <!-- \`\` を説明します。\n\n${sections()}`) });
     assert.equal((await context.run(file)).result, "posted");
 
     // A consistency check has them too: what it ran itself is under 検証.
@@ -1109,6 +1110,43 @@ test("an answer without the sections every answer has is not posted", async () =
     assert.deepEqual([check.result, check.reason, check.detail], ["invalid_output", "section_missing", "sections missing: ### 検証"]);
     await context.setState({ answer: `## 整合性の確認\n\n${sections("consistency-review")}${record}\n` });
     assert.equal((await context.run(await context.request("consistency"), "consistency")).result, "posted");
+  });
+});
+
+test("a consistency check carries the open findings of an earlier one in another workflow, and names each", async () => {
+  await lab(async (context) => {
+    const next = "44444444-4444-4444-8444-444444444444";
+    // A check of the previous head raised two findings. One was fixed in the
+    // head, the other answered as not applied.
+    context.world.comment(`${reviewRecord(context, { head_sha: context.origin.previous })}\n`);
+    const raised = context.world.comment(`${marker("consistency-review", { workflow_id: WORKFLOW, decision: "changes_requested", head_sha: context.origin.previous, base_sha: context.world.base, finding_statuses: "F1=open,F2=open" })}\n`);
+    context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "partially_applied", reviewed_head_sha: context.origin.previous, result_head_sha: context.world.head, finding_statuses: "F1=applied,F2=not_applied" })}\n`);
+    // The fix went back to a code review, and a new workflow approved it.
+    context.world.comment(`${reviewRecord(context, { workflow_id: next })}\n`);
+    const now = await context.status();
+    const from = `issue_comment:${raised.id}`;
+    assert.deepEqual(now.request.consistency, { workflow_id: next, carried: [{ event: from, id: "F1" }, { event: from, id: "F2" }] });
+    const answer = (findings) =>
+      `## 整合性の確認\n\n${sections("consistency-review")}${marker("consistency-review", { workflow_id: next, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings })}\n`;
+    const fields = { workflow_id: next, responds_to: now.request.responds_to };
+
+    // A request that does not carry them, or carries only one, is not run.
+    await context.setState({ answer: answer("none") });
+    for (const carried of [{}, { carried_findings: `F3=${from}/F1` }]) {
+      const stale = await context.run(await context.request("consistency", { ...fields, ...carried }), "consistency");
+      assert.deepEqual([stale.result, stale.reason, stale.current.carried], ["stale", "carried_findings_changed", [`${from}/F1`, `${from}/F2`]]);
+    }
+    assert.equal((await context.calls()).length, 0);
+    // Carried as F3 and F4, the answer names both.
+    const file = await context.request("consistency", { ...fields, carried_findings: `F3=${from}/F1,F4=${from}/F2` });
+    for (const [findings, left] of [["F3=resolved", "F4"], ["none", "F3,F4"]]) {
+      await context.setState({ answer: answer(findings) });
+      const refused = await context.run(file, "consistency");
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "open_finding_not_named", `open findings not named: ${left}`], findings);
+    }
+    assert.deepEqual(context.gh.posted, []);
+    await context.setState({ answer: answer("F3=resolved,F4=resolved") });
+    assert.equal((await context.run(file, "consistency")).result, "posted");
   });
 });
 
@@ -1737,6 +1775,8 @@ test("a code review is posted only when the answer names the diff it was asked t
       "```text\n" + right + "\n```",
       `- 読んだ差分：${since}\n\n~~~\n${right}\n~~~`,
       ["全体を読みました。", right],
+      // A line under another heading that says something else.
+      [right, wrong],
       // A comment that is not closed hides the headings after it too.
       [`<!-- ${right}`, "読みました。", "section_missing"],
     ]) {

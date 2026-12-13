@@ -114,12 +114,18 @@ function locationNote({ kind, prepared, headSha, scope = null, earlier = null })
   return lines.join("\n");
 }
 
+// A code span, or an HTML comment, whichever starts first. A code span is a
+// run of backticks up to the next run of the same length within the
+// paragraph; "<!--" in it is shown as it is. A comment that is not closed
+// hides the rest.
+const SPAN_OR_COMMENT = /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/g;
+
 // The lines of an answer that are read as what it says: not those in a code
 // block, which show an example, and not those in an HTML comment, which
-// GitHub does not show. A comment that is not closed hides the rest.
+// GitHub does not show.
 function shownLines(text) {
   return withoutFences(String(text ?? "").replace(/\r\n?/g, "\n"))
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+    .replace(SPAN_OR_COMMENT, (found) => (found.startsWith("<!--") ? "" : found))
     .split("\n")
     .map((line) => line.trimEnd());
 }
@@ -144,30 +150,33 @@ function sectionLines(lines, heading) {
 }
 
 // The range a code review says it read: the value of its one line
-// "- 読んだ差分: <from>..<head>" in the section of what it checked, or null
-// when that section has no such line, or more than one.
+// "- 読んだ差分: <from>..<head>", or null. The answer has no other such line
+// anywhere, and this one is in the section of what it checked.
 const RANGE_LINE = /^- 読んだ差分: (.*)$/;
 function statedRange(text) {
-  const lines = sectionLines(shownLines(text), REQUIRED_SECTIONS[0]).map((line) => RANGE_LINE.exec(line)).filter(Boolean);
-  return lines.length === 1 ? lines[0][1].trim() : null;
+  const lines = shownLines(text);
+  const anywhere = lines.filter((line) => RANGE_LINE.test(line));
+  const there = sectionLines(lines, REQUIRED_SECTIONS[0]).map((line) => RANGE_LINE.exec(line)).filter(Boolean);
+  return anywhere.length === 1 && there.length === 1 ? there[0][1].trim() : null;
 }
 
-// The findings of the workflow a request is for that are still open: the
-// latest record of that workflow names them. A new answer in the same
-// workflow has to name each of them again, as open or resolved. Otherwise a
-// review that looked only at part of the change could leave one out, and a
-// later approval would pass over it.
-export function openFindingsFor(status, kind, request) {
+// The findings a new answer has to name, as open or resolved: those still
+// open in the latest record of the request's workflow, and those the request
+// carries from other records under the IDs it gave them. Otherwise a review
+// that looked only at part of the change could leave one out, and a later
+// approval would pass over it.
+export function findingsToName(status, kind, request) {
   const side = kind === "code" ? { workflow: status.review.workflow_id, findings: status.review.findings } : { workflow: status.consistency.record?.workflow_id ?? null, findings: status.consistency.findings };
-  if (request.workflow_id === "new" || side.workflow !== request.workflow_id) {
-    return [];
-  }
-  return side.findings.filter((finding) => finding.status === "open").map((finding) => finding.id);
+  const open = request.workflow_id === "new" || side.workflow !== request.workflow_id ? [] : side.findings.filter((finding) => finding.status === "open").map((finding) => finding.id);
+  return [...new Set([...open, ...request.carried.map((item) => item.id)])];
 }
+
+// The findings the request carries, as "<event>/<id>", in one order.
+const carriedKeys = (list) => list.map(({ event, id }) => `${event}/${id}`).sort();
 
 // Checks the form of an answer against the request. Returns { record } or
 // { problems }. What the answer says about the code is not looked at.
-// `mustName` are the findings still open in the request's workflow.
+// `mustName` are the findings it has to name (`findingsToName`).
 function checkAnswer({ text, kind, request, headSha, baseSha, known, mustName = [] }) {
   if (String(text ?? "").trim() === "") {
     return { problems: ["empty_answer"] };
@@ -329,6 +338,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       const reason = expected ? "records_changed" : kind === "consistency" ? "head_not_approved" : "workflow_unclear";
       return ["stale", { reason, stage, current: { ...current, responds_to: status.request.responds_to, workflow_id: expected ? expected.workflow_id : null } }];
     }
+    // The findings it carries are the ones `status` names now. One left out
+    // would not be asked about, and the answer could not be checked for it.
+    const carried = carriedKeys(expected.carried);
+    if (carriedKeys(request.carried.map(({ event, from }) => ({ event, id: from }))).join(",") !== carried.join(",")) {
+      return ["stale", { reason: "carried_findings_changed", stage, current: { ...current, carried } }];
+    }
     return null;
   };
 
@@ -357,7 +372,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: openFindingsFor(status, kind, request) });
+      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }

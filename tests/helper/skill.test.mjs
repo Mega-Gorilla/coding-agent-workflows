@@ -32,7 +32,8 @@ async function templates() {
       .replace("<new か ID>", "new")
       .replace("<workflow_id>", WF)
       .replace("<responds_to>", "issue_comment:12")
-      .replace("<outside_decision>", "none"),
+      .replace("<outside_decision>", "none")
+      .replace("<none か、引き継ぐ指摘の一覧>", "F7=issue_comment:9/F2"),
   );
 }
 
@@ -50,8 +51,20 @@ const answer = (template) =>
 test("the request templates have a header the helper accepts", async () => {
   const [code, check, ...more] = await templates();
   assert.deepEqual(more, []);
-  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none" });
-  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none" });
+  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+});
+
+test("a request carries the findings status names, under IDs of its own", async () => {
+  const text = await read("skills/dev-cycle/references/request.md");
+  const rule = line(text, "- `carried` in `request.code` or `request.consistency`");
+  for (const part of ["still open in the latest record of another workflow", "those in `passed_over`", "`carried_findings: <ID in this request>=<event>/<ID there>`", "keeps its ID", "`carried_findings: none`", "is `stale`", "an answer that does not name each of their IDs is not posted"]) {
+    assert.ok(rule.includes(part), part);
+  }
+  for (const start of ["| header of a code review |", "| header of a consistency check |"]) {
+    assert.ok(line(text, start).includes("`carried_findings` from"), start);
+  }
+  assert.ok(line(await read("docs/helper.md"), "| `carried_findings_changed` |").includes("`stale`"));
 });
 
 test("the answers the templates ask for carry one valid record of the right type", async () => {
