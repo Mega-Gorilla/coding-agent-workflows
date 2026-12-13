@@ -636,5 +636,5 @@ node --test tests/helper/merge-base.test.mjs tests/helper/status.test.mjs tests/
 確かめた範囲は、模擬の GitHub と Codex を使った、ヘルパーの判定と Git の動きである。次は確かめていない。
 
 - 実際の GitHub の比較（`compare`）が返す `merge_base_commit` と、Git の `merge-base` が、実際の PR で一致すること。交差したマージの場面は、使い捨てのリポジトリだけで確かめた。
-- 実際の Codex が、案内の「PR 全体の差分の範囲」の行を写して答えること。最初の実際のレビュー（この変更の PR のレビューを含む）で確かめる。
+- 実際の Codex が、案内の「PR 全体の差分の範囲」の行を写して答えること。この変更の PR のレビューは、導入済みの 0.10.0 のヘルパーで行ったので、この行を求めていない。0.11.0 を導入した後の最初の実際のレビューで確かめる。
 - 実際の Claude が、Skill の「Rework」の手順で、共通祖先の一致も確かめること。
