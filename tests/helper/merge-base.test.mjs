@@ -11,6 +11,7 @@ import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { marker } from "./fixtures.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
@@ -402,4 +403,33 @@ test("a consistency check needed again after the base branch went back is not ta
       assert.deepEqual([repeated.result, repeated.comment.id], ["duplicate", again.comment.id], change);
     });
   }
+});
+
+test("a request that carries one finding several answers left open is run, and names each finding once", async () => {
+  await lab(async (context) => {
+    await startOnB(context);
+    const first = await review(context);
+    assert.equal(first.result, "posted");
+    // Answers the helper posted, for requests the records do not give. Two
+    // of one workflow both leave F1 open; one of another workflow does too.
+    const [W2, W3] = [randomUUID(), randomUUID()];
+    const unplaced = (workflow, findings) =>
+      context.world.comment(`${marker("review", { workflow_id: workflow, origin_event_id: "none", decision: "changes_requested", head_sha: context.world.head, finding_statuses: findings })}\n${requestIdLine("0".repeat(32))}\n`);
+    unplaced(W2, "F1=open");
+    const newer = unplaced(W2, "F1=open,F2=open");
+    const other = unplaced(W3, "F1=open");
+    const now = await context.status();
+    assert.deepEqual([now.state, now.state_reasons], ["waiting_review", ["later_answer_unverified"]]);
+    assert.deepEqual(now.request.code.carried, [
+      { event: `issue_comment:${newer.id}`, id: "F1", workflow_id: W2 },
+      { event: `issue_comment:${newer.id}`, id: "F2", workflow_id: W2 },
+      { event: `issue_comment:${other.id}`, id: "F1", workflow_id: W3 },
+    ]);
+    // A new workflow gives them F1 to F3. The request is read, passes the
+    // checks before and after the post, and the answer is used.
+    const next = await review(context, "changes_requested", { finding_statuses: "F1=open,F2=open,F3=open" });
+    assert.equal(next.result, "posted", next.reason);
+    const after = await context.status();
+    assert.deepEqual([after.state, after.review.latest.event, after.review.unverified_answers, after.request.code.carried], ["waiting_fix", next.comment.id, [], []]);
+  });
 });
