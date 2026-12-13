@@ -14,7 +14,7 @@ import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/l
 import { REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { marker } from "./fixtures.mjs";
-import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
+import { lab, PROJECT_CHAT, REPOSITORY, sections, WORKFLOW } from "./review-lab.mjs";
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const starts = async (context) => (await context.calls()).filter((call) => call.args[0] === "exec");
@@ -295,7 +295,7 @@ test("a review that continues a workflow must carry its id, and a new one must n
 
     await context.answers("approved", { workflow_id: "22222222-2222-4222-8222-222222222222" });
     assert.deepEqual([(await context.run(file)).reason], ["record_for_another_workflow"]);
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     assert.equal((await context.run(file)).result, "posted");
 
     // After the approval, the next review starts a new workflow.
@@ -412,7 +412,7 @@ test("a later review resumes the chat and reads what changed since the last one"
     const followup = context.world.comment("修正しました。\n");
     const fields = { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` };
     const file = await context.request("code", fields);
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
 
     // Reading only the whole diff is not enough for a chat that reviewed before.
     await context.setState({ behavior: { read: "full" } });
@@ -442,7 +442,7 @@ test("a re-review of a head that was already reviewed reads the whole diff, not 
     assert.equal((await context.run(await context.request())).result, "posted");
     context.world.head = context.origin.head;
     const followup = context.world.comment("修正しました。\n");
-    await context.answers("commented");
+    await context.answers("commented", { finding_statuses: "F1=resolved" });
     await context.setState({ behavior: { read: "since" } });
     const second = await context.run(await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` }));
     assert.deepEqual([second.result, second.chat, second.diff.required], ["posted", "resumed", "since"]);
@@ -452,7 +452,7 @@ test("a re-review of a head that was already reviewed reads the whole diff, not 
     // concern any part of the change.
     const reply = context.world.comment("質問への回答です。\n");
     const file = await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${reply.id}` });
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     const partly = await context.run(file);
     assert.deepEqual([partly.result, partly.reason, partly.diff.required], ["invalid_output", "diff_not_read", "full"]);
     const asked = (await starts(context)).at(-1).input;
@@ -467,7 +467,7 @@ test("a re-review of a head that was already reviewed reads the whole diff, not 
 
 test("a trusted post that arrives while Codex is working stops the answer from being posted", async () => {
   await lab(async (context) => {
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     const file = await context.request();
     let late;
     const result = await context.run(file, "code", during(() => (late = context.world.comment("承認の前に、この点を確認してください。\n"))));
@@ -1025,6 +1025,90 @@ test("an answer that names its own chat right after other digits of its shape is
     await hides(check, (await context.state()).chats.at(-1));
     assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
     assert.deepEqual(context.gh.posted, []);
+  });
+});
+
+test("an answer in a workflow that leaves out a finding still open there is not posted", async () => {
+  await lab(async (context) => {
+    // A review of the previous head raised two findings, and one of them was
+    // answered as not applied.
+    context.world.comment(`${reviewRecord(context, { decision: "changes_requested", head_sha: context.origin.previous, finding_statuses: "F1=open,F2=open" })}\n`);
+    const followup = context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "partially_applied", reviewed_head_sha: context.origin.previous, result_head_sha: context.world.head, finding_statuses: "F1=applied,F2=not_applied" })}\n`);
+    const file = await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` });
+    // A review that looked only at F1 says nothing of F2, and its approval
+    // would pass over it.
+    for (const [decision, findings, left] of [
+      ["approved", "F1=resolved", "F2"],
+      ["changes_requested", "F1=open", "F2"],
+      ["approved", "none", "F1,F2"],
+    ]) {
+      await context.answers(decision, { finding_statuses: findings });
+      const refused = await context.run(file);
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "open_finding_not_named", `open findings not named: ${left}`], findings);
+    }
+    assert.deepEqual(context.gh.posted, []);
+    // Named, as open or resolved, the answer is posted.
+    await context.answers("changes_requested", { finding_statuses: "F1=resolved,F2=open" });
+    assert.equal((await context.run(file)).result, "posted");
+    // The latest record of the workflow decides: F2 is still open there.
+    const next = context.world.comment("修正しました。\n");
+    const other = await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${next.id}` });
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
+    assert.deepEqual([(await context.run(other)).reason], ["open_finding_not_named"]);
+  });
+});
+
+test("a consistency check that approves with a finding still open, or leaves out one, is not posted", async () => {
+  await lab(async (context) => {
+    context.world.comment(`${reviewRecord(context)}\n`);
+    const answer = (decision, findings) => `## 整合性の確認\n\n${sections("consistency-review")}${marker("consistency-review", { workflow_id: WORKFLOW, decision, head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings })}\n`;
+    await context.setState({ answer: answer("approved", "F1=open") });
+    const open = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([open.result, open.reason], ["invalid_output", "approved_with_open_finding"]);
+    assert.deepEqual(context.gh.posted, []);
+
+    // A check that asks for changes is posted with its finding open.
+    await context.setState({ answer: answer("changes_requested", "F1=open,F2=open") });
+    assert.equal((await context.run(await context.request("consistency"), "consistency")).result, "posted");
+    // Asked again in the same workflow, it names both.
+    const reply = context.world.comment("確認しました。\n");
+    const again = await context.request("consistency", { responds_to: `issue_comment:${reply.id}` });
+    await context.setState({ answer: answer("approved", "F1=resolved") });
+    const partial = await context.run(again, "consistency");
+    assert.deepEqual([partial.result, partial.reason, partial.detail], ["invalid_output", "open_finding_not_named", "open findings not named: F2"]);
+    await context.setState({ answer: answer("approved", "F1=resolved,F2=resolved") });
+    assert.equal((await context.run(again, "consistency")).result, "posted");
+  });
+});
+
+test("an answer without the sections every answer has is not posted", async () => {
+  await lab(async (context) => {
+    const range = "- 読んだ差分: {diff_range}";
+    const code = (body) => `## レビュー結果\n\n${body}${reviewRecord(context)}\n`;
+    const file = await context.request();
+    for (const [body, missing] of [
+      [`### 確認した範囲\n\n${range}\n\n`, "### 未確認事項, ### 検証"],
+      [`### 確認した範囲\n\n${range}\n\n### 未確認事項\n\nなし\n\n`, "### 検証"],
+      [`### 確認した範囲\n\n${range}\n\n### 未確認\n\nなし\n\n#### 検証\n\n読みました。\n\n`, "### 未確認事項, ### 検証"],
+      // Headings shown only as an example, or hidden in a comment, are not there.
+      [`### 確認した範囲\n\n${range}\n\n\`\`\`markdown\n### 未確認事項\n\n### 検証\n\`\`\`\n\n`, "### 未確認事項, ### 検証"],
+      [`### 確認した範囲\n\n${range}\n\n<!--\n### 未確認事項\n-->\n\n### 検証\n\n読みました。\n\n`, "### 未確認事項"],
+    ]) {
+      await context.setState({ answer: code(body) });
+      const refused = await context.run(file);
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["invalid_output", "section_missing", `sections missing: ${missing}`], body);
+    }
+    assert.deepEqual(context.gh.posted, []);
+    await context.setState({ answer: code(sections()) });
+    assert.equal((await context.run(file)).result, "posted");
+
+    // A consistency check has them too: what it ran itself is under 検証.
+    const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
+    await context.setState({ answer: `## 整合性の確認\n\n### 確認した範囲\n\nHEAD と base です。\n\n### 未確認事項\n\nなし\n\n${record}\n` });
+    const check = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([check.result, check.reason, check.detail], ["invalid_output", "section_missing", "sections missing: ### 検証"]);
+    await context.setState({ answer: `## 整合性の確認\n\n${sections("consistency-review")}${record}\n` });
+    assert.equal((await context.run(await context.request("consistency"), "consistency")).result, "posted");
   });
 });
 
@@ -1633,9 +1717,14 @@ test("a code review is posted only when the answer names the diff it was asked t
     const since = `${context.origin.previous}..${context.origin.head}`;
     // An answer is posted only with the one line that names it. Not when the
     // line is missing or names another range, not when the range is right
-    // only elsewhere in the answer or only in a comment that GitHub does not
-    // show, and not when there are two such lines.
+    // only elsewhere in the answer, only in a comment that GitHub does not
+    // show, or only in a code block that shows an example, and not when
+    // there are two such lines. The line belongs under the heading of what
+    // was checked.
     const right = `- 読んだ差分: ${since}`;
+    const wrong = `- 読んだ差分: ${context.origin.base}..${context.origin.head}`;
+    const answer = (scope, checked = "読みました。") =>
+      `## レビュー結果\n\n### 確認した範囲\n\n${scope}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n${checked}\n\n${reviewRecord(context, { workflow_id: WORKFLOW, finding_statuses: "F1=resolved" })}\n`;
     for (const scope of [
       "",
       `- 読んだ差分: ${context.origin.base}..${context.origin.head}`,
@@ -1643,18 +1732,25 @@ test("a code review is posted only when the answer names the diff it was asked t
       `- 依頼された範囲: ${since}\n- 読んだ差分: ${context.origin.base}..${context.origin.head}`,
       `読んだ差分は ${since} です。`,
       `<!--\n${right}\n-->`,
-      `<!-- ${right}`,
       `${right}\n- 読んだ差分: ${context.origin.base}..${context.origin.head}`,
       `${right} と、その前の版`,
+      "```text\n" + right + "\n```",
+      `- 読んだ差分：${since}\n\n~~~\n${right}\n~~~`,
+      ["全体を読みました。", right],
+      // A comment that is not closed hides the headings after it too.
+      [`<!-- ${right}`, "読みました。", "section_missing"],
     ]) {
-      await context.setState({ answer: `## レビュー結果\n\n### 確認した範囲\n\n${scope}\n\n${reviewRecord(context, { workflow_id: WORKFLOW })}\n` });
+      const [checkedScope, checked, reason = "diff_range_not_stated"] = Array.isArray(scope) ? scope : [scope];
+      await context.setState({ answer: answer(checkedScope, checked) });
       const refused = await context.run(file);
-      assert.deepEqual([refused.result, refused.reason], ["invalid_output", "diff_range_not_stated"], scope);
-      assert.deepEqual(refused.diff, { required: "since", from: context.origin.previous, head: context.origin.head, files: 3 });
+      assert.deepEqual([refused.result, refused.reason], ["invalid_output", reason], String(scope));
+      // A fault in the form is found before the diff is looked at.
+      assert.deepEqual(refused.diff, reason === "diff_range_not_stated" ? { required: "since", from: context.origin.previous, head: context.origin.head, files: 3 } : undefined);
     }
     assert.equal(context.gh.posted.length, 1);
     assert.equal(rangeLine((await starts(context)).at(-1).input), `- 判定の前に読む差分の範囲: ${since}（「前回レビューした版からの差分」）。`);
-    await context.answers("approved");
+    // An example in a code block does not count against the one line.
+    await context.setState({ answer: answer(`${right}\n\n書き方の例です。\n\n\`\`\`text\n${wrong}\n\`\`\``) });
     const second = await context.run(file);
     assert.deepEqual([second.result, second.chat, second.diff], ["posted", "resumed", { required: "since", from: context.origin.previous, head: context.origin.head, files: 3 }]);
     assert.ok(context.gh.posted[1].body.includes(since));
@@ -1691,7 +1787,7 @@ test("the whole diff is read when the one since the last review cannot be, and t
     context.origin.git("branch", "-q", "rewritten", context.origin.base);
     context.world.head = await context.origin.commit("rewritten", "app.js", "export const one = 1;\nexport const three = 3;\n");
     context.world.comment("履歴を書き換えました。\n");
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     const rewritten = await context.run(await context.request("code", await nextCode(context)));
     assert.deepEqual([rewritten.result, rewritten.chat, rewritten.diff], ["posted", "resumed", firstDiff(context, { files: 1, full_reason: "earlier_head_not_ancestor" })]);
     assert.ok((await reason()).endsWith(`前回レビューした版（${context.origin.head}）は、この HEAD の履歴にない（履歴が書き換えられた）ので、前回からの差分は作っていません。`));
@@ -1700,7 +1796,7 @@ test("the whole diff is read when the one since the last review cannot be, and t
     // A review of a commit that cannot be had any more.
     const gone = "f".repeat(40);
     context.world.comment(`${reviewRecord(context, { head_sha: gone, decision: "changes_requested", finding_statuses: "F1=open" })}\n`);
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     const lost = await context.run(await context.request("code", await nextCode(context)));
     assert.deepEqual([lost.result, lost.diff], ["posted", firstDiff(context, { files: 1, full_reason: "earlier_head_not_fetched" })]);
     assert.ok((await reason()).endsWith(`前回レビューした版（${gone}）を取得できなかったので、前回からの差分は作っていません。`));

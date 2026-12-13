@@ -117,7 +117,7 @@ test("every run of Codex uses the chosen model and effort, and the result names 
     assert.deepEqual([first.result, first.chat, first.model], ["posted", "new", { requested: CHOICE, used: CHOICE }]);
 
     const followup = context.world.comment("修正しました。\n");
-    await context.answers("approved");
+    await context.answers("approved", { finding_statuses: "F1=resolved" });
     const second = await context.run(await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` }));
     assert.deepEqual([second.result, second.chat, second.model], ["posted", "resumed", { requested: CHOICE, used: CHOICE }]);
 

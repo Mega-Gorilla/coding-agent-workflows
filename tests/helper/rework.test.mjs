@@ -70,9 +70,11 @@ async function reviewNow(context, setting, answer) {
 }
 
 const record = (head, findings) => marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "changes_requested", head_sha: head, finding_statuses: findings });
-const asksForChanges = (findings) => (head) => `## レビュー結果\n\n### [F1] 中: 直す\n\n内容です。\n\n### 確認した範囲\n\n- 読んだ差分: {diff_range}\n\n判定: changes_requested\n\n${record(head, findings)}\n`;
+// What every answer has besides its findings.
+const SECTIONS = "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n差分を読んだ。\n\n";
+const asksForChanges = (findings) => (head) => `## レビュー結果\n\n### [F1] 中: 直す\n\n内容です。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, findings)}\n`;
 const agrees = (head) =>
-  `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n### 確認した範囲\n\n- 読んだ差分: {diff_range}\n\n判定: changes_requested\n\n${record(head, "F1=open")}\n`;
+  `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, "F1=open")}\n`;
 
 // The implementer's answer that proposes a rework, naming the Issue as read.
 function propose(context, setting, head) {
@@ -91,10 +93,12 @@ function agreement(context) {
 // Rework, step 3, of the `dev-cycle` Skill: the agreement holds only while the
 // review that gave it is the newest one and about the current head, while
 // nothing stops the flow, and while the Issue is the version the proposal
-// named. That is checked before anything is done and once more right before
-// the Issue is edited. The code is changed first and pushed last. `meanwhile`
-// is what happens elsewhere between the two checks.
-async function carryOut(context, setting, { named, checkout, meanwhile = async () => {} }) {
+// named. That is checked before anything is done, and once more right before
+// each write to an Issue: the edit of the named one, and the one opened for
+// what moved out. The code is changed first and pushed last. `meanwhile` is
+// what happens elsewhere before the check for the edit, and `afterEdit`
+// what happens before the check for the new Issue.
+async function carryOut(context, setting, { named, checkout, meanwhile = async () => {}, afterEdit = async () => {} }) {
   const agreed = agreement(context);
   const stillHolds = async () => {
     const now = await context.status();
@@ -111,6 +115,13 @@ async function carryOut(context, setting, { named, checkout, meanwhile = async (
   }
   setting.issue.edits.push({ body: `${setting.issue.body}\n## 見直しの記録\n\n合意したレビュー: ${agreed}\n` });
   setting.issue.body = setting.issue.edits.at(-1).body;
+  // The edit changed the Issue: the version to hold to is now this one.
+  named = issueVersion(setting.issue);
+  await afterEdit();
+  if (!(await stillHolds())) {
+    // The edit stays; the response says what was edited.
+    return { carried: false, stopped: "before_new_issue" };
+  }
   setting.issue.created.push({ title: "見直しで移した条件" });
   return { carried: true, pushed: setting.push(checkout) };
 }
@@ -179,6 +190,29 @@ test("83: B pushed after the first check and before the Issue is edited leaves n
     assert.equal(setting.push(setting.checkouts.one), false);
     assert.equal(context.world.head, b);
     assert.ok(!setting.isAncestor(local, b));
+    await reviewsBNext(context, setting, b);
+  });
+});
+
+test("83: B pushed after the Issue is edited and before the new Issue is opened leaves no new Issue and no push for A", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    let b;
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => (b = await pushB(setting)) });
+    assert.deepEqual(result, { carried: false, stopped: "before_new_issue" });
+    // The edit was made before B came. Nothing after it was written.
+    assert.equal(setting.issue.edits.length, 1);
+    assert.deepEqual(setting.issue.created, []);
+    assert.equal(context.world.head, b);
+    assert.ok(setting.holds(b, "other.js"));
+    // The rework was not pushed. It is not in B's history, and a push of it
+    // now would not replace B.
+    const local = setting.git(setting.checkouts.one, "rev-parse", "HEAD");
+    assert.equal(setting.git(setting.checkouts.one, "rev-parse", "HEAD~1"), a);
+    assert.ok(!setting.isAncestor(local, b));
+    assert.equal(setting.push(setting.checkouts.one), false);
+    assert.equal(context.world.head, b);
     await reviewsBNext(context, setting, b);
   });
 });

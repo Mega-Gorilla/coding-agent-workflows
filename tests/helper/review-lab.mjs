@@ -18,6 +18,11 @@ import { marker } from "./fixtures.mjs";
 export const REPOSITORY = "example/project";
 export const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
 export const WORKFLOW = "11111111-1111-4111-8111-111111111111";
+
+// The headings every answer has. A code review names the diff it read on its
+// one line; `{diff_range}` stands for the range the request asks for.
+export const sections = (type = "review") =>
+  `### 確認した範囲\n\n${type === "review" ? "- 読んだ差分: {diff_range}" : "HEAD と base を確かめました。"}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n読みました。\n\n`;
 const API = "repos/example/project";
 
 // A repository with a base branch and a feature branch of two commits.
@@ -195,8 +200,7 @@ export async function lab(test) {
         type === "review"
           ? { workflow_id: WORKFLOW, origin_event_id: "none", decision, head_sha: world.head, finding_statuses: decision === "changes_requested" ? "F1=open" : "none", ...fields }
           : { workflow_id: WORKFLOW, decision, head_sha: world.head, base_sha: world.base, finding_statuses: "none", ...fields };
-      const scope = type === "review" ? "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n\n" : "";
-      return setState({ answer: `## レビュー結果\n\n本文です。\n\n${scope}${marker(type, record)}\n` });
+      return setState({ answer: `## レビュー結果\n\n本文です。\n\n${sections(type)}${marker(type, record)}\n` });
     };
     const run = (requestFile, kind = "code", { through = gh, ...extra } = {}) =>
       review(through, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });

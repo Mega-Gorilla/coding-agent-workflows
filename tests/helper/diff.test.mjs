@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { buildParts, commandOutputs, missingParts, PART_MAX_BYTES, PART_MAX_LINES, splitLines, unreadParts } from "../../skills/dev-cycle/scripts/lib/diff.mjs";
 import { inputIntact, InputError, prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 
@@ -197,6 +198,28 @@ test("leaves out what is not asked for or cannot be had", async () => {
     const older = await prepareInput({ ...common, root: join(directory, "older"), previousSha: repo.fork, withDiff: true });
     assert.deepEqual([older.previousSha, older.sinceUnavailable], [repo.fork, null]);
     assert.ok(older.since[0].text.includes(`since 1/1 ${repo.fork}..${repo.head} begin`));
+  });
+});
+
+test("an earlier head whose place in the history cannot be checked is not called a rewrite", async () => {
+  await scratch(async (directory, repo) => {
+    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.fork, withDiff: true };
+    // Git runs as usual, except the question whether the earlier head comes
+    // before this one, which ends as given.
+    const ancestry = (ending) => async (command, args, options) =>
+      args.includes("--is-ancestor") ? { code: null, signal: null, stdout: "", stderr: "", timed_out: false, ...ending } : runProcess(command, args, options);
+    for (const [name, ending, why] of [
+      ["no", { code: 1 }, "earlier_head_not_ancestor"],
+      ["broken", { code: 128, stderr: "fatal: bad object" }, "earlier_head_unverified"],
+      ["slow", { timed_out: true }, "earlier_head_unverified"],
+      ["yes", { code: 0 }, null],
+    ]) {
+      const prepared = await prepareInput({ ...common, root: join(directory, name), run: ancestry(ending) });
+      assert.equal(prepared.sinceUnavailable, why, name);
+      assert.equal(prepared.since === null, why !== null, name);
+      assert.equal(prepared.previousSha, why === null ? repo.fork : null, name);
+      assert.ok(prepared.full.length > 0, name);
+    }
   });
 });
 

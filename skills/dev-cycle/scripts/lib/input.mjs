@@ -38,7 +38,8 @@ const firstLine = (text) => String(text).trim().split(/\r?\n/)[0].slice(0, 300);
 // previousSha, sinceUnavailable } where `full` and `since` are lists of diff
 // files (`since` is null when there is no earlier version to compare with).
 // `sinceUnavailable` says why an earlier version that was given is not
-// compared with: `earlier_head_not_fetched` or `earlier_head_not_ancestor`.
+// compared with: `earlier_head_not_fetched`, `earlier_head_not_ancestor`, or
+// `earlier_head_unverified`.
 export async function prepareInput({ root, source, headSha, baseSha, previousSha = null, withDiff, token = randomBytes(8).toString("hex"), env = process.env, run = runProcess }) {
   for (const sha of [headSha, baseSha, ...(previousSha === null ? [] : [previousSha])]) {
     if (!SHA.test(sha)) {
@@ -103,13 +104,17 @@ export async function prepareInput({ root, source, headSha, baseSha, previousSha
       sinceUnavailable = "earlier_head_not_fetched";
     }
   }
-  if (previous !== null && (await git(["merge-base", "--is-ancestor", previous, headSha])).code !== 0) {
+  if (previous !== null) {
     // After a rewrite, the earlier head is not in the history of this one. A
     // diff between them would show what the rewrite brought in, not what was
-    // changed since that review, so the whole diff is read instead. An answer
-    // that is not understood counts as no.
-    previous = null;
-    sinceUnavailable = "earlier_head_not_ancestor";
+    // changed since that review, so the whole diff is read instead. Git says
+    // "no" with the code 1; any other end, or none in time, tells nothing,
+    // and the whole diff is read then too, without calling it a rewrite.
+    const ancestry = await git(["merge-base", "--is-ancestor", previous, headSha]);
+    if (ancestry.timed_out || ancestry.code !== 0) {
+      previous = null;
+      sinceUnavailable = !ancestry.timed_out && ancestry.code === 1 ? "earlier_head_not_ancestor" : "earlier_head_unverified";
+    }
   }
   await must("checkout_failed", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.symlinks=false", "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", headSha]);
 

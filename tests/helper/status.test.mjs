@@ -282,7 +282,9 @@ test("an approval does not hide findings that it passed over", () => {
   assert.deepEqual(state([raised, approved("F1=resolved"), followup("applied", "F2=applied", { workflow_id: WF2, reviewed_head_sha: HEAD }), approved("F1=resolved")])[0], "waiting_review");
   assert.deepEqual(state([raised, approved("F1=resolved"), followup("applied", "F2=applied")]), open);
   // In the ordinary flow the approval names the finding, or comes after
-  // the follow-up.
+  // the follow-up. The helper no longer posts an answer that leaves out a
+  // finding still open in its workflow (open_finding_not_named), but such a
+  // record, posted earlier or from outside, is read as before.
   for (const ordinary of [
     [raised, approved("F1=resolved,F2=resolved")],
     [raised, answered, approved("F1=resolved")],

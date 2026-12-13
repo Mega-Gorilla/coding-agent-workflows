@@ -14,7 +14,7 @@ import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } f
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList } from "./markers.mjs";
+import { parseMarkers, parseStatusList, withoutFences } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
@@ -84,6 +84,7 @@ const WHY_FULL = {
   new_chat: () => "。このチャットは前回のレビューを見ていないので、全体の差分を読みます",
   earlier_head_not_fetched: (earlier) => `。前回レビューした版（${earlier}）を取得できなかったので、前回からの差分は作っていません`,
   earlier_head_not_ancestor: (earlier) => `。前回レビューした版（${earlier}）は、この HEAD の履歴にない（履歴が書き換えられた）ので、前回からの差分は作っていません`,
+  earlier_head_unverified: (earlier) => `。前回レビューした版（${earlier}）が、この HEAD の履歴にあるかどうかを確かめられなかったので、前回からの差分は作っていません`,
 };
 
 function locationNote({ kind, prepared, headSha, scope = null, earlier = null }) {
@@ -113,20 +114,61 @@ function locationNote({ kind, prepared, headSha, scope = null, earlier = null })
   return lines.join("\n");
 }
 
+// The lines of an answer that are read as what it says: not those in a code
+// block, which show an example, and not those in an HTML comment, which
+// GitHub does not show. A comment that is not closed hides the rest.
+function shownLines(text) {
+  return withoutFences(String(text ?? "").replace(/\r\n?/g, "\n"))
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+    .split("\n")
+    .map((line) => line.trimEnd());
+}
+
+// The headings every answer has, also when there is nothing to put under
+// them: what was checked, what was not, and who ran which test.
+const REQUIRED_SECTIONS = ["### 確認した範囲", "### 未確認事項", "### 検証"];
+
+// The lines under one heading, up to the next heading of the same level or
+// above, for each place the heading is used.
+function sectionLines(lines, heading) {
+  const found = [];
+  let inside = false;
+  for (const line of lines) {
+    if (/^#{1,3} /.test(line)) {
+      inside = line === heading;
+    } else if (inside) {
+      found.push(line);
+    }
+  }
+  return found;
+}
+
 // The range a code review says it read: the value of its one line
-// "- 読んだ差分: <from>..<head>", or null when it has no such line, or more than
-// one. Lines in an HTML comment do not count, because GitHub does not show
-// them; a comment that is not closed hides the rest.
-const RANGE_LINE = /^- 読んだ差分: (.*)$/gm;
+// "- 読んだ差分: <from>..<head>" in the section of what it checked, or null
+// when that section has no such line, or more than one.
+const RANGE_LINE = /^- 読んだ差分: (.*)$/;
 function statedRange(text) {
-  const shown = text.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-  const lines = [...shown.matchAll(RANGE_LINE)];
+  const lines = sectionLines(shownLines(text), REQUIRED_SECTIONS[0]).map((line) => RANGE_LINE.exec(line)).filter(Boolean);
   return lines.length === 1 ? lines[0][1].trim() : null;
+}
+
+// The findings of the workflow a request is for that are still open: the
+// latest record of that workflow names them. A new answer in the same
+// workflow has to name each of them again, as open or resolved. Otherwise a
+// review that looked only at part of the change could leave one out, and a
+// later approval would pass over it.
+export function openFindingsFor(status, kind, request) {
+  const side = kind === "code" ? { workflow: status.review.workflow_id, findings: status.review.findings } : { workflow: status.consistency.record?.workflow_id ?? null, findings: status.consistency.findings };
+  if (request.workflow_id === "new" || side.workflow !== request.workflow_id) {
+    return [];
+  }
+  return side.findings.filter((finding) => finding.status === "open").map((finding) => finding.id);
 }
 
 // Checks the form of an answer against the request. Returns { record } or
 // { problems }. What the answer says about the code is not looked at.
-function checkAnswer({ text, kind, request, headSha, baseSha, known }) {
+// `mustName` are the findings still open in the request's workflow.
+function checkAnswer({ text, kind, request, headSha, baseSha, known, mustName = [] }) {
   if (String(text ?? "").trim() === "") {
     return { problems: ["empty_answer"] };
   }
@@ -159,7 +201,27 @@ function checkAnswer({ text, kind, request, headSha, baseSha, known }) {
   } else if (marker.data.workflow_id !== request.workflow_id) {
     problems.push("record_for_another_workflow");
   }
-  return problems.length > 0 ? { problems } : { record: marker.data };
+  const named = parseStatusList(marker.data.finding_statuses);
+  const notNamed = mustName.filter((id) => !named.some((item) => item.id === id));
+  const detail = [];
+  if (notNamed.length > 0) {
+    problems.push("open_finding_not_named");
+    detail.push(`open findings not named: ${notNamed.join(",")}`);
+  }
+  if (kind === "consistency" && marker.data.decision === "approved" && named.some((item) => item.status === "open")) {
+    // A code review record says the same by its form.
+    problems.push("approved_with_open_finding");
+  }
+  const lines = shownLines(text);
+  const missing = REQUIRED_SECTIONS.filter((heading) => !lines.includes(heading));
+  if (missing.length > 0) {
+    problems.push("section_missing");
+    detail.push(`sections missing: ${missing.join(", ")}`);
+  }
+  if (problems.length === 0) {
+    return { record: marker.data };
+  }
+  return detail.length > 0 ? { problems, detail: detail.join("; ") } : { problems };
 }
 
 // Keeps what Codex printed and answered, so that a run that was not posted
@@ -295,14 +357,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read });
+      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: openFindingsFor(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, model, source, root, read }) => {
+  const run = async ({ snapshot, search, model, source, root, read, mustName }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -375,7 +437,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (shapes.length > 0) {
         return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }] };
       }
-      const checked = checkAnswer({ text: value.last_message, kind, request, headSha, baseSha, known: knownWorkflowIds(snapshot) });
+      const checked = checkAnswer({ text: value.last_message, kind, request, headSha, baseSha, known: knownWorkflowIds(snapshot), mustName });
       if (checked.problems) {
         return { stop: ["invalid_output", { reason: checked.problems[0], problems: checked.problems, ...(checked.detail ? { detail: checked.detail } : {}) }] };
       }
