@@ -165,7 +165,7 @@ function statedRange(text) {
 // carries from other records under the IDs it gave them. Otherwise a review
 // that looked only at part of the change could leave one out, and a later
 // approval would pass over it.
-export function findingsToName(status, kind, request) {
+function findingsToName(status, kind, request) {
   const side = kind === "code" ? { workflow: status.review.workflow_id, findings: status.review.findings } : { workflow: status.consistency.record?.workflow_id ?? null, findings: status.consistency.findings };
   const open = request.workflow_id === "new" || side.workflow !== request.workflow_id ? [] : side.findings.filter((finding) => finding.status === "open").map((finding) => finding.id);
   return [...new Set([...open, ...request.carried.map((item) => item.id)])];

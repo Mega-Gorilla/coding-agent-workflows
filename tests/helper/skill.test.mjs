@@ -58,7 +58,7 @@ test("the request templates have a header the helper accepts", async () => {
 test("a request carries the findings status names, under IDs of its own", async () => {
   const text = await read("skills/dev-cycle/references/request.md");
   const rule = line(text, "- `carried` in `request.code` or `request.consistency`");
-  for (const part of ["still open in the latest record of another workflow", "those in `passed_over`", "`carried_findings: <ID in this request>=<event>/<ID there>`", "An entry whose `workflow_id` is the one in the header keeps its ID", "the open finding of a blocked workflow you take up again", "An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer", "No two entries share an ID.", "`carried_findings: none`", "`carried_findings_changed`", "`carried_id_conflict`", "an answer that does not name each of their IDs is not posted"]) {
+  for (const part of ["still open in the latest record of another workflow", "those in `passed_over`", "`carried_findings: <ID in this request>=<event>/<ID there>`", "An entry whose `workflow_id` is the one in the header keeps its ID", "the open finding of a blocked workflow you take up again", "An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer", "No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2)", "`carried_findings: none`", "`carried_findings_changed`", "`carried_id_conflict`", "An answer that does not name each of their IDs is not posted"]) {
     assert.ok(rule.includes(part), part);
   }
   for (const start of ["| header of a code review |", "| header of a consistency check |"]) {
