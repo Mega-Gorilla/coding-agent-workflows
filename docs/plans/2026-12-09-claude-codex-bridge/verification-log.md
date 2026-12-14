@@ -666,3 +666,5 @@ node --test tests/helper/merge-base.test.mjs tests/helper/status.test.mjs tests/
 | 承認、整理、整合性の確認の後に、ユーザーの修正の依頼を記録し、push せずに同じ `HEAD` のレビューを受ける | 依頼の後は「修正待ち」（`user_revision_requested`）。同じ `HEAD` のレビューで待ちが終わり、整理を求める。整理の後は、依頼より前の整合性の確認を数えず、「整合性の確認待ち」（`user_revision_requested`）になる。確認し直すと「完了可能」になる |
 
 マージ先のブランチの照合と、`close` の `noted: false` の扱いは、Skill の文の照合の試験で確かめた（`tests/helper/skill.test.mjs`）。
+
+#59 の最初の整合性の確認の指摘で、次を直した。資料を作った後、示す直前に `status` を読み直す。マージ要求の直前の照合は、`pr-merge` のマージ前の確認を済ませた後に行う。5.4 の図に、マージ先と base の照合、修正の後の整合性の確認を加えた。規模「小」で整合性の確認を省いたことを、資料の「確認点」にも載せる。Skill の文は、`tests/helper/skill.test.mjs` で照合した。

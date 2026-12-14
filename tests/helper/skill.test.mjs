@@ -524,7 +524,7 @@ test("the merge waits for the user's approval of the material, and is pinned to 
     "Only the user's words in this conversation, after the material for this pair was shown, approve the merge.",
     "is never an approval",
     "ask again, also for the same SHA",
-    "Right before the merge, run `status` again and check everything that step 3 checks",
+    "right before the merge request, with nothing left to do or wait for in between, run `status` again and check everything that step 3 checks",
     "`target.head_sha` is the approved SHA, `target.base_ref` the base branch in the material, and `target.base_sha` the base in the material",
     "When the pull request now targets another branch, do not merge, even when the SHAs are the same",
     "When the HEAD changed, go back to the Loop",
@@ -545,6 +545,16 @@ test("the merge waits for the user's approval of the material, and is pinned to 
   // The material and the question name the base branch the approval is for.
   assert.ok(finish.includes("gives the base branch (`target.base_ref`) with the full `head_sha` and `base_sha`"));
   assert.ok(finish.includes("whether to merge that SHA into that branch"));
+  // The material is shown only for the pair it was made for, and the last
+  // check comes after everything pr-merge does before a merge.
+  assert.ok(finish.includes("Right before you show it, whether you publish it, update it, or write it in the conversation, run `status` again and check everything that step 3 checks"));
+  assert.ok(approval.includes("First do what [../pr-merge/SKILL.md](../pr-merge/SKILL.md) asks before merging"));
+  assert.ok(approval.includes("Then, right before the merge request, with nothing left to do or wait for in between, run `status` again"));
+  assert.ok(merge.includes("finish everything under Before merging first"));
+  // A skipped consistency check is something the user looks at.
+  assert.ok(finish.includes("and a consistency check skipped because the size is 小."));
+  const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
+  assert.ok(line(confirm, "| 7 | 確認点 |").includes("a consistency check skipped because the size is 小 and why"));
   // A run of close repeats a step it could not note.
   assert.ok(section(skill, "The helper").includes("except a step that returned `noted: false`"));
   // Nothing else is merged on the authority of the invocation.
