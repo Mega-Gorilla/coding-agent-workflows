@@ -253,7 +253,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 
 **これからの順番**
 
-機能を広げる前に、1 周を実際の環境で通す。子 J だけは例外で、その前に行う（2026-12-11 にユーザーが決定）。#53 は、ほかのリポジトリで整合性の確認が止まっているので、先頭に移した（2026-12-12 にユーザーが決定）。依存関係だけなら並行できるものもあるが、次の順を優先する。
+機能を広げる前に、1 周を実際の環境で通す。子 J だけは例外で、その前に行う（2026-12-11 にユーザーが決定）。#53 は、ほかのリポジトリで整合性の確認が止まっているので、先頭に移した（2026-12-12 にユーザーが決定）。依存関係だけなら並行できるものもあるが、次の順を優先する。6 から後は、2026-12-15 にユーザーが決めた順で、開いている Issue の題名の番号（[#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) の「タイトルの番号」）と同じである。順を変えたときは、この表、Epic の表、題名を合わせて直す。
 
 | 順 | 行うこと | Issue |
 | --- | --- | --- |
@@ -262,10 +262,15 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 3 | 子 C の残り。2 の結果、ユーザーの対応が必要になったときの扱い（[5.5](flow.md#55-ユーザーの対応が必要になったとき)）、判定を投稿する側の決まり（[5.2](flow.md#52-流れ)）を、ヘルパーと Skill に反映する | [#22](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/22) |
 | 4 | 子 H。ユーザーの最終確認とマージ | [#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23) |
 | 5 | 子 J の 1 つ目の PR（Issue を対象にした `status`）。済み | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
-| 6 | 子 K の第 1 段階。最終確認の資料を PR のコメントに残す（2026-12-15 にユーザーが決定） | [#62](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/62) |
-| 7 | 子 J の 2 つ目の PR。Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
-| 8 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
-| 9 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
+| 6 | 子 K の第 1 段階。最終確認の資料を PR のコメントに残す（2026-12-15 にユーザーが決定）。資料のコメントの形、資料の記録、PR の本文の書き方 | [#62](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/62) |
+| 7 | 見直しで示す Issue の版を、`status` の版に合わせる。別の小さい PR にして、6 と並べて実装する | [#64](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/64) |
+| 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
+| 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
+| 10 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
+| 11 | Skill と依頼文を、実モデルで新旧比較する。第 1 段階（評価の土台）は、10 と並べてもよい。続けて、第 2 段階（初回の場面の新旧比較） | [#56](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/56) |
+| 12 | 子 C から引き継いだ受け入れ試験を、実モデルの評価で確かめる | [#63](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/63) |
+| 13 | 子 K の第 2 段階（画像の添付。時期は仮で、ユーザーが決める）と、第 3 段階（11 の方法での資料の評価） | [#62](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/62) |
+| 14 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
 
 ## 12. 決定事項
 

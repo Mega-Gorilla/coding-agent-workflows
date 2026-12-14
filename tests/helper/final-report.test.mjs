@@ -428,6 +428,29 @@ test("the same pair gets new material once the records it is written from change
   }
 });
 
+test("material that was edited is still named, so that the next material can link it", () => {
+  // Material 103, a change the user asked for, the reviews again, and material
+  // 108, which was edited after it was posted. A new session finds 108 in
+  // neither list: the diagnostics name it, with the edit as the only reason.
+  const again = [...settled, text(finalReport()), revisionRequest(), review("approved", "none", { workflow_id: WF2 }), cleanup("clean"), consistency("approved", { workflow_id: WF2 })];
+  const basis = state(again).final_reports.basis;
+  const named = (result) => result.diagnostics.filter((entry) => entry.record === "final-report").map((entry) => [entry.event, entry.problem, entry.detail]);
+  for (const [edited, reason] of [[true, "edited"], [null, "edit_status_unknown"]]) {
+    const result = state([...again, { body: text(finalReport(basis)), edited }]);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated], [[], [MATERIAL]], reason);
+    assert.deepEqual(named(result), [["issue_comment:108", "untrusted_record", [reason]]]);
+    assert.equal(result.events.find((event) => event.id === "issue_comment:108").created_at > result.events.find((event) => event.id === MATERIAL).created_at, true);
+    assert.deepEqual([result.state, result.next], ["ready", "final_confirmation"]);
+  }
+  // A record from someone who cannot push is named with that reason, also
+  // when it was edited: it is no material, and nothing links it.
+  for (const override of [{ author: "outsider" }, { author: "outsider", edited: true }, { author: "helper[bot]", author_type: "Bot", edited: true }]) {
+    const [[event, problem, detail], ...more] = named(state([...again, { body: text(finalReport(basis)), ...override }]));
+    assert.deepEqual([event, problem, more], ["issue_comment:108", "untrusted_record", []], JSON.stringify(override));
+    assert.equal(detail.every((reason) => ["edited", "edit_status_unknown"].includes(reason)), false, JSON.stringify(override));
+  }
+});
+
 test("material for a small change names that the consistency check was skipped", () => {
   const small = [review("approved"), cleanup("clean")];
   const skipped = state([...small, text(finalReport({ consistency_event: "none" }))]);
