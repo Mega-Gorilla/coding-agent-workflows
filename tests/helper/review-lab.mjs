@@ -66,7 +66,11 @@ function github(world) {
       return { code: 0, stdout: `${REPOSITORY}\n`, stderr: "" };
     }
     if (args[1] === "graphql") {
-      const nodes = JSON.parse(input).variables.ids.map((id) => ({ id, lastEditedAt: world.edited.has(id) ? "2026-01-02T00:00:00Z" : null }));
+      const { query, variables } = JSON.parse(input);
+      if (query.includes("closingIssuesReferences")) {
+        return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { totalCount: 0, nodes: [] } } } } }), stderr: "" };
+      }
+      const nodes = variables.ids.map((id) => ({ id, lastEditedAt: world.edited.has(id) ? "2026-01-02T00:00:00Z" : null }));
       return { code: 0, stdout: JSON.stringify({ data: { nodes } }), stderr: "" };
     }
     const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });

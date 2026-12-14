@@ -24,7 +24,11 @@ const comment = (id, body, extra = {}) => ({
 
 // A stand-in for `gh` that answers from a table and records every call. A
 // table entry may be a function of how many times its path has been read, so
-// that a test can move the head or the base branch during a read.
+// that a test can move the head or the base branch during a read. GraphQL
+// answers the edit lookup from `routes.edited`, and the Issues linked for
+// closing from `routes.closing`: a number is an Issue of this repository,
+// { number, repository } one of another, and null stands for an Issue that
+// GitHub does not name.
 function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
   const reads = new Map();
   const gh = async (args, { input } = {}) => {
@@ -36,7 +40,12 @@ function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
       if (graphql !== "ok") {
         return { code: 1, stdout: "", stderr: "gh: Bad credentials (HTTP 401)" };
       }
-      const ids = JSON.parse(input).variables.ids;
+      const { query, variables } = JSON.parse(input);
+      if (query.includes("closingIssuesReferences")) {
+        const nodes = (routes.closing ?? []).map((item) => (item === null ? null : typeof item === "number" ? { number: item, repository: { nameWithOwner: "example/project" } } : { number: item.number, repository: item.repository === undefined ? null : { nameWithOwner: item.repository } }));
+        return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { totalCount: nodes.length, nodes } } } } }), stderr: "" };
+      }
+      const ids = variables.ids;
       const nodes = ids.map((id) => ({ id, lastEditedAt: routes.edited?.includes(id) ? "2026-01-02T00:00:00Z" : null }));
       return { code: 0, stdout: JSON.stringify({ data: { nodes } }), stderr: "" };
     }
@@ -68,12 +77,14 @@ function routes(comments = [], extra = {}) {
       merged: false,
       draft: false,
       changed_files: 1,
+      commits: 1,
       user: user("maintainer"),
       base: { ref: "release/1.x", repo: { full_name: "example/project" } },
       head: { ref: "feature", sha: HEAD, repo: { full_name: "example/project" } },
     },
     [`${REPO}/branches/release%2F1.x`]: { commit: { sha: BASE } },
     [`${REPO}/pulls/7/files`]: [{ filename: "src/app.js" }],
+    [`${REPO}/pulls/7/commits`]: [{ commit: { message: "Change the app" } }],
     [`${REPO}/issues/7/comments`]: comments,
     [`${REPO}/pulls/7/reviews`]: [],
     [`${REPO}/pulls/7/comments`]: [],
@@ -189,6 +200,34 @@ test("a head that moves during the read is not answered with the older head", as
   assert.equal(result.state, "waiting_review");
 });
 
+test("a title or a body that changes during the read is not answered with the older one", async () => {
+  const link = [
+    "<!-- coding-agent-issue-link:v1",
+    "issue: 45",
+    "scope: partial",
+    "-->",
+  ].join("\n");
+  const table = (first, later) => {
+    const value = routes(settled);
+    const pull = value[`${REPO}/pulls/7`];
+    value[`${REPO}/pulls/7`] = (count) => ({ ...pull, ...(count === 1 ? first : later) });
+    return value;
+  };
+  // The link record is gone by the end of the read, with the same head.
+  const unlinked = await run(fakeGh(table({ body: link }, { body: "書き直した本文。" })));
+  assert.equal(unlinked.target.head_sha, HEAD);
+  assert.deepEqual(unlinked.target.issue_links, []);
+  // A keyword that closes the Issue is added to the title.
+  const closing = await run(fakeGh(table({ title: "Add the first part", body: link }, { title: "Add the first part, closes #45", body: link })));
+  assert.deepEqual(closing.target.issue_links, [{ issue: 45, scope: "partial" }]);
+  assert.deepEqual(closing.target.closing_issues, [45]);
+  // A body that keeps changing gives no answer.
+  const value = routes(settled);
+  const pull = value[`${REPO}/pulls/7`];
+  value[`${REPO}/pulls/7`] = (count) => ({ ...pull, body: `本文 ${count}` });
+  await assert.rejects(run(fakeGh(value)), { code: "changed_while_reading" });
+});
+
 test("versions that keep moving give an error instead of an answer", async () => {
   const moving = { [branch]: (count) => tip(String(count % 10).repeat(40)) };
   await assert.rejects(run(fakeGh(routes(settled, moving))), { code: "changed_while_reading" });
@@ -229,12 +268,185 @@ test("a fork is reported as an untrusted pull request", async () => {
   assert.deepEqual((await run(fakeGh(table))).pr_trust.reasons, ["fork"]);
 });
 
-test("an issue target is reported as not supported yet", async () => {
-  const table = routes();
-  table[`${REPO}/issues/7`] = { html_url: "https://github.com/example/project/issues/7", state: "open" };
-  const result = await run(fakeGh(table));
+// An Issue (number 7) that pull requests 8, 9, and 10 mention. Only 8 names
+// it in a link record; 10 is of another repository.
+function issueRoutes({ issue = {}, comments = [], timeline = null, extra = {} } = {}) {
+  const linkBody = "## 対象 Issue\n\n- 実装対象: #7\n\n<!-- coding-agent-issue-link:v1\nissue: 7\nscope: partial\n-->";
+  const source = (number, body, repository = "example/project", more = {}) => ({
+    event: "cross-referenced",
+    source: { type: "issue", issue: { number, body, state: "open", html_url: `https://github.com/${repository}/pull/${number}`, pull_request: { merged_at: null }, repository: { full_name: repository }, ...more } },
+  });
+  return routes([], {
+    [`${REPO}/issues/7`]: { html_url: "https://github.com/example/project/issues/7", state: "open", state_reason: null, title: "Issue", body: "目的", ...issue },
+    [`${REPO}/issues/7/comments`]: comments,
+    [`${REPO}/issues/7/timeline`]: timeline ?? [
+      { event: "labeled" },
+      source(8, linkBody),
+      source(9, "Refs #7"),
+      source(10, linkBody, "someone/project"),
+      // An Issue that mentions it is no pull request.
+      { event: "cross-referenced", source: { type: "issue", issue: { number: 11, body: linkBody, state: "open", repository: { full_name: "example/project" } } } },
+    ],
+    [`${REPO}/pulls/8`]: {
+      html_url: "https://github.com/example/project/pull/8",
+      node_id: "PR_8",
+      state: "open",
+      merged: false,
+      draft: false,
+      body: linkBody,
+      user: user("maintainer"),
+      base: { ref: "main", repo: { full_name: "example/project" } },
+      head: { ref: "feat/issue-7", sha: HEAD, repo: { full_name: "example/project" } },
+    },
+    ...extra,
+  });
+}
+
+test("an Issue target gives its version, its linked pull request, and its requests to the user", async () => {
+  const calls = [];
+  const result = await run(fakeGh(issueRoutes(), { calls }));
   assert.equal(result.target.kind, "issue");
-  assert.equal(result.state, "unsupported");
+  assert.equal(result.target.number, 7);
+  assert.match(result.target.issue_version, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(result.state, "pull_request_open");
+  assert.equal(result.next, "pull_request");
+  assert.equal(result.pull_requests.current, 8);
+  assert.deepEqual(result.pull_requests.linked.map((item) => [item.number, item.head_ref, item.scope, item.trusted]), [[8, "feat/issue-7", "partial", true]]);
+  assert.deepEqual(result.pull_requests.mentioned.map((item) => item.number), [9]);
+  // Only the pull request whose body names the Issue is read in full.
+  assert.ok(calls.some((call) => call.endsWith(`${REPO}/pulls/8`)));
+  assert.ok(!calls.some((call) => /pulls\/(9|10|11)$/.test(call)));
+  // Reading an Issue writes nothing.
+  assert.ok(calls.every((call) => !call.includes("--method")));
+});
+
+test("an Issue is read again when it or its comments change during the read", async () => {
+  // Read 1 tells an Issue from a pull request, read 2 starts the snapshot,
+  // and the last read checks that nothing changed.
+  const issue = (fields) => ({ html_url: "https://github.com/example/project/issues/7", state: "open", state_reason: null, title: "Issue", body: "目的", ...fields });
+  const moving = (changeAfter) => issueRoutes({ extra: { [`${REPO}/issues/7`]: (read) => issue({ title: read <= changeAfter ? "Before" : "After" }) } });
+  const settled = await run(fakeGh(moving(2)));
+  const after = await run(fakeGh(issueRoutes({ issue: { title: "After" } })));
+  assert.equal(settled.target.issue_version, after.target.issue_version);
+
+  // Closed while its comments and timeline were read, with the same title
+  // and body: the answer is that of the closed Issue.
+  const closing = await run(fakeGh(issueRoutes({ extra: { [`${REPO}/issues/7`]: (read) => issue(read <= 2 ? {} : { state: "closed", state_reason: "completed" }) } })));
+  assert.equal(closing.state, "closed");
+  assert.equal(closing.next, "none");
+
+  // A plan added, edited, or deleted after the comments were read changes
+  // the version: the comments are read again too.
+  const plan = (text) => comment(1, `## 実装方針\n\n${text}\n\n<!-- coding-agent-issue-plan:v1\nroute: plan\n-->`);
+  const withPlan = await run(fakeGh(issueRoutes({ comments: [plan("方針")] })));
+  for (const [label, first, then] of [
+    ["added", [], [plan("方針")]],
+    ["edited", [plan("前の方針")], [{ ...plan("方針"), updated_at: "2026-01-03T00:00:00Z" }]],
+    // The deleted comment is a plan of its own, which the version counted.
+    ["deleted", [plan("方針"), comment(2, "## 実装方針\n\n消した方針\n\n<!-- coding-agent-issue-plan:v1\nroute: plan\n-->")], [plan("方針")]],
+  ]) {
+    const result = await run(fakeGh(issueRoutes({ extra: { [`${REPO}/issues/7/comments`]: (read) => (read <= 1 ? first : then) } })));
+    assert.equal(result.target.issue_version, withPlan.target.issue_version, label);
+  }
+
+  const always = issueRoutes({ extra: { [`${REPO}/issues/7`]: (read) => issue({ title: `T${read}` }) } });
+  await assert.rejects(run(fakeGh(always)), (error) => error.code === "changed_while_reading");
+  const comments = issueRoutes({ extra: { [`${REPO}/issues/7/comments`]: (read) => [comment(read, "メモ")] } });
+  await assert.rejects(run(fakeGh(comments)), (error) => error.code === "changed_while_reading");
+});
+
+test("an Issue is an error while an author of a record cannot be checked", async () => {
+  const request = `<!-- coding-agent-user-request:v1\nworkflow_id: none\nrequest_id: 33333333-3333-4333-8333-333333333333\nhead_sha: sha256:${"0".repeat(64)}\nitems: none\nrequired: yes\nstate: waiting\n-->`;
+  const busy = { [`${REPO}/collaborators/someone/permission`]: 503 };
+  // The request would drop out of the state, so nothing is answered.
+  await assert.rejects(run(fakeGh(issueRoutes({ comments: [comment(1, request, { user: user("someone") })], extra: busy }))), (error) => error.code === "github");
+  const plan = "<!-- coding-agent-issue-plan:v1\nroute: plan\n-->";
+  await assert.rejects(run(fakeGh(issueRoutes({ comments: [comment(1, plan, { user: user("someone") })], extra: busy }))), (error) => error.code === "github");
+  // A comment without a record decides nothing, and is only not trusted.
+  const note = await run(fakeGh(issueRoutes({ comments: [comment(1, "メモ", { user: user("someone") })], extra: busy })));
+  assert.equal(note.state, "pull_request_open");
+  assert.deepEqual(note.events[0].reasons, ["permission_unverified"]);
+});
+
+test("a linked pull request whose body was edited is not gone on with", async () => {
+  const edited = issueRoutes();
+  edited.edited = ["PR_8"];
+  const result = await run(fakeGh(edited));
+  assert.equal(result.state, "stopped");
+  assert.deepEqual(result.state_reasons, ["untrusted_open_pull_request"]);
+  assert.deepEqual(result.pull_requests.linked[0].reasons, ["body_edited"]);
+  assert.equal(result.pull_requests.current, null);
+  // Without the edit lookup, whether it was edited is not known.
+  const unknown = await run(fakeGh(issueRoutes(), { graphql: "fail" }));
+  assert.deepEqual(unknown.pull_requests.linked[0].reasons, ["body_edit_status_unknown"]);
+});
+
+test("an Issue whose mentions cannot be read is an error, not an Issue without pull requests", async () => {
+  for (const broken of [{ [`${REPO}/issues/7/timeline`]: 500 }, { [`${REPO}/pulls/8`]: 502 }, { [`${REPO}/issues/7/comments`]: 500 }]) {
+    await assert.rejects(run(fakeGh(issueRoutes({ extra: broken }))), (error) => error.code === "github", Object.keys(broken)[0]);
+  }
+  const printed = [];
+  const code = await main(["status", "example/project#7"], { gh: fakeGh(issueRoutes({ extra: { [`${REPO}/issues/7/timeline`]: 500 } })), write: (text) => printed.push(JSON.parse(text)) });
+  assert.equal(code, 1);
+  assert.equal(printed.at(-1).error.code, "github");
+});
+
+test("a request on an Issue is read with the trust rules of a pull request", async () => {
+  const first = await run(fakeGh(issueRoutes()));
+  const request = (state, extra = {}) =>
+    `<!-- coding-agent-user-request:v1\nworkflow_id: none\nrequest_id: 33333333-3333-4333-8333-333333333333\nhead_sha: ${first.target.issue_version}\nitems: none\nrequired: yes\nstate: ${state}\n-->`;
+  const waiting = await run(fakeGh(issueRoutes({ comments: [comment(1, request("waiting"))] })));
+  assert.equal(waiting.state, "stopped");
+  assert.deepEqual(waiting.state_reasons, ["user_request_waiting"]);
+  assert.equal(waiting.user_requests[0].for_current_version, true);
+  // A request does not change the version it was made for.
+  assert.equal(waiting.target.issue_version, first.target.issue_version);
+
+  // Edited, it is not used.
+  const edited = issueRoutes({ comments: [comment(1, request("waiting"))] });
+  edited.edited = ["IC_1"];
+  assert.equal((await run(fakeGh(edited))).state, "pull_request_open");
+
+  const answered = await run(fakeGh(issueRoutes({ comments: [comment(1, request("waiting")), comment(2, request("answered"))] })));
+  assert.equal(answered.state, "pull_request_open");
+});
+
+test("the status of a pull request gives the link records of its body", async () => {
+  const table = routes();
+  table[`${REPO}/pulls/7`].body = "- 実装対象: #45\n\n<!-- coding-agent-issue-link:v1\nissue: 45\nscope: full\n-->";
+  assert.deepEqual((await run(fakeGh(table))).target.issue_links, [{ issue: 45, scope: "full" }]);
+  assert.deepEqual((await run(fakeGh(routes()))).target.issue_links, []);
+});
+
+test("the status of a pull request gives the Issues its merge may close", async () => {
+  const table = routes();
+  table[`${REPO}/pulls/7`].body = "- 実装対象: #45\n\n<!-- coding-agent-issue-link:v1\nissue: 45\nscope: partial\n-->";
+  table[`${REPO}/pulls/7`].commits = 2;
+  table[`${REPO}/pulls/7/commits`] = [{ commit: { message: "Add a part" } }, { commit: { message: "Fix the tests\n\nCloses #45" } }];
+  table.closing = [46, { number: 9, repository: "other/project" }];
+  const found = await run(fakeGh(table));
+  assert.deepEqual(found.target.closing_issues, [45, 46]);
+  // GitHub may close an Issue of another repository too: it is given apart.
+  assert.deepEqual(found.target.closing_issues_elsewhere, ["other/project#9"]);
+  assert.deepEqual((await run(fakeGh(routes()))).target.closing_issues, []);
+  assert.deepEqual((await run(fakeGh(routes()))).target.closing_issues_elsewhere, []);
+  // Not known when a commit or the links could not be read.
+  table[`${REPO}/pulls/7`].commits = 3;
+  assert.equal((await run(fakeGh(table))).target.closing_issues, null);
+  assert.equal((await run(fakeGh(routes(), { graphql: "fail" }))).target.closing_issues, null);
+  assert.equal((await run(fakeGh(routes(), { graphql: "fail" }))).target.closing_issues_elsewhere, null);
+  // Nor when GitHub counts a link that it does not name in full: GraphQL may
+  // give null in place of an Issue.
+  for (const unnamed of [null, { number: 9 }, { repository: "other/project" }]) {
+    const partly = routes();
+    partly.closing = [46, unnamed];
+    const result = await run(fakeGh(partly));
+    assert.equal(result.target.closing_issues, null, JSON.stringify(unnamed));
+    assert.equal(result.target.closing_issues_elsewhere, null, JSON.stringify(unnamed));
+  }
+  const unread = routes();
+  delete unread[`${REPO}/pulls/7/commits`];
+  assert.equal((await run(fakeGh(unread))).target.closing_issues, null);
 });
 
 test("the command line prints JSON and uses exit codes 0, 1, and 2", async () => {

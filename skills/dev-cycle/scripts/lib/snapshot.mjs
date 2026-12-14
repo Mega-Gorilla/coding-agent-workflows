@@ -1,7 +1,8 @@
 // Reads everything `status` needs from GitHub into one plain object. Nothing
 // is cached on disk: every call reads the current records again.
 
-import { api, apiList, editInfo, GhError } from "./gh.mjs";
+import { api, apiList, closingIssueReferences, editInfo, GhError } from "./gh.mjs";
+import { parseMarkers } from "./markers.mjs";
 
 function login(user) {
   return user && typeof user.login === "string" ? user.login : null;
@@ -44,6 +45,132 @@ export async function collectIssueKind(gh, { owner, repo, number }) {
   return { is_pull_request: Boolean(issue.pull_request), url: issue.html_url ?? null, state: issue.state ?? null };
 }
 
+// The parts of an Issue that its state and version are computed from,
+// besides its comments: when they differ between two readings, the Issue
+// changed while it was read.
+export function issueFields(issue) {
+  return {
+    state: issue?.state ?? null,
+    state_reason: issue?.state_reason ?? null,
+    title: String(issue?.title ?? ""),
+    body: String(issue?.body ?? ""),
+  };
+}
+
+// Edit status of the events: GraphQL `lastEditedAt` when available,
+// otherwise the REST timestamps. `null` means unknown, which is treated as
+// not trusted. Returns where it came from. For the pull requests in
+// `pulls`, it sets whether their body was edited: GraphQL only, because
+// every push updates the REST timestamp of a pull request.
+async function markEdits(gh, events, pulls = []) {
+  let edited = new Map();
+  let source = "graphql";
+  try {
+    edited = await editInfo(gh, [...events, ...pulls].map((item) => item.node_id).filter(Boolean));
+  } catch (error) {
+    if (!(error instanceof GhError)) {
+      throw error;
+    }
+    source = "rest";
+  }
+  for (const item of events) {
+    const info = item.node_id ? edited.get(item.node_id) : undefined;
+    if (info) {
+      item.edited = info.lastEditedAt !== null;
+    } else if (item.created_at && item.updated_at) {
+      item.edited = item.created_at !== item.updated_at;
+    } else {
+      item.edited = null;
+    }
+  }
+  for (const pull of pulls) {
+    const info = pull.node_id ? edited.get(pull.node_id) : undefined;
+    pull.body_edited = info ? info.lastEditedAt !== null : null;
+  }
+  return source;
+}
+
+// Reads everything `status` needs about an Issue: the Issue, its comments,
+// and the pull requests of the same repository that mention it, from its
+// timeline. A pull request whose body names this Issue in a link record is
+// read in full, because the timeline does not say where its head comes from.
+export async function collectIssueSnapshot(gh, { owner, repo, number }) {
+  const repository = `${owner}/${repo}`;
+  const issue = await api(gh, `repos/${repository}/issues/${number}`);
+  const comments = await apiList(gh, `repos/${repository}/issues/${number}/comments`);
+  const timeline = await apiList(gh, `repos/${repository}/issues/${number}/timeline`);
+  const events = comments.items.map((item) => event("issue_comment", item, item.created_at));
+
+  const sources = new Map();
+  for (const entry of timeline.items) {
+    const source = entry?.event === "cross-referenced" ? entry.source?.issue : null;
+    const from = source?.repository?.full_name;
+    if (source?.pull_request && Number.isInteger(source.number) && typeof from === "string" && from.toLowerCase() === repository.toLowerCase()) {
+      sources.set(source.number, source);
+    }
+  }
+  const mentions = [];
+  for (const [mentioning, source] of sources) {
+    const names = parseMarkers(source.body ?? "").some((marker) => marker.type === "issue-link" && marker.data.issue === String(number));
+    let pull = null;
+    if (names) {
+      const read = await api(gh, `repos/${repository}/pulls/${mentioning}`);
+      const headRepository = read.head?.repo?.full_name ?? null;
+      const baseRepository = read.base?.repo?.full_name ?? repository;
+      pull = {
+        url: read.html_url ?? null,
+        node_id: read.node_id ?? null,
+        state: read.merged ? "merged" : read.state,
+        draft: Boolean(read.draft),
+        head_ref: read.head?.ref ?? null,
+        is_cross_repository: headRepository === null || headRepository.toLowerCase() !== baseRepository.toLowerCase(),
+        author: login(read.user),
+        author_type: read.user?.type ?? null,
+        body: read.body ?? "",
+      };
+    }
+    mentions.push({
+      number: mentioning,
+      url: source.html_url ?? null,
+      state: source.pull_request.merged_at ? "merged" : source.state ?? null,
+      pull,
+    });
+  }
+
+  const permissions = {};
+  const logins = new Set([...events.map((item) => item.author), ...mentions.map((item) => item.pull?.author)].filter(Boolean));
+  for (const name of logins) {
+    permissions[name] = await pushPermission(gh, repository, name);
+  }
+  // Whether the author of a record can push decides whether the record
+  // counts, and with it the state and the version. When that cannot be
+  // checked, neither is known: a request to the user would drop out, and a
+  // plan would change the version.
+  const unchecked = new Set(events.filter((item) => item.author && permissions[item.author] === null && parseMarkers(item.body).length > 0).map((item) => item.author));
+  if (unchecked.size > 0) {
+    throw new GhError(`could not check whether ${[...unchecked].join(", ")} can push to ${repository}`);
+  }
+  const editSource = await markEdits(
+    gh,
+    events,
+    mentions.map((item) => item.pull).filter(Boolean),
+  );
+  return {
+    repository,
+    number,
+    issue: {
+      url: issue.html_url ?? null,
+      ...issueFields(issue),
+    },
+    events,
+    events_truncated: comments.truncated,
+    mentions,
+    mentions_truncated: timeline.truncated,
+    permissions,
+    edit_source: editSource,
+  };
+}
+
 // Raised when the head or the base tip kept moving while the records were
 // being read, so no answer could be tied to one pair of versions.
 export class ChangedWhileReadingError extends Error {
@@ -80,6 +207,10 @@ export async function collectVersion(gh, { owner, repo, number }) {
     is_cross_repository: headRepository === null || headRepository.toLowerCase() !== baseRepository.toLowerCase(),
     author: login(pull.user),
     author_type: pull.user?.type ?? null,
+    // The title and the body may close Issues at the merge, and the body
+    // holds the link records that name the Issues it implements.
+    title: pull.title ?? "",
+    body: pull.body ?? "",
     // Where the commits of this pull request can be fetched from, and who
     // can see the repository. Both come from the repository the pull request
     // is against, not from a fork.
@@ -103,8 +234,12 @@ export async function collectVersion(gh, { owner, repo, number }) {
 }
 
 // Whether two readings are of the same versions.
+// Whether two reads of a pull request saw the same version of it. The title
+// and the body count too: the body holds the link records, and both may
+// hold keywords that close Issues at the merge.
 export function sameVersion(a, b) {
-  return a.pr.state === b.pr.state && a.pr.head_sha === b.pr.head_sha && a.pr.base_ref === b.pr.base_ref && a.base_sha === b.base_sha;
+  return a.pr.state === b.pr.state && a.pr.head_sha === b.pr.head_sha && a.pr.base_ref === b.pr.base_ref && a.base_sha === b.base_sha
+    && a.pr.title === b.pr.title && a.pr.body === b.pr.body;
 }
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -154,28 +289,8 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
     permissions[name] = await pushPermission(gh, repository, name);
   }
 
-  // Edit status: GraphQL `lastEditedAt` when available, otherwise the REST
-  // timestamps. `null` means unknown, which is treated as not trusted.
-  let edited = new Map();
-  let editSource = "graphql";
-  try {
-    edited = await editInfo(gh, events.map((item) => item.node_id).filter(Boolean));
-  } catch (error) {
-    if (!(error instanceof GhError)) {
-      throw error;
-    }
-    editSource = "rest";
-  }
-  for (const item of events) {
-    const info = item.node_id ? edited.get(item.node_id) : undefined;
-    if (info) {
-      item.edited = info.lastEditedAt !== null;
-    } else if (item.created_at && item.updated_at) {
-      item.edited = item.created_at !== item.updated_at;
-    } else {
-      item.edited = null;
-    }
-  }
+  const editSource = await markEdits(gh, events);
+  const closing = await collectClosing(gh, { owner, repo, number }, pull);
 
   return {
     repository,
@@ -194,7 +309,36 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
     events_truncated: comments.truncated || reviews.truncated || inline.truncated,
     permissions,
     edit_source: editSource,
+    closing,
   };
+}
+
+// What may close Issues when the pull request is merged, besides its title
+// and body: the messages of its commits, and the Issues that GitHub links to
+// it for closing. Either is null when it could not be read in full. GitHub
+// lists at most 250 commits of a pull request, so the list is whole only
+// when it has as many as the pull request says it holds.
+async function collectClosing(gh, { owner, repo, number }, pull) {
+  let commits = null;
+  try {
+    const list = await apiList(gh, `repos/${owner}/${repo}/pulls/${number}/commits`);
+    if (!list.truncated && Number.isInteger(pull.commits) && list.items.length === pull.commits) {
+      commits = list.items.map((item) => String(item?.commit?.message ?? ""));
+    }
+  } catch (error) {
+    if (!(error instanceof GhError)) {
+      throw error;
+    }
+  }
+  let linked = null;
+  try {
+    linked = await closingIssueReferences(gh, owner, repo, number);
+  } catch (error) {
+    if (!(error instanceof GhError)) {
+      throw error;
+    }
+  }
+  return { commits, linked };
 }
 
 // How `sha` relates to the current head: "identical", "ahead" (the head

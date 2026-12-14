@@ -24,14 +24,13 @@ import { cleanup } from "./lib/cleanup.mjs";
 import { close } from "./lib/close.mjs";
 import { createStopper, runProcess } from "./lib/codex.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
-import { readPullRequest } from "./lib/read.mjs";
+import { readIssue, readPullRequest } from "./lib/read.mjs";
 import { bridgeHome, isChatId, isRevision, readProjectChat, RegistryError, removeProjectChat, writeProjectChat } from "./lib/registry.mjs";
 import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
 import { resultWithoutProjectChat, review } from "./lib/review.mjs";
 import { makeScratch } from "./lib/scratch.mjs";
 import { readSearchChoice } from "./lib/search.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./lib/snapshot.mjs";
-import { SCHEMA } from "./lib/status.mjs";
 import { parseRepository, parseTarget, UsageError } from "./lib/target.mjs";
 
 export const PROJECT_CHAT_SCHEMA = "coding-agent-bridge/project-chat:v1";
@@ -210,14 +209,9 @@ export async function status(gh, { target, repository }, { projectChat = readPro
   const fixed = { owner, repo, number: target.number };
   const kind = await collectIssueKind(gh, fixed);
   if (!kind.is_pull_request) {
-    // Issue targets belong to the pre-review stage, which is not built yet.
-    return {
-      schema: SCHEMA,
-      target: { kind: "issue", repository: `${owner}/${repo}`, number: target.number, url: kind.url, state: kind.state },
-      state: "unsupported",
-      state_reasons: ["issue_targets_not_supported_yet"],
-      next: "none",
-    };
+    // An Issue: its version, the pull requests linked to it, and the
+    // requests to the user on it.
+    return (await readIssue(gh, fixed)).status;
   }
   const name = `${owner}/${repo}`;
   return (await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) })).status;

@@ -56,7 +56,7 @@ Implementer: Claude (<モデル名。分からなければ model unknown>)
 | --- | --- |
 | `workflow_id` | The workflow the step belongs to: `review.workflow_id`, or the one in `consistency.record`. `none` while nothing was reviewed. The result repeats it |
 | `request_id` | A new UUID for each request, from a command such as `[guid]::NewGuid()`. The result repeats it; that is what ties the two together |
-| `head_sha` | `target.head_sha` at the time of posting |
+| `head_sha` | `target.head_sha` at the time of posting. On an Issue, `target.issue_version` |
 | `items` | The findings that wait for it, such as `F2,F4`, or `none`. The result repeats it |
 | `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the flow stops for a decision of the user. Only `yes` stops the flow. The result repeats it |
 | `state` | `waiting` in the request. In the result: `answered`, the user gave what was asked, or decided, whichever way; `declined`, the user said no to the step; `withdrawn`, the user said that the requirement changed, and the body says what it is now |

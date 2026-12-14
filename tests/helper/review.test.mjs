@@ -187,7 +187,9 @@ test("a head that moves during the review means nothing is posted", async () => 
     const moved = await context.origin.commit("feature", "late.js", "export const late = true;\n");
     // The push arrives while Codex is running.
     const result = await context.run(file, "code", during(() => (context.world.head = moved)));
-    assert.equal(result.result, "stale");
+    // Why it was not stale, when it was not: this has failed once, under the
+    // load of the whole suite, and could not be repeated.
+    assert.equal(result.result, "stale", JSON.stringify({ reason: result.reason, detail: result.detail, stage: result.stage }));
     assert.equal(result.stage, "after_review");
     assert.equal(result.target.head_sha, reviewed);
     assert.equal(result.current.head_sha, moved);

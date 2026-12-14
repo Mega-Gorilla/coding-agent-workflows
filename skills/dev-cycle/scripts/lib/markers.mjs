@@ -9,6 +9,17 @@ const SHA = /^[0-9a-f]{40}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EVENT = /^(?:none|(?:issue_comment|pull_review|review_comment):[1-9][0-9]*)$/;
 const ISSUE_VERSION = /^sha256:[0-9a-f]{64}$/;
+const ISSUE_NUMBER = /^[1-9][0-9]{0,9}$/;
+
+// Whether a value is the version of an Issue that `status` computes.
+export function isIssueVersion(value) {
+  return ISSUE_VERSION.test(String(value));
+}
+
+// Whether a value is the number of an Issue, as a link record writes it.
+export function isIssueNumber(value) {
+  return ISSUE_NUMBER.test(String(value));
+}
 
 function oneOf(...values) {
   return (value) => (values.includes(value) ? null : `must be one of ${values.join(", ")}`);
@@ -143,6 +154,22 @@ const SCHEMAS = {
       items: idList,
       required: oneOf("yes", "no"),
       state: oneOf("waiting", "answered", "declined", "withdrawn"),
+    },
+  },
+  // In the body of a pull request: the Issue it implements, and how much of
+  // it (references/issue-link.md). `status` finds the pull requests of an
+  // Issue by this record.
+  "issue-link": {
+    fields: {
+      issue: matches(ISSUE_NUMBER, "a positive issue number"),
+      scope: oneOf("full", "partial", "plan"),
+    },
+  },
+  // In an Issue comment that holds an implementation plan. Such a comment
+  // counts toward the version of the Issue.
+  "issue-plan": {
+    fields: {
+      route: oneOf("plan", "split"),
     },
   },
   "revision-request": {
