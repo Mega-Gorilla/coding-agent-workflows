@@ -638,6 +638,8 @@ test("a choice on the way is looked into first, and the user decides only what i
   assert.ok(required.includes("If the record itself cannot be posted, ask without it, but only for an operation or a check. A choice of the user's is never asked without its record: follow Decisions |"));
   assert.ok(section(skill, "Before every push").includes("Decisions, under Requests to the user, says which choices are not yours"));
   assert.ok(section(skill, "Finish").includes("- what you decided yourself on the way, and why, and what the user decided on the way;"));
+  // A change the user asks for leaves what Claude decided on GitHub too.
+  assert.ok(section(skill, "Changes the user asks for").includes("Post instead one comment without a marker, after the push, or when nothing is pushed, before the review request: what you changed for the request, and what you decided yourself and why."));
   // The reviewer reads what Claude decided, and says whether it was Claude's
   // to decide; the material shows it to the user.
   const [code, check] = await templates();
@@ -647,8 +649,6 @@ test("a choice on the way is looked into first, and the user decides only what i
   assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるものは、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。"));
   // A misjudged decision is a finding by the table the reviewer sorts with too.
   assert.ok(line(code, "| 指摘（直すまで承認しない） |").includes("「Claude が決めたこと」が、見直しの案にすべきものか、ユーザーが決めるものに当たる（進め方の 5）"));
-  // A change the user asks for leaves what Claude decided on GitHub too.
-  assert.ok(section(skill, "Changes the user asks for").includes("Post instead one comment without a marker, after the push, or when nothing is pushed, before the review request: what you changed for the request, and what you decided yourself and why."));
   assert.ok(check.includes("途中でユーザーが決めたことと、Claude が決めたことと理由"));
   const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
   assert.ok(line(confirm, "| 6 | 経過 |").includes("What you decided yourself on the way, with the reason, and what the user decided on the way"));

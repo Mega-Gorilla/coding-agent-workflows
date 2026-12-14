@@ -676,7 +676,8 @@ node --test tests/helper/merge-base.test.mjs tests/helper/status.test.mjs tests/
 | 確かめたこと | 方法 |
 | --- | --- |
 | Skill が、調べる順、誰が決めるかの 6 つの行、資料の 5 つ、置き場所、方針の選択がマージの承認にならないことを書いている | `tests/helper/skill.test.mjs` が、Skill の「Decisions」の文を照合する |
-| Claude が決めたことが、次のコードレビューの依頼文と、最終確認の資料に載る | 同じ試験が、依頼文のひな型の「Claude が決めたこと」の節と進め方、資料の「経過」の行を照合する |
+| ユーザーが決めることは、依頼の記録が回答待ちになってから尋ね、記録なしでは尋ねない。ユーザーが完了条件の変更を選んだら、見直しと同じ形で Issue を直す | 同じ試験が、「Decisions」の文と、「Requests to the user」の必須の行の例外の範囲、Authorization の Issue の編集を照合する |
+| Claude が決めたことが、次のコードレビューの依頼文と、最終確認の資料に載る。最終確認でユーザーが依頼した修正でも、記録を持たないコメントに残る。レビュアーは、決めてよかったかを確かめ、誤りを指摘にする | 同じ試験が、依頼文のひな型の「Claude が決めたこと」の節と進め方、答えの形の表の「指摘」の行、「Changes the user asks for」のコメント、資料の「経過」の行を照合する |
 | 判断の依頼の記録が、5 つを書く形で、ヘルパーの読む形のままである | 同じ試験が、`references/user-request.md` の文面の行と、例の記録をヘルパーで読む |
 
 判断を待つ間の停止は、許可や操作の依頼と同じ記録で、ヘルパーがすでに返す（`user_request_waiting`、受け入れ試験 58）。Claude が止まるところ（92、93）と、レビュアーが「Claude が決めたこと」を確かめるところ（94）は、試験運用（[#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24)）の実際の `dev-cycle` の実行で確かめる。
