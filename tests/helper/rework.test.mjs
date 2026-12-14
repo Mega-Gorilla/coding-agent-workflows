@@ -154,9 +154,10 @@ async function world(context) {
     // they moved out of, and the review that agreed. It is opened after that
     // review.
     // Takes the record of the rework out of the Issue again: an edit too.
-    undo() {
+    // It takes out what the edit added, and nothing else.
+    undo(added) {
       tried.edit += 1;
-      issue.body = issue.body.slice(0, issue.body.indexOf("\n## 見直しの記録"));
+      issue.body = issue.body.replace(added, "");
       issue.changes.push({ what: "body", by: "undo" });
     },
     create(title, agreed) {
@@ -271,6 +272,19 @@ const nothing = async () => {};
 // The three things about the Issue, each checked on its own: whether it is
 // the same, by the version; whether work on it may go on, by its state; and
 // what the comments mean, as the implementer read them (`asks`).
+// The record that a rework adds to the Issue, with the review that agreed.
+const recordOf = (agreed) => `\n## 見直しの記録\n\n合意したレビュー: ${agreed}\n`;
+
+// Nothing but the edit of the rework changed the Issue since the proposal
+// that was agreed: the title, the plans, and the decisions of the user that
+// count are the ones it named, and the edit history of the body shows that
+// one edit only.
+function ownEditOnly(setting, agreed, status) {
+  const edits = setting.issue.changes.slice(setting.proposedAt).filter((change) => change.what === "body");
+  const restIsNamed = status.target.issue_version_without_body !== null && status.target.issue_version_without_body === setting.proposed.withoutBody;
+  return restIsNamed && edits.length === 1 && edits[0].by === agreed;
+}
+
 function issueHolds(about, version, asks) {
   const same = about.target.issue_version !== null && about.target.issue_version === version;
   const goesOn = about.target.state === "open" && !about.state_reasons.some((reason) => ["user_request_waiting", "user_request_declined"].includes(reason));
@@ -324,25 +338,15 @@ async function carryOut(context, setting, { named, checkout, asks = [], meanwhil
     const agreement = !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && now.review.unverified_answers.length === 0;
     return agreement && issueHolds(about, version, asks);
   };
-  // Nothing but the edit of this rework changed the Issue since the
-  // proposal: the title, the plans, and the decisions of the user that count
-  // are the ones it named, and the edit history of the body shows that one
-  // edit only.
-  const ownEditOnly = (status) => {
-    const edits = issue.changes.slice(setting.proposedAt).filter((change) => change.what === "body");
-    const restIsNamed = status.target.issue_version_without_body !== null && status.target.issue_version_without_body === setting.proposed.withoutBody;
-    return restIsNamed && edits.length === 1 && edits[0].by === agreed;
-  };
 
   // See first what an interrupted run already did: its commit and the Issue
   // name the review that agreed.
-  const written = `合意したレビュー: ${agreed}`;
-  const edited = agreed !== null && issue.body.includes(written);
+  const edited = agreed !== null && issue.body.includes(recordOf(agreed));
   const changed = agreed !== null && setting.git(checkout, "log", "-1", "--format=%s") === `${REWORK} ${agreed}`;
   if (edited) {
     // `status` first, and then the edit history of the body.
     const after = await setting.issueStatus();
-    if (!ownEditOnly(after)) {
+    if (!ownEditOnly(setting, agreed, after)) {
       return;
     }
     version = after.target.issue_version;
@@ -359,13 +363,13 @@ async function carryOut(context, setting, { named, checkout, asks = [], meanwhil
     if (!(await stillHolds())) {
       return;
     }
-    const body = `${issue.body}\n## 見直しの記録\n\n${written}\n`;
+    const body = `${issue.body}${recordOf(agreed)}`;
     await atEdit();
     rework.edit(body, agreed);
     await withEdit();
     // `status` first, and then the body and its edit history.
     const after = await setting.issueStatus();
-    if (!ownEditOnly(after) || issue.body !== body) {
+    if (!ownEditOnly(setting, agreed, after) || issue.body !== body) {
       // Something else changed with the edit. The edit stays; the response
       // says what was edited.
       return;
@@ -396,14 +400,18 @@ async function carryOut(context, setting, { named, checkout, asks = [], meanwhil
 // already edited for an earlier agreement was refused, and the edit is taken
 // out of the Issue again. That is a write to the Issue too: right before it,
 // the three things are checked against the version that the refused proposal
-// named. A version that cannot be read is read once more.
-async function undo(setting, { refused, asks = [] }) {
+// named. A version that cannot be read is read once more. That proposal
+// named the Issue as it was then, with whatever changed it before: so the
+// edit is undone only when nothing but that edit changed the Issue since the
+// proposal that was agreed, which is told as after the edit.
+async function undo(context, setting, { refused, asks = [] }) {
+  const agreed = agreement(context);
   let about = await setting.issueStatus();
   if (about.target.issue_version === null) {
     about = await setting.issueStatus();
   }
-  if (issueHolds(about, refused, asks)) {
-    setting.rework.undo();
+  if (issueHolds(about, refused, asks) && ownEditOnly(setting, agreed, about)) {
+    setting.rework.undo(recordOf(agreed));
   }
 }
 
@@ -939,10 +947,12 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
   // The Issue was edited for an agreement that stopped holding: B was pushed
   // before the new Issue was opened. The next proposal names the Issue as it
   // is, with the edit, and the reviewer refuses it.
-  const refusedLater = async (context, setting) => {
+  // `between` is what happens to the Issue before that proposal is written.
+  const refusedLater = async (context, setting, between = nothing) => {
     const { named } = await agreedOnA(context, setting);
     await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => pushB(setting) });
     assert.deepEqual(operations(setting), EDIT_ONLY);
+    await between();
     const refused = await setting.issueVersion();
     assert.notEqual(refused, named);
     return refused;
@@ -964,7 +974,7 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
       const refused = await refusedLater(context, setting);
       const asks = happens(setting, refused);
       assert.equal(await setting.issueVersion(), refused, what);
-      await undo(setting, { refused, asks });
+      await undo(context, setting, { refused, asks });
       assert.deepEqual(operations(setting), UNDONE, what);
       assert.equal(setting.issue.body, ISSUE_TEXT, what);
     });
@@ -989,8 +999,28 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
       const setting = await world(context);
       const refused = await refusedLater(context, setting);
       const asks = happens(setting, refused);
-      await undo(setting, { refused, asks });
+      await undo(context, setting, { refused, asks });
       assert.deepEqual(operations(setting), EDIT_ONLY, what);
+    });
+  }
+
+  // Someone else changed the Issue after the edit and before the proposal
+  // that was refused, which so names a version with their change. The
+  // version is the one named, and the Issue is still not as the edit left
+  // it: nothing is undone, and their change stays.
+  const others = {
+    "a term added to the body": (setting) => setting.elsewhere("body", () => (setting.issue.body += "- [ ] 別の人が足した条件\n")),
+    "a plan added": (setting) => setting.elsewhere("plan", () => setting.issue.comment(plan("別の方針"))),
+  };
+  for (const [what, change] of Object.entries(others)) {
+    await lab(async (context) => {
+      const setting = await world(context);
+      const refused = await refusedLater(context, setting, async () => change(setting));
+      const before = JSON.stringify([setting.issue.body, setting.issue.comments]);
+      assert.equal(await setting.issueVersion(), refused, what);
+      await undo(context, setting, { refused });
+      assert.deepEqual(operations(setting), EDIT_ONLY, what);
+      assert.equal(JSON.stringify([setting.issue.body, setting.issue.comments]), before, what);
     });
   }
 
@@ -1010,7 +1040,7 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
         setting.issue.endless = false;
       }
     };
-    await undo(setting, { refused });
+    await undo(context, setting, { refused });
     assert.equal(reads, 2);
     assert.deepEqual(operations(setting), UNDONE);
   });
