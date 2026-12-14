@@ -35,6 +35,15 @@ The top alone has to be enough to see the conclusion, what is to be decided, and
 ### The comment
 
 ```markdown
+<!-- coding-agent-final-report:v1
+head_sha: <head_sha>
+base_sha: <base_sha>
+base_ref: <base_ref>
+review_event: <review_event>
+consistency_event: <consistency_event>
+revision_event: <revision_event>
+-->
+
 ## 最終確認の資料
 
 > 承認は、チャットでの発言だけから受けます。このコメントへの返信やリアクションは、承認になりません。
@@ -79,19 +88,10 @@ The top alone has to be enough to see the conclusion, what is to be decided, and
 
 <ユーザーに見てほしい点。なければ「なし」>
 
-<!-- coding-agent-final-report:v1
-head_sha: <head_sha>
-base_sha: <base_sha>
-base_ref: <base_ref>
-review_event: <review_event>
-consistency_event: <consistency_event>
-revision_event: <revision_event>
--->
-
 Implementer: Claude (<model>)
 ```
 
-- Keep the line under the title as it is: an approval comes only from the user's words in the conversation.
+- Start the comment with the record, before the title: GitHub does not show it, and `status` takes it for material only there (The record). Keep the line under the title as it is: an approval comes only from the user's words in the conversation.
 - Give the day and the time it was made, with the time zone, and the full `head_sha` and `base_sha` with the base branch.
 - Link the comment of each record it was written from. When material was posted before, link the newest of it, and say in that line what changed since: the comment that yours replaces (Finish, step 2), or else the last entry of `final_reports.outdated`. Material that was retired is in neither list, but the material that replaced it links to it, so nothing drops out of the chain. The earlier comments stay, and this is how a reader finds the one to read.
 - Write it from the records on GitHub and the diff, never from memory. Name the comment of each review, response, and cleanup, and of each change the user asked for.
@@ -142,7 +142,7 @@ When a part cannot be made public and the decision needs it, leave it out of the
 
 ### The record
 
-The comment carries one record, `coding-agent-final-report:v1`, outside every code block. Copy its six values from `final_reports.basis` of the `status` you ran right before posting.
+The comment carries one record, `coding-agent-final-report:v1`, as its first lines, before every code block and every figure. Copy its six values from `final_reports.basis` of the `status` you ran right before posting.
 
 | Field | Value |
 | --- | --- |
@@ -155,6 +155,7 @@ The comment carries one record, `coding-agent-final-report:v1`, outside every co
 - `status` uses only such a record from an author who can push to the repository and that was not edited. It lists the comment in `final_reports.current` while all six values are the ones in `final_reports.basis`, and in `final_reports.outdated` otherwise.
 - The record makes the comment no answer, no approval, and no decision. `status` leaves it out of `later_feedback`, takes it for no answer to a reviewer's question, and names it in no request as the post to respond to.
 - A record that is malformed, or more than one record in the comment, sets nothing apart: the comment is read as an ordinary one. With a review record or a consistency record next to it, neither of the two is used. So quote record-like text in a code block.
+- A record after which GitHub may show nothing as code is no example of a record. So the record counts only while no three backticks or tildes in a row stand anywhere before it in the comment. One that stands after such a run is malformed, however the code blocks of the comment are nested in lists or quotes: a comment that shows a record as an example stays an ordinary comment.
 - The helper looks at the shape, the author, the versions, and the records named. Whether the material is right is yours to see to.
 - A `base_ref` that no branch can have, such as one with a colon, makes the record malformed.
 - Post one comment for each `final_reports.basis` (Finish, in the Skill). The same pair gets new material when its records changed, as after a change the user asked for that needed no push.
@@ -168,7 +169,7 @@ Only one comment may stand in `final_reports.current` when you ask for an approv
 > この資料は使いません。いまの資料: <いまの資料のコメントへのリンク>（理由: <同じ資料が重ねて投稿された、内容に誤りがあった、投稿の後に状況が変わった のどれか>）
 ```
 
-- Put that line first in the comment, above the title, with an empty line after it, and change nothing else: the material stays readable as it was posted.
+- Put that line first in the comment, above the record, with an empty line after it, and change nothing else: the material stays readable as it was posted.
 - This is the only edit of posted material. `status` uses no edited comment, so the retired one leaves `final_reports.current`, and `diagnostics` names it as `untrusted_record` from then on; that is what the line is for.
 - The comments to retire are those in `final_reports.current` but the last. Never retire one in `final_reports.outdated`: it is out of use already, and stays as it is.
 - Retire only a comment of the account you post with. For one of another author, stop and ask the user.

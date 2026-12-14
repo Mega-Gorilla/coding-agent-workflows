@@ -14,7 +14,7 @@ const state = (comments, overrides) => computeStatus(snapshot(comments, override
 // material posted next is 103.
 const settled = [review("approved"), cleanup("clean"), consistency("approved")];
 const MATERIAL = "issue_comment:103";
-const text = (record) => `## 最終確認の資料\n\n> 承認は、チャットでの発言だけから受けます。\n\n### 概要\n\nこの関数は、空の入力で落ちます。直しますか。\n\n${record}\n\nImplementer: Claude (model unknown)\n`;
+const text = (record) => `${record}\n\n## 最終確認の資料\n\n> 承認は、チャットでの発言だけから受けます。\n\n### 概要\n\nこの関数は、空の入力で落ちます。直しますか。\n\nImplementer: Claude (model unknown)\n`;
 // Everything a review, a fix, or a merge is decided from.
 const decided = ({ state: name, state_reasons, next, request, review: code, followup, cleanup: cleaned, consistency: check, user_requests, later_feedback, unexpected_decisions, ready_if_consistency_is_skipped }) =>
   ({ name, state_reasons, next, request, code, followup, cleaned, check, user_requests, later_feedback, unexpected_decisions, ready_if_consistency_is_skipped });
@@ -23,7 +23,7 @@ test("the record of the material names the versions and the records it was writt
   const [found, ...more] = parseMarkers(text(finalReport()));
   assert.deepEqual([found.type, found.valid, found.errors, more], ["final-report", true, [], []]);
   assert.deepEqual(found.data, { head_sha: HEAD, base_sha: BASE, base_ref: "main", review_event: "issue_comment:100", consistency_event: "issue_comment:102", revision_event: "none" });
-  for (const fields of [{ consistency_event: "none" }, { revision_event: "issue_comment:9" }, { base_ref: "release/2.x" }, { base_ref: "feat/final-report-comment" }, { base_ref: "user@topic" }, { base_ref: "修正/資料" }]) {
+  for (const fields of [{ consistency_event: "none" }, { revision_event: "issue_comment:9" }, { base_ref: "release/2.x" }, { base_ref: "feat/final-report-comment" }, { base_ref: "user@topic" }, { base_ref: "修正/資料" }, { base_ref: "@" }]) {
     assert.equal(parseMarkers(finalReport(fields))[0].valid, true, JSON.stringify(fields));
   }
   for (const fields of [
@@ -49,7 +49,6 @@ test("the record of the material names the versions and the records it was writt
     { base_ref: "ma*n" },
     { base_ref: "ma[in" },
     { base_ref: "ma\\in" },
-    { base_ref: "@" },
     { base_ref: "HEAD" },
     { base_ref: "x".repeat(256) },
     // The material rests on a code review, always.
@@ -190,12 +189,70 @@ test("a record shown in a code block after a code span of three backticks is sti
     const asked = state([review("commented"), explained]);
     assert.deepEqual([asked.state_reasons, asked.later_feedback], [["answer_recorded"], ["issue_comment:101"]]);
   }
-  // A real opening keeps its info string, and a record after the block is read.
-  const after = `${F}html title\n<p>例</p>\n${F}\n\n${finalReport()}\n`;
-  assert.deepEqual(parseMarkers(after).map((found) => [found.type, found.valid]), [["final-report", true]]);
+  // A real opening keeps its info string, and a record after the block is
+  // read. The record of the material is read there too, but it is malformed,
+  // because it counts only before every code block (the test after the next).
+  const done = cleanup("clean");
+  const after = (record) => `${F}html title\n<p>例</p>\n${F}\n\n${record}\n`;
+  assert.deepEqual(parseMarkers(after(done)).map((found) => [found.type, found.valid]), [["cleanup", true]]);
+  assert.deepEqual(parseMarkers(after(finalReport())).map((found) => [found.type, found.valid]), [["final-report", false]]);
   // A record between two code spans on lines of their own is outside every block.
-  const between = `${span}\n\n${finalReport()}\n\n${span}\n`;
-  assert.deepEqual(parseMarkers(between).map((found) => [found.type, found.valid]), [["final-report", true]]);
+  const between = (record) => `${span}\n\n${record}\n\n${span}\n`;
+  assert.deepEqual(parseMarkers(between(done)).map((found) => [found.type, found.valid]), [["cleanup", true]]);
+  assert.deepEqual(parseMarkers(between(finalReport())).map((found) => [found.type, found.valid]), [["final-report", false]]);
+});
+
+test("a record shown in a code block after one in a list item or a quote is still an explanation", () => {
+  const F = "\u0060".repeat(3);
+  const shown = (fence) => [fence, finalReport(), fence, "", "この形式でよいですか。"];
+  for (const lines of [
+    // The block of the list item ends inside the item.
+    ["- ~~~js", "  example()", "  ~~~", "", ...shown("~~~")],
+    [`1. ${F}js`, "   example()", `   ${F}`, "", ...shown(F)],
+    ["* ~~~", "  a", "", "  b", "  ~~~", "", ...shown("~~~")],
+    // It ends where the item ends, when no line closes it.
+    ["- ~~~js", "  example()", "", ...shown("~~~")],
+    // The same in a quote, and in an item of an item.
+    ["> ~~~", "> example()", "> ~~~", "", ...shown("~~~")],
+    ["> ~~~", "> example()", "", ...shown("~~~")],
+    ["- a", "  - ~~~", "    example()", "    ~~~", "", ...shown(F)],
+    ["> - ~~~", ">   example()", ">   ~~~", "", ...shown("~~~")],
+    // And when the block of the comment that shows the record is not closed.
+    ["- ~~~js", "  example()", "  ~~~", "", "~~~", finalReport()],
+  ]) {
+    const explained = lines.join("\n");
+    assert.deepEqual(parseMarkers(explained), [], explained);
+    const result = state([...settled, explained]);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated], [[], []], explained);
+    assert.deepEqual([result.later_feedback, result.request.responds_to, result.diagnostics], [[MATERIAL], MATERIAL, []], explained);
+  }
+  // A record after the list is outside every block, and is read.
+  const after = ["- ~~~js", "  example()", "  ~~~", "", cleanup("clean")].join("\n");
+  assert.deepEqual(parseMarkers(after).map((found) => found.type), ["cleanup"]);
+});
+
+test("the record of the material counts only before every code block of its comment", () => {
+  const F = "\u0060".repeat(3);
+  const figure = `${F}mermaid\nflowchart LR\n  A --> B\n${F}`;
+  // As the reference has it: the record first, the figures after it.
+  const first = state([...settled, `${finalReport()}\n\n## 最終確認の資料\n\n${figure}\n\n~~~text\n結果\n~~~\n`]);
+  assert.deepEqual([first.final_reports.current, first.later_feedback, first.diagnostics], [[MATERIAL], [], []]);
+  // After a figure, a code block, or only a run of three backticks, GitHub
+  // may show the record as code, in more ways than the helper follows. Such
+  // a record makes no material, and the comment is read as any other.
+  for (const before of [figure, "~~~\n例\n~~~", `行内の ${F}html${F} です。`, `- ${F}`, "    ~~~"]) {
+    const body = `## 質問\n\n${before}\n\n${finalReport()}\n\nこの形式でよいですか。\n`;
+    const [found, ...more] = parseMarkers(body);
+    assert.deepEqual([found.type, found.valid, found.errors, more], ["final-report", false, ["record must stand before every code block of the comment"], []], before);
+    const result = state([...settled, body]);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated, result.later_feedback, result.request.responds_to], [[], [], [MATERIAL], MATERIAL], before);
+    assert.deepEqual(result.diagnostics.map((entry) => entry.problem), ["malformed_record"], before);
+    const asked = state([review("commented"), body]);
+    assert.deepEqual([asked.state_reasons, asked.later_feedback], [["answer_recorded"], ["issue_comment:101"]], before);
+  }
+  // Other records are read where they have always stood: after the text.
+  const answer = `## レビュー結果\n\n${figure}\n\n${cleanup("clean")}\n`;
+  assert.deepEqual(parseMarkers(answer).map((found) => [found.type, found.valid]), [["cleanup", true]]);
 });
 
 test("material that was edited is not the material for the pair any more", () => {
@@ -236,6 +293,15 @@ test("the connection is lost while the head moves: the material is found as out 
   const lost = state(settled, { pr: { ...snapshot().pr, head_sha: NEWER } });
   assert.deepEqual([lost.final_reports.current, lost.final_reports.outdated], [[], []]);
   assert.deepEqual(lost.final_reports.basis, moved.final_reports.basis);
+  // Whatever branch the pull request goes into, material that copies the
+  // values of `basis` is the material for them: "@" is a name Git takes.
+  for (const base_ref of ["@", "release/2.x", "user@topic"]) {
+    const into = { pr: { ...snapshot().pr, base_ref } };
+    const { basis } = state(settled, into).final_reports;
+    assert.equal(basis.base_ref, base_ref);
+    const copied = state([...settled, text(marker("final-report", basis))], into);
+    assert.deepEqual([copied.final_reports.current, copied.final_reports.outdated, copied.later_feedback, copied.diagnostics], [[MATERIAL], [], [], []], base_ref);
+  }
   // Without a move, material written now names what the lost post named.
   assert.deepEqual(state([...settled, text(finalReport())]).final_reports.basis, written);
 });

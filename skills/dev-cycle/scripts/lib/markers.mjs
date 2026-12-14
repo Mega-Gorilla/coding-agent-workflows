@@ -41,7 +41,7 @@ function branchName(value) {
     && !NOT_IN_BRANCH.test(value)
     && !value.includes("..") && !value.includes("@{") && !value.includes("//")
     && !value.startsWith("-") && !value.startsWith("/") && !value.endsWith("/") && !value.endsWith(".")
-    && value !== "@" && value !== "HEAD"
+    && value !== "HEAD"
     && value.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
   return valid ? null : "must be the name of a branch";
 }
@@ -203,6 +203,11 @@ const SCHEMAS = {
   // the pull request goes into, and the records it was written from. It
   // approves nothing and answers nothing.
   "final-report": {
+    // Nothing in a comment is shown as code before its first code block. So
+    // a record that stands before every run of three backticks or tildes is
+    // no example, however the blocks after it are nested, and one that
+    // stands after such a run is not taken for material.
+    beforeCode: true,
     fields: {
       head_sha: sha,
       base_sha: sha,
@@ -223,24 +228,78 @@ const SCHEMAS = {
 // that is a code span, such as three backticks around a word. Taking it for
 // an opening would turn the blocks after it inside out, and a record shown
 // in one of them would be read as a record.
+//
+// A block can also start where a list item or a quote starts, as in
+// "- ~~~js". It then ends with its closing line inside that item or quote,
+// or where the item or quote ends, and the lines of the item are indented by
+// the width of its marker. Without this, the closing line of such a block
+// was taken for an opening, with the same result as above.
+const QUOTE = /^ {0,3}>[ \t]?/;
+const ITEM = /^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?: {1,4}|\t)/;
+const OPENING = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const CLOSING = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
+// The block that a line opens: its fence, and the list items and quotes it
+// stands in, outermost first. null when the line opens none.
+function openedFence(line) {
+  const inside = [];
+  let rest = line;
+  for (;;) {
+    const quote = QUOTE.exec(rest);
+    const item = quote ? null : ITEM.exec(rest);
+    if (!quote && !item) {
+      break;
+    }
+    inside.push(quote ? { quote: true } : { quote: false, width: item[0].length });
+    rest = rest.slice((quote ?? item)[0].length);
+  }
+  const match = OPENING.exec(rest);
+  if (!match || (match[1][0] === "`" && match[2].includes("`"))) {
+    return null;
+  }
+  return { mark: match[1], inside };
+}
+
+// What a line holds inside the items and quotes of an open block, or null
+// when the line is outside one of them, which ends the block.
+function insideOf(fence, line) {
+  let rest = line;
+  for (const container of fence.inside) {
+    if (container.quote) {
+      const quote = QUOTE.exec(rest);
+      if (!quote) {
+        return null;
+      }
+      rest = rest.slice(quote[0].length);
+    } else if (rest.trim() !== "") {
+      if (!rest.startsWith(" ".repeat(container.width))) {
+        return null;
+      }
+      rest = rest.slice(container.width);
+    }
+  }
+  return rest;
+}
+
 export function withoutFences(text) {
   const kept = [];
   let fence = null;
   for (const line of text.split("\n")) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence === null) {
-      if (match && !(match[1][0] === "`" && match[2].includes("`"))) {
-        fence = match[1];
+    if (fence !== null) {
+      const rest = insideOf(fence, line);
+      if (rest !== null) {
+        const match = CLOSING.exec(rest);
+        if (match && match[1][0] === fence.mark[0] && match[1].length >= fence.mark.length) {
+          fence = null;
+        }
         kept.push("");
-      } else {
-        kept.push(line);
+        continue;
       }
-    } else {
-      if (match && match[1][0] === fence[0] && match[1].length >= fence.length && line.trim() === match[1]) {
-        fence = null;
-      }
-      kept.push("");
+      // The item or the quote ended, and the block with it.
+      fence = null;
     }
+    fence = openedFence(line);
+    kept.push(fence === null ? line : "");
   }
   return kept.join("\n");
 }
@@ -310,12 +369,17 @@ export function statedMergeBase(body, headSha) {
   return match && match[2] === headSha ? match[1] : null;
 }
 
+// Three backticks or tildes in a row: what a code block starts with.
+const CODE_RUN = /`{3}|~{3}/;
+
 const MARKER =/^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n-->[ \t]*$/gm;
 
 // Returns every record found in a comment body:
 // { type, version, known, valid, errors, data }.
 export function parseMarkers(body) {
-  const text = withoutFences(String(body ?? "").replace(/\r\n?/g, "\n"));
+  const source = String(body ?? "").replace(/\r\n?/g, "\n");
+  // The lines keep their numbers: a line of a code block is left empty.
+  const text = withoutFences(source);
   const found = [];
   for (const match of text.matchAll(MARKER)) {
     const [, type, versionText, block] = match;
@@ -330,6 +394,9 @@ export function parseMarkers(body) {
     if (block.includes("<!--")) {
       marker.errors.push("record is not closed before another comment starts");
       continue;
+    }
+    if (schema.beforeCode && CODE_RUN.test(source.split("\n").slice(0, text.slice(0, match.index).split("\n").length - 1).join("\n"))) {
+      marker.errors.push("record must stand before every code block of the comment");
     }
     for (const line of block.split("\n")) {
       const field = /^([a-z_]+): (.*)$/.exec(line);
