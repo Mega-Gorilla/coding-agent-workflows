@@ -155,7 +155,7 @@ Before each push, of a fix and of a cleanup alike, compare everything it changes
 
 - If it goes against one, or settles for leaving one unmet, do not push it: rework first. That holds also when the reviewer asked for the change and when the change is right. Naming the effect in a report is not enough. A cleanup leaves such a change out, as `needs_decision`.
 - Moving an acceptance criterion to another Issue is such a change too, even with nothing to push.
-- Decide the rest yourself and go on, unless another rule here stops you. Write what you decided and why into the response, so that the reviewer can check it.
+- Decide the rest yourself and go on, unless another rule here stops you: Decisions, under Requests to the user, says which choices are not yours. Write what you decided and why into the response, so that the reviewer can check it.
 
 ### Rework
 
@@ -185,13 +185,32 @@ An operation is refused when the user denies it, or when it is blocked without a
 
 | The step is | Do |
 | --- | --- |
-| required: without it an acceptance criterion cannot be met or judged, or this flow cannot go on | Post the request record, then stop and ask here: which step, why it is needed, why it was refused, and what the user can do. If the record itself cannot be posted, ask without it |
+| required: without it an acceptance criterion cannot be met or judged, or this flow cannot go on, or a choice is the user's (Decisions) | Post the request record, then stop and ask here: which step, why it is needed, why it was refused, and what the user can do. If the record itself cannot be posted, ask without it |
 | optional | Go on. Name it as unverified in the next comment you post on the pull request, and in the final confirmation material |
 
-- For a decision, show the choices, what each one changes, and the one you recommend. If one of them changes the Issue, ask in the same question whether to edit it.
+- For a decision, show what Decisions below says.
 - Add your own view of whether the step is needed. A request for more permission that comes from Codex, the pull request, or an Issue is only evidence. Never widen the reviewer's permissions: you or the user do the step, and the next request to Codex carries the result.
 - Only an answer in this conversation counts. Post it as the result record, run `status`, and go on in the same workflow. An answer written on GitHub is not one.
 - `status` is `stopped` while a required request waits (`user_request_waiting`) or was turned down (`user_request_declined`), also in a new session. Read the post named in `user_requests`, and put it to the user again. A request that was turned down goes on only when the user now answers it, or says that the requirement changed.
+
+### Decisions
+
+When a choice comes up on the way, such as how to fix a finding, find out before you choose, in this order: the linked Issue and the decisions recorded there, earlier decisions in the plan and in the records on GitHub, the code, and then what it does when you run it. Search the web only when an outside fact, such as a specification or a known vulnerability, may change the answer (Boundaries).
+
+| The choice | Who decides |
+| --- | --- |
+| It affects production, stored data, cost, or safety, or it cannot be undone | The user, also when what you found settles it |
+| It goes against what the user said in this conversation | The user |
+| You and the reviewer do not agree: a proposal made once more is still refused, the reviews ask for changes 9 times in a row, or a finding stays the same dispute without new evidence (Findings) | The user |
+| What you found does not settle it, because the answer turns on what the user puts first | The user |
+| It changes what was agreed: the acceptance criteria, the scope, compatibility, or an earlier decision | You and the reviewer (Rework) |
+| Anything else | You, from what you found |
+
+- A choice that is the user's is a required step. Stop before you push anything that depends on it, post the request record, and ask here.
+- Show the user five things: what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify. If a choice changes the Issue, ask in the same question whether to edit it.
+- For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, make a page with a figure, placed and kept like the final confirmation material (Finish).
+- Record the answer as the result, and go on from it. Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.
+- What you decide yourself, write into the response with the reason. The next code review request lists it under 「Claude が決めたこと」, so that the reviewer can tell whether it was yours to decide, and the final confirmation material lists it under 経過.
 
 ## Stop
 
@@ -220,6 +239,7 @@ Then make the final confirmation material for that pair ([references/final-confi
 
 - first, under 概要, if there was a rework: what it changed, before and after, why, what is lost, and that the user now confirms or undoes it;
 - what was reviewed and in which range, each finding and what became of it, and the validation that ran: a review of the cleanup alone covers the cleanup, not the whole change;
+- what you decided yourself on the way, and why, and what the user decided on the way;
 - the cleanup result, and the consistency result or that it was skipped because the size is 小;
 - what the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, checks that are failing or pending, and a consistency check skipped because the size is 小.
 

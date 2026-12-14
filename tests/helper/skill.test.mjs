@@ -604,3 +604,49 @@ test("the Skill lists every command of the helper", async () => {
     assert.ok(table.includes(`| \`${command}`), command);
   }
 });
+
+test("a choice on the way is looked into first, and the user decides only what is theirs", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const decisions = section(skill, "Decisions");
+  for (const part of [
+    "in this order: the linked Issue and the decisions recorded there, earlier decisions in the plan and in the records on GitHub, the code, and then what it does when you run it",
+    "Search the web only when an outside fact, such as a specification or a known vulnerability, may change the answer",
+    "| It affects production, stored data, cost, or safety, or it cannot be undone | The user, also when what you found settles it |",
+    "| It goes against what the user said in this conversation | The user |",
+    "| You and the reviewer do not agree: a proposal made once more is still refused, the reviews ask for changes 9 times in a row, or a finding stays the same dispute without new evidence (Findings) | The user |",
+    "| What you found does not settle it, because the answer turns on what the user puts first | The user |",
+    "| It changes what was agreed: the acceptance criteria, the scope, compatibility, or an earlier decision | You and the reviewer (Rework) |",
+    "| Anything else | You, from what you found |",
+    "A choice that is the user's is a required step. Stop before you push anything that depends on it, post the request record, and ask here.",
+    "what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify",
+    "For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, make a page with a figure",
+    "Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.",
+    "The next code review request lists it under 「Claude が決めたこと」",
+    "the final confirmation material lists it under 経過",
+  ]) {
+    assert.ok(decisions.includes(part), part);
+  }
+  // A choice of the user's stops the flow as every required step does.
+  assert.ok(line(section(skill, "Requests to the user"), "| required:").includes("or a choice is the user's (Decisions)"));
+  assert.ok(section(skill, "Before every push").includes("Decisions, under Requests to the user, says which choices are not yours"));
+  assert.ok(section(skill, "Finish").includes("- what you decided yourself on the way, and why, and what the user decided on the way;"));
+  // The reviewer reads what Claude decided, and says whether it was Claude's
+  // to decide; the material shows it to the user.
+  const [code, check] = await templates();
+  assert.ok(/## Claude が決めたこと\n\n<[^>]*Claude が自分で決めたこと[^>]*>\n\n## ユーザーが確認した結果/.test(code));
+  assert.ok(code.includes("5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。"));
+  assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるものは、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。"));
+  assert.ok(check.includes("途中でユーザーが決めたことと、Claude が決めたことと理由"));
+  const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
+  assert.ok(line(confirm, "| 6 | 経過 |").includes("What you decided yourself on the way, with the reason, and what the user decided on the way"));
+  // The request to the user carries the five things.
+  const reference = await read("skills/dev-cycle/references/user-request.md");
+  const [request] = [...reference.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
+  for (const start of ["- 必要な操作や判断: <", "- 選択肢: <", "- 理由: <", "- 調べたこと: <", "- 済むまで確かめられないこと: <", "- 実装側の見解: <"]) {
+    assert.ok(line(request, start), start);
+  }
+  assert.ok(line(request, "- 必要な操作や判断:").includes("決めないとどうなるか"));
+  assert.ok(line(request, "- 選択肢:").includes("戻せるか"));
+  assert.ok(line(request, "- 調べたこと:").includes("出典"));
+  assert.ok(line(request, "- 実装側の見解:").includes("勧める案と理由"));
+});

@@ -13,7 +13,7 @@ The material is for one pair of `head_sha` and `base_sha`. It has these seven he
 | 3 | 実装内容 | What changed, by area. Use a table or a figure where it is clearer than text |
 | 4 | 結果 | Each acceptance criterion, with what shows that it is met, or that it is not |
 | 5 | 検証 | What was run on this `head_sha`, or on the same content, with the commands and the results. Keep what the reviewers ran apart from what they only read |
-| 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小 |
+| 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小. What you decided yourself on the way, with the reason, and what the user decided on the way |
 | 7 | 確認点 | What the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, a consistency check skipped because the size is 小 and why, and what changes for others once it is merged |
 
 - Give the base branch, the full `head_sha` and `base_sha` at the top, with the pull request and the date.

@@ -23,6 +23,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
 | terms this review goes by | The same, with what a rework changed. Take a change over only once a review agreed to it or the user decided it, and it is carried out; until then the original stands |
 | what a rework changed | 「見直しの記録」 in the Issue, and the responses: what was proposed, agreed on, and carried out |
+| Claude が決めたこと | What you decided yourself since the last review and wrote into your responses, with the reason (Decisions, in the Skill). 「なし」 when there is nothing |
 | actual use | Facts only: where it runs, who uses it, what it is given, and your answers to the questions of earlier reviews. The reviewer needs them to tell a finding from a suggestion. Do not conclude from them yourself that a problem cannot happen |
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
@@ -96,6 +97,10 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 次に使う指摘 ID: <F2>
 
+## Claude が決めたこと
+
+<前回のレビューの後に、Claude が自分で決めたことと、その理由。返答に書いたもの>
+
 ## ユーザーが確認した結果
 
 <レビュアーの未確認事項への回答と、見送ると決めた指摘。要点だけ>
@@ -106,6 +111,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 2. 変更の周りのコードも、チェックアウトで読んでください。日本語を含むファイルは、差分と同じ方法で表示してください。動作テストは、作業フォルダーで実行できます。ただし、読み取りの制限のために動かないテストがあります（Node.js のテストなど）。その場合は、動かす方法を探し続けず、コードを読んで確かめてください。
 3. 次を確かめてください。受け入れ条件を満たすか。正しさ、境界の条件、失敗したときの動き、安全性、性能、保守のしやすさ、テスト、文書との一致。仕様に書かれていない動きは、使う人が普通に期待するかどうかで判断してください。
 4. これまでの指摘は、1 つずつ、いまのコードで確かめてください。反論に根拠があれば、受け入れてください。ユーザーが見送ると決めた指摘は、解決済みにしてください。
+5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。合意したこと（受け入れ条件、範囲、互換性、過去の決定）を変えるものは、見直しの案として出すべきものです。本番、保存されたデータ、費用、安全に影響するもの、元に戻せないもの、この依頼文にあるユーザーの決定に反するもの、ユーザーが何を優先するかで答えが変わるものは、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。
 
 ## 決まり
 
@@ -263,7 +269,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 ## この PR がしたこと
 
-<要点。Issue の範囲から外したことと理由。レビューの結果。整理で残した項目>
+<要点。Issue の範囲から外したことと理由。途中でユーザーが決めたことと、Claude が決めたことと理由。レビューの結果。整理で残した項目>
 
 ## 最近マージされた PR（前回の依頼の後のものすべてと、少なくとも新しい順に 10 件）
 
