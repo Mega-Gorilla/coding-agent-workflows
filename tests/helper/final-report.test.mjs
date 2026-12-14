@@ -23,7 +23,7 @@ test("the record of the material names the versions and the records it was writt
   const [found, ...more] = parseMarkers(text(finalReport()));
   assert.deepEqual([found.type, found.valid, found.errors, more], ["final-report", true, [], []]);
   assert.deepEqual(found.data, { head_sha: HEAD, base_sha: BASE, base_ref: "main", review_event: "issue_comment:100", consistency_event: "issue_comment:102", revision_event: "none" });
-  for (const fields of [{ consistency_event: "none" }, { revision_event: "issue_comment:9" }, { base_ref: "release/2.x" }]) {
+  for (const fields of [{ consistency_event: "none" }, { revision_event: "issue_comment:9" }, { base_ref: "release/2.x" }, { base_ref: "feat/final-report-comment" }, { base_ref: "user@topic" }, { base_ref: "修正/資料" }]) {
     assert.equal(parseMarkers(finalReport(fields))[0].valid, true, JSON.stringify(fields));
   }
   for (const fields of [
@@ -31,6 +31,27 @@ test("the record of the material names the versions and the records it was writt
     { base_sha: "none" },
     { base_ref: "" },
     { base_ref: "two words" },
+    // What Git takes for the name of no branch (git check-ref-format --branch).
+    { base_ref: "release:2" },
+    { base_ref: "a..b" },
+    { base_ref: "-main" },
+    { base_ref: ".hidden" },
+    { base_ref: "feature/.hidden" },
+    { base_ref: "main.lock" },
+    { base_ref: "feature/" },
+    { base_ref: "/main" },
+    { base_ref: "feature//x" },
+    { base_ref: "main." },
+    { base_ref: "main@{1}" },
+    { base_ref: "main~1" },
+    { base_ref: "main^" },
+    { base_ref: "ma?n" },
+    { base_ref: "ma*n" },
+    { base_ref: "ma[in" },
+    { base_ref: "ma\\in" },
+    { base_ref: "@" },
+    { base_ref: "HEAD" },
+    { base_ref: "x".repeat(256) },
     // The material rests on a code review, always.
     { review_event: "none" },
     { review_event: "pull_review:5" },
@@ -89,6 +110,8 @@ test("a malformed record of the material hides nothing that the comment says", (
   for (const [record, problem] of [
     [finalReport({ head_sha: "abc1234" }), "malformed_record"],
     [finalReport({ review_event: "none" }), "malformed_record"],
+    // A branch of that name cannot be, so this is no record of any material.
+    [finalReport({ base_ref: "release:2" }), "malformed_record"],
     [finalReport({ approved: "yes" }), "malformed_record"],
     [finalReport().replace("revision_event: none\n", ""), "malformed_record"],
     [finalReport().replace(":v1", ":v2"), "unknown_record"],
@@ -149,6 +172,32 @@ test("a record of the material shown in a code block is an explanation, not mate
   }
 });
 
+test("a record shown in a code block after a code span of three backticks is still an explanation", () => {
+  // GitHub shows the first line as a paragraph with a code span, and the
+  // record below it inside a code block.
+  const F = "\u0060".repeat(3);
+  const span = `${F}html${F}`;
+  for (const explained of [
+    `記録は ${span} の中に書きます。\n\n${F}\n${finalReport()}\n${F}\n\nこれで合っていますか。`,
+    `${span} のように囲みます。\n\n${F}html\n${finalReport()}\n${F}\n`,
+    `  ${span}: 記録の例\n\n~~~\n${finalReport()}\n~~~\n`,
+  ]) {
+    assert.deepEqual(parseMarkers(explained), [], explained);
+    const result = state([...settled, explained]);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated], [[], []]);
+    assert.deepEqual([result.later_feedback, result.request.responds_to, result.diagnostics], [[MATERIAL], MATERIAL, []]);
+    // A question that explains the record this way stays a question.
+    const asked = state([review("commented"), explained]);
+    assert.deepEqual([asked.state_reasons, asked.later_feedback], [["answer_recorded"], ["issue_comment:101"]]);
+  }
+  // A real opening keeps its info string, and a record after the block is read.
+  const after = `${F}html title\n<p>例</p>\n${F}\n\n${finalReport()}\n`;
+  assert.deepEqual(parseMarkers(after).map((found) => [found.type, found.valid]), [["final-report", true]]);
+  // A record between two code spans on lines of their own is outside every block.
+  const between = `${span}\n\n${finalReport()}\n\n${span}\n`;
+  assert.deepEqual(parseMarkers(between).map((found) => [found.type, found.valid]), [["final-report", true]]);
+});
+
 test("material that was edited is not the material for the pair any more", () => {
   for (const edited of [true, null]) {
     const result = state([...settled, { body: text(finalReport()), edited }]);
@@ -170,6 +219,44 @@ test("material posted before the connection was lost is found again, so that it 
   assert.deepEqual(state([...settled, text(finalReport())]).final_reports, posted.final_reports);
   // A second post of it shows as a second one, oldest first.
   assert.deepEqual(state([...settled, text(finalReport()), text(finalReport())]).final_reports.current, [MATERIAL, "issue_comment:104"]);
+});
+
+test("the connection is lost while the head moves: the material is found as out of date, and status says why not to post it again", () => {
+  // The post went through, but its result never came back, and a push came
+  // in at the same time. No material is current then, which alone would look
+  // like a post that failed.
+  const moved = state([...settled, text(finalReport())], { pr: { ...snapshot().pr, head_sha: NEWER } });
+  assert.deepEqual([moved.final_reports.current, moved.final_reports.outdated], [[], [MATERIAL]]);
+  // What the material names is no longer what material written now names:
+  // that is what keeps the agent from posting the old material again.
+  const written = parseMarkers(text(finalReport()))[0].data;
+  assert.notDeepEqual(moved.final_reports.basis, written);
+  assert.deepEqual([moved.final_reports.basis.head_sha, moved.next], [NEWER, "review"]);
+  // The same holds when the post did not go through.
+  const lost = state(settled, { pr: { ...snapshot().pr, head_sha: NEWER } });
+  assert.deepEqual([lost.final_reports.current, lost.final_reports.outdated], [[], []]);
+  assert.deepEqual(lost.final_reports.basis, moved.final_reports.basis);
+  // Without a move, material written now names what the lost post named.
+  assert.deepEqual(state([...settled, text(finalReport())]).final_reports.basis, written);
+});
+
+test("of several materials for the same pair and records the newest is in use, and a line at the top retires another", () => {
+  // The same material twice, a corrected one, or one written after a check
+  // failed: status cannot tell them apart, and lists them oldest first.
+  const retired = (record) => `> この資料は使いません。いまの資料: https://example.test/pull/32#issuecomment-104（理由: 内容に誤りがあった）\n\n${text(record)}`;
+  const both = state([...settled, text(finalReport()), text(finalReport())]);
+  assert.deepEqual([both.final_reports.current, both.final_reports.outdated], [[MATERIAL, "issue_comment:104"], []]);
+  assert.deepEqual(decided(both), decided(state(settled)));
+  // The line is an edit, and an edited comment is not used: one is left.
+  const one = state([...settled, { body: retired(finalReport()), edited: true }, text(finalReport())]);
+  assert.deepEqual([one.final_reports.current, one.final_reports.outdated], [["issue_comment:104"], []]);
+  assert.deepEqual(one.diagnostics.map((entry) => [entry.event, entry.problem, entry.record]), [[MATERIAL, "untrusted_record", "final-report"]]);
+  assert.deepEqual(decided(one), decided(state(settled)));
+  // Three of them: all but the newest are retired.
+  const three = state([...settled, { body: retired(finalReport()), edited: true }, { body: retired(finalReport()), edited: true }, text(finalReport())]);
+  assert.deepEqual(three.final_reports.current, ["issue_comment:105"]);
+  // The line without the edit being seen changes nothing: the record below it is read as before.
+  assert.deepEqual(state([...settled, retired(finalReport())]).final_reports.current, [MATERIAL]);
 });
 
 test("material for a head, a base, or a base branch that changed while it was posted is out of date", () => {

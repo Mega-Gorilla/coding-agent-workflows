@@ -93,7 +93,7 @@ Implementer: Claude (<model>)
 
 - Keep the line under the title as it is: an approval comes only from the user's words in the conversation.
 - Give the day and the time it was made, with the time zone, and the full `head_sha` and `base_sha` with the base branch.
-- Link the comment of each record it was written from. When material was posted before, link the newest of it, the last entry of `final_reports.outdated`, and say in that line what changed since; the earlier comments stay, and this is how a reader finds the one to read.
+- Link the comment of each record it was written from. When material was posted before, link the newest of it, and say in that line what changed since: the comment that yours replaces (Finish, step 2), or else the last entry of `final_reports.outdated`. Material that was retired is in neither list, but the material that replaced it links to it, so nothing drops out of the chain. The earlier comments stay, and this is how a reader finds the one to read.
 - Write it from the records on GitHub and the diff, never from memory. Name the comment of each review, response, and cleanup, and of each change the user asked for.
 - Next to every number in a figure or a table, say who checked it, on which version, and link the record it comes from: the review, the response, or the test result. A number without a source is left out. Count what a reviewer ran from its own answer, under 検証 there, not from what you remember of it.
 - Leave nothing out to make it read better: the one who wrote the change also writes the material.
@@ -156,11 +156,28 @@ The comment carries one record, `coding-agent-final-report:v1`, outside every co
 - The record makes the comment no answer, no approval, and no decision. `status` leaves it out of `later_feedback`, takes it for no answer to a reviewer's question, and names it in no request as the post to respond to.
 - A record that is malformed, or more than one record in the comment, sets nothing apart: the comment is read as an ordinary one. With a review record or a consistency record next to it, neither of the two is used. So quote record-like text in a code block.
 - The helper looks at the shape, the author, the versions, and the records named. Whether the material is right is yours to see to.
-- Post one comment for each `final_reports.basis`, and never edit it (Finish, in the Skill). The same pair gets new material when its records changed, as after a change the user asked for that needed no push.
+- A `base_ref` that no branch can have, such as one with a colon, makes the record malformed.
+- Post one comment for each `final_reports.basis` (Finish, in the Skill). The same pair gets new material when its records changed, as after a change the user asked for that needed no push.
+- The helper cannot see what the material says. So material for the same pair and the same records is replaced only by your own comparison: when a fact it gives changed after it was posted, as with a check that has failed since, or when it says something wrong (Finish, step 2).
+
+### Retiring material
+
+Only one comment may stand in `final_reports.current` when you ask for an approval and when you merge. When it names more, the newest is in use, and each other one is retired: the same material posted twice, material that was corrected, and material that a later fact overtook.
+
+```markdown
+> この資料は使いません。いまの資料: <いまの資料のコメントへのリンク>（理由: <同じ資料が重ねて投稿された、内容に誤りがあった、投稿の後に状況が変わった のどれか>）
+```
+
+- Put that line first in the comment, above the title, with an empty line after it, and change nothing else: the material stays readable as it was posted.
+- This is the only edit of posted material. `status` uses no edited comment, so the retired one leaves `final_reports.current`, and `diagnostics` names it as `untrusted_record` from then on; that is what the line is for.
+- The comments to retire are those in `final_reports.current` but the last. Never retire one in `final_reports.outdated`: it is out of use already, and stays as it is.
+- Retire only a comment of the account you post with. For one of another author, stop and ask the user.
+- Never delete material, retired or not.
+- Then run `status`, and go on only when `final_reports.current` names one comment.
 
 ### A private page
 
-Make one only for what the comment cannot hold: a figure that moves or that the user works, or a part that must not be public. The decision must be possible from the comment and the conversation; the page adds to them.
+Make one only for what the comment cannot hold: a figure that moves or that the user works, or a part that must not be public. The figure for a decision on the way that touches production or a broad compatibility goes on such a page too (Decisions, in the Skill): what is shown for such a choice was never public, and stays so. The decision must be possible from the comment and the conversation; the page adds to them.
 
 - A page is one HTML document that needs nothing else: no file or request from another place. One for each pull request, updated in place. Never change who can see it.
 - Where no page can be published, write one HTML file outside every checkout, for example in the temporary folder of this computer, never commit it, and give the user its full path.

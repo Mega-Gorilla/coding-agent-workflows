@@ -758,7 +758,8 @@ test("the material is a comment with the seven headings, read at three depths, t
   for (const part of [
     "Keep the line under the title as it is: an approval comes only from the user's words in the conversation.",
     "Give the day and the time it was made, with the time zone",
-    "link the newest of it, the last entry of `final_reports.outdated`, and say in that line what changed since",
+    "link the newest of it, and say in that line what changed since: the comment that yours replaces (Finish, step 2), or else the last entry of `final_reports.outdated`.",
+    "Material that was retired is in neither list, but the material that replaced it links to it",
     "Next to every number in a figure or a table, say who checked it, on which version, and link the record it comes from",
     "A number without a source is left out.",
   ]) {
@@ -846,28 +847,61 @@ test("the material is posted once for a pair and its records, read back, and nev
   const has = (start, ...parts) => parts.forEach((part) => assert.ok(line(steps, start).includes(part), part));
   has("1. Right before you post it,", "check everything that step 3 checks, against the pair in the material", "`final_reports.basis` names the pair, the base branch, and the records the material was written from", "If anything changed, post nothing, and go back to the Loop.");
   // What a lost connection leaves is found on GitHub, and is not posted again.
-  has("2. If `final_reports.current` names a comment,", "is posted already, by an earlier run or by a post whose result never reached you", "Post nothing: read that comment, and go on with it.", "If it names more than one, go on with the newest");
-  has("3. Otherwise post it once, with its record.", "When the post fails, or you cannot tell whether it went through, run `status` before anything else, and post again only if `final_reports.current` is still empty.");
+  has("2. If `final_reports.current` names a comment,", "is posted already, by an earlier run or by a post whose result never reached you", "Read the newest one it names, and compare it with what you made.");
+  // The helper cannot see what the material says: the agent compares, and
+  // posts nothing only while nothing the decision rests on has changed.
+  has("2. If `final_reports.current` names a comment,", "When everything the decision rests on is the same in both, such as the state of the checks, what is unverified, and what stands under 確認点, post nothing, and go on from step 4 with that comment.", "as with a check that has failed meanwhile, or when that comment says something wrong, yours replaces it", "name that comment in the line 「前の資料」, with what changed or what was wrong");
+  // A post whose result is not known is decided from the start again, so
+  // that material for a pair that moved meanwhile is not posted twice.
+  has("3. Post it once, with its record.", "When the post fails, or you cannot tell whether it went through, post nothing yet: begin again at step 1, with the same material.", "If `final_reports.basis` no longer names what the material names, never post that material again, wherever the first post went, and go back to the Loop.", "Otherwise post again only if `final_reports.current` names no comment that it did not name before the post.");
   // What moved while it was posted is not asked about.
-  has("4. Then read GitHub again:", "go on only if `final_reports.current` names your comment and no other, and everything that step 3 checks still holds for the pair in the material", "`status` lists the comment in `final_reports.outdated`: ask for no approval with it, and go back to the Loop.");
-  const order = ["1. Right before you post it,", "2. If `final_reports.current` names a comment,", "3. Otherwise post it once,", "4. Then read GitHub again:"].map((start) => steps.indexOf(start));
+  has("4. Then read GitHub again:", "go on only if everything that step 3 checks still holds for the pair in the material, and the newest comment that `final_reports.current` names is the one you go on with", "`status` lists the comment in `final_reports.outdated`: ask for no approval with it, and go back to the Loop.");
+  // More than one is settled before anyone is asked: one way out, for a
+  // post made twice, a correction, and a run that ended in between.
+  has("5. When `final_reports.current` names more than one comment,", "the newest is the material in use, whether the others are the same material posted twice or material that it replaces", "Ask for no approval yet.", "add one line at its top that names the comment in use, and change nothing else in it", "Retire only a comment written by the account you post with; for one of another author, stop and ask the user.", "go on only when `final_reports.current` names the comment in use and no other");
+  assert.ok(!/go on with the newest|names your comment and no other|is still empty/.test(steps));
+  const order = ["1. Right before you post it,", "2. If `final_reports.current` names a comment,", "3. Post it once,", "4. Then read GitHub again:", "5. When `final_reports.current` names more than one comment,"].map((start) => steps.indexOf(start));
   assert.ok(!order.includes(-1));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
-  const kept = line(steps, "Never edit material that is posted:");
+  const kept = line(steps, "Never edit material that is posted, but for the one line that retires it (step 5):");
   for (const part of [
-    "`status` no longer uses an edited one",
+    "`status` no longer uses an edited one, so that line takes it out of use",
     "A new pair or another base branch gets new material in a new comment.",
     "So do new records for the same pair, as after a change the user asked for that needed no push.",
-    "The earlier comments stay.",
-    "post the corrected one, which links to it and says what was wrong, and then add one line at the top of the wrong one that names the comment replacing it",
+    "The earlier comments stay, and are not retired: `status` lists them in `final_reports.outdated`.",
+    "Material that says something wrong, or that a later fact overtook, is replaced as step 2 says, and retired after that.",
+    "When a run ends between the two, the next one finds both in `final_reports.current`, and step 5 retires the older one.",
   ]) {
     assert.ok(kept.includes(part), part);
   }
+  // The line that retires, and what may be retired.
+  const { reference: whole } = await material();
+  const retiring = section(whole, "Retiring material");
+  const [, retire] = /```markdown\n(> この資料は使いません。[^\n]*)\n```/.exec(retiring);
+  assert.ok(retire.includes("いまの資料: <いまの資料のコメントへのリンク>"));
+  assert.ok(retire.includes("理由: <同じ資料が重ねて投稿された、内容に誤りがあった、投稿の後に状況が変わった のどれか>"));
+  for (const part of [
+    "Only one comment may stand in `final_reports.current` when you ask for an approval and when you merge.",
+    "Put that line first in the comment, above the title, with an empty line after it, and change nothing else",
+    "This is the only edit of posted material.",
+    "The comments to retire are those in `final_reports.current` but the last.",
+    "Never retire one in `final_reports.outdated`",
+    "Retire only a comment of the account you post with. For one of another author, stop and ask the user.",
+    "Never delete material, retired or not.",
+  ]) {
+    assert.ok(retiring.includes(part), part);
+  }
+  assert.ok(section(whole, "The record").includes("material for the same pair and the same records is replaced only by your own comparison"));
   // What status says in each of those cases.
   const settled = [review("approved"), cleanup("clean"), consistency("approved")];
   const { body } = await material();
   const posted = computeStatus(snapshot([...settled, body])).final_reports;
   assert.deepEqual([posted.current, posted.outdated], [["issue_comment:103"], []]);
+  // Retired as the reference says, the older of two leaves the newer one in use.
+  const two = computeStatus(snapshot([...settled, body, body])).final_reports;
+  assert.deepEqual(two.current, ["issue_comment:103", "issue_comment:104"]);
+  const left = computeStatus(snapshot([...settled, { body: `${retire}\n\n${body}`, edited: true }, body])).final_reports;
+  assert.deepEqual([left.current, left.outdated], [["issue_comment:104"], []]);
   const moved = computeStatus(snapshot([...settled, body], { pr: { ...snapshot().pr, head_sha: "c".repeat(40) } }));
   assert.deepEqual([moved.final_reports.current, moved.final_reports.outdated, moved.next], [[], ["issue_comment:103"], "review"]);
   assert.deepEqual(computeStatus(snapshot([...settled, { body, edited: true }])).final_reports.current, []);
@@ -879,7 +913,8 @@ test("the material is posted once for a pair and its records, read back, and nev
   for (const part of [
     "and neither is a reply or a reaction to the material",
     "and that `final_reports.current` still names the material the user approved, and no other",
-    "the records it was written from changed, or it was edited: do not merge, go back to the Loop, post new material, and ask again",
+    "the records it was written from changed, it was edited, or other material was posted next to it: do not merge, go back to the Loop, and ask again with the material that Finish then leaves in use",
+    "When a fact that the material gives no longer holds, such as a check that has failed since, do not merge either: replace the material as step 2 of the posting order says, and ask again.",
     "post the merge record on the pull request, with a link to the material the user approved",
     "Then, if you made a private page, delete it, with the user's confirmation",
   ]) {
@@ -898,6 +933,8 @@ test("the material is posted once for a pair and its records, read back, and nev
   }
   // The comment is posted with the tool the agent has for it.
   assert.ok(line(skill.slice(skill.indexOf("\n## Per-agent notes\n")), "| Post the final confirmation material |").includes("`gh pr comment`"));
+  assert.ok(line(skill.slice(skill.indexOf("\n## Per-agent notes\n")), "| Retire final confirmation material |").includes("the body of the comment, unchanged"));
+  assert.ok(section(skill, "Authorization").includes("the final confirmation material, the one line that retires such material (see Finish), and the record after the merge;"));
 });
 
 test("the body of a pull request is written once, with a figure, and is not edited for the material", async () => {
@@ -960,7 +997,7 @@ test("a choice on the way is looked into first, and the user decides only what i
     "Every request after it gives the original terms next to the new ones, with the user's decision and where it was carried out",
     "or, for a change the user asked for at the final confirmation, into the comment on it (Changes the user asks for)",
     "what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify",
-    "For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, put a figure into the request record, and check it before posting as you check the final confirmation material",
+    "For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, make a private page with a figure, placed and kept like a private page of the final confirmation",
     "Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.",
     "The next code review request lists it under 「Claude が決めたこと」",
     "the final confirmation material lists it under 経過",

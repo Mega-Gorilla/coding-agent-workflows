@@ -11,8 +11,9 @@ const EVENT = /^(?:none|(?:issue_comment|pull_review|review_comment):[1-9][0-9]*
 const ISSUE_VERSION = /^sha256:[0-9a-f]{64}$/;
 const ISSUE_NUMBER = /^[1-9][0-9]{0,9}$/;
 const COMMENT = /^issue_comment:[1-9][0-9]*$/;
-// The name of a branch, as far as a record needs it: one word.
-const BRANCH = /^[^\s\x00-\x1f\x7f]{1,255}$/;
+// What Git allows in no name of a branch (git check-ref-format --branch):
+// a space, a control character, and ~ ^ : ? * [ \ anywhere.
+const NOT_IN_BRANCH = /[\x00-\x20\x7f~^:?*[\\]/;
 
 // Whether a value is the version of an Issue that `status` computes.
 export function isIssueVersion(value) {
@@ -30,6 +31,19 @@ function oneOf(...values) {
 
 function matches(pattern, label) {
   return (value) => (pattern.test(value) ? null : `must be ${label}`);
+}
+
+// The name of a branch, by the rules of `git check-ref-format --branch`. A
+// record with a name that no branch can have is malformed, as one with a
+// wrong SHA is.
+function branchName(value) {
+  const valid = value.length > 0 && value.length <= 255
+    && !NOT_IN_BRANCH.test(value)
+    && !value.includes("..") && !value.includes("@{") && !value.includes("//")
+    && !value.startsWith("-") && !value.startsWith("/") && !value.endsWith("/") && !value.endsWith(".")
+    && value !== "@" && value !== "HEAD"
+    && value.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
+  return valid ? null : "must be the name of a branch";
 }
 
 function noneOr(pattern, label) {
@@ -192,7 +206,7 @@ const SCHEMAS = {
     fields: {
       head_sha: sha,
       base_sha: sha,
-      base_ref: matches(BRANCH, "the name of a branch"),
+      base_ref: branchName,
       // The comment of the code review it rests on.
       review_event: matches(COMMENT, "the id of a comment"),
       // That of the consistency check, or `none` when the check was skipped.
@@ -204,14 +218,18 @@ const SCHEMAS = {
 };
 
 // Removes fenced code blocks, so that a record quoted as an example is not
-// read as a record.
+// read as a record. A line opens a block as GitHub reads it: a run of
+// backticks opens none when another backtick follows on the line, because
+// that is a code span, such as three backticks around a word. Taking it for
+// an opening would turn the blocks after it inside out, and a record shown
+// in one of them would be read as a record.
 export function withoutFences(text) {
   const kept = [];
   let fence = null;
   for (const line of text.split("\n")) {
-    const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fence === null) {
-      if (match) {
+      if (match && !(match[1][0] === "`" && match[2].includes("`"))) {
         fence = match[1];
         kept.push("");
       } else {
