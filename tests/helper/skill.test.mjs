@@ -231,7 +231,7 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("- Some changes are the user's", "production", "stored data", "cost", "safety", "cannot be undone", "what the user said in this conversation", "Stop and ask first, as a required step.");
   has("- A change of what was agreed holds until the user's final decision", "gives the original terms next to the ones the review now goes by", "the final confirmation material opens with it");
   // The other places agree with it.
-  assert.ok(section(skill, "Authorization").includes("once the reviewer agreed to a rework (see Rework): edits of the linked Issue"));
+  assert.ok(section(skill, "Authorization").includes("once the reviewer agreed to a rework (see Rework), or the user chose in this conversation to change what the Issue asks for and let you edit it (see Decisions): edits of the linked Issue"));
   assert.ok(section(skill, "Authorization").includes("in the same repository"));
   assert.ok(section(skill, "Finish").includes("- first, under 概要, if there was a rework: what it changed, before and after, why, what is lost,"));
   const reference = await read("skills/dev-cycle/references/user-request.md");
@@ -611,13 +611,17 @@ test("a choice on the way is looked into first, and the user decides only what i
   for (const part of [
     "in this order: the linked Issue and the decisions recorded there, earlier decisions in the plan and in the records on GitHub, the code, and then what it does when you run it",
     "Search the web only when an outside fact, such as a specification or a known vulnerability, may change the answer",
-    "| It affects production, stored data, cost, or safety, or it cannot be undone | The user, also when what you found settles it |",
+    "| It has a large effect, such as on production, stored data, cost, safety, or many people, or it is hard to undo, such as one that cannot be undone at all | The user, also when what you found settles it |",
     "| It goes against what the user said in this conversation | The user |",
-    "| You and the reviewer do not agree: a proposal made once more is still refused, the reviews ask for changes 9 times in a row, or a finding stays the same dispute without new evidence (Findings) | The user |",
+    "| You and the reviewer do not agree: a proposal made once more is still refused, two reworks did not bring the approval, which is when the reviews ask for changes 9 times in a row (Findings), or a finding stays the same dispute without new evidence | The user |",
     "| What you found does not settle it, because the answer turns on what the user puts first | The user |",
     "| It changes what was agreed: the acceptance criteria, the scope, compatibility, or an earlier decision | You and the reviewer (Rework) |",
     "| Anything else | You, from what you found |",
-    "A choice that is the user's is a required step. Stop before you push anything that depends on it, post the request record, and ask here.",
+    "A choice that is the user's is a required step. Stop before you push anything that depends on it, and post the request record. Ask here only once `status` shows that request waiting (`user_request_waiting`): a new session knows of the wait from that record alone.",
+    "If the record cannot be posted, do not ask the choice yet: ask the user about what keeps it from being posted.",
+    "When the user chose to change what the Issue asks for and let you edit it, edit it as Rework says, with the user's decision in place of the review that agreed: keep the original words, mark what changed, add 「見直しの記録」, and push last.",
+    "Every request after it gives the original terms next to the new ones, with the user's decision and where it was carried out",
+    "or, for a change the user asked for at the final confirmation, into the comment on it (Changes the user asks for)",
     "what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify",
     "For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, make a page with a figure",
     "Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.",
@@ -635,10 +639,16 @@ test("a choice on the way is looked into first, and the user decides only what i
   const [code, check] = await templates();
   assert.ok(/## Claude が決めたこと\n\n<[^>]*Claude が自分で決めたこと[^>]*>\n\n## ユーザーが確認した結果/.test(code));
   assert.ok(code.includes("5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。"));
+  assert.ok(code.includes("影響が大きいもの（本番、保存されたデータ、費用、安全、多くの人に及ぶものなど）、戻しにくいもの（元に戻せないものを含む）"));
   assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるものは、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。"));
+  // A misjudged decision is a finding by the table the reviewer sorts with too.
+  assert.ok(line(code, "| 指摘（直すまで承認しない） |").includes("「Claude が決めたこと」が、見直しの案にすべきものか、ユーザーが決めるものに当たる（進め方の 5）"));
+  // A change the user asks for leaves what Claude decided on GitHub too.
+  assert.ok(section(skill, "Changes the user asks for").includes("Post instead one comment without a marker, after the push, or when nothing is pushed, before the review request: what you changed for the request, and what you decided yourself and why."));
   assert.ok(check.includes("途中でユーザーが決めたことと、Claude が決めたことと理由"));
   const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
   assert.ok(line(confirm, "| 6 | 経過 |").includes("What you decided yourself on the way, with the reason, and what the user decided on the way"));
+  assert.ok(confirm.includes("Name the comment of each review, response, and cleanup, and of each change the user asked for."));
   // The request to the user carries the five things.
   const reference = await read("skills/dev-cycle/references/user-request.md");
   const [request] = [...reference.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);

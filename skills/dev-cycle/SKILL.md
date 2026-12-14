@@ -18,7 +18,7 @@ An explicit `/dev-cycle <target>` or `$dev-cycle <target>` invocation authorizes
 - scoped edits, relevant validation, and normal commits and pushes to the pull request's branch;
 - follow-up, answer, and cleanup comments on that pull request, records of requests to the user and of the changes the user asks for, and the summary after the merge;
 - behavior-preserving cleanup, with deletion only under the rules of `pr-cleanup`;
-- once the reviewer agreed to a rework (see Rework): edits of the linked Issue, and a new Issue for what moved out, in the same repository;
+- once the reviewer agreed to a rework (see Rework), or the user chose in this conversation to change what the Issue asks for and let you edit it (see Decisions): edits of the linked Issue, and a new Issue for what moved out, in the same repository;
 - once the user approves the merge of one full SHA in this conversation (see Finish): that merge, pinned to that SHA as `pr-merge` does it, the report on the linked Issue that `pr-merge` makes, `close`, and deleting the final confirmation material you made.
 
 It does not authorize any other merge, closing a pull request or Issue other than as `pr-merge` says, force-push, history rewriting, branch deletion, unrelated changes, changes to the reviewer's permissions, or any write to another repository.
@@ -174,7 +174,7 @@ A rework changes the approach, or what was agreed, instead of fixing one more fi
 4. **Not agreed:** take up what the reviewer proposes, or propose something better, once. If the Issue already carries what was not agreed, undo it there. If you still do not agree, stop, as a required step.
 
 - Never loosen a criterion to get the approval. The reason has to lie in the purpose of the change, and the proposal says what is lost.
-- Some changes are the user's, whatever the reviewer says: one that affects production, stored data, cost, or safety, one that cannot be undone, and one that goes against what the user said in this conversation. Stop and ask first, as a required step.
+- Some changes are the user's, whatever the reviewer says: those that Decisions gives the user, such as one that affects production, stored data, cost, or safety, one that cannot be undone, and one that goes against what the user said in this conversation. Stop and ask first, as a required step.
 - A change of what was agreed holds until the user's final decision, which may undo it. Every request after it gives the original terms next to the ones the review now goes by, and the final confirmation material opens with it.
 
 ## Requests to the user
@@ -199,18 +199,19 @@ When a choice comes up on the way, such as how to fix a finding, find out before
 
 | The choice | Who decides |
 | --- | --- |
-| It affects production, stored data, cost, or safety, or it cannot be undone | The user, also when what you found settles it |
+| It has a large effect, such as on production, stored data, cost, safety, or many people, or it is hard to undo, such as one that cannot be undone at all | The user, also when what you found settles it |
 | It goes against what the user said in this conversation | The user |
-| You and the reviewer do not agree: a proposal made once more is still refused, the reviews ask for changes 9 times in a row, or a finding stays the same dispute without new evidence (Findings) | The user |
+| You and the reviewer do not agree: a proposal made once more is still refused, two reworks did not bring the approval, which is when the reviews ask for changes 9 times in a row (Findings), or a finding stays the same dispute without new evidence | The user |
 | What you found does not settle it, because the answer turns on what the user puts first | The user |
 | It changes what was agreed: the acceptance criteria, the scope, compatibility, or an earlier decision | You and the reviewer (Rework) |
 | Anything else | You, from what you found |
 
-- A choice that is the user's is a required step. Stop before you push anything that depends on it, post the request record, and ask here.
+- A choice that is the user's is a required step. Stop before you push anything that depends on it, and post the request record. Ask here only once `status` shows that request waiting (`user_request_waiting`): a new session knows of the wait from that record alone. If the record cannot be posted, do not ask the choice yet: ask the user about what keeps it from being posted.
 - Show the user five things: what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify. If a choice changes the Issue, ask in the same question whether to edit it.
 - For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, make a page with a figure, placed and kept like the final confirmation material (Finish).
-- Record the answer as the result, and go on from it. Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.
-- What you decide yourself, write into the response with the reason. The next code review request lists it under 「Claude が決めたこと」, so that the reviewer can tell whether it was yours to decide, and the final confirmation material lists it under 経過.
+- Record the answer as the result, and go on from it. When the user chose to change what the Issue asks for and let you edit it, edit it as Rework says, with the user's decision in place of the review that agreed: keep the original words, mark what changed, add 「見直しの記録」, and push last. Every request after it gives the original terms next to the new ones, with the user's decision and where it was carried out, and the final confirmation material shows them under 目的.
+- Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.
+- What you decide yourself, write with the reason into the response, or, for a change the user asked for at the final confirmation, into the comment on it (Changes the user asks for). The next code review request lists it under 「Claude が決めたこと」, so that the reviewer can tell whether it was yours to decide, and the final confirmation material lists it under 経過.
 
 ## Stop
 
@@ -262,7 +263,7 @@ Then report in Japanese: where the material is, the base branch, the full `head_
 When the user asks for changes instead of approving:
 
 1. Post a record of the request for the `head_sha` the user saw ([references/final-confirmation.md](references/final-confirmation.md)). When the change alters what the linked Issue asks for, ask in the same question whether to edit the Issue.
-2. Run `status`: it returns `waiting_fix` with `user_revision_requested`. Make the change, check it as Before every push says, validate it, and push. Post no follow-up record: the change answers the user, not a review. When the change needs no push, such as an edit of the Issue alone, write a code review request for the same HEAD, and run `review --kind code`: only a review after the request ends the wait.
+2. Run `status`: it returns `waiting_fix` with `user_revision_requested`. Make the change, check it as Before every push says, validate it, and push. Post no follow-up record: the change answers the user, not a review. Post instead one comment without a marker, after the push, or when nothing is pushed, before the review request: what you changed for the request, and what you decided yourself and why. The next request and the material take it from there. When the change needs no push, such as an edit of the Issue alone, write a code review request for the same HEAD, and run `review --kind code`: only a review after the request ends the wait.
 3. Go on with the Loop. The review, a new cleanup, and the consistency check come again, also when nothing was pushed: `status` waits for a review after the request, and counts no cleanup or consistency check from before it. The next review request carries the user's request, and what you changed for it, under 「ユーザーが確認した結果」. Then update the material in the same place, and ask again.
 
 A later push, or a base branch that moves, makes the material out of date.

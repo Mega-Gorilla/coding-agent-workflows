@@ -23,7 +23,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
 | terms this review goes by | The same, with what a rework changed. Take a change over only once a review agreed to it or the user decided it, and it is carried out; until then the original stands |
 | what a rework changed | 「見直しの記録」 in the Issue, and the responses: what was proposed, agreed on, and carried out |
-| Claude が決めたこと | What you decided yourself since the last review and wrote into your responses, with the reason (Decisions, in the Skill). 「なし」 when there is nothing |
+| Claude が決めたこと | What you decided yourself since the last review, with the reason, as you wrote it into your responses or into the comment on a change the user asked for (Decisions, in the Skill). 「なし」 when there is nothing |
 | actual use | Facts only: where it runs, who uses it, what it is given, and your answers to the questions of earlier reviews. The reviewer needs them to tell a finding from a suggestion. Do not conclude from them yourself that a problem cannot happen |
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
@@ -99,7 +99,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 ## Claude が決めたこと
 
-<前回のレビューの後に、Claude が自分で決めたことと、その理由。返答に書いたもの>
+<前回のレビューの後に、Claude が自分で決めたことと、その理由。返答か、ユーザーの修正の依頼への対応のコメントに書いたもの>
 
 ## ユーザーが確認した結果
 
@@ -111,7 +111,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 2. 変更の周りのコードも、チェックアウトで読んでください。日本語を含むファイルは、差分と同じ方法で表示してください。動作テストは、作業フォルダーで実行できます。ただし、読み取りの制限のために動かないテストがあります（Node.js のテストなど）。その場合は、動かす方法を探し続けず、コードを読んで確かめてください。
 3. 次を確かめてください。受け入れ条件を満たすか。正しさ、境界の条件、失敗したときの動き、安全性、性能、保守のしやすさ、テスト、文書との一致。仕様に書かれていない動きは、使う人が普通に期待するかどうかで判断してください。
 4. これまでの指摘は、1 つずつ、いまのコードで確かめてください。反論に根拠があれば、受け入れてください。ユーザーが見送ると決めた指摘は、解決済みにしてください。
-5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。合意したこと（受け入れ条件、範囲、互換性、過去の決定）を変えるものは、見直しの案として出すべきものです。本番、保存されたデータ、費用、安全に影響するもの、元に戻せないもの、この依頼文にあるユーザーの決定に反するもの、ユーザーが何を優先するかで答えが変わるものは、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。
+5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。合意したこと（受け入れ条件、範囲、互換性、過去の決定）を変えるものは、見直しの案として出すべきものです。影響が大きいもの（本番、保存されたデータ、費用、安全、多くの人に及ぶものなど）、戻しにくいもの（元に戻せないものを含む）、この依頼文にあるユーザーの決定に反するもの、ユーザーが何を優先するかで答えが変わるものは、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。
 
 ## 決まり
 
@@ -139,7 +139,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 | 分け方 | 問題 |
 | --- | --- |
-| 指摘（直すまで承認しない） | 受け入れ条件（承認後の整理では、動作を変えないこと）を満たさないか、満たすと確かめられない。または、実際の使い方で起き、いままでの動作やこの変更の動作を損なう。または、まれでも、秘密の漏れ、データの消失、安全の低下、元に戻せない害につながる |
+| 指摘（直すまで承認しない） | 受け入れ条件（承認後の整理では、動作を変えないこと）を満たさないか、満たすと確かめられない。または、実際の使い方で起き、いままでの動作やこの変更の動作を損なう。または、まれでも、秘密の漏れ、データの消失、安全の低下、元に戻せない害につながる。または、「Claude が決めたこと」が、見直しの案にすべきものか、ユーザーが決めるものに当たる（進め方の 5） |
 | 任意の提案（承認を妨げない） | 上に当たらない。実際の使い方では起きない問題、好み、任意の整理、合意した範囲の外の改善 |
 
 どちらに入れるかは、重さではなく、この表で決めてください。これまでの指摘も同じ表で分け直し、提案に当たるものは「解決済み」にして、提案に移してください。
