@@ -668,3 +668,18 @@ node --test tests/helper/merge-base.test.mjs tests/helper/status.test.mjs tests/
 マージ先のブランチの照合と、`close` の `noted: false` の扱いは、Skill の文の照合の試験で確かめた（`tests/helper/skill.test.mjs`）。
 
 #59 の最初の整合性の確認の指摘で、次を直した。資料を作った後、示す直前に `status` を読み直す。マージ要求の直前の照合は、`pr-merge` のマージ前の確認を済ませた後に行う。5.4 の図に、マージ先と base の照合、修正の後の整合性の確認を加えた。規模「小」で整合性の確認を省いたことを、資料の「確認点」にも載せる。Skill の文は、`tests/helper/skill.test.mjs` で照合した。
+
+## 途中の判断の確かめ方（2026-12-14）
+
+子 H（[#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23)）の 2 つ目の PR で、途中でユーザーに判断を求める決まりを、`dev-cycle` に加えた（[5.5](flow.md#55-ユーザーの対応が必要になったとき) の「判断が必要な場面」）。ヘルパーと記録の形式は変えていない。
+
+| 確かめたこと | 方法 |
+| --- | --- |
+| Skill が、調べる順、誰が決めるかの 6 つの行、資料の 5 つ、置き場所、方針の選択がマージの承認にならないことを書いている | `tests/helper/skill.test.mjs` が、Skill の「Decisions」の文を照合する |
+| ユーザーが決めることは、依頼の記録が回答待ちになってから尋ね、記録なしでは尋ねない。ユーザーが完了条件の変更を選んだら、見直しと同じ形で Issue を直す | 同じ試験が、「Decisions」の文と、「Requests to the user」の必須の行の例外の範囲、Authorization の Issue の編集を照合する |
+| Claude が決めたことが、次のコードレビューの依頼文と、最終確認の資料に載る。最終確認でユーザーが依頼した修正でも、記録を持たないコメントに残る。レビュアーは、決めてよかったかを確かめ、誤りを指摘にする | 同じ試験が、依頼文のひな型の「Claude が決めたこと」の節と進め方、答えの形の表の「指摘」の行、「Changes the user asks for」のコメント、資料の「経過」の行を照合する |
+| 判断の依頼の記録が、5 つを書く形で、ヘルパーの読む形のままである | 同じ試験が、`references/user-request.md` の文面の行と、例の記録をヘルパーで読む |
+
+判断を待つ間の停止は、許可や操作の依頼と同じ記録で、ヘルパーがすでに返す（`user_request_waiting`、受け入れ試験 58）。Claude が止まるところ（92、93）と、レビュアーが「Claude が決めたこと」を確かめるところ（94）は、試験運用（[#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24)）の実際の `dev-cycle` の実行で確かめる。
+
+[#59](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/59) のマージでは、マージ要求の直前に `status` を読み直し、承認された SHA を `--match-head-commit` に渡してマージした。その後の `close` は、#58 と #59 のそれぞれで、プロジェクトのチャットへの報告（`sent`）と、一時チャットの削除（`deleted`）を返した（受け入れ試験 31）。

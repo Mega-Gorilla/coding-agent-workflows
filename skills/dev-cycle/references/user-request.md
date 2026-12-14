@@ -7,9 +7,11 @@ While the pull request waits for something only the user can do or decide, GitHu
 ````markdown
 ## ユーザーへの依頼
 
-- 必要な操作や判断: <ユーザーにしてほしいこと。判断なら、選択肢と、それぞれで変わること>
-- 理由: <何のために必要か。許可されなかった操作では、止められた理由も>
-- 済むまで確かめられないこと: <未検証の項目。なければ「なし」>
+- 必要な操作や判断: <ユーザーにしてほしいこと。判断なら、決めることと、決めないとどうなるか>
+- 選択肢: <判断なら、選択肢ごとの良い点、困る点、戻せるか>
+- 理由: <何のために必要か。許可されなかった操作では、止められた理由も。判断なら、なぜユーザーが決めることなのか>
+- 調べたこと: <判断なら、調べたことと出典>
+- 済むまで確かめられないこと: <未検証の項目>
 - 実装側の見解: <本当に必要かどうか。判断なら、勧める案と理由>
 
 回答は、Claude Code のチャットで受けます。
@@ -59,6 +61,7 @@ Implementer: Claude (<モデル名。分からなければ model unknown>)
 | `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the flow stops for a decision of the user. Only `yes` stops the flow. The result repeats it |
 | `state` | `waiting` in the request. In the result: `answered`, the user gave what was asked, or decided, whichever way; `declined`, the user said no to the step; `withdrawn`, the user said that the requirement changed, and the body says what it is now |
 
+- Write 「なし」 on a line that has nothing, such as 選択肢 and 調べたこと when you ask for an operation.
 - Put in no secrets, and nothing from behind a login beyond the point that matters.
 - The newest result counts, so a request that was declined can still be answered.
 - A result whose `workflow_id`, `items`, or `required` differs from the request is not used, and the request keeps waiting. `diagnostics` lists it as `user_request_result_mismatch`.

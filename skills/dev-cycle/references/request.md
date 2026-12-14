@@ -23,6 +23,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
 | terms this review goes by | The same, with what a rework changed. Take a change over only once a review agreed to it or the user decided it, and it is carried out; until then the original stands |
 | what a rework changed | 「見直しの記録」 in the Issue, and the responses: what was proposed, agreed on, and carried out |
+| Claude が決めたこと | What you decided yourself since the last review, with the reason, as you wrote it into your responses or into the comment on a change the user asked for (Decisions, in the Skill). For one that bears on a dispute with the reviewer, also the finding ID, how many times your answer was refused, `changes_requested_in_a_row`, and the gist of the new evidence that each side gave in the latest round, or 「なし」: the reviewer judges from them whether you and the reviewer did not agree. A chat that did not see the dispute, such as a new one, has nothing else to go by. 「なし」 when there is nothing |
 | actual use | Facts only: where it runs, who uses it, what it is given, and your answers to the questions of earlier reviews. The reviewer needs them to tell a finding from a suggestion. Do not conclude from them yourself that a problem cannot happen |
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
@@ -96,6 +97,10 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 次に使う指摘 ID: <F2>
 
+## Claude が決めたこと
+
+<前回のレビューの後に、Claude が自分で決めたことと、その理由。返答か、ユーザーの修正の依頼への対応のコメントに書いたもの。レビュアーとの議論に関わるものは、指摘の ID と、反論が続いた回数、修正を求める判定が続いた回数、直近の往復で双方が新しく示した根拠の要点（なければ「なし」）も>
+
 ## ユーザーが確認した結果
 
 <レビュアーの未確認事項への回答と、見送ると決めた指摘。要点だけ>
@@ -106,6 +111,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 2. 変更の周りのコードも、チェックアウトで読んでください。日本語を含むファイルは、差分と同じ方法で表示してください。動作テストは、作業フォルダーで実行できます。ただし、読み取りの制限のために動かないテストがあります（Node.js のテストなど）。その場合は、動かす方法を探し続けず、コードを読んで確かめてください。
 3. 次を確かめてください。受け入れ条件を満たすか。正しさ、境界の条件、失敗したときの動き、安全性、性能、保守のしやすさ、テスト、文書との一致。仕様に書かれていない動きは、使う人が普通に期待するかどうかで判断してください。
 4. これまでの指摘は、1 つずつ、いまのコードで確かめてください。反論に根拠があれば、受け入れてください。ユーザーが見送ると決めた指摘は、解決済みにしてください。
+5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。合意したこと（受け入れ条件、範囲、互換性、過去の決定）を変えるものは、見直しの案として出すべきものです。影響が大きいもの（本番、保存されたデータ、費用、安全、多くの人に及ぶものなど）、戻しにくいもの（元に戻せないものを含む）、この依頼文にあるユーザーの決定に反するもの、ユーザーが何を優先するかで答えが変わるもの、Claude とレビュアーが合意できないまま決めたもの（見直しの案を出し直しても反対された、2 回の見直しの後も修正を求める判定が 9 回続いた、同じ指摘と反論が、新しい根拠のないまま 2 往復した）は、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。
 
 ## 決まり
 
@@ -133,7 +139,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 | 分け方 | 問題 |
 | --- | --- |
-| 指摘（直すまで承認しない） | 受け入れ条件（承認後の整理では、動作を変えないこと）を満たさないか、満たすと確かめられない。または、実際の使い方で起き、いままでの動作やこの変更の動作を損なう。または、まれでも、秘密の漏れ、データの消失、安全の低下、元に戻せない害につながる |
+| 指摘（直すまで承認しない） | 受け入れ条件（承認後の整理では、動作を変えないこと）を満たさないか、満たすと確かめられない。または、実際の使い方で起き、いままでの動作やこの変更の動作を損なう。または、まれでも、秘密の漏れ、データの消失、安全の低下、元に戻せない害につながる。または、「Claude が決めたこと」が、見直しの案にすべきものか、ユーザーが決めるものに当たる（進め方の 5） |
 | 任意の提案（承認を妨げない） | 上に当たらない。実際の使い方では起きない問題、好み、任意の整理、合意した範囲の外の改善 |
 
 どちらに入れるかは、重さではなく、この表で決めてください。これまでの指摘も同じ表で分け直し、提案に当たるものは「解決済み」にして、提案に移してください。
@@ -210,7 +216,7 @@ When your latest response proposes a rework, or an agreement to one no longer ho
 
 - 変更の目的を果たせるか、もっと小さな直し方がないかを確かめてください。
 - 承認を得るために条件を緩める案と、失うものを書いていない案には、反対してください。
-- 本番、保存されたデータ、費用、安全に影響する案と、元に戻せない案には、合意せず、ユーザーの判断が要ると書いてください。
+- 影響が大きい案（本番、保存されたデータ、費用、安全に影響する案、多くの人に及ぶ案など）と、戻しにくい案（元に戻せない案を含む）には、合意せず、ユーザーの判断が要ると書いてください。
 - **合意と承認を分けてください。** 合意する場合の判定は `changes_requested` です。案に関わる指摘は、案によって要らなくなる場合も、案が反映されたことを次のレビューで確かめるまで、未解決のままにします。関わる指摘がなければ、案を反映することを、新しい ID の指摘にしてください。
 ```
 
@@ -263,7 +269,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 ## この PR がしたこと
 
-<要点。Issue の範囲から外したことと理由。レビューの結果。整理で残した項目>
+<要点。Issue の範囲から外したことと理由。途中でユーザーが決めたことと、Claude が決めたことと理由。レビューの結果。整理で残した項目>
 
 ## 最近マージされた PR（前回の依頼の後のものすべてと、少なくとも新しい順に 10 件）
 
