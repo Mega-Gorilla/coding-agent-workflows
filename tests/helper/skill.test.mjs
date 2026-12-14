@@ -254,6 +254,8 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   const [stop, first] = ["A stop comes first: when `next` is `user` or `none`, or a rule here says to stop, carry out no rework.", "Otherwise a rework that was agreed on and is not carried out yet comes before what `next` says, as long as the agreement holds"].map((part) => resume.indexOf(part));
   assert.ok(stop > 0 && stop < first);
   has("4. **Not agreed:**", "once", "If the Issue already carries what was not agreed, undo it there.", "stop, as a required step");
+  // The undo is a write to the Issue too, and is checked like one.
+  has("4. **Not agreed:**", "That is a write to the Issue too: right before it, check the three things as step 3 does, against the version that the refused proposal named.", "Undo only when `status` gives that same `target.issue_version`, and work on the Issue may go on, by its state and by the comments since.", "when it is closed, when a required request to the user waits on it or was turned down, or when `status` gives no version, also when run once more, leave the Issue as it is, and stop and report what it still carries");
   // What neither of the two may settle.
   has("- Never loosen a criterion to get the approval.", "the proposal says what is lost");
   has("- Some changes are the user's", "production", "stored data", "cost", "safety", "cannot be undone", "what the user said in this conversation", "Stop and ask first, as a required step.");
@@ -309,6 +311,7 @@ test("a request shows a rework for what it is, next to the original terms", asyn
     "| 版が同じでも止まる場合 |": ["Issue が閉じている場合", "回答待ち（`user_request_waiting`）か、断られた（`user_request_declined`）場合", "Issue の編集、Issue の作成、push をせずに、止まって報告する", "push の直前にも確かめる", "見直しには当てない"],
     "| 版が変わらないコメント |": ["版の照合では止まらない", "案を出した後に Issue に付いたコメントを読んで、意味で判断する", "権限のない投稿者のコメント（`status` が信頼しない投稿）は、決定として扱わず"],
     "| 自分の編集で変わった版 |": ["編集の後に読んだ版を、そのまま新しい基準にはしない", "本文を除いた版（`issue_version_without_body`）が、案に書いた値のままであることで確かめる", "先に `status` を実行し、その後で Issue と、本文の編集の履歴を読み直す", "本文を除いた版が案の値と同じで、本文が書いたとおりで、本文の編集の履歴に、案を出した後のほかの編集がない場合だけ", "Issue を作らず、push もしない", "途切れた実行の続きでは、Issue を 2 度は編集しない", "案を出した後の編集は「見直しの記録」を足した 1 つだけ", "ヘルパーに、この値を 1 つ加えた", "投稿者の push の権限が変わると", "`for_current_version` は、本文の編集だけで変わるので、比べない"],
+    "| 反対された案を Issue から戻すとき |": ["これも Issue への書き込みなので、直前に、同じ 3 つを確かめる", "版は、反対された案に書いた版（編集した後の Issue の版）と照らす", "版が同じで、Issue が開いていて、必須の依頼が回答待ちでも断られてもおらず、案の後のコメントが別のことを求めていない場合だけ、戻す", "Issue をそのままにして、止まって、Issue に残っている内容を報告する"],
     "| 移した部分の Issue を 2 度作らない |": ["移した条件（元の文のまま）、移す元の Issue、合意したレビューを書く", "合意したレビューの後に、push の権限のある人が作り、その条件を引き受けているもの", "あれば作らない", "言及しているだけの Issue（親の Epic に経緯を書いた場合など）は、移した先ではない", "編集した Issue と作った Issue を対応記録に書く"],
   };
   for (const [start, parts] of Object.entries(rules)) {
