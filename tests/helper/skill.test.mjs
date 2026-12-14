@@ -573,7 +573,7 @@ test("the material has the seven headings of the plan, and the records it needs"
   assert.equal(markers[0].valid, true);
   const fixed = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("approved"), { body: example.replace("<the full head_sha in the material the user saw>", HEAD) }]));
   assert.deepEqual([fixed.state, ...fixed.state_reasons], ["waiting_fix", "user_revision_requested"]);
-  assert.ok(section(skill, "Findings").includes("If `state_reasons` is `user_revision_requested`"));
+  assert.ok(section(skill, "Findings").includes("If `state` is `waiting_fix` and `state_reasons` is `user_revision_requested`"));
   const changes = section(skill, "Changes the user asks for");
   assert.ok(changes.includes("Post no follow-up record"));
   // A change with nothing to push still ends the wait, and comes round again.

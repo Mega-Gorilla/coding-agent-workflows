@@ -520,6 +520,9 @@ test("a revision request with nothing to push starts the review, the cleanup, an
   assert.equal(state(done).state, "ready");
   const asked = [...done, revisionRequest()];
   assert.deepEqual([state(asked).state, state(asked).state_reasons], ["waiting_fix", ["user_revision_requested"]]);
+  // A code review of the same head can be asked for: a new workflow that
+  // answers the request.
+  assert.deepEqual([state(asked).request.code.workflow_id, state(asked).request.responds_to], ["new", "issue_comment:103"]);
   // A review of the same head, which the request carries, ends the wait.
   const reviewed = [...asked, review("approved", "none", { workflow_id: WF2 })];
   assert.deepEqual([state(reviewed).state, state(reviewed).state_reasons], ["approved_waiting_cleanup", ["no_record"]]);
