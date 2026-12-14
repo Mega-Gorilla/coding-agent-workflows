@@ -136,7 +136,8 @@ const CLOSING_QUERY =
 
 // The Issues that GitHub links to a pull request to close at its merge: by
 // a closing keyword in its body, or by hand. Returns [{ number, repository }],
-// or null when GitHub gives only a part of them.
+// or null when GitHub gives only a part of them, or one that it does not name
+// in full: GraphQL may give null in place of an Issue.
 export async function closingIssueReferences(gh, owner, name, number) {
   const body = JSON.stringify({ query: CLOSING_QUERY, variables: { owner, name, number } });
   const result = await gh(["api", "graphql", "--input", "-"], { input: body });
@@ -150,7 +151,11 @@ export async function closingIssueReferences(gh, owner, name, number) {
   if (references.totalCount !== references.nodes.length) {
     return null;
   }
-  return references.nodes.map((node) => ({ number: node?.number, repository: node?.repository?.nameWithOwner ?? null }));
+  const named = (node) => Number.isInteger(node?.number) && node.number > 0 && typeof node.repository?.nameWithOwner === "string" && /^[\w.-]+\/[\w.-]+$/.test(node.repository.nameWithOwner);
+  if (!references.nodes.every(named)) {
+    return null;
+  }
+  return references.nodes.map((node) => ({ number: node.number, repository: node.repository.nameWithOwner }));
 }
 
 // The repository selected for the working directory (GH_REPO, the gh default,

@@ -27,7 +27,8 @@ const comment = (id, body, extra = {}) => ({
 // that a test can move the head or the base branch during a read. GraphQL
 // answers the edit lookup from `routes.edited`, and the Issues linked for
 // closing from `routes.closing`: a number is an Issue of this repository,
-// { number, repository } one of another.
+// { number, repository } one of another, and null stands for an Issue that
+// GitHub does not name.
 function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
   const reads = new Map();
   const gh = async (args, { input } = {}) => {
@@ -41,7 +42,7 @@ function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
       }
       const { query, variables } = JSON.parse(input);
       if (query.includes("closingIssuesReferences")) {
-        const nodes = (routes.closing ?? []).map((item) => (typeof item === "number" ? { number: item, repository: { nameWithOwner: "example/project" } } : { number: item.number, repository: { nameWithOwner: item.repository } }));
+        const nodes = (routes.closing ?? []).map((item) => (item === null ? null : typeof item === "number" ? { number: item, repository: { nameWithOwner: "example/project" } } : { number: item.number, repository: item.repository === undefined ? null : { nameWithOwner: item.repository } }));
         return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { totalCount: nodes.length, nodes } } } } }), stderr: "" };
       }
       const ids = variables.ids;
@@ -434,6 +435,15 @@ test("the status of a pull request gives the Issues its merge may close", async 
   assert.equal((await run(fakeGh(table))).target.closing_issues, null);
   assert.equal((await run(fakeGh(routes(), { graphql: "fail" }))).target.closing_issues, null);
   assert.equal((await run(fakeGh(routes(), { graphql: "fail" }))).target.closing_issues_elsewhere, null);
+  // Nor when GitHub counts a link that it does not name in full: GraphQL may
+  // give null in place of an Issue.
+  for (const unnamed of [null, { number: 9 }, { repository: "other/project" }]) {
+    const partly = routes();
+    partly.closing = [46, unnamed];
+    const result = await run(fakeGh(partly));
+    assert.equal(result.target.closing_issues, null, JSON.stringify(unnamed));
+    assert.equal(result.target.closing_issues_elsewhere, null, JSON.stringify(unnamed));
+  }
   const unread = routes();
   delete unread[`${REPO}/pulls/7/commits`];
   assert.equal((await run(fakeGh(unread))).target.closing_issues, null);

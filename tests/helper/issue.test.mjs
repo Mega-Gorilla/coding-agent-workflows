@@ -388,9 +388,9 @@ test("the status of a pull request gives the Issues its merge may close", () => 
   assert.deepEqual(closing({ title: "t", body: link(45) }, { commits: ["Implement the status"], linked: [] }), []);
   // An Issue of another repository may be closed too: by a keyword with its
   // name or its URL, or by a link GitHub gives. It is given apart, once.
-  const elsewhere = target({ title: "Close #47", body: "closes other/project#49, fixes https://github.com/Other/Project/issues/49" }, read);
+  const elsewhere = target({ title: "Close #47", body: "closes other/project#49, fixes https://github.com/Other/Project/issues/49, resolves https://github.com/other/project/issues/51" }, read);
   assert.deepEqual(elsewhere.closing_issues, [45, 46, 47]);
-  assert.deepEqual(elsewhere.closing_issues_elsewhere, ["other/project#49", "other/project#9"]);
+  assert.deepEqual(elsewhere.closing_issues_elsewhere, ["other/project#49", "other/project#51", "other/project#9"]);
   assert.deepEqual(target({ title: "t", body: "b" }, { commits: [], linked: [] }).closing_issues_elsewhere, []);
   // The name of this repository is compared without case.
   assert.deepEqual(target({ title: "t", body: "closes Example/Project#50" }, { commits: [], linked: [] }).closing_issues, [50]);
