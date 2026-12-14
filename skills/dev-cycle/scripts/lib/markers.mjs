@@ -234,19 +234,42 @@ const SCHEMAS = {
 // "- ~~~js", or on a later line of it. The lines of an item are indented by
 // the width of its marker, and that much is taken off before a line is
 // looked at, so that a closing line indented further is still one. The block
-// ends with its closing line, or where its item or quote ends.
+// ends with its closing line, or where its item or quote ends. A record
+// starts at the left margin, so what matters is whether a block there is one
+// of the comment or one of an item that ends before the record.
 //
-// This follows the items and quotes that are open, and no more of Markdown:
-// a tab counts as no indentation, and a line that continues a paragraph of
-// an item without its indentation ends the item here.
+// For that, this follows the items and quotes that are open, as GitHub does
+// (the reading was compared with what GitHub renders, see docs/helper.md):
+//
+// - An item starts with "-", "+", "*", or a number and "." or ")", and text
+//   or the end of the line. In the middle of a paragraph, a line with only
+//   the marker, or with a number other than 1, is text.
+// - A line of three or more of the same sign, as "- - -", is a thematic
+//   break, and starts no item.
+// - A line without the indentation of its item, or without the ">" of its
+//   quote, ends it. But a line that goes on with the paragraph before it
+//   stays in it: one that starts no block of its own.
+//
+// It reads no tabs as indentation, and knows of HTML only that a line
+// starting with "<" starts a block.
 const QUOTE = /^ {0,3}>[ \t]?/;
-const ITEM = /^( {0,3}(?:[-+*]|[0-9]{1,9}[.)]))( +)(?=\S)/;
+const ITEM = /^( {0,3}(?:[-+*]|([0-9]{1,9})[.)]))(?:( +)(?=\S)|[ \t]*$)/;
+const BREAK = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+// The line under a paragraph that makes a heading of it, which ends it.
+const UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
+// A heading, or the start of HTML: a block of its own, and no paragraph.
+const OTHER_BLOCK = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|<)/;
 const OPENING = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const CLOSING = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const opens = (line) => {
+  const match = OPENING.exec(line);
+  return match && !(match[1][0] === "`" && match[2].includes("`")) ? match[1] : null;
+};
 
 // Takes the open items and quotes off the start of a line, outermost first.
 // `open` is how many of them the line is still in: an empty line stays in an
-// item, and ends a quote.
+// item, and ends a quote. An item that started with its marker alone ends
+// with an empty line right after it.
 function within(containers, line) {
   let rest = line;
   let open = 0;
@@ -262,6 +285,9 @@ function within(containers, line) {
         break;
       }
       rest = rest.slice(container.width);
+      container.bare = false;
+    } else if (container.bare) {
+      break;
     }
     open += 1;
   }
@@ -271,7 +297,7 @@ function within(containers, line) {
 // The items and quotes that start on a line, and what stands after them. An
 // item whose text starts five or more spaces after its marker is as wide as
 // the marker and one space: the rest is indentation of its text.
-function opened(line) {
+function opened(line, inParagraph) {
   const started = [];
   let rest = line;
   for (;;) {
@@ -281,12 +307,18 @@ function opened(line) {
       rest = rest.slice(quote[0].length);
       continue;
     }
-    const item = ITEM.exec(rest);
-    if (!item) {
+    const item = BREAK.test(rest) ? null : ITEM.exec(rest);
+    const [, marker, number, spaces] = item ?? [];
+    const first = inParagraph && started.length === 0;
+    if (!item || (first && (spaces === undefined || (number !== undefined && Number(number) !== 1)))) {
       return { started, rest };
     }
-    const width = item[1].length + (item[2].length > 4 ? 1 : item[2].length);
-    started.push({ quote: false, width });
+    if (spaces === undefined) {
+      started.push({ quote: false, width: marker.length + 1, bare: true });
+      return { started, rest: "" };
+    }
+    const width = marker.length + (spaces.length > 4 ? 1 : spaces.length);
+    started.push({ quote: false, width, bare: false });
     rest = rest.slice(width);
   }
 }
@@ -297,12 +329,15 @@ export function withoutFences(text) {
   let containers = [];
   // The open block: its fence, and how many of them it stands in.
   let fence = null;
+  // Whether the line before was text of a paragraph, which the next line can
+  // go on with.
+  let paragraph = false;
   for (const line of text.split("\n")) {
     const { rest, open } = within(containers, line);
     if (fence !== null) {
       if (open >= fence.depth) {
-        const match = CLOSING.exec(rest);
-        if (match && match[1][0] === fence.mark[0] && match[1].length >= fence.mark.length) {
+        const mark = CLOSING.exec(rest)?.[1];
+        if (mark && mark[0] === fence.mark[0] && mark.length >= fence.mark.length) {
           fence = null;
         }
         kept.push("");
@@ -311,15 +346,24 @@ export function withoutFences(text) {
       // The item or the quote ended, and the block with it.
       fence = null;
     }
-    const { started, rest: after } = opened(rest);
-    containers = [...containers.slice(0, open), ...started];
-    const match = OPENING.exec(after);
-    if (match && !(match[1][0] === "`" && match[2].includes("`"))) {
-      fence = { mark: match[1], depth: containers.length };
-      kept.push("");
-    } else {
+    const inside = open === containers.length;
+    const { started, rest: after } = opened(rest, paragraph && inside);
+    const mark = opens(after);
+    const plain = after.trim() !== "" && mark === null && !BREAK.test(after) && !OTHER_BLOCK.test(after);
+    if (!inside && paragraph && started.length === 0 && plain) {
+      // The line goes on with the paragraph, in the items and quotes it is in.
       kept.push(line);
+      continue;
     }
+    containers = [...containers.slice(0, open), ...started];
+    if (mark !== null) {
+      fence = { mark, depth: containers.length };
+    }
+    // Four spaces start no paragraph: they go on with one, or are code. A
+    // line of "=" or "-" under a paragraph ends it.
+    const goesOn = paragraph && inside && started.length === 0;
+    paragraph = plain && (goesOn ? !UNDERLINE.test(after) : !/^ {4}/.test(after));
+    kept.push(mark === null ? line : "");
   }
   return kept.join("\n");
 }

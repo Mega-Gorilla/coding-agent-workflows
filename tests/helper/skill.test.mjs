@@ -913,8 +913,11 @@ test("the material is posted once for a pair and its records, read back, and nev
     "The record counts only as the first lines of the comment: there nothing can show it as an example, however the code blocks of the comment are nested.",
     "One that stands anywhere else outside a code block is malformed, so a comment with a question above its record, or with a record shown further down, is read as an ordinary one.",
     "It still counts as a record of the comment: with the one at the top it makes two, and next to a review record it leaves that record unused.",
-    "So when the material shows a record, show it in a code block that starts at the left margin, outside every list and quote.",
-    "When your comment is in neither `final_reports.current` nor `final_reports.outdated` after the post, `diagnostics` says why: post the material again, corrected, and name that comment in the line 「前の資料」, with what was wrong.",
+    "So leave an empty line between a line of HTML and a code block or a figure, as the template does: without it GitHub does not draw the figure either.",
+    "And when the material shows a record, show it in a code block that starts at the left margin, outside every list and quote.",
+    "When your comment is in neither `final_reports.current` nor `final_reports.outdated` after the post, `diagnostics` says why, under the ID of the comment.",
+    "When it says nothing about the comment, the record was not read at all: read the body of the comment as it was posted, and see that it starts with the record.",
+    "Then make the material again, corrected, name that comment in the line 「前の資料」 with what was wrong, and post it from step 1 of the posting order (Finish, in the Skill).",
   ]) {
     assert.ok(section(whole, "The record").includes(part), part);
   }

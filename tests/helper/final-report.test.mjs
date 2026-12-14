@@ -247,6 +247,32 @@ test("a record shown in a code block after one in a list item or a quote is stil
       assert.deepEqual(decided(result), decided(state(settled)), body);
     }
   }
+  // A line that may or may not start an item starts none. A thematic break
+  // is no item, so the block after it is one of the comment, with text at the
+  // left margin, and the example after that block is still an example. A
+  // number other than 1 in the middle of a paragraph is text.
+  for (const before of [["- - -", ""], ["* * *", ""], [" -  -  -", ""], ["***", ""], ["2019 年のことです。", "2019. それは別の話です。", ""], ["> 引用", "> 2. 続き", ">"]]) {
+    const inQuote = before[0].startsWith(">");
+    const block = inQuote ? [">   ~~~text", "> OK", ">   ~~~", ""] : ["  ~~~text", "OK", "  ~~~", ""];
+    for (const shown of [finalReport(), consistency("approved"), review("approved")]) {
+      const body = [finalReport(), "", ...before, ...block, "~~~", shown, "~~~"].join("\n");
+      assert.deepEqual(parseMarkers(body).map((found) => [found.type, found.valid]), [["final-report", true]], body);
+      const result = state([...settled, body]);
+      assert.deepEqual([result.final_reports.current, result.later_feedback, result.diagnostics], [[MATERIAL], [], []], body);
+    }
+    // A record outside every block after it is counted: the comment has two,
+    // and is neither material nor a review.
+    const real = [finalReport(), "", ...before, ...block, review("approved")].join("\n");
+    assert.deepEqual(parseMarkers(real).map((found) => [found.type, found.valid]), [["final-report", true], ["review", true]], real);
+    const mixed = state([...settled, real]);
+    assert.deepEqual([mixed.final_reports.current, mixed.review.latest.event], [[], "issue_comment:100"], real);
+    assert.deepEqual(mixed.diagnostics.map((entry) => entry.problem), ["multiple_records"], real);
+  }
+  // A numbered item does start after an empty line, and "1." anywhere.
+  for (const lines of [["段落", "", "2. 項目", "", "   ~~~", "   example()", "      ~~~"], ["段落", "1. 項目", "", "   ~~~", "   example()", "      ~~~"]]) {
+    const body = [finalReport(), "", ...lines, "", "~~~", finalReport(), "~~~"].join("\n");
+    assert.deepEqual(parseMarkers(body).map((found) => [found.type, found.valid]), [["final-report", true]], body);
+  }
   // A record after the list is outside every block, and is read.
   const after = ["- ~~~js", "  example()", "  ~~~", "", cleanup("clean")].join("\n");
   assert.deepEqual(parseMarkers(after).map((found) => found.type), ["cleanup"]);
