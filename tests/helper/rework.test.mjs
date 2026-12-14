@@ -90,10 +90,10 @@ async function world(context) {
   Object.defineProperty(context.world, "head", { get: () => git(remote, "rev-parse", "refs/heads/feature"), set: () => {}, configurable: true });
   context.world.mergeBaseOf = (base, head) => git(remote, "merge-base", base, head);
 
-  // `changes` is what the records of GitHub show of every change of the
-  // title, the body, a plan, or a decision of the user, and who made it: the
-  // edit history of the body, the timeline, and the comments with a record.
-  // A comment without a record is not among them. `created` holds the Issues
+  // `changes` lists every change of the title, the body, a plan, or a
+  // decision of the user, and who made it. A rework reads the edits of the
+  // body from it, as from the edit history of the body on GitHub. A comment
+  // without a record is not among them. `created` holds the Issues
   // that the rework opened, and `related` other Issues of the repository
   // that mention this one.
   const issue = { number: ISSUE, state: "open", title: "見直しの対象", body: ISSUE_TEXT, comments: [], endless: false, endlessTimeline: false, pushers: new Set(["colleague"]), changes: [], created: [], related: [] };
@@ -346,8 +346,8 @@ async function carryOut(context, setting, { named, checkout, asks = [], meanwhil
     if (!(await stillHolds())) {
       return;
     }
-    await atEdit();
     const body = `${issue.body}\n## 見直しの記録\n\n${written}\n`;
+    await atEdit();
     rework.edit(body, agreed);
     await withEdit();
     // `status` first, and then the body and its edit history.
