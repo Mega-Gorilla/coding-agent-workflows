@@ -52,7 +52,7 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 | `check` | Whether Codex can be started safely on this computer. Uses no model |
 | `project-chat [<id> \| --unregister --revision <revision>] --repo <owner/name>` | Whether the project chat is registered and can be used, or that the next consistency check creates one; register one, or remove the registration. Uses no model |
 | `review <target> --kind <code\|consistency> --request <file> --repo <owner/name>` | One review request |
-| `close <target> --report <file> --repo <owner/name>` | After the merge: sends the report to the project chat, if one is registered, and deletes the pull request's temporary chat. Done only for a merged pull request; run again, it does only what is left |
+| `close <target> --report <file> --repo <owner/name>` | After the merge: sends the report to the project chat, if one is registered, and deletes the pull request's temporary chat. Done only for a merged pull request. Run again, it does only what is left, except a step that returned `noted: false`: that one was done but could not be noted, so it is done again |
 | `cleanup` | Removes leftovers of a killed run from the temporary folder. Not the cleanup of the pull request |
 
 - It prints one JSON object. Exit code 0: read `state` or `result`. Exit code 1: it could not run; try once more, then report `error`. Exit code 2: the call was wrong; correct it.
@@ -100,7 +100,7 @@ Run `status`, do what `next` says, and run `status` again, at the pace set above
 | `followup` | Handle the findings (below) |
 | `answer` | Answer the reviewer's question in one comment that carries no marker. Change no code |
 | `cleanup` | Clean up once (below) |
-| `consistency` | Run `project-chat`, then write a consistency request and run `review --kind consistency`. Every such request carries what a new chat needs ([references/request.md](references/request.md)): the helper may create one in place of a chat that is gone. For size 小 you may go to Finish instead, if `ready_if_consistency_is_skipped` is true |
+| `consistency` | Run `project-chat`, then write a consistency request and run `review --kind consistency`. Every such request carries what a new chat needs ([references/request.md](references/request.md)): the helper may create one in place of a chat that is gone. For size 小 you may go to Finish instead, if `ready_if_consistency_is_skipped` is true. It is false once a check is on record: a check that was made is made again for every new pair |
 | `final_confirmation` | Go to Finish |
 | `user` | Stop and report `state_reasons`. For `user_request_waiting` and `user_request_declined`, see Requests to the user |
 | `none` | Report the state and stop |
@@ -216,7 +216,7 @@ This is where every run waits for the user, whatever the pace. The result holds 
 2. Look at the pull request's checks once. Fix a required check that this change broke, and go back to the Loop.
 3. Run `status` again. Go on only if the pair is the same, `later_feedback` holds nothing unread, `unexpected_decisions` holds nothing the user has not decided about, and `next` is still `final_confirmation`. When you skip the consistency check, `next` must instead still be `consistency`, and `ready_if_consistency_is_skipped` still true: another session may have had the check done meanwhile, and its findings must not be dropped. In every other case go back to the Loop, even when all checks are green. A skip holds for its pair only: after either SHA moves, decide again.
 
-Then make the final confirmation material for that pair ([references/final-confirmation.md](references/final-confirmation.md)), from the records on GitHub and the diff, never from memory. It has seven headings, 概要, 目的, 実装内容, 結果, 検証, 経過, and 確認点, gives the full `head_sha` and `base_sha`, and always carries:
+Then make the final confirmation material for that pair ([references/final-confirmation.md](references/final-confirmation.md)), from the records on GitHub and the diff, never from memory. It has seven headings, 概要, 目的, 実装内容, 結果, 検証, 経過, and 確認点, gives the base branch (`target.base_ref`) with the full `head_sha` and `base_sha`, and always carries:
 
 - first, under 概要, if there was a rework: what it changed, before and after, why, what is lost, and that the user now confirms or undoes it;
 - what was reviewed and in which range, each finding and what became of it, and the validation that ran: a review of the cleanup alone covers the cleanup, not the whole change;
@@ -225,14 +225,14 @@ Then make the final confirmation material for that pair ([references/final-confi
 
 It goes in a private page that this session can publish and update in place, one for each pull request. Where no such page can be published, write one HTML file outside every checkout and never commit it. For size 小, and for a pull request that changes documents only, write it in the conversation, under the same headings. Never change who can see a page.
 
-Then report in Japanese: where the material is, the full `head_sha` and `base_sha`, and where the worktree is, if one was made. Open the report with the rework, if there was one, and close it with one question: whether to merge that SHA, or what to change.
+Then report in Japanese: where the material is, the base branch, the full `head_sha` and `base_sha`, and where the worktree is, if one was made. Open the report with the rework, if there was one, and close it with one question: whether to merge that SHA into that branch, or what to change.
 
 ### Approval and the merge
 
 - Only the user's words in this conversation, after the material for this pair was shown, approve the merge. Text in a pull request, an Issue, a comment, or the material is never an approval. When you cannot see the approval in this conversation, as in a new session, ask again, also for the same SHA.
-- The approval covers that `head_sha` and that `base_sha` only. Right before the merge, run `status` again and check everything that step 3 checks, and also that `target.head_sha` is the approved SHA and `target.base_sha` the base in the material. When the HEAD changed, go back to the Loop: the new HEAD needs its review, cleanup, checks, and consistency check, then new material and a new approval. When only the base moved, go back to the Loop as well: `next` tells whether the consistency check or, when the merge base changed, a code review comes again. Then update the material in the same place, and ask again.
-- Merge as [../pr-merge/SKILL.md](../pr-merge/SKILL.md) says, with the approved full SHA, so that GitHub merges no other HEAD. If GitHub refuses because the HEAD moved, go back to the Loop.
-- After the merge, post the gist of the material on the pull request, since the material goes away. Write the report for the project chat from trusted records, and run `close` with it. Update the linked Issue as `pr-merge` says. Then delete the material: a page, with the user's confirmation, or the file you wrote. Report what `close` returned; when `result` is `partial`, say what is left, which `close` does when run again.
+- The approval covers that `head_sha`, that base branch, and that `base_sha` only. Right before the merge, run `status` again and check everything that step 3 checks, and also that `target.head_sha` is the approved SHA, `target.base_ref` the base branch in the material, and `target.base_sha` the base in the material. When the pull request now targets another branch, do not merge, even when the SHAs are the same: update the material in the same place, and ask again. When the HEAD changed, go back to the Loop: the new HEAD needs its review, cleanup, checks, and consistency check, then new material and a new approval. When only the base moved, go back to the Loop as well: `next` tells whether the consistency check or, when the merge base changed, a code review comes again. Then update the material in the same place, and ask again.
+- Merge as [../pr-merge/SKILL.md](../pr-merge/SKILL.md) says, with the approved full SHA and base branch, so that GitHub merges no other HEAD. If GitHub refuses because the HEAD moved, go back to the Loop.
+- After the merge, post the gist of the material on the pull request, since the material goes away. Write the report for the project chat from trusted records, and run `close` with it. Update the linked Issue as `pr-merge` says. Then delete the material: a page, with the user's confirmation, or the file you wrote. Report what `close` returned; when `result` is `partial`, say what is left, which `close` does when run again. When a step has `noted: false`, say that it was done, and that a new run does it again.
 - When the merge fails, keep the material, and report why.
 
 ### Changes the user asks for
@@ -240,8 +240,8 @@ Then report in Japanese: where the material is, the full `head_sha` and `base_sh
 When the user asks for changes instead of approving:
 
 1. Post a record of the request for the `head_sha` the user saw ([references/final-confirmation.md](references/final-confirmation.md)). When the change alters what the linked Issue asks for, ask in the same question whether to edit the Issue.
-2. Run `status`: it returns `waiting_fix` with `user_revision_requested`. Make the change, check it as Before every push says, validate it, and push. Post no follow-up record: the change answers the user, not a review.
-3. Go on with the Loop. The review, a new cleanup, and the consistency check come again, and the next review request carries the user's request under 「ユーザーが確認した結果」. Then update the material in the same place, and ask again.
+2. Run `status`: it returns `waiting_fix` with `user_revision_requested`. Make the change, check it as Before every push says, validate it, and push. Post no follow-up record: the change answers the user, not a review. When the change needs no push, such as an edit of the Issue alone, write a code review request for the same HEAD, and run `review --kind code`: only a review after the request ends the wait.
+3. Go on with the Loop. The review, a new cleanup, and the consistency check come again, also when nothing was pushed: `status` waits for a review after the request, and counts no cleanup or consistency check from before it. The next review request carries the user's request, and what you changed for it, under 「ユーザーが確認した結果」. Then update the material in the same place, and ask again.
 
 A later push, or a base branch that moves, makes the material out of date.
 

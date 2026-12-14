@@ -475,7 +475,7 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
 // the same workflow, posted later and written about the same head. It stays
 // with the findings when the head moves on, because the next check needs it,
 // but only while its result is the current head does it decide the state.
-function consistencyState(snapshot, reviews, followups, unverified) {
+function consistencyState(snapshot, reviews, followups, unverified, boundary) {
   const head = snapshot.pr.head_sha;
   const latestReview = reviews.at(-1) ?? null;
   const consistency = { valid: false, reason: null, record: reference(latestReview), findings: [], followup: null, followup_for_current_head: false, passed_over: [], unverified_answers: unverified.map((record) => record.event.id) };
@@ -499,6 +499,11 @@ function consistencyState(snapshot, reviews, followups, unverified) {
     consistency.reason = "base_unknown";
   } else if (base_sha !== snapshot.base_sha) {
     consistency.reason = "base_advanced";
+  } else if (boundary && !after(latestReview, boundary)) {
+    // The user asked for changes after this check. What the user asked for
+    // may change what the pull request is for, also when nothing is pushed,
+    // so the check is made again, as the review and the cleanup are.
+    consistency.reason = "user_revision_requested";
   } else if (unverified.length > 0 && latestReview.data.decision === "approved") {
     // A later check was answered for a request the records do not give. It
     // may have raised something, so the approval does not hold. A check that
@@ -767,7 +772,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
 
   const consistencyRecord = consistencyReviews.at(-1) ?? null;
   unverified.consistency = unverifiedAfter("consistency-review", consistencyRecord);
-  const consistency = consistencyState(snapshot, consistencyReviews, of("followup"), unverified.consistency);
+  const consistency = consistencyState(snapshot, consistencyReviews, of("followup"), unverified.consistency, boundary);
   const userRequests = userRequestStates(of("user-request"), diagnostics);
   // The user's latest answer to a required request.
   const decided = userRequests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
@@ -839,11 +844,13 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   }
   if (result.state === "waiting_consistency") {
     // Everything else is in place. A small change may skip this check; that
-    // choice belongs to the entry Skill, not to the helper. Once a check has
-    // raised something, skipping would drop it, so that is not offered, for
-    // whichever version it was raised. Nor is it after a check whose answer
-    // cannot be placed: what it raised is not known.
-    result.ready_if_consistency_is_skipped = (!consistencyRecord || consistencyRecord.data.decision === "approved") && consistency.passed_over.length === 0 && consistency.unverified_answers.length === 0;
+    // choice belongs to the entry Skill, not to the helper. Once a check is on
+    // record, skipping is not offered again, whatever it decided: a check that
+    // raised something would be dropped, and one that approved was made for a
+    // head and a base branch that have changed since, or before the user asked
+    // for changes. Nor is it offered after a check whose answer cannot be
+    // placed: what it raised is not known.
+    result.ready_if_consistency_is_skipped = !consistencyRecord && consistency.passed_over.length === 0 && consistency.unverified_answers.length === 0;
   }
   if (compare.length > 0) {
     result.needs = { compare };

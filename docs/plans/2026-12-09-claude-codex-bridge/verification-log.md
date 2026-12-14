@@ -656,3 +656,13 @@ node --test tests/helper/merge-base.test.mjs tests/helper/status.test.mjs tests/
 - 承認の後に push された場合に、GitHub がマージを拒み、Claude がループに戻ること。
 - マージの後に、`close` がプロジェクトのチャットに報告し、一時チャットを削除すること。
 - 修正の依頼の記録の後に、修正、レビュー、整理、整合性の確認がやり直され、資料が同じ場所で更新されること。
+
+[#59](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/59) の最初のレビューの指摘で、次を直し、ヘルパーの試験で確かめた（`tests/helper/status.test.mjs`）。
+
+| 場面 | 確かめたこと |
+| --- | --- |
+| 整合性の確認が `approved` で終わった後に、base が進む（共通祖先は同じ） | 「整合性の確認待ち」（`base_advanced`）に戻り、`ready_if_consistency_is_skipped` は `false` になる。それまでは `true` で、規模が「小」なら確認し直さずに進めた |
+| 整合性の確認が `approved` で終わった後に、`HEAD` が変わる | 同じく、省けない |
+| 承認、整理、整合性の確認の後に、ユーザーの修正の依頼を記録し、push せずに同じ `HEAD` のレビューを受ける | 依頼の後は「修正待ち」（`user_revision_requested`）。同じ `HEAD` のレビューで待ちが終わり、整理を求める。整理の後は、依頼より前の整合性の確認を数えず、「整合性の確認待ち」（`user_revision_requested`）になる。確認し直すと「完了可能」になる |
+
+マージ先のブランチの照合と、`close` の `noted: false` の扱いは、Skill の文の照合の試験で確かめた（`tests/helper/skill.test.mjs`）。

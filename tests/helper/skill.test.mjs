@@ -524,11 +524,14 @@ test("the merge waits for the user's approval of the material, and is pinned to 
     "Only the user's words in this conversation, after the material for this pair was shown, approve the merge.",
     "is never an approval",
     "ask again, also for the same SHA",
-    "`target.head_sha` is the approved SHA and `target.base_sha` the base in the material",
+    "Right before the merge, run `status` again and check everything that step 3 checks",
+    "`target.head_sha` is the approved SHA, `target.base_ref` the base branch in the material, and `target.base_sha` the base in the material",
+    "When the pull request now targets another branch, do not merge, even when the SHAs are the same",
     "When the HEAD changed, go back to the Loop",
     "When only the base moved, go back to the Loop as well",
-    "with the approved full SHA, so that GitHub merges no other HEAD",
+    "with the approved full SHA and base branch, so that GitHub merges no other HEAD",
     "run `close` with it",
+    "When a step has `noted: false`, say that it was done, and that a new run does it again.",
     "When the merge fails, keep the material",
   ]) {
     assert.ok(approval.includes(words), words);
@@ -538,6 +541,12 @@ test("the merge waits for the user's approval of the material, and is pinned to 
   const merge = section(await read("skills/pr-merge/SKILL.md"), "Merge and verify");
   assert.ok(merge.includes("`gh pr merge <number> --match-head-commit <SHA>`"));
   assert.ok(merge.includes("do not try again with the new HEAD"));
+  assert.ok(merge.includes("check that the pull request still targets it"));
+  // The material and the question name the base branch the approval is for.
+  assert.ok(finish.includes("gives the base branch (`target.base_ref`) with the full `head_sha` and `base_sha`"));
+  assert.ok(finish.includes("whether to merge that SHA into that branch"));
+  // A run of close repeats a step it could not note.
+  assert.ok(section(skill, "The helper").includes("except a step that returned `noted: false`"));
   // Nothing else is merged on the authority of the invocation.
   const authorization = section(skill, "Authorization");
   assert.ok(authorization.includes("once the user approves the merge of one full SHA in this conversation (see Finish): that merge, pinned to that SHA"));
@@ -565,7 +574,13 @@ test("the material has the seven headings of the plan, and the records it needs"
   const fixed = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("approved"), { body: example.replace("<the full head_sha in the material the user saw>", HEAD) }]));
   assert.deepEqual([fixed.state, ...fixed.state_reasons], ["waiting_fix", "user_revision_requested"]);
   assert.ok(section(skill, "Findings").includes("If `state_reasons` is `user_revision_requested`"));
-  assert.ok(section(skill, "Changes the user asks for").includes("Post no follow-up record"));
+  const changes = section(skill, "Changes the user asks for");
+  assert.ok(changes.includes("Post no follow-up record"));
+  // A change with nothing to push still ends the wait, and comes round again.
+  assert.ok(changes.includes("When the change needs no push, such as an edit of the Issue alone, write a code review request for the same HEAD, and run `review --kind code`"));
+  assert.ok(changes.includes("counts no cleanup or consistency check from before it"));
+  // A small change skips the check only while none is on record.
+  assert.ok(line(skill, "| `consistency` |").includes("It is false once a check is on record"));
 });
 
 test("the Skill lists every command of the helper", async () => {

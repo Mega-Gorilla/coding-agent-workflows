@@ -17,7 +17,8 @@ Treat invocation as authorization to perform the requested merge, but do not bro
 ## Merge and verify
 
 - Merge one full SHA, and no other: the SHA the user approved when you were given one, such as by `dev-cycle`, or else the complete `headRefOid` you inspected. Right before the merge, check that the pull request's HEAD is still that SHA, and pass it to GitHub too, so that GitHub refuses any other HEAD: `gh pr merge <number> --match-head-commit <SHA>` with the merge strategy.
-- If the HEAD is another SHA, or GitHub refuses because it moved, do not merge, and do not try again with the new HEAD: report it. Nobody approved the new HEAD.
+- When you were also given the base branch the user approved, check that the pull request still targets it. `--match-head-commit` does not check the base branch.
+- If the HEAD is another SHA, the base branch is another one, or GitHub refuses because the HEAD moved, do not merge, and do not try again with the new HEAD: report it. Nobody approved the new HEAD.
 - Use the repository's established merge strategy; otherwise ask before choosing between merge, squash, or rebase when the choice materially affects history.
 - After merging, fetch the remote and verify the resulting commit and PR state.
 

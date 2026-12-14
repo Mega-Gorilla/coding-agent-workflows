@@ -16,7 +16,7 @@ The material is for one pair of `head_sha` and `base_sha`. It has these seven he
 | 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小 |
 | 7 | 確認点 | What the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, and what changes for others once it is merged |
 
-- Give the full `head_sha` and `base_sha` at the top, with the pull request and the date.
+- Give the base branch, the full `head_sha` and `base_sha` at the top, with the pull request and the date.
 - Write it from the records on GitHub and the diff, never from memory. Name the comment of each review, response, and cleanup.
 - Leave nothing out to make it read better: the one who wrote the change also writes the material.
 - Mark text from a post that `status` does not trust as a quotation. Put in no secret, no chat ID, and nothing from a run log.
@@ -33,7 +33,7 @@ When the user asks for changes at the final confirmation, post one comment on th
 
 対象: <head_sha>
 
-<ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない>
+<ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない。記録の形の文（`<!-- coding-agent-…` で始まる文）を含む場合は、コードブロックに入れる>
 
 <!-- coding-agent-revision-request:v1
 head_sha: <the full head_sha in the material the user saw>
@@ -43,7 +43,8 @@ Implementer: Claude (<model>)
 ```
 
 - `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`.
-- It starts a new round: cleanup records from before it no longer count, so a cleanup is due again after the next approval.
+- It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again.
+- A comment with more than one record outside code blocks is not used at all, so quote record-like text in a code block.
 - Post nothing when the user approves. The merge is the record of the approval.
 
 ## After the merge
@@ -53,7 +54,7 @@ Post one comment on the pull request, since the material is deleted:
 ```markdown
 ## マージの記録
 
-- マージした版: <approved head_sha>（base: <base_sha>）
+- マージした版: <approved head_sha>（base: <base branch> の <base_sha>）
 - マージコミット: <merge commit SHA>
 
 <概要、結果、確認点の要点。後から読む人に要ることだけ>

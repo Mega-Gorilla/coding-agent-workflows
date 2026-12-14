@@ -37,7 +37,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | `merged`、`closed` | PR が開いていない | `none` |
 | `unsupported` | 対象が Issue である（事前レビューは、まだ作っていない） | `none` |
 
-`stopped` のときは、止まっていなければどの状態かを `state_without_stop` に出します。`waiting_consistency` のときは、整合性の確認を省けるかどうかを `ready_if_consistency_is_skipped` に出します。最新の整合性の確認が `approved` 以外で終わっている場合は、指摘を残したまま進まないように、`false` になります。規模が小さい変更で実際に省くかどうかは、入口の Skill が決めます。
+`stopped` のときは、止まっていなければどの状態かを `state_without_stop` に出します。`waiting_consistency` のときは、整合性の確認を省けるかどうかを `ready_if_consistency_is_skipped` に出します。整合性の確認の記録が 1 つでもあると、判定にかかわらず `false` になります。`approved` 以外で終わった確認は、省くと指摘が落ちます。`approved` で終わった確認も、その後に `HEAD` か base ブランチが変わったか、ユーザーが修正を依頼したので、確認し直す必要があります（別の PR が先にマージされた場合など）。規模が小さい変更で実際に省くかどうかは、入口の Skill が決めます。
 
 ### 出力の主な項目
 
@@ -70,8 +70,8 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 - **対応の記録** — `reviewed_head_sha` がレビュー記録の `head_sha` と一致する記録だけを、そのレビューへの対応として扱います。一致しない記録は使わず、`diagnostics` に出します。`result_head_sha` が現在の `HEAD` と一致しない対応は、現在の結果として扱いません。この場合は、`blocked` でも停止にせず、`waiting_review` を返します。
 - **文書だけの PR** — 変更されたファイルが、すべて文書の拡張子（`.md`、`.markdown`、`.mdx`、`.txt`、`.rst`、`.adoc`）の場合は、整理の対象外にします。ファイルの一覧は、件数が PR の変更ファイル数と一致したときだけ、すべて取得できたものとします。GitHub は 1 つの PR について 3,000 件までしか返さないためです。一致しない場合は、対象外にしません。
 - **整理** — ユーザーの修正の依頼の記録より後の、最も新しい整理の記録を使います。整理後の SHA が、現在の `HEAD` と同じか、その祖先であることを確かめます。
-- **ユーザーの修正の依頼** — 修正の依頼の記録が現在の `HEAD` を対象にしていて、その後にレビュー記録がない間は、`waiting_fix` を返します。修正を push すると、`waiting_review` に戻ります。
-- **整合性の確認** — 記録の `head_sha` と `base_sha` が、現在の値と一致するときだけ有効です。base ブランチの先頭は、ブランチの情報から取得します。
+- **ユーザーの修正の依頼** — 修正の依頼の記録が現在の `HEAD` を対象にしていて、その後にレビュー記録がない間は、`waiting_fix` を返します。修正を push すると、`waiting_review` に戻ります。push する変更がない場合は、同じ `HEAD` のレビューが記録されると、待ちが終わります。
+- **整合性の確認** — 記録の `head_sha` と `base_sha` が、現在の値と一致するときだけ有効です。base ブランチの先頭は、ブランチの情報から取得します。ユーザーの修正の依頼の記録より前の確認は、組が同じでも無効です（`waiting_consistency`、`user_revision_requested`）。依頼の内容によって、PR の目的が変わることがあるためです。
 - **整合性の指摘への対応** — 指摘が残っていて、対応の記録がない間は、`waiting_fix`（`consistency_findings`）を返します。修正を push すると、`waiting_review` に戻ります。push しないで対応を記録した場合（反論など）は、`waiting_consistency`（`consistency_answered`）を返します。`consistency.followup` に出すのは、確認の記録より後にあり、`workflow_id` が同じで、`reviewed_head_sha` が確認の記録の `head_sha` と一致する、最も新しい対応の記録です。状態を決めるときに対応として扱うのは、その `result_head_sha` が現在の `HEAD` と一致する場合（`followup_for_current_head`）だけです。
 - **同じ依頼への答え** — ヘルパーが投稿した答えには、依頼識別子の行があります。同じ依頼識別子の答えが複数ある場合は、最初の 1 件だけを使います。後の答えは、`diagnostics` に `repeated_request` として出します。
 - **追い越された答え** — 依頼識別子は、依頼が応えた投稿の ID を含めて計算した値です。`status` は、答えより前にある最も新しい信頼できる投稿と、外からの判定から、同じ計算をやり直します。値が合わない答えは、その投稿か判定を知らない依頼への答えなので、使いません（`diagnostics` に `outdated_request` として出します）。判定は、その前のもののままになり、追い越した投稿は `later_feedback` と `request.responds_to` に、追い越した判定は `request.outside_decision` に残ります。記録の `HEAD`、base、`workflow_id`、種類と合わない依頼識別子も、同じ扱いです。依頼識別子の行がない記録（ヘルパーを通さずに投稿されたレビュー）は、これまでどおりに読みます。
@@ -96,7 +96,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 ユーザーが最終確認で修正を依頼したときに、`dev-cycle` が PR に残す記録（`coding-agent-revision-request:v1`）です。項目は、ユーザーが見た資料の対象の版（`head_sha`）だけです。依頼の内容は、記録の上の本文に書きます。書き方は、Skill の [`references/final-confirmation.md`](../skills/dev-cycle/references/final-confirmation.md) にあります。承認は記録しません。マージそのものが、承認の記録になります。
 
-- 依頼の記録は、整理の周の区切りになります。それより前の整理の記録は数えないので、次の承認の後に、もう一度整理を求めます（上の「整理」）。
+- 依頼の記録は、整理と整合性の確認の周の区切りになります。それより前の整理の記録と整合性の確認は数えないので、次の承認の後に、もう一度整理と整合性の確認を求めます（上の「整理」と「整合性の確認」）。push する変更がない場合も同じです。
 - 依頼の記録が現在の `HEAD` を対象にしていて、その後にレビュー記録がない間は、`waiting_fix`（`user_revision_requested`）を返します（上の「ユーザーの修正の依頼」）。
 
 ### できないこと
