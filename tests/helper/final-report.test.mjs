@@ -442,6 +442,17 @@ test("material that was edited is still named, so that the next material can lin
     assert.equal(result.events.find((event) => event.id === "issue_comment:108").created_at > result.events.find((event) => event.id === MATERIAL).created_at, true);
     assert.deepEqual([result.state, result.next], ["ready", "final_confirmation"]);
   }
+  // The material before can also be newer than the one in use: A was
+  // replaced by B, the run ended before A was retired, and B was edited. A
+  // is still current, and the one posted last is B, which the diagnostics
+  // name. Whether B was edited, or that could not be read, is told apart.
+  for (const [edited, reason] of [[true, "edited"], [null, "edit_status_unknown"]]) {
+    const result = state([...settled, text(finalReport()), { body: text(finalReport()), edited }]);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated], [[MATERIAL], []], reason);
+    assert.deepEqual(named(result), [["issue_comment:104", "untrusted_record", [reason]]]);
+    const posted = (id) => result.events.find((event) => event.id === id).created_at;
+    assert.equal(posted("issue_comment:104") > posted(MATERIAL), true);
+  }
   // A record from someone who cannot push is named with that reason, also
   // when it was edited: it is no material, and nothing links it.
   for (const override of [{ author: "outsider" }, { author: "outsider", edited: true }, { author: "helper[bot]", author_type: "Bot", edited: true }]) {
