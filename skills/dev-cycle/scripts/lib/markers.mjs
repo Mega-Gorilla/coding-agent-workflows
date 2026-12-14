@@ -10,6 +10,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const EVENT = /^(?:none|(?:issue_comment|pull_review|review_comment):[1-9][0-9]*)$/;
 const ISSUE_VERSION = /^sha256:[0-9a-f]{64}$/;
 const ISSUE_NUMBER = /^[1-9][0-9]{0,9}$/;
+const COMMENT = /^issue_comment:[1-9][0-9]*$/;
+// The name of a branch, as far as a record needs it: one word.
+const BRANCH = /^[^\s\x00-\x1f\x7f]{1,255}$/;
 
 // Whether a value is the version of an Issue that `status` computes.
 export function isIssueVersion(value) {
@@ -27,6 +30,10 @@ function oneOf(...values) {
 
 function matches(pattern, label) {
   return (value) => (pattern.test(value) ? null : `must be ${label}`);
+}
+
+function noneOr(pattern, label) {
+  return (value) => (value === "none" || pattern.test(value) ? null : `must be ${label}`);
 }
 
 // `none` or a comma-separated list of `<prefix><n>=<value>` with no duplicate id.
@@ -175,6 +182,23 @@ const SCHEMAS = {
   "revision-request": {
     fields: {
       head_sha: sha,
+    },
+  },
+  // In the comment that holds the final confirmation material
+  // (references/final-confirmation.md): the versions it is for, the branch
+  // the pull request goes into, and the records it was written from. It
+  // approves nothing and answers nothing.
+  "final-report": {
+    fields: {
+      head_sha: sha,
+      base_sha: sha,
+      base_ref: matches(BRANCH, "the name of a branch"),
+      // The comment of the code review it rests on.
+      review_event: matches(COMMENT, "the id of a comment"),
+      // That of the consistency check, or `none` when the check was skipped.
+      consistency_event: noneOr(COMMENT, "none or the id of a comment"),
+      // That of the user's latest revision request, or `none`.
+      revision_event: noneOr(COMMENT, "none or the id of a comment"),
     },
   },
 };

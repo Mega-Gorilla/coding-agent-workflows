@@ -1,0 +1,244 @@
+// The final confirmation material is a comment on the pull request that
+// carries the record `coding-agent-final-report:v1`. `status` reads it, and
+// it must change nothing that the reviews decide (Issue #62, stage 1).
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
+import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { BASE, BASE2, HEAD, MERGE_BASE, NEWER, OLD, WF2, cleanup, consistency, finalReport, marker, review, revisionRequest, snapshot } from "./fixtures.mjs";
+
+const state = (comments, overrides) => computeStatus(snapshot(comments, overrides));
+// A pull request that is ready: its comments are 100, 101, and 102, and the
+// material posted next is 103.
+const settled = [review("approved"), cleanup("clean"), consistency("approved")];
+const MATERIAL = "issue_comment:103";
+const text = (record) => `## 最終確認の資料\n\n> 承認は、チャットでの発言だけから受けます。\n\n### 概要\n\nこの関数は、空の入力で落ちます。直しますか。\n\n${record}\n\nImplementer: Claude (model unknown)\n`;
+// Everything a review, a fix, or a merge is decided from.
+const decided = ({ state: name, state_reasons, next, request, review: code, followup, cleanup: cleaned, consistency: check, user_requests, later_feedback, unexpected_decisions, ready_if_consistency_is_skipped }) =>
+  ({ name, state_reasons, next, request, code, followup, cleaned, check, user_requests, later_feedback, unexpected_decisions, ready_if_consistency_is_skipped });
+
+test("the record of the material names the versions and the records it was written from", () => {
+  const [found, ...more] = parseMarkers(text(finalReport()));
+  assert.deepEqual([found.type, found.valid, found.errors, more], ["final-report", true, [], []]);
+  assert.deepEqual(found.data, { head_sha: HEAD, base_sha: BASE, base_ref: "main", review_event: "issue_comment:100", consistency_event: "issue_comment:102", revision_event: "none" });
+  for (const fields of [{ consistency_event: "none" }, { revision_event: "issue_comment:9" }, { base_ref: "release/2.x" }]) {
+    assert.equal(parseMarkers(finalReport(fields))[0].valid, true, JSON.stringify(fields));
+  }
+  for (const fields of [
+    { head_sha: "abc1234" },
+    { base_sha: "none" },
+    { base_ref: "" },
+    { base_ref: "two words" },
+    // The material rests on a code review, always.
+    { review_event: "none" },
+    { review_event: "pull_review:5" },
+    { review_event: "100" },
+    { consistency_event: "skipped" },
+    { revision_event: "" },
+    { approved: "yes" },
+  ]) {
+    assert.equal(parseMarkers(finalReport(fields))[0].valid, false, JSON.stringify(fields));
+  }
+  const { review_event: _, ...partial } = parseMarkers(finalReport())[0].data;
+  assert.equal(parseMarkers(marker("final-report", partial))[0].valid, false);
+});
+
+test("material that is posted changes nothing the reviews decide, and nothing a request responds to", () => {
+  const before = state(settled);
+  const after = state([...settled, text(finalReport())]);
+  assert.deepEqual(decided(after), decided(before));
+  assert.deepEqual([after.state, after.next, after.later_feedback, after.request.responds_to], ["ready", "final_confirmation", [], "issue_comment:101"]);
+  assert.deepEqual(after.final_reports, { basis: { head_sha: HEAD, base_sha: BASE, base_ref: "main", review_event: "issue_comment:100", consistency_event: "issue_comment:102", revision_event: "none" }, current: [MATERIAL], outdated: [] });
+  assert.deepEqual(after.events.at(-1), { id: MATERIAL, author: "maintainer", created_at: "2026-01-01T00:03:00Z", trusted: true, reasons: [], records: ["final-report"], used: true });
+  assert.deepEqual(after.diagnostics, []);
+  // At every other point of the flow as well: while findings are open, while
+  // a fix waits for its review, and while a cleanup or a check is due.
+  for (const history of [[], [review("changes_requested", "F1=open")], [review("approved")], [review("approved"), cleanup("clean")], [review("blocked")]]) {
+    assert.deepEqual(decided(state([...history, text(finalReport())])), decided(state(history)), JSON.stringify(history.length));
+  }
+});
+
+test("material posted while the reviewer waits for an answer is no answer to the question", () => {
+  const asked = [review("commented")];
+  const open = state([...asked, text(finalReport())]);
+  assert.deepEqual([open.state, open.state_reasons, open.next], ["waiting_fix", ["question_open"], "answer"]);
+  assert.deepEqual(decided(open), decided(state(asked)));
+  // The same text without the record is read as the answer, which is what
+  // happened before there was a record.
+  const plain = state([...asked, text("")]);
+  assert.deepEqual([plain.state, plain.state_reasons], ["waiting_review", ["answer_recorded"]]);
+  // The answer that follows is still the post to respond to.
+  const answered = state([...asked, text(finalReport()), "はい、空の入力も渡されます。"]);
+  assert.deepEqual([answered.state_reasons, answered.request.responds_to, answered.later_feedback], [["answer_recorded"], "issue_comment:102", ["issue_comment:102"]]);
+});
+
+test("an answer of the helper to a request written before the material is still placed after it", () => {
+  const fields = { repository: "example/project", number: 7, kind: "code", head_sha: HEAD, base_sha: null, merge_base_sha: MERGE_BASE, previous_review: "none", workflow_id: "new", outside_decision: "none" };
+  const posted = (respondsTo) => `${review("approved")}\n\nReviewer: Codex (model unknown)\n\n${requestIdLine(requestId({ ...fields, responds_to: respondsTo }))}\n`;
+  const used = state([text(finalReport()), posted("none")]);
+  assert.deepEqual([used.state, used.review.latest.event, used.diagnostics], ["approved_waiting_cleanup", "issue_comment:101", []]);
+  // An ordinary comment in that place overtakes the answer, as before.
+  const overtaken = state(["先に、この点を見てください。", posted("none")]);
+  assert.deepEqual([overtaken.review.latest, overtaken.diagnostics.map((entry) => entry.problem)], [null, ["outdated_request"]]);
+});
+
+test("a malformed record of the material hides nothing that the comment says", () => {
+  const twice = `${finalReport()}\n\n${finalReport()}`;
+  for (const [record, problem] of [
+    [finalReport({ head_sha: "abc1234" }), "malformed_record"],
+    [finalReport({ review_event: "none" }), "malformed_record"],
+    [finalReport({ approved: "yes" }), "malformed_record"],
+    [finalReport().replace("revision_event: none\n", ""), "malformed_record"],
+    [finalReport().replace(":v1", ":v2"), "unknown_record"],
+    [twice, "multiple_records"],
+  ]) {
+    // After an approval, the comment is among those the agent reads.
+    const result = state([...settled, text(record)]);
+    assert.deepEqual([result.later_feedback, result.request.responds_to, result.final_reports.current, result.final_reports.outdated], [[MATERIAL], MATERIAL, [], []], problem);
+    assert.deepEqual(result.diagnostics.map((entry) => entry.problem), [problem]);
+    assert.equal(result.events.at(-1).used, false);
+    // And it is read as the answer to a question, as any comment is.
+    const reply = state([review("commented"), text(record)]);
+    assert.deepEqual([reply.state_reasons, reply.later_feedback], [["answer_recorded"], ["issue_comment:101"]], problem);
+  }
+  // A formal review that asks for changes is not hidden by a record either.
+  const formal = { id: "pull_review:900", kind: "pull_review", rest_id: 900, node_id: "review900", author: "maintainer", author_type: "User", created_at: "2026-01-01T01:00:00Z", updated_at: null, edited: false, body: text(finalReport()), review_state: "CHANGES_REQUESTED", commit_id: HEAD };
+  const base = snapshot(settled);
+  const blocked = computeStatus({ ...base, events: [...base.events, formal] });
+  assert.deepEqual([blocked.state_reasons, blocked.later_feedback, blocked.final_reports.current], [["formal_review_requests_changes"], ["pull_review:900"], []]);
+});
+
+test("a record of the material from someone who cannot be trusted makes no material", () => {
+  const trusted = state([...settled, text(finalReport())]);
+  for (const override of [{ author: "outsider" }, { author: "stranger" }, { author: "helper[bot]", author_type: "Bot" }, { author: null }]) {
+    const result = state([...settled, { body: text(finalReport()), ...override }]);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated], [[], []], JSON.stringify(override));
+    assert.deepEqual(decided(result), decided(state(settled)));
+    assert.deepEqual([result.events.at(-1).trusted, result.events.at(-1).used], [false, false]);
+    assert.deepEqual(result.diagnostics.map((entry) => [entry.problem, entry.record]), [["untrusted_record", "final-report"]]);
+    assert.notDeepEqual(result.final_reports, trusted.final_reports);
+  }
+});
+
+test("a record of the material next to a review or a consistency record is neither material nor an approval", () => {
+  const withReview = state([`${review("approved")}\n\n${finalReport({ consistency_event: "none" })}`]);
+  assert.deepEqual([withReview.state, withReview.state_reasons, withReview.review.latest], ["waiting_review", ["no_review_record"], null]);
+  assert.deepEqual([withReview.final_reports.current, withReview.final_reports.outdated, withReview.later_feedback], [[], [], []]);
+  assert.deepEqual(withReview.diagnostics.map((entry) => entry.problem), ["multiple_records"]);
+  // The order of the two in the comment does not matter.
+  assert.equal(state([`${finalReport({ consistency_event: "none" })}\n\n${review("approved")}`]).state, "waiting_review");
+  const withCheck = state([review("approved"), cleanup("clean"), `${consistency("approved")}\n\n${finalReport()}`]);
+  assert.deepEqual([withCheck.state, withCheck.consistency.record, withCheck.final_reports.current], ["waiting_consistency", null, []]);
+  assert.deepEqual(withCheck.diagnostics.map((entry) => entry.problem), ["multiple_records"]);
+  // Nor does it carry a request of the user for changes, or a cleanup.
+  const withRequest = state([...settled, `${revisionRequest()}\n\n${finalReport()}`]);
+  assert.deepEqual([withRequest.state, withRequest.final_reports.current], ["ready", []]);
+  const withCleanup = state([review("approved"), `${cleanup("clean")}\n\n${finalReport({ consistency_event: "none" })}`]);
+  assert.deepEqual([withCleanup.state, withCleanup.final_reports.current], ["approved_waiting_cleanup", []]);
+});
+
+test("a record of the material shown in a code block is an explanation, not material", () => {
+  for (const fence of ["```", "~~~", "````"]) {
+    const explained = `資料には、次の記録を付けます。\n\n${fence}html\n${finalReport()}\n${fence}\n\n形が違っていたら、教えてください。`;
+    const result = state([...settled, explained]);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated], [[], []], fence);
+    // It is an ordinary comment: the agent reads it, and a request responds to it.
+    assert.deepEqual([result.later_feedback, result.request.responds_to, result.events.at(-1).records, result.diagnostics], [[MATERIAL], MATERIAL, [], []], fence);
+  }
+});
+
+test("material that was edited is not the material for the pair any more", () => {
+  for (const edited of [true, null]) {
+    const result = state([...settled, { body: text(finalReport()), edited }]);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated], [[], []], String(edited));
+    assert.deepEqual(decided(result), decided(state(settled)));
+    assert.deepEqual(result.diagnostics.map((entry) => [entry.problem, entry.record]), [["untrusted_record", "final-report"]]);
+    // So new material is posted, and that is the one in use.
+    const again = state([...settled, { body: text(finalReport()), edited }, text(finalReport())]);
+    assert.deepEqual(again.final_reports.current, ["issue_comment:104"]);
+  }
+});
+
+test("material posted before the connection was lost is found again, so that it is not posted twice", () => {
+  // Nothing on this computer says that the post went through: GitHub does.
+  assert.deepEqual(state(settled).final_reports.current, []);
+  const posted = state([...settled, text(finalReport())]);
+  assert.deepEqual(posted.final_reports.current, [MATERIAL]);
+  // The same answer from the same records, however often it is asked.
+  assert.deepEqual(state([...settled, text(finalReport())]).final_reports, posted.final_reports);
+  // A second post of it shows as a second one, oldest first.
+  assert.deepEqual(state([...settled, text(finalReport()), text(finalReport())]).final_reports.current, [MATERIAL, "issue_comment:104"]);
+});
+
+test("material for a head, a base, or a base branch that changed while it was posted is out of date", () => {
+  const comments = [...settled, text(finalReport())];
+  const moved = [
+    [{ pr: { ...snapshot().pr, head_sha: NEWER } }, "review", "head_sha", NEWER],
+    [{ base_sha: BASE2 }, "consistency", "base_sha", BASE2],
+    [{ pr: { ...snapshot().pr, base_ref: "release" } }, "final_confirmation", "base_ref", "release"],
+  ];
+  for (const [overrides, next, field, value] of moved) {
+    const result = state(comments, overrides);
+    assert.deepEqual([result.final_reports.current, result.final_reports.outdated, result.next], [[], [MATERIAL], next], field);
+    assert.equal(result.final_reports.basis[field], value);
+  }
+  // While the tip of the base branch cannot be read, no material is current.
+  const unknown = state(comments, { base_sha: null, merge_base_sha: null });
+  assert.deepEqual([unknown.final_reports.basis.base_sha, unknown.final_reports.current, unknown.final_reports.outdated], [null, [], [MATERIAL]]);
+  // Material for an earlier head stays listed when the new head has its own.
+  const head = { pr: { ...snapshot().pr, head_sha: NEWER } };
+  const round = [review("approved", "none", { workflow_id: WF2, head_sha: NEWER }), cleanup("clean", { before_head_sha: NEWER, after_head_sha: NEWER }), consistency("approved", { workflow_id: WF2, head_sha: NEWER })];
+  const next = text(finalReport({ head_sha: NEWER, review_event: "issue_comment:104", consistency_event: "issue_comment:106" }));
+  const renewed = state([...comments, ...round, next], head);
+  assert.deepEqual([renewed.state, renewed.final_reports.current, renewed.final_reports.outdated], ["ready", ["issue_comment:107"], [MATERIAL]]);
+});
+
+test("the same pair gets new material once the records it is written from changed", () => {
+  // The user asked for a change that needs no push: the pair stays, and the
+  // review, the cleanup, and the check are made again.
+  const asked = [...settled, text(finalReport()), revisionRequest()];
+  const waiting = state(asked);
+  assert.deepEqual([waiting.state_reasons, waiting.final_reports.current, waiting.final_reports.outdated], [["user_revision_requested"], [], [MATERIAL]]);
+  const again = [...asked, review("approved", "none", { workflow_id: WF2 }), cleanup("clean"), consistency("approved", { workflow_id: WF2 })];
+  const ready = state(again);
+  assert.deepEqual([ready.state, ready.target.head_sha, ready.target.base_sha], ["ready", HEAD, BASE]);
+  assert.deepEqual(ready.final_reports, { basis: { head_sha: HEAD, base_sha: BASE, base_ref: "main", review_event: "issue_comment:105", consistency_event: "issue_comment:107", revision_event: "issue_comment:104" }, current: [], outdated: [MATERIAL] });
+  // The material written from them is another one than the first, and
+  // sending the first once more does not stand in for it.
+  const resent = state([...again, text(finalReport())]);
+  assert.deepEqual([resent.final_reports.current, resent.final_reports.outdated], [[], [MATERIAL, "issue_comment:108"]]);
+  const renewed = state([...again, text(finalReport(ready.final_reports.basis))]);
+  assert.deepEqual([renewed.final_reports.current, renewed.final_reports.outdated, renewed.state], [["issue_comment:108"], [MATERIAL], "ready"]);
+  // Each of the three records counts by itself.
+  for (const field of ["review_event", "consistency_event", "revision_event"]) {
+    const other = state([...again, text(finalReport({ ...ready.final_reports.basis, [field]: "issue_comment:99" }))]);
+    assert.deepEqual(other.final_reports.current, [], field);
+  }
+});
+
+test("material for a small change names that the consistency check was skipped", () => {
+  const small = [review("approved"), cleanup("clean")];
+  const skipped = state([...small, text(finalReport({ consistency_event: "none" }))]);
+  assert.deepEqual([skipped.next, skipped.ready_if_consistency_is_skipped, skipped.final_reports.basis.consistency_event, skipped.final_reports.current], ["consistency", true, "none", ["issue_comment:102"]]);
+  // A check that was made meanwhile is a record the material does not name.
+  const checked = state([...small, text(finalReport({ consistency_event: "none" })), consistency("approved")]);
+  assert.deepEqual([checked.final_reports.basis.consistency_event, checked.final_reports.current, checked.final_reports.outdated], ["issue_comment:103", [], ["issue_comment:102"]]);
+  // Without a code review nothing can be current.
+  const early = state([text(finalReport({ consistency_event: "none" }))]);
+  assert.deepEqual([early.final_reports.basis.review_event, early.final_reports.current, early.final_reports.outdated], [null, [], ["issue_comment:100"]]);
+});
+
+test("the material is still listed once the pull request is merged, and means nothing on an Issue", () => {
+  const merged = state([...settled, text(finalReport())], { pr: { ...snapshot().pr, state: "merged" } });
+  assert.deepEqual([merged.state, merged.final_reports.current], ["merged", [MATERIAL]]);
+  // The merge moved the base branch on: the material the user approved is
+  // then listed as out of date, and stays on the pull request.
+  const moved = state([...settled, text(finalReport())], { pr: { ...snapshot().pr, state: "merged" }, base_sha: OLD });
+  assert.deepEqual([moved.final_reports.current, moved.final_reports.outdated], [[], [MATERIAL]]);
+  const { events, permissions, edit_source } = snapshot([text(finalReport())]);
+  const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source });
+  assert.equal("final_reports" in issue, false);
+  assert.deepEqual([issue.events[0].used, issue.diagnostics], [false, [{ event: "issue_comment:100", problem: "record_not_for_issue", record: "final-report" }]]);
+});

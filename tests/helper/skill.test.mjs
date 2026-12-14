@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { BASE, HEAD, MERGE_BASE, REQ, WF, cleanup, consistency, review, snapshot } from "./fixtures.mjs";
+import { BASE, HEAD, MERGE_BASE, REQ, WF, cleanup, consistency, review, revisionRequest, snapshot } from "./fixtures.mjs";
 
 const read = async (path) => (await readFile(new URL(`../../${path}`, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
@@ -462,8 +462,9 @@ test("the Skill names only fields that status returns", async () => {
   const result = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]));
   const { events, permissions, edit_source } = snapshot();
   const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source });
-  const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust|pull_requests)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
+  const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust|pull_requests|final_reports)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
   assert.ok(named.has("consistency.findings") && named.has("review.findings") && named.has("target.issue_version") && named.has("pull_requests.current"));
+  assert.ok(named.has("final_reports.basis") && named.has("final_reports.current") && named.has("final_reports.outdated"));
   // A field of an Issue is named for an Issue, and every other one for a pull request.
   const has = (root, path) => {
     let at = root;
@@ -664,7 +665,7 @@ test("the merge waits for the user's approval of the material, and is pinned to 
   assert.ok(finish.includes("whether to merge that SHA into that branch"));
   // The material is shown only for the pair it was made for, and the last
   // check comes after everything pr-merge does before a merge.
-  assert.ok(finish.includes("Right before you show it, whether you publish it, update it, or write it in the conversation, run `status` again and check everything that step 3 checks"));
+  assert.ok(finish.includes("Right before you post it, run `status` again and check everything that step 3 checks, against the pair in the material"));
   assert.ok(approval.includes("First do what [../pr-merge/SKILL.md](../pr-merge/SKILL.md) asks before merging"));
   assert.ok(approval.includes("Then, right before the merge request, with nothing left to do or wait for in between, run `status` again"));
   assert.ok(merge.includes("finish everything under Before merging first"));
@@ -710,6 +711,225 @@ test("the material has the seven headings of the plan, and the records it needs"
   assert.ok(line(skill, "| `consistency` |").includes("It is false once a check is on record"));
 });
 
+// The comment of the reference, as an agent would fill it in for a pull
+// request whose comments are a review, a cleanup, and a consistency check.
+async function material(fields = {}) {
+  const reference = await read("skills/dev-cycle/references/final-confirmation.md");
+  const [, template] = /```markdown\n(## 最終確認の資料\n[\s\S]*?)\n```/.exec(reference);
+  const values = { head_sha: HEAD, base_sha: BASE, base_ref: "main", review_event: "issue_comment:100", consistency_event: "issue_comment:102", revision_event: "none", ...fields };
+  const body = Object.entries(values).reduce((filled, [key, value]) => filled.replace(new RegExp(`^${key}: <${key}>$`, "m"), `${key}: ${value}`), template);
+  return { reference, template, body };
+}
+
+test("the material is a comment with the seven headings, read at three depths, that says where an approval comes from", async () => {
+  const { reference, template, body } = await material();
+  // What the user reads first: that the comment approves nothing.
+  const lines = template.split("\n");
+  assert.deepEqual(lines.slice(0, 3), ["## 最終確認の資料", "", "> 承認は、チャットでの発言だけから受けます。このコメントへの返信やリアクションは、承認になりません。"]);
+  // Then when it was made, what it is for, what it was written from, and
+  // the material before it.
+  const top = template.slice(0, template.indexOf("### 概要"));
+  for (const start of ["- 作成: <", "- 対象の版: <head_sha>（マージ先: <base branch>、その先頭: <base_sha>）", "- もとにした記録: <", "- 前の資料: <"]) {
+    assert.ok(line(top, start), start);
+  }
+  for (const part of ["コードレビューのコメントへのリンク", "整合性の確認のコメントへのリンク", "省いた場合は", "ユーザーの修正の依頼のコメントへのリンク"]) {
+    assert.ok(line(top, "- もとにした記録:").includes(part), part);
+  }
+  assert.ok(line(top, "- 前の資料:").includes("前回から変わった点"));
+  // The seven headings, in the order of the plan, and nothing folded but
+  // the course of the reviews.
+  assert.deepEqual([...template.matchAll(/^### (\S+)$/gm)].map((match) => match[1]), ["概要", "目的", "実装内容", "結果", "検証", "経過", "確認点"]);
+  const folded = /<details>\n<summary>[^<]+<\/summary>\n([\s\S]*?)\n<\/details>/.exec(template);
+  assert.ok(template.indexOf("### 経過") < folded.index && folded.index < template.indexOf("### 確認点"));
+  assert.equal(template.match(/<details>/g).length, 1);
+  assert.ok(line(template.slice(template.indexOf("### 概要")), "<見直しがあれば、先頭にその説明。").includes("結論、できるようになること、決めること、検証の要約"));
+  assert.ok(line(template.slice(template.indexOf("### 検証")), "<実行したコマンドと結果。").includes("数値には、確かめた人、対象の版、元の記録へのリンクを添える"));
+  assert.match(template.trimEnd().split("\n").at(-1), /^Implementer: Claude \(<model>\)$/);
+  // The three depths, and what may not be folded.
+  const depths = section(reference, "Three depths");
+  for (const start of ["| 10 seconds |", "| 1 to 2 minutes |", "| When needed |"]) {
+    assert.ok(line(depths, start), start);
+  }
+  assert.ok(line(depths, "| When needed |").includes("`<details>`"));
+  assert.ok(depths.includes("The top alone has to be enough to see the conclusion, what is to be decided, and how far it was validated."));
+  assert.ok(depths.includes("never fold 確認点 or anything the decision rests on"));
+  // The template has headings of its own, so the rules are what follows it.
+  const rules = reference.slice(reference.indexOf(template) + template.length, reference.indexOf("\n### Figures\n"));
+  for (const part of [
+    "Keep the line under the title as it is: an approval comes only from the user's words in the conversation.",
+    "Give the day and the time it was made, with the time zone",
+    "link the newest of it, the last entry of `final_reports.outdated`, and say in that line what changed since",
+    "Next to every number in a figure or a table, say who checked it, on which version, and link the record it comes from",
+    "A number without a source is left out.",
+  ]) {
+    assert.ok(rules.includes(part), part);
+  }
+  // The record it carries is one that status reads as the material for the pair.
+  const [record, ...more] = parseMarkers(body);
+  assert.deepEqual([record.type, record.valid, record.errors, more], ["final-report", true, [], []]);
+  const settled = [review("approved"), cleanup("clean"), consistency("approved")];
+  const before = computeStatus(snapshot(settled));
+  const after = computeStatus(snapshot([...settled, body]));
+  assert.deepEqual(Object.keys(record.data), Object.keys(before.final_reports.basis));
+  assert.deepEqual([after.final_reports.current, after.state, after.later_feedback, after.request], [["issue_comment:103"], before.state, before.later_feedback, before.request]);
+  // The reference names every field, and where its value comes from.
+  const fields = section(reference, "The record");
+  assert.ok(fields.includes("Copy its six values from `final_reports.basis` of the `status` you ran right before posting."));
+  for (const key of Object.keys(record.data)) {
+    assert.match(fields, new RegExp(`^\\| [^|]*\`${key}\``, "m"), key);
+  }
+  for (const part of [
+    "an author who can push to the repository and that was not edited",
+    "The record makes the comment no answer, no approval, and no decision.",
+    "leaves it out of `later_feedback`, takes it for no answer to a reviewer's question, and names it in no request as the post to respond to",
+    "A record that is malformed, or more than one record in the comment, sets nothing apart",
+    "With a review record or a consistency record next to it, neither of the two is used.",
+    "Whether the material is right is yours to see to.",
+  ]) {
+    assert.ok(fields.includes(part), part);
+  }
+});
+
+test("the material is fitted to the size, drawn where a figure says more, and checked before it is public", async () => {
+  const { reference } = await material();
+  const size = section(reference, "How much");
+  assert.ok(size.includes("| Part | 小 | 中 | 大 |"));
+  assert.ok(line(size, "| The summary, the validation, and what is not verified |").endsWith("| Always | Always | Always |"));
+  assert.ok(line(size, "| Mermaid figures |").endsWith("| If needed | Recommended | Recommended |"));
+  assert.ok(line(size, "| Charts |").endsWith("| As a rule none | If needed | Recommended |"));
+  assert.ok(line(size, "| A private page |").endsWith("| As a rule none | Optional | Optional |"));
+  assert.ok(size.includes("No number of figures or of lines is fixed"));
+  assert.ok(size.includes("The seven headings stay for every size"));
+  const figures = section(reference, "Figures");
+  for (const part of ["A Mermaid flowchart or state diagram", "A Mermaid sequence diagram", "A Mermaid chart", "a `#` in a message cuts the text off there", "`plotColorPalette`", "draw only what the records show", "Never commit one to the branch for the material: a new HEAD needs its reviews again."]) {
+    assert.ok(figures.includes(part), part);
+  }
+  const check = section(reference, "Before posting");
+  for (const part of [
+    "In a public repository anyone can read the comment from the moment it is posted, and an edit leaves the earlier text in its history.",
+    "the figures and the folded parts included",
+    "the name of the computer's user, a local path, or the ID of a chat of Claude or Codex",
+    "anything of a private repository, a credential, or anything of an internal network",
+    "what the user said in private",
+    "say in the comment that a part is kept private",
+  ]) {
+    assert.ok(check.includes(part), part);
+  }
+  // The Skill has the check as a step of its own, before the post.
+  const finish = section(await read("skills/dev-cycle/SKILL.md"), "Finish");
+  const [before] = finish.split("Post it in this order:");
+  for (const part of [
+    "It is one comment on the pull request, and it stays there after the merge",
+    "- at its top: that only the user's words in the conversation approve the merge, when it was made, the records it was written from, and, when material was posted before, a link to the newest of it and what changed since;",
+    "so that the top alone gives the conclusion, what the user decides, and the validation in short, with the details folded",
+    "with the source next to every number",
+    "as long as the size of the change needs, also for size 小 and for a pull request that changes documents only",
+    "A private page is made only for what the comment cannot hold.",
+    "So before you post it, check it against the list in the reference: no name of the computer's user, no local path, no chat ID, nothing of a private repository, no credential, nothing of an internal network, and nothing the user said in private.",
+  ]) {
+    assert.ok(before.includes(part), part);
+  }
+  // A private page is the only thing deleted after the merge.
+  const page = section(reference, "A private page");
+  for (const part of ["Make one only for what the comment cannot hold", "Never change who can see it.", "Delete it after the merge, with the user's confirmation. Keep it when the merge fails."]) {
+    assert.ok(page.includes(part), part);
+  }
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  assert.ok(section(skill, "Authorization").includes("and deleting a private page you made for the final confirmation."));
+  assert.ok(section(skill, "Approval and the merge").includes("The material stays."));
+  assert.ok(!/since the material goes away|update the material in the same place|write it in the conversation/.test(skill));
+});
+
+test("the material is posted once for a pair and its records, read back, and never used for a pair it was not made for", async () => {
+  const finish = section(await read("skills/dev-cycle/SKILL.md"), "Finish");
+  const steps = finish.slice(finish.indexOf("Post it in this order:"), finish.indexOf("Then report in Japanese:"));
+  const has = (start, ...parts) => parts.forEach((part) => assert.ok(line(steps, start).includes(part), part));
+  has("1. Right before you post it,", "check everything that step 3 checks, against the pair in the material", "`final_reports.basis` names the pair, the base branch, and the records the material was written from", "If anything changed, post nothing, and go back to the Loop.");
+  // What a lost connection leaves is found on GitHub, and is not posted again.
+  has("2. If `final_reports.current` names a comment,", "is posted already, by an earlier run or by a post whose result never reached you", "Post nothing: read that comment, and go on with it.", "If it names more than one, go on with the newest");
+  has("3. Otherwise post it once, with its record.", "When the post fails, or you cannot tell whether it went through, run `status` before anything else, and post again only if `final_reports.current` is still empty.");
+  // What moved while it was posted is not asked about.
+  has("4. Then read GitHub again:", "go on only if `final_reports.current` names your comment and no other, and everything that step 3 checks still holds for the pair in the material", "`status` lists the comment in `final_reports.outdated`: ask for no approval with it, and go back to the Loop.");
+  const order = ["1. Right before you post it,", "2. If `final_reports.current` names a comment,", "3. Otherwise post it once,", "4. Then read GitHub again:"].map((start) => steps.indexOf(start));
+  assert.ok(!order.includes(-1));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  const kept = line(steps, "Never edit material that is posted:");
+  for (const part of [
+    "`status` no longer uses an edited one",
+    "A new pair or another base branch gets new material in a new comment.",
+    "So do new records for the same pair, as after a change the user asked for that needed no push.",
+    "The earlier comments stay.",
+    "post the corrected one, which links to it and says what was wrong, and then add one line at the top of the wrong one that names the comment replacing it",
+  ]) {
+    assert.ok(kept.includes(part), part);
+  }
+  // What status says in each of those cases.
+  const settled = [review("approved"), cleanup("clean"), consistency("approved")];
+  const { body } = await material();
+  const posted = computeStatus(snapshot([...settled, body])).final_reports;
+  assert.deepEqual([posted.current, posted.outdated], [["issue_comment:103"], []]);
+  const moved = computeStatus(snapshot([...settled, body], { pr: { ...snapshot().pr, head_sha: "c".repeat(40) } }));
+  assert.deepEqual([moved.final_reports.current, moved.final_reports.outdated, moved.next], [[], ["issue_comment:103"], "review"]);
+  assert.deepEqual(computeStatus(snapshot([...settled, { body, edited: true }])).final_reports.current, []);
+  const asked = computeStatus(snapshot([...settled, body, revisionRequest()])).final_reports;
+  assert.deepEqual([asked.current, asked.outdated, asked.basis.revision_event], [[], ["issue_comment:103"], "issue_comment:104"]);
+  // The approval is for the material that was shown, and the merge record links it.
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const approval = section(skill, "Approval and the merge");
+  for (const part of [
+    "and neither is a reply or a reaction to the material",
+    "and that `final_reports.current` still names the material the user approved, and no other",
+    "the records it was written from changed, or it was edited: do not merge, go back to the Loop, post new material, and ask again",
+    "post the merge record on the pull request, with a link to the material the user approved",
+    "Then, if you made a private page, delete it, with the user's confirmation",
+  ]) {
+    assert.ok(approval.includes(part), part);
+  }
+  const changes = section(skill, "Changes the user asks for");
+  assert.ok(changes.includes("Then post new material, which names the request among the records it was written from, and ask again."));
+  assert.ok(changes.includes("`status` then lists it in `final_reports.outdated`"));
+  const { reference } = await material();
+  const merged = /\n## After the merge\n([\s\S]*)$/.exec(reference)[1];
+  const [, record] = /```markdown\n(## マージの記録[\s\S]*?)\n```/.exec(merged);
+  assert.ok(line(record, "- 承認の対象になった資料: <").includes("ユーザーが承認した資料のコメントへのリンク"));
+  assert.deepEqual(parseMarkers(record), []);
+  for (const part of ["the comment that `final_reports.current` named at the last `status` before the merge", "Note its link then", "Earlier material stays as well. Delete none of it."]) {
+    assert.ok(merged.includes(part), part);
+  }
+  // The comment is posted with the tool the agent has for it.
+  assert.ok(line(skill.slice(skill.indexOf("\n## Per-agent notes\n")), "| Post the final confirmation material |").includes("`gh pr comment`"));
+});
+
+test("the body of a pull request is written once, with a figure, and is not edited for the material", async () => {
+  const reference = await read("skills/dev-cycle/references/issue-link.md");
+  // The outline has headings of its own, so the part is cut by its neighbours.
+  const whole = reference.slice(reference.indexOf("\n## The whole body\n"), reference.indexOf("\n## Before the merge\n"));
+  const [, outline, ...more] = [...reference.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
+  assert.deepEqual(more, []);
+  assert.deepEqual([...outline.matchAll(/^## (.+)$/gm)].map((match) => match[1]), ["背景と目的", "対象 Issue", "範囲", "変更の前と後", "受け入れ条件", "対象外"]);
+  assert.match(outline, /## 変更の前と後\n\n```mermaid\nflowchart LR\n[^\n]+\n```\n/);
+  // The link record keeps its place, and its template stays the first one.
+  assert.ok(line(outline, "<上の「対象 Issue」の節と、結び付きの記録>"));
+  assert.ok(!/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #\d/i.test(outline), "no closing keyword");
+  for (const part of [
+    "Write all of it when you open the pull request",
+    "Show the change as a figure: what was there before, and what is there after.",
+    "a body is as public as a comment",
+    "The body is written once. After the pull request is opened, do not edit it for the final confirmation, for the result of a review, or to keep it up to date",
+    "go into the final confirmation material, a comment",
+    "An edited body takes the pull request out of the flow that starts from its Issue (`body_edited`)",
+    "so an edit can also change what the merge closes",
+    "Edit it only for what cannot be said elsewhere: a wrong `scope` or link record, or a closing keyword that has to go",
+  ]) {
+    assert.ok(whole.includes(part), part);
+  }
+  // That an edit does take the pull request out of the flow from its Issue.
+  const status = await read("skills/dev-cycle/scripts/lib/status.mjs");
+  assert.ok(status.includes('reasons.push("body_edited")'));
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  assert.ok(section(skill, "Required instructions").includes("before writing the body of a pull request for an Issue, before editing the body of a pull request, and before updating an Issue after a merge"));
+});
+
 test("the Skill lists every command of the helper", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const bridge = await read("skills/dev-cycle/scripts/bridge.mjs");
@@ -740,7 +960,7 @@ test("a choice on the way is looked into first, and the user decides only what i
     "Every request after it gives the original terms next to the new ones, with the user's decision and where it was carried out",
     "or, for a change the user asked for at the final confirmation, into the comment on it (Changes the user asks for)",
     "what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify",
-    "For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, make a page with a figure",
+    "For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, put a figure into the request record, and check it before posting as you check the final confirmation material",
     "Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.",
     "The next code review request lists it under 「Claude が決めたこと」",
     "the final confirmation material lists it under 経過",
