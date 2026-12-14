@@ -638,3 +638,21 @@ node --test tests/helper/merge-base.test.mjs tests/helper/status.test.mjs tests/
 - 実際の GitHub の比較（`compare`）が返す `merge_base_commit` と、Git の `merge-base` が、実際の PR で一致すること。交差したマージの場面は、使い捨てのリポジトリだけで確かめた。
 - 実際の Codex が、案内の「PR 全体の差分の範囲」の行を写して答えること。この変更の PR のレビューは、導入済みの 0.10.0 のヘルパーで行ったので、この行を求めていない。0.11.0 を導入した後の最初の実際のレビューで確かめる。
 - 実際の Claude が、Skill の「Rework」の手順で、共通祖先の一致も確かめること。
+
+## 最終確認とマージの確かめ方（2026-12-14）
+
+子 H（[#23](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/23)）で、`dev-cycle` に最終確認とマージを加えた（[5.4](flow.md#54-ユーザーの最終確認とマージ)）。この変更で確かめたことは、次のとおりである。
+
+| 確かめたこと | 方法 |
+| --- | --- |
+| Skill と参照の文書の資料の見出しが、計画の 7 つの見出しと同じである | `tests/helper/skill.test.mjs` が、計画、Skill、`references/final-confirmation.md` の見出しを照合する |
+| 修正の依頼の記録の書き方が、ヘルパーの読む形である | 同じ試験が、参照の文書の例をヘルパーで読み、承認の後に投稿すると `waiting_fix`（`user_revision_requested`）になることを確かめる |
+| マージは、ユーザーの承認と、承認された SHA に結び付く | 同じ試験が、Skill の承認の決まり（会話の中のユーザーの言葉だけ、直前の `status` の照合、SHA の固定、`close`）と、`pr-merge` の `--match-head-commit` を確かめる |
+| Skill が、ヘルパーのすべてのコマンドを挙げる | 同じ試験が、`bridge.mjs` のコマンドの一覧と、Skill の表を照合する |
+
+`--match-head-commit` に承認された SHA を渡してマージが成功することは、[#58](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/58) のマージで確かめた。次は、試験運用（子 D、[#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24)）で確かめる。
+
+- 実際の Claude が、資料をアーティファクトのページで示し、同じページを更新し、マージの後に削除すること。アーティファクトを使えない環境で、リポジトリの外の HTML ファイルで示すこと。
+- 承認の後に push された場合に、GitHub がマージを拒み、Claude がループに戻ること。
+- マージの後に、`close` がプロジェクトのチャットに報告し、一時チャットを削除すること。
+- 修正の依頼の記録の後に、修正、レビュー、整理、整合性の確認がやり直され、資料が同じ場所で更新されること。

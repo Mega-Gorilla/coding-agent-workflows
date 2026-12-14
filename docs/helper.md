@@ -92,9 +92,12 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 - 結果は、依頼と同じ `workflow_id`、`items`、`required` を繰り返します。違う結果（`user_request_result_mismatch`）は使わず、依頼は未回答のままにします。`head_sha` は、違っていてもかまいません。
 - 同じ `request_id` の 2 件目の依頼（`repeated_user_request`）と、依頼のない結果（`user_request_result_without_request`）も使わず、`diagnostics` に出します。
 
-### まだ案の形で読んでいる記録
+### ユーザーの修正の依頼の記録
 
-`coding-agent-revision-request:v1`（ユーザーの修正の依頼）は、計画でも案の段階です。形式が確定したら、合わせて直します。
+ユーザーが最終確認で修正を依頼したときに、`dev-cycle` が PR に残す記録（`coding-agent-revision-request:v1`）です。項目は、ユーザーが見た資料の対象の版（`head_sha`）だけです。依頼の内容は、記録の上の本文に書きます。書き方は、Skill の [`references/final-confirmation.md`](../skills/dev-cycle/references/final-confirmation.md) にあります。承認は記録しません。マージそのものが、承認の記録になります。
+
+- 依頼の記録は、整理の周の区切りになります。それより前の整理の記録は数えないので、次の承認の後に、もう一度整理を求めます（上の「整理」）。
+- 依頼の記録が現在の `HEAD` を対象にしていて、その後にレビュー記録がない間は、`waiting_fix`（`user_revision_requested`）を返します（上の「ユーザーの修正の依頼」）。
 
 ### できないこと
 

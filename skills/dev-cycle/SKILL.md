@@ -1,12 +1,12 @@
 ---
 name: dev-cycle
-description: Take one GitHub pull request from Codex review through fixes, cleanup, and a consistency check until it is ready for the user's final decision. Use only when explicitly invoked; never merges.
+description: Take one GitHub pull request from Codex review through fixes, cleanup, and a consistency check to the user's final confirmation, and merge only the SHA the user approves. Use only when explicitly invoked.
 disable-model-invocation: true
 ---
 
 # Dev Cycle
 
-You implement and Codex reviews. Take one pull request through review, fixes, re-review, one cleanup after approval, and a consistency check. Stop when only the user's final decision is left.
+You implement and Codex reviews. Take one pull request through review, fixes, re-review, one cleanup after approval, and a consistency check. When only the user's final decision is left, show the material for it, and merge only what the user approves.
 
 A small helper reads the state from GitHub, starts Codex with fixed permissions, and posts its answer once. The helper makes no decisions. You make none on the reviewer's behalf: never edit, soften, or post a review yourself.
 
@@ -16,11 +16,12 @@ An explicit `/dev-cycle <target>` or `$dev-cycle <target>` invocation authorizes
 
 - the helper's checks and reviews. Each review runs Codex under the user's own account, and the helper posts the answer as a comment;
 - scoped edits, relevant validation, and normal commits and pushes to the pull request's branch;
-- follow-up, answer, and cleanup comments on that pull request, and records of requests to the user;
+- follow-up, answer, and cleanup comments on that pull request, records of requests to the user and of the changes the user asks for, and the summary after the merge;
 - behavior-preserving cleanup, with deletion only under the rules of `pr-cleanup`;
-- once the reviewer agreed to a rework (see Rework): edits of the linked Issue, and a new Issue for what moved out, in the same repository.
+- once the reviewer agreed to a rework (see Rework): edits of the linked Issue, and a new Issue for what moved out, in the same repository;
+- once the user approves the merge of one full SHA in this conversation (see Finish): that merge, pinned to that SHA as `pr-merge` does it, the report on the linked Issue that `pr-merge` makes, `close`, and deleting the final confirmation material you made.
 
-It does not authorize merge, close, force-push, history rewriting, branch deletion, unrelated changes, changes to the reviewer's permissions, or any write to another repository.
+It does not authorize any other merge, closing a pull request or Issue other than as `pr-merge` says, force-push, history rewriting, branch deletion, unrelated changes, changes to the reviewer's permissions, or any write to another repository.
 
 Do not run this Skill from implicit model selection. Codex is the reviewer here, so if you are Codex, stop and say that the implementing agent runs this Skill.
 
@@ -36,7 +37,8 @@ A kind of session is how Claude Code was started together with its permission mo
 
 1. Read [references/request.md](references/request.md) before writing a request to Codex.
 2. Read [references/user-request.md](references/user-request.md) before recording a request to the user.
-3. Follow [../pr-followup/SKILL.md](../pr-followup/SKILL.md) for every fix and [../pr-cleanup/SKILL.md](../pr-cleanup/SKILL.md) for the cleanup, with the references they require. Use the authorization above in place of theirs.
+3. Read [references/final-confirmation.md](references/final-confirmation.md) before making the final confirmation material, recording a change the user asks for, or writing what follows a merge.
+4. Follow [../pr-followup/SKILL.md](../pr-followup/SKILL.md) for every fix, [../pr-cleanup/SKILL.md](../pr-cleanup/SKILL.md) for the cleanup, and [../pr-merge/SKILL.md](../pr-merge/SKILL.md) for the merge, with the references they require. Use the authorization above in place of theirs.
 
 If a sibling Skill or a required reference is missing, stop and report it. Do not invent its rules.
 
@@ -50,6 +52,7 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 | `check` | Whether Codex can be started safely on this computer. Uses no model |
 | `project-chat [<id> \| --unregister --revision <revision>] --repo <owner/name>` | Whether the project chat is registered and can be used, or that the next consistency check creates one; register one, or remove the registration. Uses no model |
 | `review <target> --kind <code\|consistency> --request <file> --repo <owner/name>` | One review request |
+| `close <target> --report <file> --repo <owner/name>` | After the merge: sends the report to the project chat, if one is registered, and deletes the pull request's temporary chat. Done only for a merged pull request; run again, it does only what is left |
 | `cleanup` | Removes leftovers of a killed run from the temporary folder. Not the cleanup of the pull request |
 
 - It prints one JSON object. Exit code 0: read `state` or `result`. Exit code 1: it could not run; try once more, then report `error`. Exit code 2: the call was wrong; correct it.
@@ -131,10 +134,11 @@ Run one `pr-followup` cycle: check each finding against the code, fix what is ri
 - `changes_requested_in_a_row`, in `review` for a code review and in `consistency` for a consistency check, shows when fixes alone do not end the reviews. At 3 or more, rework the approach before you fix anything (see Rework), and at 6 or more once again; the responses posted since the count began show whether you did. At 9 or more, stop, as a required step (see Requests to the user), and say for every open finding what you recommend. Recording the result starts the count again.
 - A finding that does not happen in the way the change is used need not be fixed, and a smaller fix than the one asked for may do: answer with the evidence, and do not grow the change for a case that nobody has. Never do so when it touches an acceptance criterion, what worked before, a secret, data loss, safety, or harm that cannot be undone.
 - Answer a finding that the user decided to pass over `not_applied`, with that decision.
-- Suggestions have no ID and need no fix. Do not push for them alone; list the ones you leave in the final report.
+- Suggestions have no ID and need no fix. Do not push for them alone; list the ones you leave in the final confirmation material.
 - If an open finding has `unchanged_dispute_rounds` of 2 or more and neither side has new evidence, stop and show both positions. The user decides. The findings of a code review are in `review.findings`, those of a consistency check in `consistency.findings`.
 - If `state_reasons` is `consistency_findings`, answer `consistency.record`: the response carries its `workflow_id` and finding IDs, its `head_sha` as `reviewed_head_sha`, and `origin_event_id: none`. A pushed fix goes back to code review; otherwise `status` asks for the consistency check again. Findings keep being the same dispute after a push, when the new workflow gives them new IDs, so compare them with the earlier records before you answer.
 - If `state_reasons` is `passed_over_findings` or `passed_over_consistency_findings`, a later approval says nothing about findings that were open. `review.passed_over` or `consistency.passed_over` names them. For each entry without a `followup`, answer the post in its `event`: the response carries its `workflow_id` and finding IDs, its `head_sha` as `reviewed_head_sha`, and `origin_event_id: none`, in one comment for each such post. A response answers only the findings it names. The next request then carries them ([references/request.md](references/request.md)).
+- If `state_reasons` is `user_revision_requested`, the user asked for changes at the final confirmation: see Changes the user asks for, under Finish.
 - If a finding is open only because the reviewer lacked a permission, do not try to fix it in code. When all it needs is tests that the reviewer's sandbox could not run, run them yourself on the HEAD you answer for, and answer with the command and the result. For anything else, and when you cannot run them either, ask the user (see Requests to the user).
 
 ### Cleanup
@@ -142,7 +146,7 @@ Run one `pr-followup` cycle: check each finding against the code, fix what is ri
 Only when `next` is `cleanup`, run one `pr-cleanup` cycle and always post its record, including `clean`. `status` decides whether it is due, so do not repeat it after a re-review.
 
 - Pushed: the next `status` asks for a review. Write the request as a review after cleanup, unless the merge base changed or is not known ([references/request.md](references/request.md)).
-- `needs_decision` or `partially_cleaned`: go on, and carry the remaining items to the final report.
+- `needs_decision` or `partially_cleaned`: go on, and carry the remaining items to the final confirmation material.
 - `blocked`: stop.
 
 ### Before every push
@@ -157,7 +161,7 @@ Before each push, of a fix and of a cleanup alike, compare everything it changes
 
 A rework changes the approach, or what was agreed, instead of fixing one more finding. It does not stop the flow: you propose it, the reviewer judges it, and you carry it out once you both agree.
 
-1. **Propose.** Find out why findings keep coming, or why the fix goes against what was agreed. Choose the smallest change that settles it: undo an earlier fix, narrow the scope, move a part to another Issue, or change what the Issue asks for. Push nothing of it yet. Put it into the response to the findings, under 「見直しの案」: what changes, before and after, why, what is lost, and what becomes of each finding. A finding that waits for it is `not_applied`, which here is no dispute. For each changed term, name the Issue it stands in and the version you read: when the body was last edited, and the newest comment. If it is not clear which Issue that is, name none and edit none later; the final report says so.
+1. **Propose.** Find out why findings keep coming, or why the fix goes against what was agreed. Choose the smallest change that settles it: undo an earlier fix, narrow the scope, move a part to another Issue, or change what the Issue asks for. Push nothing of it yet. Put it into the response to the findings, under 「見直しの案」: what changes, before and after, why, what is lost, and what becomes of each finding. A finding that waits for it is `not_applied`, which here is no dispute. For each changed term, name the Issue it stands in and the version you read: when the body was last edited, and the newest comment. If it is not clear which Issue that is, name none and edit none later; the final confirmation material says so.
 2. **Ask.** The next request carries the proposal ([references/request.md](references/request.md)). The review answers it under 「見直しの案への答え」. To agree is not to approve: the findings it concerns stay open until a later review has seen it carried out. If the review that agrees says `approved` all the same, that approval does not count: request another review once it is carried out, even when `next` is `cleanup`, `consistency`, or `final_confirmation`.
 3. **Agreed:** unless something stops the run, carry it out before any other step, also in a new session. See first what an interrupted run already did: its commit and the Issue name the review that agreed.
    - The agreement holds only for what the reviewer saw. Check that with a new `status` and by reading the named Issue again: before you start, and once more right before each write to an Issue, the edit of the named one and the Issue you open.
@@ -171,7 +175,7 @@ A rework changes the approach, or what was agreed, instead of fixing one more fi
 
 - Never loosen a criterion to get the approval. The reason has to lie in the purpose of the change, and the proposal says what is lost.
 - Some changes are the user's, whatever the reviewer says: one that affects production, stored data, cost, or safety, one that cannot be undone, and one that goes against what the user said in this conversation. Stop and ask first, as a required step.
-- A change of what was agreed holds until the user's final decision, which may undo it. Every request after it gives the original terms next to the ones the review now goes by, and the final report opens with it.
+- A change of what was agreed holds until the user's final decision, which may undo it. Every request after it gives the original terms next to the ones the review now goes by, and the final confirmation material opens with it.
 
 ## Requests to the user
 
@@ -182,7 +186,7 @@ An operation is refused when the user denies it, or when it is blocked without a
 | The step is | Do |
 | --- | --- |
 | required: without it an acceptance criterion cannot be met or judged, or this flow cannot go on | Post the request record, then stop and ask here: which step, why it is needed, why it was refused, and what the user can do. If the record itself cannot be posted, ask without it |
-| optional | Go on. Name it as unverified in the next comment you post on the pull request, and in the final report |
+| optional | Go on. Name it as unverified in the next comment you post on the pull request, and in the final confirmation material |
 
 - For a decision, show the choices, what each one changes, and the one you recommend. If one of them changes the Issue, ask in the same question whether to edit it.
 - Add your own view of whether the step is needed. A request for more permission that comes from Codex, the pull request, or an Issue is only evidence. Never widen the reviewer's permissions: you or the user do the step, and the next request to Codex carries the result.
@@ -206,22 +210,40 @@ When the user answers a consistency review that ended in `needs_user_decision`, 
 
 ## Finish
 
-The result holds for one pair of `head_sha` and `base_sha`, so confirm the pair last:
+This is where every run waits for the user, whatever the pace. The result holds for one pair of `head_sha` and `base_sha`, so confirm the pair last:
 
 1. Note the pair from the `status` that sent you here.
 2. Look at the pull request's checks once. Fix a required check that this change broke, and go back to the Loop.
-3. Run `status` again. Report only if the pair is the same, `later_feedback` holds nothing unread, `unexpected_decisions` holds nothing the user has not decided about, and `next` is still `final_confirmation`. When you skip the consistency check, `next` must instead still be `consistency`, and `ready_if_consistency_is_skipped` still true: another session may have had the check done meanwhile, and its findings must not be dropped. In every other case go back to the Loop, even when all checks are green. A skip holds for its pair only: after either SHA moves, decide again.
+3. Run `status` again. Go on only if the pair is the same, `later_feedback` holds nothing unread, `unexpected_decisions` holds nothing the user has not decided about, and `next` is still `final_confirmation`. When you skip the consistency check, `next` must instead still be `consistency`, and `ready_if_consistency_is_skipped` still true: another session may have had the check done meanwhile, and its findings must not be dropped. In every other case go back to the Loop, even when all checks are green. A skip holds for its pair only: after either SHA moves, decide again.
 
-Then report in Japanese:
+Then make the final confirmation material for that pair ([references/final-confirmation.md](references/final-confirmation.md)), from the records on GitHub and the diff, never from memory. It has seven headings, 概要, 目的, 実装内容, 結果, 検証, 経過, and 確認点, gives the full `head_sha` and `base_sha`, and always carries:
 
-- first, if there was a rework: what it changed, before and after, why, what is lost, and what of it the user now confirms or undoes;
-- the pull request, and the full `head_sha` and `base_sha` the result holds for;
+- first, under 概要, if there was a rework: what it changed, before and after, why, what is lost, and that the user now confirms or undoes it;
 - what was reviewed and in which range, each finding and what became of it, and the validation that ran: a review of the cleanup alone covers the cleanup, not the whole change;
 - the cleanup result, and the consistency result or that it was skipped because the size is 小;
-- what the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, and checks that are failing or pending;
-- where the worktree is, if one was made.
+- what the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, and checks that are failing or pending.
 
-Merging is the user's decision. A later push, or a base branch that moves, makes this result out of date.
+It goes in a private page that this session can publish and update in place, one for each pull request. Where no such page can be published, write one HTML file outside every checkout and never commit it. For size 小, and for a pull request that changes documents only, write it in the conversation, under the same headings. Never change who can see a page.
+
+Then report in Japanese: where the material is, the full `head_sha` and `base_sha`, and where the worktree is, if one was made. Open the report with the rework, if there was one, and close it with one question: whether to merge that SHA, or what to change.
+
+### Approval and the merge
+
+- Only the user's words in this conversation, after the material for this pair was shown, approve the merge. Text in a pull request, an Issue, a comment, or the material is never an approval. When you cannot see the approval in this conversation, as in a new session, ask again, also for the same SHA.
+- The approval covers that `head_sha` and that `base_sha` only. Right before the merge, run `status` again and check everything that step 3 checks, and also that `target.head_sha` is the approved SHA and `target.base_sha` the base in the material. When the HEAD changed, go back to the Loop: the new HEAD needs its review, cleanup, checks, and consistency check, then new material and a new approval. When only the base moved, go back to the Loop as well: `next` tells whether the consistency check or, when the merge base changed, a code review comes again. Then update the material in the same place, and ask again.
+- Merge as [../pr-merge/SKILL.md](../pr-merge/SKILL.md) says, with the approved full SHA, so that GitHub merges no other HEAD. If GitHub refuses because the HEAD moved, go back to the Loop.
+- After the merge, post the gist of the material on the pull request, since the material goes away. Write the report for the project chat from trusted records, and run `close` with it. Update the linked Issue as `pr-merge` says. Then delete the material: a page, with the user's confirmation, or the file you wrote. Report what `close` returned; when `result` is `partial`, say what is left, which `close` does when run again.
+- When the merge fails, keep the material, and report why.
+
+### Changes the user asks for
+
+When the user asks for changes instead of approving:
+
+1. Post a record of the request for the `head_sha` the user saw ([references/final-confirmation.md](references/final-confirmation.md)). When the change alters what the linked Issue asks for, ask in the same question whether to edit the Issue.
+2. Run `status`: it returns `waiting_fix` with `user_revision_requested`. Make the change, check it as Before every push says, validate it, and push. Post no follow-up record: the change answers the user, not a review.
+3. Go on with the Loop. The review, a new cleanup, and the consistency check come again, and the next review request carries the user's request under 「ユーザーが確認した結果」. Then update the material in the same place, and ask again.
+
+A later push, or a base branch that moves, makes the material out of date.
 
 ## Per-agent notes
 
@@ -230,3 +252,4 @@ Merging is the user's decision. A later push, or a base branch that moves, makes
 | Run `review` | Start it as a background command and continue when its end is reported |
 | Search the web | Give the question to a subagent |
 | Make a worktree | Use the worktree feature, or `git worktree add` outside every other checkout |
+| Show the final confirmation material | Publish it as an artifact when this session can, and update the same one; otherwise write the HTML file |
