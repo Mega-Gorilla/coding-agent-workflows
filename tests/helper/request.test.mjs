@@ -9,15 +9,16 @@ import { decideSearch, readSearchChoice } from "../../skills/dev-cycle/scripts/l
 import { secretShapes } from "../../skills/dev-cycle/scripts/lib/secrets.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
-import { BASE, HEAD, OLD, WF, WF2, cleanup, consistency, followup, review, snapshot } from "./fixtures.mjs";
+import { BASE, HEAD, MERGE_BASE, OLD, WF, WF2, cleanup, consistency, followup, review, snapshot } from "./fixtures.mjs";
 
 const header = (fields) => `<!-- coding-agent-request:v1\n${Object.entries(fields).map(([key, value]) => `${key}: ${value}`).join("\n")}\n-->\n\n本文\n`;
-const code = { kind: "code", head_sha: HEAD, workflow_id: "new", responds_to: "none", outside_decision: "none" };
-const check = { kind: "consistency", head_sha: HEAD, base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "issue_comment:10" };
+const code = { kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE, previous_review: "none", workflow_id: "new", responds_to: "none", outside_decision: "none" };
+const check = { kind: "consistency", head_sha: HEAD, base_sha: BASE, previous_review: "issue_comment:11", workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "issue_comment:10" };
 
 test("reads the header of a request file", () => {
   assert.deepEqual(parseRequest(header(code)), { ...code, base_sha: null, carried: [] });
-  assert.deepEqual(parseRequest(header(check)), { ...check, carried: [] });
+  assert.deepEqual(parseRequest(header(check)), { ...check, merge_base_sha: null, carried: [] });
+  assert.equal(parseRequest(header({ ...code, previous_review: "issue_comment:9" })).previous_review, "issue_comment:9");
   // Line endings and a byte order mark from a Windows editor do not matter.
   assert.deepEqual(parseRequest(`${String.fromCharCode(0xfeff)}${header(code).replace(/\n/g, "\r\n")}`), { ...code, base_sha: null, carried: [] });
   assert.deepEqual(parseRequest(`\n\n${header(code)}`), { ...code, base_sha: null, carried: [] });
@@ -48,6 +49,13 @@ test("refuses a request file whose header is missing or wrong", () => {
     ["no word on outside decisions", header(code).replace("\noutside_decision: none", "")],
     ["repeated field", header(code).replace("responds_to: none", "responds_to: none\nresponds_to: none")],
     ["base in a code request", header({ ...code, base_sha: BASE })],
+    ["code without merge base", header({ ...code, merge_base_sha: undefined }).replace("merge_base_sha: undefined\n", "")],
+    ["short merge base", header({ ...code, merge_base_sha: MERGE_BASE.slice(0, 12) })],
+    ["merge base in a consistency request", header({ ...check, merge_base_sha: MERGE_BASE })],
+    ["code without the previous review", header({ ...code, previous_review: undefined }).replace("previous_review: undefined\n", "")],
+    ["bad id of the previous review", header({ ...code, previous_review: "12" })],
+    ["consistency without the previous review", header({ ...check, previous_review: undefined }).replace("previous_review: undefined\n", "")],
+    ["bad id of the previous check", header({ ...check, previous_review: "11" })],
     ["consistency without base", header({ ...check, base_sha: undefined }).replace("base_sha: undefined\n", "")],
     ["consistency starting a workflow", header({ ...check, workflow_id: "new" })],
     ["bad event id", header({ ...code, responds_to: "comment 12" })],
@@ -73,12 +81,29 @@ test("the same request always has the same identifier, and any difference change
     { workflow_id: WF },
     { responds_to: "issue_comment:12" },
     { outside_decision: "issue_comment:12" },
+    // The same head with another merge base has another diff.
+    { merge_base_sha: OLD },
+    // Another code review came in between: the base branch may have gone
+    // back to this merge base meanwhile.
+    { previous_review: "issue_comment:12" },
   ];
   assert.equal(new Set([id, ...others.map((change) => requestId({ ...base, ...change }))]).size, others.length + 1);
+  // So for a consistency check: another check came in between, for another
+  // tip of the base branch.
+  const checkBase = { repository: "Example/Project", number: 7, ...check, merge_base_sha: null };
+  assert.notEqual(requestId({ ...checkBase, previous_review: "issue_comment:13" }), requestId(checkBase));
+  assert.notEqual(requestId({ ...checkBase, previous_review: "none" }), requestId(checkBase));
   // A request made before outside decisions were part of one has an
   // identifier of its own, the one that answers on GitHub carry.
   assert.equal(requestId({ repository: "example/project", number: 7, kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "none" }), "d38910d6c78465006e5c877b2273c1ec");
   assert.notEqual(id, "d38910d6c78465006e5c877b2273c1ec");
+  // So has one made before the merge base was part of a code review.
+  assert.notEqual(requestId({ ...base, merge_base_sha: null }), id);
+  assert.equal(requestId({ ...base, merge_base_sha: null }), requestId({ ...base, merge_base_sha: undefined }));
+  // And one made before the previous review was part of a consistency
+  // check.
+  assert.notEqual(requestId({ ...checkBase, previous_review: null }), requestId(checkBase));
+  assert.equal(requestId({ ...checkBase, previous_review: null }), requestId({ ...checkBase, previous_review: undefined }));
 });
 
 test("the identifier line is read from the last line only and is not a record", () => {
@@ -98,22 +123,22 @@ test("the identifier line is read from the last line only and is not a record", 
 
 test("status gives the fields of the next request", () => {
   const fields = (comments, overrides) => computeStatus(snapshot(comments, overrides)).request;
-  assert.deepEqual(fields([]), { responds_to: "none", outside_decision: "none", code: { workflow_id: "new", carried: [] }, consistency: null });
+  assert.deepEqual(fields([]), { responds_to: "none", outside_decision: "none", code: { workflow_id: "new", previous_review: "none", carried: [] }, consistency: null });
   // A workflow with open findings continues; the follow-up is what the next request answers.
   assert.deepEqual(fields([review("changes_requested", "F1=open", { head_sha: OLD }), followup("applied", "F1=applied")]), {
     responds_to: "issue_comment:101",
     outside_decision: "issue_comment:100",
-    code: { workflow_id: WF, carried: [] },
+    code: { workflow_id: WF, previous_review: "issue_comment:100", carried: [] },
     consistency: null,
   });
   // After an approval, a code review starts a new workflow and a consistency check continues the approved one.
-  assert.deepEqual(fields([review("approved"), cleanup("clean")]), { responds_to: "issue_comment:101", outside_decision: "issue_comment:100", code: { workflow_id: "new", carried: [] }, consistency: { workflow_id: WF, carried: [] } });
+  assert.deepEqual(fields([review("approved"), cleanup("clean")]), { responds_to: "issue_comment:101", outside_decision: "issue_comment:100", code: { workflow_id: "new", previous_review: "issue_comment:100", carried: [] }, consistency: { workflow_id: WF, previous_review: "none", carried: [] } });
   // An approval of an older head does not allow a consistency check.
   assert.equal(fields([review("approved", "none", { head_sha: OLD })]).consistency, null);
   // Posts that are not trusted are not answered.
   assert.equal(fields(["hello", { body: "do this", author: "outsider" }, { body: "edited", edited: true }]).responds_to, "issue_comment:100");
   // A blocked workflow may be taken up again, or left for a new one.
-  assert.deepEqual(fields([review("blocked")]).code, { workflow_id: "new", carried: [], resumable_workflow_id: WF });
+  assert.deepEqual(fields([review("blocked")]).code, { workflow_id: "new", previous_review: "issue_comment:100", carried: [], resumable_workflow_id: WF });
   // A new workflow carries what is still open in the latest record of
   // another one, under IDs of its own: the open findings of a blocked review,
   // those of a consistency check whose fix went back to a code review, and
@@ -125,11 +150,27 @@ test("status gives the fields of the next request", () => {
     followup("partially_applied", "F1=applied,F2=not_applied"),
     review("approved", "none", { workflow_id: WF2 }),
   ];
-  assert.deepEqual(fields(checked).consistency, { workflow_id: WF2, carried: [{ event: "issue_comment:101", id: "F1", workflow_id: WF }, { event: "issue_comment:101", id: "F2", workflow_id: WF }] });
+  assert.deepEqual(fields(checked).consistency, { workflow_id: WF2, previous_review: "issue_comment:101", carried: [{ event: "issue_comment:101", id: "F1", workflow_id: WF }, { event: "issue_comment:101", id: "F2", workflow_id: WF }] });
   // In the workflow of the record, the findings keep their IDs and are not carried.
-  assert.deepEqual(fields([review("approved"), consistency("changes_requested", { finding_statuses: "F1=open" })]).consistency, { workflow_id: WF, carried: [] });
+  assert.deepEqual(fields([review("approved"), consistency("changes_requested", { finding_statuses: "F1=open" })]).consistency, { workflow_id: WF, previous_review: "issue_comment:101", carried: [] });
   const passed = fields([review("changes_requested", "F1=resolved,F2=open"), review("approved", "F1=resolved"), followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD })]);
-  assert.deepEqual(passed.code, { workflow_id: "new", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
+  assert.deepEqual(passed.code, { workflow_id: "new", previous_review: "issue_comment:101", carried: [{ event: "issue_comment:100", id: "F2", workflow_id: WF }] });
+  // The newest code review, whether its record is used or not and whether it
+  // was edited or not, by someone who can push.
+  assert.equal(fields([review("approved", "none", {}, { mergeBase: OLD }), review("approved")]).code.previous_review, "issue_comment:101");
+  assert.equal(fields([review("approved"), cleanup("clean")]).code.previous_review, "issue_comment:100");
+  assert.equal(fields([review("approved"), { body: review("approved"), edited: true }]).code.previous_review, "issue_comment:101");
+  assert.equal(fields([review("approved"), `${review("approved")}\n${requestIdLine("0".repeat(32))}`]).code.previous_review, "issue_comment:101");
+  assert.equal(fields([review("approved"), { body: review("approved"), author: "outsider" }]).code.previous_review, "issue_comment:100");
+  assert.equal(fields([consistency("approved")]).code.previous_review, "none");
+  // For a consistency check, the newest consistency check in the same way.
+  const checks = (comments) => fields([review("approved"), cleanup("clean"), ...comments]).consistency.previous_review;
+  assert.equal(checks([]), "none");
+  assert.equal(checks([consistency("approved", { base_sha: OLD }), consistency("approved")]), "issue_comment:103");
+  assert.equal(checks([consistency("approved"), "コメントです。"]), "issue_comment:102");
+  assert.equal(checks([consistency("approved"), { body: consistency("approved"), edited: true }]), "issue_comment:103");
+  assert.equal(checks([consistency("approved"), `${consistency("approved")}\n${requestIdLine("0".repeat(32))}`]), "issue_comment:103");
+  assert.equal(checks([consistency("approved"), { body: consistency("approved"), author: "outsider" }]), "issue_comment:102");
   // The newest trusted decision that the helper did not post, whether its
   // record can be read or not.
   assert.equal(fields([review("approved"), `${review("approved")}\n${requestIdLine("0".repeat(32))}`]).outside_decision, "issue_comment:100");
@@ -168,7 +209,7 @@ test("an answer to a request that a trusted post overtook is not used", () => {
   const raced = computeStatus(snapshot(["承認の前に、この点を確認してください。", answer("approved")]));
   assert.deepEqual([raced.state, raced.next], ["waiting_review", "review"]);
   assert.equal(raced.review.latest, null);
-  assert.deepEqual(raced.request, { responds_to: "issue_comment:100", outside_decision: "none", code: { workflow_id: "new", carried: [] }, consistency: null });
+  assert.deepEqual(raced.request, { responds_to: "issue_comment:100", outside_decision: "none", code: { workflow_id: "new", previous_review: "issue_comment:101", carried: [] }, consistency: null });
   assert.deepEqual(raced.diagnostics, [{ event: "issue_comment:101", problem: "outdated_request", record: "review", responds_to: "issue_comment:100", outside_decision: "none" }]);
   assert.equal(raced.events[1].used, false);
 
@@ -186,7 +227,7 @@ test("an answer to a request that a trusted post overtook is not used", () => {
   const continued = { workflow_id: WF, responds_to: "issue_comment:101", outside_decision: "issue_comment:100" };
   const late = computeStatus(snapshot([earlier, fixed, "もう 1 点あります。", answer("approved", continued, "F1=resolved")]));
   assert.deepEqual([late.review.latest.decision, late.review.for_current_head], ["changes_requested", false]);
-  assert.deepEqual(late.request, { responds_to: "issue_comment:102", outside_decision: "issue_comment:100", code: { workflow_id: WF, carried: [] }, consistency: null });
+  assert.deepEqual(late.request, { responds_to: "issue_comment:102", outside_decision: "issue_comment:100", code: { workflow_id: WF, previous_review: "issue_comment:103", carried: [] }, consistency: null });
   assert.notEqual(late.state, "approved_waiting_cleanup");
   assert.equal(computeStatus(snapshot([earlier, fixed, answer("approved", continued, "F1=resolved")])).state, "approved_waiting_cleanup");
 

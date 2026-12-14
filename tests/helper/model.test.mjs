@@ -27,7 +27,7 @@ const choose = (context, settings) => writeFile(join(context.home, "settings.jso
 // request for that check. `approved` says that a review approved the head.
 function consistencyRequest(context, { approved = false } = {}) {
   if (!approved) {
-    context.world.comment(`${marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: context.world.head, finding_statuses: "none" })}\n`);
+    context.world.comment(`${context.scope()}${marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: context.world.head, finding_statuses: "none" })}\n`);
   }
   const cleaned = context.world.comment(`${marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" })}\n`);
   return context.request("consistency", { responds_to: `issue_comment:${cleaned.id}` });
@@ -195,7 +195,8 @@ for (const kind of ["code", "consistency"]) {
         }
         // The stand-in Codex writes the range of the diff as a reviewer does.
         const range = result.diff ? `${result.diff.from}..${result.diff.head}` : "";
-        const answer = (await context.state()).answer.replaceAll("{diff_range}", range);
+        const whole = result.diff ? `${result.diff.merge_base}..${result.diff.head}` : "";
+        const answer = (await context.state()).answer.replaceAll("{diff_range}", range).replaceAll("{pr_range}", whole);
         const [comment, ...more] = context.gh.posted;
         assert.deepEqual(more, []);
         assert.equal(comment.body, `${answer}\nReviewer: Codex (${name})\n\n${requestIdLine(result.request_id)}\n`);

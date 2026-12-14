@@ -107,9 +107,28 @@ export function sameVersion(a, b) {
   return a.pr.state === b.pr.state && a.pr.head_sha === b.pr.head_sha && a.pr.base_ref === b.pr.base_ref && a.base_sha === b.base_sha;
 }
 
+const SHA = /^[0-9a-f]{40}$/;
+
+// Where the whole diff of the pull request starts: the merge base of its head
+// and the current tip of the base branch, as GitHub computes it. When the
+// base branch changes, the same head can have another diff, so a code review
+// counts only for the merge base it was about. A failed read is an error,
+// like that of the posts.
+async function collectMergeBase(gh, repository, baseSha, headSha) {
+  const path = `repos/${repository}/compare/${baseSha}...${headSha}`;
+  const compared = await api(gh, path);
+  const sha = compared?.merge_base_commit?.sha;
+  if (typeof sha !== "string" || !SHA.test(sha)) {
+    throw new GhError(`GET ${path} returned no merge base`);
+  }
+  return sha;
+}
+
 export async function collectSnapshot(gh, { owner, repo, number }) {
   const repository = `${owner}/${repo}`;
   const { pull, pr, base_sha: baseSha } = await collectVersion(gh, { owner, repo, number });
+  // Unknown while the tip of the base branch is.
+  const mergeBase = baseSha ? await collectMergeBase(gh, repository, baseSha, pr.head_sha) : null;
 
   const files = await apiList(gh, `repos/${repository}/pulls/${number}/files`);
   const comments = await apiList(gh, `repos/${repository}/issues/${number}/comments`);
@@ -163,6 +182,7 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
     number,
     pr,
     base_sha: baseSha,
+    merge_base_sha: mergeBase,
     files: {
       paths: files.items.flatMap((item) => [item.filename, item.previous_filename].filter(Boolean)),
       // GitHub lists at most 3,000 files of a pull request, so reaching the

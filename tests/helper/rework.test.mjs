@@ -17,7 +17,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { marker } from "./fixtures.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
@@ -40,6 +40,7 @@ async function world(context) {
     execFileSync("git", ["clone", "-q", "-b", "feature", remote, checkouts[name]], { env });
   }
   Object.defineProperty(context.world, "head", { get: () => git(remote, "rev-parse", "refs/heads/feature"), set: () => {}, configurable: true });
+  context.world.mergeBaseOf = (base, head) => git(remote, "merge-base", base, head);
 
   const issue = { number: 9, body: ISSUE_TEXT, edited_at: "2026-01-01T00:00:00Z", comments: [], edits: [], created: [] };
   const commit = async (where, file, text) => {
@@ -65,13 +66,13 @@ const issueVersion = (issue) => `${issue.edited_at} ${issue.comments.at(-1)?.id 
 async function reviewNow(context, setting, answer) {
   const now = await context.status();
   await context.setState({ answer: answer(now.target.head_sha) });
-  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to });
+  const file = await context.request("code", { workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to, previous_review: now.request.code.previous_review });
   return context.run(file, "code", { fetchFrom: setting.remote });
 }
 
 const record = (head, findings) => marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "changes_requested", head_sha: head, finding_statuses: findings });
 // What every answer has besides its findings.
-const SECTIONS = "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n差分を読んだ。\n\n";
+const SECTIONS = "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n- PR 全体の差分: {pr_range}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n差分を読んだ。\n\n";
 const asksForChanges = (findings) => (head) => `## レビュー結果\n\n### [F1] 中: 直す\n\n内容です。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, findings)}\n`;
 const agrees = (head) =>
   `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, "F1=open")}\n`;
@@ -91,7 +92,9 @@ function agreement(context) {
 }
 
 // Rework, step 3, of the `dev-cycle` Skill: the agreement holds only while the
-// review that gave it is the newest one and about the current head, while
+// review that gave it is the newest one, with no later answer that cannot be
+// placed, and about the current head and the merge base there is now, which
+// has to be known, while
 // nothing stops the flow, and while the Issue is the version the proposal
 // named. That is checked before anything is done, and once more right before
 // each write to an Issue: the edit of the named one, and the one opened for
@@ -102,7 +105,7 @@ async function carryOut(context, setting, { named, checkout, meanwhile = async (
   const agreed = agreement(context);
   const stillHolds = async () => {
     const now = await context.status();
-    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && issueVersion(setting.issue) === named;
+    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && now.review.unverified_answers.length === 0 && issueVersion(setting.issue) === named;
   };
   if (!(await stillHolds())) {
     return { carried: false, stopped: "before_start" };
@@ -287,5 +290,47 @@ test("83: an Issue changed since the version the proposal named is not edited", 
     assert.deepEqual(result, { carried: false, stopped: "before_start" });
     nothingWritten(setting);
     assert.equal(context.world.head, a);
+  });
+});
+
+test("83: an agreement that names no merge base is not carried out while the base branch cannot be read", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const a = context.world.head;
+    const first = await reviewNow(context, setting, asksForChanges("F1=open"));
+    assert.equal(first.result, "posted", first.reason);
+    const named = propose(context, setting, a);
+    // An agreement in the form of the helpers before the merge base was
+    // written: no line for the diff of the pull request, and the identifier
+    // of a request without it.
+    const now = await context.status();
+    const id = requestId({ repository: now.target.repository, number: now.target.number, kind: "code", head_sha: a, base_sha: null, workflow_id: now.request.code.workflow_id, responds_to: now.request.responds_to, outside_decision: now.request.outside_decision });
+    context.world.comment(`${agrees(a).replace("- PR 全体の差分: {pr_range}\n", "").replace("{diff_range}", `${now.target.merge_base_sha}..${a}`)}\nReviewer: Codex (model-x.1)\n\n${requestIdLine(id)}\n`);
+    // The tip of the base branch cannot be read: neither merge base is known,
+    // and the two are equal only as nothing.
+    context.world.base = null;
+    const unknown = await context.status();
+    assert.deepEqual([unknown.next, unknown.review.latest.event, agreement(context), unknown.review.for_current_head, unknown.review.merge_base_sha, unknown.target.merge_base_sha], ["followup", agreement(context), `issue_comment:${context.world.comments.at(-1).id}`, true, null, null]);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(result, { carried: false, stopped: "before_start" });
+    nothingWritten(setting);
+    assert.equal(context.world.head, a);
+  });
+});
+
+test("83: an agreement followed by an answer that cannot be placed is not carried out", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    // Another answer of the helper came after the agreement, for a request
+    // that the records do not give, as after a post before it was deleted.
+    // What it said is not used, but it may have taken the agreement back.
+    context.world.comment(`${asksForChanges("F1=open")(a)}\nReviewer: Codex (model-x.1)\n\n${requestIdLine("0".repeat(32))}\n`);
+    const now = await context.status();
+    // The agreement is still the latest review that is used.
+    assert.deepEqual([now.review.latest.event, now.review.for_current_head, now.review.unverified_answers.length], [agreement(context), true, 1]);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(result, { carried: false, stopped: "before_start" });
+    nothingWritten(setting);
   });
 });

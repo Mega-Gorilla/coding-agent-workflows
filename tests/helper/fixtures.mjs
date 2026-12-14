@@ -5,6 +5,9 @@ export const OLD = "b".repeat(40);
 export const NEWER = "c".repeat(40);
 export const BASE = "d".repeat(40);
 export const BASE2 = "e".repeat(40);
+// Where the whole diff of the pull request starts: the merge base of the
+// head and the tip of the base branch.
+export const MERGE_BASE = "f".repeat(40);
 export const WF = "11111111-1111-4111-8111-111111111111";
 export const WF2 = "22222222-2222-4222-8222-222222222222";
 export const REQ = "33333333-3333-4333-8333-333333333333";
@@ -14,8 +17,13 @@ export function marker(type, fields) {
   return `<!-- coding-agent-${type}:v1\n${lines.join("\n")}\n-->`;
 }
 
-export const review = (decision, findings = "none", extra = {}) =>
-  marker("review", { workflow_id: WF, origin_event_id: "none", decision, head_sha: HEAD, finding_statuses: findings, ...extra });
+// A code review names the whole diff its decision is for, from the merge base
+// to its head. `mergeBase: null` leaves the line out, as a review from before
+// it was asked for.
+export const review = (decision, findings = "none", extra = {}, { mergeBase = MERGE_BASE } = {}) => {
+  const record = marker("review", { workflow_id: WF, origin_event_id: "none", decision, head_sha: HEAD, finding_statuses: findings, ...extra });
+  return mergeBase === null ? record : `### 確認した範囲\n\n- PR 全体の差分: ${mergeBase}..${extra.head_sha ?? HEAD}\n\n${record}`;
+};
 
 export const followup = (status, findings = "none", extra = {}) =>
   marker("followup", {
@@ -72,6 +80,7 @@ export function snapshot(comments = [], overrides = {}) {
       author_type: "User",
     },
     base_sha: BASE,
+    merge_base_sha: MERGE_BASE,
     files: { paths: ["src/app.js", "README.md"], complete: true },
     events,
     events_truncated: false,

@@ -135,7 +135,7 @@ async function origin(directory) {
   const head = await commit("b.txt", "bee\r\nsecond line\r\n");
   git("checkout", "-q", "main");
   const base = await commit("c.txt", "only on the base branch\n");
-  return { path, fork, previous, head, base };
+  return { path, fork, previous, head, base, git, commit };
 }
 
 async function scratch(run) {
@@ -150,7 +150,7 @@ async function scratch(run) {
 test("prepares a checkout at the head and the diff from the merge base", async () => {
   await scratch(async (directory, repo) => {
     const root = join(directory, "run");
-    const prepared = await prepareInput({ root, source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.previous, withDiff: true, token: "t0ken" });
+    const prepared = await prepareInput({ root, source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.previous, previousMergeBase: repo.fork, withDiff: true, token: "t0ken" });
     assert.equal(prepared.mergeBase, repo.fork);
     assert.equal(prepared.previousSha, repo.previous);
     assert.equal(prepared.sinceUnavailable, null);
@@ -179,7 +179,7 @@ test("prepares a checkout at the head and the diff from the merge base", async (
 
 test("leaves out what is not asked for or cannot be had", async () => {
   await scratch(async (directory, repo) => {
-    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base };
+    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, previousMergeBase: repo.fork };
     // A consistency check gets the checkout and no diff.
     const plain = await prepareInput({ ...common, root: join(directory, "plain"), previousSha: repo.previous, withDiff: false });
     assert.deepEqual([plain.full, plain.since, plain.mergeBase], [null, null, null]);
@@ -203,7 +203,7 @@ test("leaves out what is not asked for or cannot be had", async () => {
 
 test("an earlier head whose place in the history cannot be checked is not called a rewrite", async () => {
   await scratch(async (directory, repo) => {
-    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.fork, withDiff: true };
+    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.fork, previousMergeBase: repo.fork, withDiff: true };
     // Git runs as usual, except the question whether the earlier head comes
     // before this one, which ends as given.
     const ancestry = (ending) => async (command, args, options) =>
@@ -219,6 +219,46 @@ test("an earlier head whose place in the history cannot be checked is not called
       assert.equal(prepared.since === null, why !== null, name);
       assert.equal(prepared.previousSha, why === null ? repo.fork : null, name);
       assert.ok(prepared.full.length > 0, name);
+    }
+  });
+});
+
+test("the whole diff starts where GitHub starts it, and the one since the last review needs the same merge base", async () => {
+  await scratch(async (directory, repo) => {
+    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, withDiff: true };
+    let runs = 0;
+    const prepare = (change) => prepareInput({ ...common, root: join(directory, `run-${(runs += 1)}`), ...change });
+    const named = await prepare({ mergeBase: repo.fork });
+    assert.equal(named.mergeBase, repo.fork);
+    assert.ok(named.full[0].text.includes(`full 1/1 ${repo.fork}..${repo.head} begin`));
+    // A commit that Git does not find to be a merge base is not taken.
+    for (const wrong of [repo.previous, repo.base]) {
+      await assert.rejects(prepare({ mergeBase: wrong }), (error) => error instanceof InputError && error.code === "merge_base_mismatch");
+    }
+    // The step since the earlier review makes up the whole diff only when
+    // that review was about the same merge base.
+    const moved = await prepare({ mergeBase: repo.fork, previousSha: repo.previous, previousMergeBase: repo.base });
+    assert.deepEqual([moved.since, moved.previousSha, moved.sinceUnavailable], [null, null, "merge_base_changed"]);
+    const unnamed = await prepare({ mergeBase: repo.fork, previousSha: repo.previous, previousMergeBase: null });
+    assert.deepEqual([unnamed.since, unnamed.previousSha, unnamed.sinceUnavailable], [null, null, "earlier_scope_unknown"]);
+    const same = await prepare({ mergeBase: repo.fork, previousSha: repo.previous, previousMergeBase: repo.fork });
+    assert.deepEqual([same.previousSha, same.sinceUnavailable], [repo.previous, null]);
+
+    // After criss-cross merges, two commits are merge bases. Whichever one
+    // GitHub names is taken.
+    repo.git("checkout", "-q", "-b", "left", repo.fork);
+    const left = await repo.commit("l.txt", "left\n");
+    repo.git("checkout", "-q", "-b", "right", repo.fork);
+    const right = await repo.commit("r.txt", "right\n");
+    repo.git("merge", "-q", "--no-edit", "left");
+    const rightTip = repo.git("rev-parse", "HEAD");
+    repo.git("checkout", "-q", "left");
+    repo.git("merge", "-q", "--no-edit", right);
+    const leftTip = repo.git("rev-parse", "HEAD");
+    assert.deepEqual(repo.git("merge-base", "--all", leftTip, rightTip).split("\n").sort(), [left, right].sort());
+    for (const mergeBase of [left, right]) {
+      const crossed = await prepare({ headSha: rightTip, baseSha: leftTip, mergeBase });
+      assert.equal(crossed.mergeBase, mergeBase);
     }
   });
 });

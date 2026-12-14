@@ -15,10 +15,10 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 | Placeholder | Where it comes from |
 | --- | --- |
-| header of a code review | `target.head_sha`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
-| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
+| header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.previous_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
+| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.previous_review`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
-| 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. Which diff the reviewer reads is the helper's to say, in its note |
+| 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. When `state_reasons` has `merge_base_changed`: the whole diff again, because a change of the base branch changed what the pull request holds; name the merge base the last review named and the one now. With `review_scope_unknown`: the whole diff again, because the last review does not say which diff its decision was for. Which diff the reviewer reads is the helper's to say, in its note |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
 | original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
 | terms this review goes by | The same, with what a rework changed. Take a change over only once a review agreed to it or the user decided it, and it is carried out; until then the original stands |
@@ -27,19 +27,22 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
 
+`target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.previous_review` names the newest code review on the pull request, or `none`, and `request.consistency.previous_review` the newest consistency check; copy them as they are.
+
 ## Findings that are still open
 
 The reviewer judges only what the request names. So put every finding that is still open into the table of earlier findings, also one that was raised on an older head or base:
 
 | Request | Findings | Where they and your answers are |
 | --- | --- | --- |
-| code review | the `open` ones in `review.findings`, and all in `review.passed_over` | `review.latest` and `followup.latest` |
-| consistency check | the `open` ones in `consistency.findings`, and all in `consistency.passed_over` | `consistency.record` and `consistency.followup` |
+| code review | the `open` ones in `review.findings`, all in `review.passed_over`, and the `open` ones in the posts of `review.unverified_answers` | `review.latest` and `followup.latest` |
+| consistency check | the `open` ones in `consistency.findings`, all in `consistency.passed_over`, and the `open` ones in the posts of `consistency.unverified_answers` | `consistency.record` and `consistency.followup` |
 
 - An entry of `passed_over` names its own posts instead: `event` holds the finding, `followup` your answer. When `followup` is null, answer it before you ask (Findings in the Skill).
+- `unverified_answers` names answers the helper posted after the latest record, for a request that the records no longer give, because a post before them was deleted or edited, or a newer one overtook them. `status` does not use their decisions, and an approval before them does not hold until a new review: what they raised is not known.
 - Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.
 - The ID of a finding from another workflow than the one in the header means nothing in this one. Give it the next free ID, and name the post it came from in 「根拠」.
-- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, and those in `passed_over`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), and one that breaks these ID rules is `stale` too (`carried_id_conflict`). No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2) before Codex starts. An answer that does not name each of their IDs is not posted.
+- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, those in `passed_over`, and those still open in `unverified_answers`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), and one that breaks these ID rules is `stale` too (`carried_id_conflict`). No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2) before Codex starts. An answer that does not name each of their IDs is not posted.
 
 ## Code review
 
@@ -49,6 +52,8 @@ Use this for the first review and for every re-review.
 <!-- coding-agent-request:v1
 kind: code
 head_sha: <head_sha>
+merge_base_sha: <merge_base_sha>
+previous_review: <previous_review>
 workflow_id: <new か ID>
 responds_to: <responds_to>
 outside_decision: <outside_decision>
@@ -118,7 +123,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。次の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。
 
 1. `## レビュー結果`
-2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。この形の行は、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。この行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。
+2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。続けて、判定がどの PR 差分に対するものかを、`- PR 全体の差分: <共通祖先の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「PR 全体の差分の範囲（共通祖先から HEAD まで）」にあるものを、そのまま写します。前回からの差分だけを読んだ場合も書きます。この行は、読んだ範囲ではなく、判定の対象を示します。どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。どちらかの行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。
 3. 指摘。重い順に、`### [F1] 高: 題名` の形で、場所（`ファイル:行`）、起きる条件、影響、直し方を書きます。起きる条件には、実際の使い方で、どの経路を通って起きるかを書きます。影響には、どの受け入れ条件や、いままでの動作が、どう損なわれるかを書きます。ID を付けるのは、下の表で「指摘」に当たる問題だけです。前と同じ問題には同じ ID を使い、解決したものは「解決済み」と書きます。`### 任意の提案` は、ID を付けずに、指摘の後に分けます。
 4. `### 質問`。答えによって判定が変わる質問がある場合だけ。
 5. `### 未確認事項`。項目ごとに、内容、理由（対象外、取得できなかった差分、実行できなかったテスト、権限、Web 検索など）、判定に影響するかどうか、影響する場合の扱い（指摘にした、質問にした、など）を書きます。なければ「なし」と書きます。
@@ -166,7 +171,7 @@ finding_statuses: <F1=open,F2=resolved のような一覧。指摘が一度も�
 
 ### After a cleanup
 
-When `cleanup.record` is the only change since the approval (its `before_head_sha` is the approved SHA and its `after_head_sha` is the current HEAD), narrow the review. Replace 「この変更」 and step 3 of 進め方:
+When `cleanup.record` is the only change since the approval (its `before_head_sha` is the approved SHA and its `after_head_sha` is the current HEAD), and the approval was for the merge base there is now (`review.merge_base_sha` is `target.merge_base_sha`, and not null), narrow the review. Replace 「この変更」 and step 3 of 進め方:
 
 ```markdown
 ## この変更
@@ -181,10 +186,10 @@ When `cleanup.record` is the only change since the approval (its `before_head_sh
 ```
 
 ```markdown
-3. 見るのは、承認済みの版からいまの HEAD までの差分だけです。観点は 2 つです。動作が変わっていないか。整理の範囲を超えていないか。「確認した範囲」には、整理差分だけを確かめたことと、動作が保たれたと判断した根拠を書いてください。PR 全体を確かめたとは書かないでください。
+3. 見るのは、承認済みの版からいまの HEAD までの差分だけです。観点は 2 つです。動作が変わっていないか。整理の範囲を超えていないか。「確認した範囲」には、整理差分だけを確かめたことと、動作が保たれたと判断した根拠を書いてください。PR 全体を確かめたとは書かないでください。「PR 全体の差分」の行は、判定の対象を示すものなので、ほかのレビューと同じように書いてください。
 ```
 
-If anything else was pushed after the approval, ask for an ordinary review.
+If anything else was pushed after the approval, or the merge base is not the one the approval names, ask for an ordinary review: the step since the approved head would then leave part of the pull request unreviewed.
 
 ### While a rework is proposed
 
@@ -222,6 +227,7 @@ Every request gives the plan and the Epic in short, with the decisions that bear
 kind: consistency
 head_sha: <head_sha>
 base_sha: <base_sha>
+previous_review: <previous_review>
 workflow_id: <workflow_id>
 responds_to: <responds_to>
 outside_decision: <outside_decision>

@@ -20,9 +20,10 @@ export const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
 export const WORKFLOW = "11111111-1111-4111-8111-111111111111";
 
 // The headings every answer has. A code review names the diff it read on its
-// one line; `{diff_range}` stands for the range the request asks for.
+// one line, and the whole diff its decision is for on another;
+// `{diff_range}` and `{pr_range}` stand for the ranges the request gives.
 export const sections = (type = "review") =>
-  `### 確認した範囲\n\n${type === "review" ? "- 読んだ差分: {diff_range}" : "HEAD と base を確かめました。"}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n読みました。\n\n`;
+  `### 確認した範囲\n\n${type === "review" ? "- 読んだ差分: {diff_range}\n- PR 全体の差分: {pr_range}" : "HEAD と base を確かめました。"}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n読みました。\n\n`;
 const API = "repos/example/project";
 
 // A repository with a base branch and a feature branch of two commits.
@@ -87,6 +88,12 @@ function github(world) {
     const page = Number(/(?:^|&)page=(\d+)/.exec(query)?.[1] ?? 1);
     const list = (items) => ok(items.slice((page - 1) * 100, page * 100));
     world.reads += 1;
+    const compared = /^repos\/example\/project\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(path);
+    if (compared) {
+      // As GitHub does, from the commits it holds.
+      const mergeBase = world.mergeBaseOf(compared[1], compared[2]);
+      return mergeBase ? ok({ status: "diverged", merge_base_commit: { sha: mergeBase } }) : { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
+    }
     switch (path) {
       case `${API}/issues/7`:
         return ok(world.isIssue ? { html_url: "https://github.com/example/project/issues/7", state: "open" } : { pull_request: {}, html_url: "https://github.com/example/project/pull/7", state: "open" });
@@ -150,6 +157,15 @@ export async function lab(test) {
       beforePost: null,
       onPost: null,
       nextId: 500,
+      // The merge base of two commits, or null. A test whose commits are
+      // elsewhere replaces it.
+      mergeBaseOf(base, head) {
+        try {
+          return origin.git("merge-base", base, head);
+        } catch {
+          return null;
+        }
+      },
       // Adds a comment as GitHub would store it and returns it.
       comment(body, extra = {}) {
         world.nextId += 1;
@@ -184,10 +200,17 @@ export async function lab(test) {
       const found = world.comments.findLast((item) => item.user.login === "maintainer" && /^<!-- coding-agent-(?:consistency-)?review:v1$/m.test(item.body) && postedRequestId(item.body) === null);
       return found ? `issue_comment:${found.id}` : "none";
     };
+    // The newest review of a kind that someone who can push posted, edited
+    // or not.
+    const previousReview = (kind) => {
+      const pattern = kind === "consistency" ? /^<!-- coding-agent-consistency-review:v1$/m : /^<!-- coding-agent-review:v1$/m;
+      const found = world.comments.findLast((item) => item.user.login === "maintainer" && pattern.test(item.body));
+      return found ? `issue_comment:${found.id}` : "none";
+    };
     let files = 0;
     // Writes a request file. `fields` replaces header fields.
     const request = async (kind = "code", fields = {}, text = "この PR をレビューしてください。\n") => {
-      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : {}), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", outside_decision: outsideDecision(), ...fields };
+      const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : { merge_base_sha: world.mergeBaseOf(world.base, world.head) }), previous_review: previousReview(kind), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", outside_decision: outsideDecision(), ...fields };
       files += 1;
       const file = join(directory, `request-${files}.md`);
       const lines = Object.entries(header).map(([key, value]) => `${key}: ${value}`);
@@ -206,7 +229,11 @@ export async function lab(test) {
       review(through, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });
     // What `status` says, with the notes and the settings of this bridge home.
     const status = () => readStatus(gh, { target: { number: 7 }, repository: null }, { projectChat: (name) => readProjectChat(name, { home }), searchChoice: (name) => readSearchChoice(name, { home }) });
-    return await test({ directory, home, tmpRoot, codexHome, origin, world, gh, source, state, setState, calls, request, answers, run, status });
+    // The lines with which a review posted by hand names the whole diff its
+    // decision is for, as one through the helper does: without them, an
+    // approval does not count.
+    const scope = () => `### 確認した範囲\n\n- PR 全体の差分: ${world.mergeBaseOf(world.base, world.head)}..${world.head}\n\n`;
+    return await test({ directory, home, tmpRoot, codexHome, origin, world, gh, source, state, setState, calls, request, answers, run, status, scope });
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

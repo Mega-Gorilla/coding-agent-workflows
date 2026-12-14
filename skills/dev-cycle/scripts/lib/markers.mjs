@@ -176,7 +176,72 @@ export function withoutFences(text) {
   return kept.join("\n");
 }
 
-const MARKER = /^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n-->[ \t]*$/gm;
+// A code span, or an HTML comment, whichever starts first. A code span is a
+// run of backticks up to the next run of the same length within the
+// paragraph; "<!--" in it is shown as it is. A comment that is not closed
+// hides the rest.
+const SPAN_OR_COMMENT = /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n)[\s\S])*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/g;
+
+// The lines of an answer that are read as what it says: not those in a code
+// block, which show an example, and not those in an HTML comment, which
+// GitHub does not show.
+export function shownLines(text) {
+  return withoutFences(String(text ?? "").replace(/\r\n?/g, "\n"))
+    .replace(SPAN_OR_COMMENT, (found) => (found.startsWith("<!--") ? "" : found))
+    .split("\n")
+    .map((line) => line.trimEnd());
+}
+
+// The lines under one heading, up to the next heading of the same level or
+// above, for each place the heading is used.
+function sectionLines(lines, heading) {
+  const found = [];
+  let inside = false;
+  for (const line of lines) {
+    if (/^#{1,3} /.test(line)) {
+      inside = line === heading;
+    } else if (inside) {
+      found.push(line);
+    }
+  }
+  return found;
+}
+
+// The heading under which an answer says what it checked.
+const SCOPE_HEADING = "### 確認した範囲";
+
+// The value of the one line "- <label>: <value>" of an answer, or null. The
+// answer has no other such line anywhere, and this one is under the heading
+// of what it checked, so that a value elsewhere does not stand for a wrong
+// one there.
+export function statedValue(text, label) {
+  const pattern = new RegExp(`^- ${label}: (.*)$`);
+  const lines = shownLines(text);
+  const anywhere = lines.filter((line) => pattern.test(line));
+  const there = sectionLines(lines, SCOPE_HEADING).map((line) => pattern.exec(line)).filter(Boolean);
+  return anywhere.length === 1 && there.length === 1 ? there[0][1].trim() : null;
+}
+
+// The two lines of a code review that say which diff it was about. "読んだ差分"
+// is the diff it read: the whole one, or the one since the head reviewed
+// last. "PR 全体の差分" is the whole diff of the pull request its decision is
+// for, from the merge base to the head, also when only the part since last
+// time was read.
+export const READ_RANGE = "読んだ差分";
+export const PULL_REQUEST_RANGE = "PR 全体の差分";
+
+const RANGE = /^([0-9a-f]{40})\.\.([0-9a-f]{40})$/;
+
+// The merge base a code review says its decision is for: the start of its
+// line "- PR 全体の差分: <merge base>..<head>", when that line ends at the
+// head of its record. null otherwise, as for a review from before the line
+// was asked for.
+export function statedMergeBase(body, headSha) {
+  const match = RANGE.exec(statedValue(body, PULL_REQUEST_RANGE) ?? "");
+  return match && match[2] === headSha ? match[1] : null;
+}
+
+const MARKER =/^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n-->[ \t]*$/gm;
 
 // Returns every record found in a comment body:
 // { type, version, known, valid, errors, data }.
