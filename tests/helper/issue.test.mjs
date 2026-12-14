@@ -117,6 +117,30 @@ test("an answer of the user is for the current version until anything comes afte
   assert.equal(state([ask("waiting", { head_sha: base }), ask("answered", { head_sha: decided.target.issue_version })]).user_requests[0].for_current_version, false);
 });
 
+test("an answer is for the current version only while no decision taken after it changed", () => {
+  const base = version([]);
+  const SECOND = "44444444-4444-4444-8444-444444444444";
+  const THIRD = "55555555-5555-4555-8555-555555555555";
+  const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });
+  const at = (rest_id, body) => ({ body, rest_id, id: `issue_comment:${rest_id}` });
+  // A is answered, and B is answered for the version with A.
+  const first = [at(901, ask("waiting", { head_sha: base })), at(902, ask("answered", { head_sha: base }))];
+  const withA = state(first).target.issue_version;
+  const both = [...first, at(903, ask("waiting", { request_id: SECOND, head_sha: withA })), at(904, ask("answered", { request_id: SECOND, head_sha: withA }))];
+  const withAB = state(both).target.issue_version;
+  assert.deepEqual(state(both).user_requests.map((request) => request.for_current_version), [false, true]);
+  // The answer to A is then turned into a refusal: A is no longer part of
+  // the version that B was given for, so B is not for the current version.
+  const undone = state([...both, at(905, ask("declined", { head_sha: withAB }))]);
+  assert.notEqual(undone.target.issue_version, withAB);
+  assert.deepEqual(undone.user_requests.map((request) => [request.state, request.for_current_version]), [["declined", true], ["answered", false]]);
+  // Another request that is declined without an earlier answer changes no
+  // decision, and B stays the answer for the current version.
+  const other = state([...both, at(905, ask("waiting", { request_id: THIRD, head_sha: withAB })), at(906, ask("declined", { request_id: THIRD, head_sha: withAB }))]);
+  assert.equal(other.target.issue_version, withAB);
+  assert.deepEqual(other.user_requests.map((request) => request.for_current_version), [false, true, true]);
+});
+
 test("an answer given again to the same request is for the version with the earlier answer", () => {
   const base = version([]);
   const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });
@@ -138,6 +162,16 @@ test("an answer given again to the same request is for the version with the earl
   const declined = state([...first, { body: ask("declined", { head_sha: withFirst }), rest_id: 950, id: "issue_comment:950" }]);
   assert.equal(declined.target.issue_version, base);
   assert.equal(declined.user_requests[0].state, "declined");
+  // The refusal itself was given for the version just before it, and only
+  // it changed the version since: it is for the current version. A required
+  // request that is declined still stops the Issue.
+  assert.equal(declined.user_requests[0].for_current_version, true);
+  assert.equal(declined.state, "stopped");
+  assert.deepEqual(declined.state_reasons, ["user_request_declined"]);
+  // Without every comment there is no version, and nothing is for it.
+  const unknown = state([...first, { body: ask("answered", { head_sha: withFirst }), rest_id: 950, id: "issue_comment:950" }], { events_truncated: true });
+  assert.equal(unknown.target.issue_version, null);
+  assert.deepEqual(unknown.user_requests.map((request) => request.for_current_version), [false]);
 });
 
 test("a required request on an Issue stops it until the user answers", () => {

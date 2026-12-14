@@ -35,7 +35,7 @@ The `status` of the pull request gives in `target.closing_issues` the Issues tha
 
 - Go on to the merge only when you checked that it fully resolves every Issue named there. One that a record gives as `partial` or `plan` never is. Check any other against what that Issue asks for, as you would before closing it.
 - When one is not fully resolved, or you cannot tell, stop before the merge, as a required step, and ask the user what to do. When the keyword is only in the title or the body, offer to remove it there. A commit message cannot be changed without rewriting history, and a link made by hand under Development is removed there.
-- It is `null` when the commits or the links could not be read in full. Run `status` once more; when it is still `null`, stop the same way, and say which could not be read: the user can check the commits and the Development links of the pull request on GitHub.
+- It is `null` when the commits or the links could not be read in full. Run `status` once more; when it is still `null`, stop the same way. The helper does not tell which part could not be read, so say that the commits or the Development links could not be read in full, and that the user can check both of them for the pull request on GitHub.
 
 ## After the merge
 

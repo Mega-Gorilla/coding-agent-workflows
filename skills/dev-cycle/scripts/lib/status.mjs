@@ -1012,25 +1012,26 @@ export function computeIssueStatus(snapshot) {
   const versionWith = (decisions) => versionOf(snapshot.issue, plans, decisions.map(({ event }) => ({ id: event.rest_id, body: event.body })));
   // Later records may be missing, and so may plans and decisions.
   const version = snapshot.events_truncated ? null : versionWith(taken);
+  // The version at a record: the decisions that the records posted before
+  // it, or up to and including it, had taken, with the title, the body, and
+  // the plans there are now.
+  const versionAt = (record, { including }) => {
+    const posted = requests.filter((other) => (including ? byTime(other.event, record.event) <= 0 : byTime(other.event, record.event) < 0));
+    return versionWith(takenIn(userRequestStates(posted, [])));
+  };
   // A decision that was taken is part of the version from then on, so
-  // recording it changes the version. The newest one was given for the
-  // version just before it: the decisions that the records posted before it
-  // had taken, with the title, the body, and the plans there are now. An
-  // earlier result of the same request counts there, though this one
-  // replaced it.
-  const newest = taken.at(-1) ?? null;
-  const before = version !== null && newest
-    ? versionWith(takenIn(userRequestStates(requests.filter((record) => byTime(record.event, newest.event) < 0), [])))
-    : null;
+  // recording it changes the version, and so does a result that replaces
+  // one. The record that a request was last answered with (its result, or
+  // the request itself while it waits) is for the current version when it
+  // was given for the version just before it, and nothing after it changed
+  // the version: the version with it is still the current one. A change of
+  // the title, the body, or the plans after it shows in the version before
+  // it, which is computed with the ones there are now.
   const userRequests = requestStates.map((request) => {
     let current = false;
-    if (version !== null && !taken.some((record) => record.event.id === request.result_event)) {
-      current = (request.result_head_sha ?? request.head_sha) === version;
-    } else if (version !== null) {
-      // Its result is for the current version when nothing came after it:
-      // it is the newest decision, and it was given for the version just
-      // before it.
-      current = request.result_event === newest.event.id && request.result_head_sha === before;
+    if (version !== null) {
+      const last = results.get(request.result_event ?? request.request_event);
+      current = last.data.head_sha === versionAt(last, { including: false }) && versionAt(last, { including: true }) === version;
     }
     return { ...request, for_current_version: current };
   });

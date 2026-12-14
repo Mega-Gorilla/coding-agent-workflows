@@ -502,6 +502,9 @@ test("an Issue as the target goes on only with the one pull request linked to it
     "For `merged_pull_request`, read the body of that pull request and the report after its merge, and say which part of the Issue it did and what is left",
     "For `closed_pull_request`, read the comments and the events around its closing, and say why it was closed",
     "Then ask the user how to go on",
+    // No link record found is no proof that nothing has started.
+    "For `no_pull_request`, say that no pull request linked by a link record was found, and not that nothing has started",
+    "Show `pull_requests.mentioned` and `user_requests`; never take a pull request that is only mentioned for the Issue's",
     // A closed Issue is not left at a report.
     "The Issue is closed. Report `target.state_reason`",
     "Ask the user whether anything is to be done for it, such as reopening it, and do nothing for it until the user says so",
@@ -510,6 +513,7 @@ test("an Issue as the target goes on only with the one pull request linked to it
   ]) {
     assert.ok(part.includes(word), word);
   }
+  assert.ok(!part.includes("say that nothing has started"));
   for (const next of ["pull_request", "start", "user", "none"]) {
     assert.match(part, new RegExp(`^\\| \`${next}\` \\|`, "m"), next);
   }
@@ -563,6 +567,7 @@ test("the link record of the reference links a pull request, and only a full one
   assert.ok(reference.includes("Go on to the merge only when you checked that it fully resolves every Issue named there"));
   assert.ok(reference.includes("When one is not fully resolved, or you cannot tell, stop before the merge, as a required step"));
   assert.ok(reference.includes("It is `null` when the commits or the links could not be read in full. Run `status` once more; when it is still `null`, stop the same way"));
+  assert.ok(reference.includes("say that the commits or the Development links could not be read in full, and that the user can check both of them"));
   const legacy = computeStatus(snapshot([], { pr: { ...snapshot().pr, title: "Add a part", body: "Refs #23" }, closing: { commits: ["Add a part\n\nCloses #23"], linked: [] } })).target;
   assert.deepEqual(legacy.issue_links, []);
   assert.deepEqual(legacy.closing_issues, [23]);
