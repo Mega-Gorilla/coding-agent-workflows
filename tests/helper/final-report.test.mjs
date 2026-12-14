@@ -191,7 +191,7 @@ test("a record shown in a code block after a code span of three backticks is sti
   }
   // A real opening keeps its info string, and a record after the block is
   // read. The record of the material is read there too, but it is malformed,
-  // because it counts only before every code block (the test after the next).
+  // because it counts only as the first lines (the test after the next).
   const done = cleanup("clean");
   const after = (record) => `${F}html title\n<p>例</p>\n${F}\n\n${record}\n`;
   assert.deepEqual(parseMarkers(after(done)).map((found) => [found.type, found.valid]), [["cleanup", true]]);
@@ -226,30 +226,61 @@ test("a record shown in a code block after one in a list item or a quote is stil
     assert.deepEqual([result.final_reports.current, result.final_reports.outdated], [[], []], explained);
     assert.deepEqual([result.later_feedback, result.request.responds_to, result.diagnostics], [[MATERIAL], MATERIAL, []], explained);
   }
+  // A block on a later line of an item: its lines, and its closing line, are
+  // indented by the width of the item, and the closing line by up to three
+  // spaces more. The material that shows an example after it stays material,
+  // whatever kind of record the example is.
+  for (const shown of [finalReport(), consistency("approved"), review("approved")]) {
+    for (const lines of [
+      ["- 実行例", "", "  ~~~js", "  example()", "    ~~~", "", "~~~", shown, "~~~"],
+      ["1. 実行例", `   ${F}js`, "   example()", `      ${F}`, "", F, shown, F],
+      ["- a", "  - b", "", "    ~~~", "    example()", "       ~~~", "", "~~~", shown, "~~~"],
+      ["> 実行例", "> ~~~", "> example()", ">    ~~~", "", "~~~", shown, "~~~"],
+      ["> - 実行例", ">", ">   ~~~", ">   example()", ">     ~~~", "", "~~~", shown, "~~~"],
+      // The item ends, and the block that was open in it.
+      ["- 実行例", "", "  ~~~js", "  example()", "次の段落", "", "~~~", shown, "~~~"],
+    ]) {
+      const body = [finalReport(), "", "## 最終確認の資料", "", ...lines].join("\n");
+      assert.deepEqual(parseMarkers(body).map((found) => [found.type, found.valid]), [["final-report", true]], body);
+      const result = state([...settled, body]);
+      assert.deepEqual([result.final_reports.current, result.final_reports.outdated, result.later_feedback, result.diagnostics], [[MATERIAL], [], [], []], body);
+      assert.deepEqual(decided(result), decided(state(settled)), body);
+    }
+  }
   // A record after the list is outside every block, and is read.
   const after = ["- ~~~js", "  example()", "  ~~~", "", cleanup("clean")].join("\n");
   assert.deepEqual(parseMarkers(after).map((found) => found.type), ["cleanup"]);
 });
 
-test("the record of the material counts only before every code block of its comment", () => {
+test("the record of the material counts only as the first lines of its comment", () => {
   const F = "\u0060".repeat(3);
   const figure = `${F}mermaid\nflowchart LR\n  A --> B\n${F}`;
+  const misplaced = ["record must be the first lines of the comment"];
   // As the reference has it: the record first, the figures after it.
   const first = state([...settled, `${finalReport()}\n\n## 最終確認の資料\n\n${figure}\n\n~~~text\n結果\n~~~\n`]);
   assert.deepEqual([first.final_reports.current, first.later_feedback, first.diagnostics], [[MATERIAL], [], []]);
-  // After a figure, a code block, or only a run of three backticks, GitHub
-  // may show the record as code, in more ways than the helper follows. Such
-  // a record makes no material, and the comment is read as any other.
-  for (const before of [figure, "~~~\n例\n~~~", `行内の ${F}html${F} です。`, `- ${F}`, "    ~~~"]) {
-    const body = `## 質問\n\n${before}\n\n${finalReport()}\n\nこの形式でよいですか。\n`;
+  // Anything before it, and it is no material: a question in plain words, a
+  // title, a figure, a code span, and also an empty line, which is not taken
+  // off to make a record of what follows. The comment is read as any other.
+  for (const before of ["この判断を見直してもらえますか。\n\n", "## 最終確認の資料\n\n", `${figure}\n\n`, `行内の ${F}html${F} です。\n\n`, "> 引用\n\n", "\n", " \n"]) {
+    const body = `${before}${finalReport()}\n\nこの形式でよいですか。\n`;
     const [found, ...more] = parseMarkers(body);
-    assert.deepEqual([found.type, found.valid, found.errors, more], ["final-report", false, ["record must stand before every code block of the comment"], []], before);
+    assert.deepEqual([found.type, found.valid, found.errors, more], ["final-report", false, misplaced, []], before);
     const result = state([...settled, body]);
     assert.deepEqual([result.final_reports.current, result.final_reports.outdated, result.later_feedback, result.request.responds_to], [[], [], [MATERIAL], MATERIAL], before);
-    assert.deepEqual(result.diagnostics.map((entry) => entry.problem), ["malformed_record"], before);
+    assert.deepEqual(result.diagnostics.map((entry) => [entry.problem, entry.record, entry.detail]), [["malformed_record", "final-report", misplaced]], before);
     const asked = state([review("commented"), body]);
     assert.deepEqual([asked.state_reasons, asked.later_feedback], [["answer_recorded"], ["issue_comment:101"]], before);
   }
+  // A record further down still counts as a record of the comment. With the
+  // one at the top it makes two, and with a review it leaves the review
+  // unused, in whichever order: a record below hides and approves nothing.
+  const two = state([...settled, `${finalReport()}\n\n${finalReport({ base_ref: "release" })}\n`]);
+  assert.deepEqual([two.final_reports.current, two.final_reports.outdated, two.later_feedback], [[], [], [MATERIAL]]);
+  assert.deepEqual(two.diagnostics.map((entry) => entry.problem), ["multiple_records"]);
+  const approval = state([`${review("approved")}\n\n${finalReport({ consistency_event: "none" })}`]);
+  assert.deepEqual([approval.state, approval.review.latest, approval.final_reports.current], ["waiting_review", null, []]);
+  assert.deepEqual(approval.diagnostics.map((entry) => entry.problem), ["multiple_records"]);
   // Other records are read where they have always stood: after the text.
   const answer = `## レビュー結果\n\n${figure}\n\n${cleanup("clean")}\n`;
   assert.deepEqual(parseMarkers(answer).map((found) => [found.type, found.valid]), [["cleanup", true]]);
@@ -306,10 +337,11 @@ test("the connection is lost while the head moves: the material is found as out 
   assert.deepEqual(state([...settled, text(finalReport())]).final_reports.basis, written);
 });
 
-test("of several materials for the same pair and records the newest is in use, and a line at the top retires another", () => {
+test("of several materials for the same pair and records the newest is in use, and a line below the record retires another", () => {
   // The same material twice, a corrected one, or one written after a check
   // failed: status cannot tell them apart, and lists them oldest first.
-  const retired = (record) => `> この資料は使いません。いまの資料: https://example.test/pull/32#issuecomment-104（理由: 内容に誤りがあった）\n\n${text(record)}`;
+  const retired = (record) => text(record).replace(record, () => `${record}\n\n> この資料は使いません。いまの資料: https://example.test/pull/32#issuecomment-104（理由: 内容に誤りがあった）`);
+  assert.ok(retired(finalReport()).startsWith(`${finalReport()}\n\n> この資料は使いません。`));
   const both = state([...settled, text(finalReport()), text(finalReport())]);
   assert.deepEqual([both.final_reports.current, both.final_reports.outdated], [[MATERIAL, "issue_comment:104"], []]);
   assert.deepEqual(decided(both), decided(state(settled)));
@@ -321,7 +353,7 @@ test("of several materials for the same pair and records the newest is in use, a
   // Three of them: all but the newest are retired.
   const three = state([...settled, { body: retired(finalReport()), edited: true }, { body: retired(finalReport()), edited: true }, text(finalReport())]);
   assert.deepEqual(three.final_reports.current, ["issue_comment:105"]);
-  // The line without the edit being seen changes nothing: the record below it is read as before.
+  // The line without the edit being seen changes nothing: the record above it is read as before.
   assert.deepEqual(state([...settled, retired(finalReport())]).final_reports.current, [MATERIAL]);
 });
 

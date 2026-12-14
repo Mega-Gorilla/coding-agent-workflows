@@ -723,7 +723,7 @@ async function material(fields = {}) {
 
 test("the material is a comment with the seven headings, read at three depths, that says where an approval comes from", async () => {
   const { reference, template, body } = await material();
-  // The record leads the comment, where no code block can stand before it
+  // The record leads the comment, where nothing can show it as an example,
   // and GitHub shows nothing of it. What the user reads first is the title,
   // and that the comment approves nothing.
   const lines = template.split("\n");
@@ -739,7 +739,7 @@ test("the material is a comment with the seven headings, read at three depths, t
   assert.deepEqual(parseMarkers(drawn).map((found) => [found.type, found.valid]), [["final-report", true]]);
   const leading = body.slice(0, body.indexOf("-->") + 3);
   const below = `${drawn.slice(leading.length).trim()}\n\n${leading}\n`;
-  assert.deepEqual(parseMarkers(below).map((found) => [found.type, found.valid, found.errors]), [["final-report", false, ["record must stand before every code block of the comment"]]]);
+  assert.deepEqual(parseMarkers(below).map((found) => [found.type, found.valid, found.errors]), [["final-report", false, ["record must be the first lines of the comment"]]]);
   // Then when it was made, what it is for, what it was written from, and
   // the material before it.
   const top = template.slice(0, template.indexOf("### 概要"));
@@ -873,7 +873,7 @@ test("the material is posted once for a pair and its records, read back, and nev
   has("4. Then read GitHub again:", "go on only if everything that step 3 checks still holds for the pair in the material, and the newest comment that `final_reports.current` names is the one you go on with", "`status` lists the comment in `final_reports.outdated`: ask for no approval with it, and go back to the Loop.");
   // More than one is settled before anyone is asked: one way out, for a
   // post made twice, a correction, and a run that ended in between.
-  has("5. When `final_reports.current` names more than one comment,", "the newest is the material in use, whether the others are the same material posted twice or material that it replaces", "Ask for no approval yet.", "add one line at its top that names the comment in use, and change nothing else in it", "Retire only a comment written by the account you post with; for one of another author, stop and ask the user.", "go on only when `final_reports.current` names the comment in use and no other");
+  has("5. When `final_reports.current` names more than one comment,", "the newest is the material in use, whether the others are the same material posted twice or material that it replaces", "Ask for no approval yet.", "add one line right below its record that names the comment in use, and change nothing else in it", "Retire only a comment written by the account you post with; for one of another author, stop and ask the user.", "go on only when `final_reports.current` names the comment in use and no other");
   assert.ok(!/go on with the newest|names your comment and no other|is still empty/.test(steps));
   const order = ["1. Right before you post it,", "2. If `final_reports.current` names a comment,", "3. Post it once,", "4. Then read GitHub again:", "5. When `final_reports.current` names more than one comment,"].map((start) => steps.indexOf(start));
   assert.ok(!order.includes(-1));
@@ -897,7 +897,7 @@ test("the material is posted once for a pair and its records, read back, and nev
   assert.ok(retire.includes("理由: <同じ資料が重ねて投稿された、内容に誤りがあった、投稿の後に状況が変わった のどれか>"));
   for (const part of [
     "Only one comment may stand in `final_reports.current` when you ask for an approval and when you merge.",
-    "Put that line first in the comment, above the record, with an empty line after it, and change nothing else",
+    "Put that line right below the record, above the title, with an empty line before and after it, and change nothing else: the record stays the first lines, GitHub shows the line first, and the material stays readable as it was posted.",
     "This is the only edit of posted material.",
     "The comments to retire are those in `final_reports.current` but the last.",
     "Never retire one in `final_reports.outdated`",
@@ -909,9 +909,12 @@ test("the material is posted once for a pair and its records, read back, and nev
   assert.ok(section(whole, "The record").includes("material for the same pair and the same records is replaced only by your own comparison"));
   // Where the record stands, and why.
   for (const part of [
-    "The comment carries one record, `coding-agent-final-report:v1`, as its first lines, before every code block and every figure.",
-    "the record counts only while no three backticks or tildes in a row stand anywhere before it in the comment",
-    "One that stands after such a run is malformed, however the code blocks of the comment are nested in lists or quotes: a comment that shows a record as an example stays an ordinary comment.",
+    "The comment carries one record, `coding-agent-final-report:v1`, as its first lines: nothing stands before it, not even an empty line.",
+    "The record counts only as the first lines of the comment: there nothing can show it as an example, however the code blocks of the comment are nested.",
+    "One that stands anywhere else outside a code block is malformed, so a comment with a question above its record, or with a record shown further down, is read as an ordinary one.",
+    "It still counts as a record of the comment: with the one at the top it makes two, and next to a review record it leaves that record unused.",
+    "So when the material shows a record, show it in a code block that starts at the left margin, outside every list and quote.",
+    "When your comment is in neither `final_reports.current` nor `final_reports.outdated` after the post, `diagnostics` says why: post the material again, corrected, and name that comment in the line 「前の資料」, with what was wrong.",
   ]) {
     assert.ok(section(whole, "The record").includes(part), part);
   }
@@ -923,8 +926,14 @@ test("the material is posted once for a pair and its records, read back, and nev
   // Retired as the reference says, the older of two leaves the newer one in use.
   const two = computeStatus(snapshot([...settled, body, body])).final_reports;
   assert.deepEqual(two.current, ["issue_comment:103", "issue_comment:104"]);
-  const left = computeStatus(snapshot([...settled, { body: `${retire}\n\n${body}`, edited: true }, body])).final_reports;
-  assert.deepEqual([left.current, left.outdated], [["issue_comment:104"], []]);
+  const leading = body.slice(0, body.indexOf("-->") + 3);
+  const retired = body.replace(leading, () => `${leading}\n\n${retire}`);
+  assert.ok(retired.startsWith(`${leading}\n\n> この資料は使いません。`) && retired.includes(`${retire}\n\n## 最終確認の資料\n`));
+  const left = computeStatus(snapshot([...settled, { body: retired, edited: true }, body]));
+  assert.deepEqual([left.final_reports.current, left.final_reports.outdated], [["issue_comment:104"], []]);
+  // The retired one is still read as material that was edited, not as a
+  // comment with a record in the wrong place.
+  assert.deepEqual(left.diagnostics.map((entry) => [entry.event, entry.problem, entry.record]), [["issue_comment:103", "untrusted_record", "final-report"]]);
   const moved = computeStatus(snapshot([...settled, body], { pr: { ...snapshot().pr, head_sha: "c".repeat(40) } }));
   assert.deepEqual([moved.final_reports.current, moved.final_reports.outdated, moved.next], [[], ["issue_comment:103"], "review"]);
   assert.deepEqual(computeStatus(snapshot([...settled, { body, edited: true }])).final_reports.current, []);
