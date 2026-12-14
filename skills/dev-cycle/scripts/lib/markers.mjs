@@ -74,9 +74,9 @@ export function parseStatusList(value) {
 const sha = matches(SHA, "a complete 40-character lowercase SHA");
 const uuid = matches(UUID, "a lowercase UUID");
 
-// The last format (revision-request) is a draft: the plan still calls it a
-// proposal. It is read so that `status` can be exercised end to end, and may
-// change. The others are settled.
+// The formats of the records. `dev-cycle` posts a revision request when the
+// user asks for changes at the final confirmation
+// (references/final-confirmation.md).
 const SCHEMAS = {
   review: {
     fields: {

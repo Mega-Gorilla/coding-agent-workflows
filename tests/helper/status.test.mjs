@@ -499,14 +499,41 @@ test("only a follow-up to this consistency check on this head counts as its answ
   assert.deepEqual(state([...start, followup("blocked", "F1=blocked", { reviewed_head_sha: HEAD })]).state_reasons, ["followup_blocked"]);
 });
 
-test("a check that raised something stays on record, and cannot be skipped, when the base branch moves", () => {
+test("a check on record cannot be skipped when the base branch moves, whatever it decided", () => {
   const comments = [review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })];
   const moved = state(comments, { base_sha: BASE2 });
   assert.deepEqual(moved.state_reasons, ["base_advanced"]);
   assert.equal(moved.ready_if_consistency_is_skipped, false);
   assert.deepEqual(moved.consistency.findings.map((f) => f.id), ["F1"]);
+  // Another pull request was merged after an approving check: the check is
+  // made again, also for a small change (acceptance test 47).
   const passed = state([review("approved"), cleanup("clean"), consistency("approved")], { base_sha: BASE2 });
-  assert.equal(passed.ready_if_consistency_is_skipped, true);
+  assert.deepEqual([passed.state, passed.state_reasons, passed.next], ["waiting_consistency", ["base_advanced"], "consistency"]);
+  assert.equal(passed.ready_if_consistency_is_skipped, false);
+  // Nor once the head moved after it: a check that was made stays wanted.
+  const pushed = state([review("approved", "none", { head_sha: NEWER }), cleanup("clean", { before_head_sha: NEWER, after_head_sha: NEWER }), consistency("approved")], { pr: { ...snapshot().pr, head_sha: NEWER } });
+  assert.deepEqual([pushed.state, pushed.state_reasons, pushed.ready_if_consistency_is_skipped], ["waiting_consistency", ["head_changed"], false]);
+});
+
+test("a revision request with nothing to push starts the review, the cleanup, and the check again", () => {
+  const done = [review("approved"), cleanup("clean"), consistency("approved")];
+  assert.equal(state(done).state, "ready");
+  const asked = [...done, revisionRequest()];
+  assert.deepEqual([state(asked).state, state(asked).state_reasons], ["waiting_fix", ["user_revision_requested"]]);
+  // A code review of the same head can be asked for: a new workflow that
+  // answers the request.
+  assert.deepEqual([state(asked).request.code.workflow_id, state(asked).request.responds_to], ["new", "issue_comment:103"]);
+  // A review of the same head, which the request carries, ends the wait.
+  const reviewed = [...asked, review("approved", "none", { workflow_id: WF2 })];
+  assert.deepEqual([state(reviewed).state, state(reviewed).state_reasons], ["approved_waiting_cleanup", ["no_record"]]);
+  // The check before the request does not hold, though the pair is the same,
+  // and a small change cannot skip it.
+  const cleaned = [...reviewed, cleanup("clean")];
+  const due = state(cleaned);
+  assert.deepEqual([due.state, due.state_reasons, due.next, due.ready_if_consistency_is_skipped], ["waiting_consistency", ["user_revision_requested"], "consistency", false]);
+  assert.equal(due.consistency.valid, false);
+  assert.notEqual(due.request.consistency, null);
+  assert.equal(state([...cleaned, consistency("approved", { workflow_id: WF2 })]).state, "ready");
 });
 
 test("a check that was done meanwhile withdraws the skip although both SHAs and the next step are the same", () => {
