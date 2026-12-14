@@ -311,25 +311,43 @@ function issueLinks(body, diagnostics, where) {
 // an Issue. It matches more than GitHub may act on, never less.
 const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:#|(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:#|\/issues\/))0*([1-9][0-9]*)\b/gi;
 
-// The Issues of this repository that the merge of the pull request may close:
-// those GitHub links to it for closing, and those named after a closing
-// keyword in its title, its body, or the message of one of its commits.
+// The Issues that the merge of the pull request may close: those GitHub
+// links to it for closing, and those named after a closing keyword in its
+// title, its body, or the message of one of its commits. Returns the numbers
+// of those in this repository, and those in any other repository as
+// "owner/name#12": GitHub may close an Issue of another repository too.
 // null when the commits or the links could not be read in full.
 function closingIssues(snapshot) {
   const closing = snapshot.closing;
   if (!closing || closing.commits === null || closing.linked === null) {
     return null;
   }
-  const here = (name) => !name || name.toLowerCase() === snapshot.repository.toLowerCase();
-  const numbers = closing.linked.filter((item) => here(item.repository)).map((item) => item.number);
-  for (const text of [snapshot.pr.title, snapshot.pr.body, ...closing.commits]) {
-    for (const match of String(text ?? "").matchAll(CLOSING)) {
-      if (here(match[1])) {
-        numbers.push(Number(match[2]));
+  const numbers = [];
+  const elsewhere = new Map();
+  const add = (name, number) => {
+    if (!name || name.toLowerCase() === snapshot.repository.toLowerCase()) {
+      numbers.push(number);
+    } else {
+      // Names of repositories are compared without case, as GitHub does;
+      // the first spelling found is given.
+      const key = `${name.toLowerCase()}#${number}`;
+      if (!elsewhere.has(key)) {
+        elsewhere.set(key, `${name}#${number}`);
       }
     }
+  };
+  for (const item of closing.linked) {
+    add(item.repository, item.number);
   }
-  return [...new Set(numbers.filter(Number.isInteger))].sort((a, b) => a - b);
+  for (const text of [snapshot.pr.title, snapshot.pr.body, ...closing.commits]) {
+    for (const match of String(text ?? "").matchAll(CLOSING)) {
+      add(match[1], Number(match[2]));
+    }
+  }
+  return {
+    here: [...new Set(numbers.filter(Number.isInteger))].sort((a, b) => a - b),
+    elsewhere: [...elsewhere.values()].sort(),
+  };
 }
 
 // What the header of the next request must say, so that the request and
@@ -844,6 +862,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   // The user's latest answer to a required request.
   const decided = userRequests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
   const lastDecided = of("user-request").filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
+  const closing = closingIssues(snapshot);
 
   const result = {
     schema: SCHEMA,
@@ -860,7 +879,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       head_ref: snapshot.pr.head_ref,
       head_sha: head,
       issue_links: issueLinks(snapshot.pr.body, diagnostics, { pull_request: snapshot.number }).links,
-      closing_issues: closingIssues(snapshot),
+      closing_issues: closing?.here ?? null,
+      closing_issues_elsewhere: closing?.elsewhere ?? null,
     },
     pr_trust: pullRequestTrust(snapshot),
     state: null,

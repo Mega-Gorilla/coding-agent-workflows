@@ -44,7 +44,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 | 項目 | 内容 |
 | --- | --- |
-| `target` | リポジトリ、番号、`head_sha`、base ブランチと、その現在の先頭（`base_sha`）。状態は、この 2 つの版に対する答えである。PR 全体の差分の起点（`merge_base_sha`。2 つの版の共通祖先）も返す。PR の本文にある結び付きの記録（下の「PR と Issue の結び付きの記録」）を `issue_links`（`issue` と `scope` の組）に、マージで閉じるかもしれない同じリポジトリの Issue を `closing_issues` に返す |
+| `target` | リポジトリ、番号、`head_sha`、base ブランチと、その現在の先頭（`base_sha`）。状態は、この 2 つの版に対する答えである。PR 全体の差分の起点（`merge_base_sha`。2 つの版の共通祖先）も返す。PR の本文にある結び付きの記録（下の「PR と Issue の結び付きの記録」）を `issue_links`（`issue` と `scope` の組）に、マージで閉じるかもしれない同じリポジトリの Issue を `closing_issues` に、ほかのリポジトリの Issue を `closing_issues_elsewhere`（`owner/name#12` の形）に返す |
 | `pr_trust` | PR を信頼できるかどうか。フォークからの PR と、push 権限のない作者の PR は、信頼しない |
 | `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、その答えが判定の対象とした共通祖先（`merge_base_sha`。答えに書かれていなければ `null`）、指摘ごとの状態、読み飛ばされた指摘（`passed_over`）、その記録の後に投稿された、位置づけられない答え（`unverified_answers`。下の「位置づけられない答え」）、修正を求めるレビューが続いた回数（`changes_requested_in_a_row`） |
 | `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
@@ -117,7 +117,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | `user_request_waiting`、`user_request_declined` | Issue に、必須のユーザーへの依頼があり、回答待ちか、断られた |
 | `multiple_pull_requests` | 結び付いた PR が、状態にかかわらず 2 件以上ある。どれで続けるかと、マージ済みの PR が何をしたかは、ユーザーが決める |
 | `untrusted_open_pull_request` | 結び付いた PR が 1 件だけで、開いていて、信頼できない。理由は `pull_requests.linked` の `reasons` にある（下の「PR の信頼」） |
-| `events_incomplete` | Issue のコメントを最後まで読めなかった。`issue_version` は `null` になる |
+| `events_incomplete` | Issue のコメントを最後まで読めなかった。`issue_version` は `null` になる。回答待ちなど、ほかの理由と一緒に返ることがある。読めなかった部分に回答があるかもしれないので、`dev-cycle` は、依頼を示し直さず、結果も記録しない |
 | `pull_requests_incomplete` | Issue のタイムラインを最後まで読めなかった |
 
 | 項目 | 内容 |
@@ -150,6 +150,7 @@ PR が、どの Issue をどこまで実装するかを示す記録（`coding-ag
 - 1 つの本文に同じ Issue の記録が 2 つある場合（`repeated_issue_link`）と、形が正しくない場合は使いません。形が正しくない記録からも Issue の番号を読み、同じ Issue のもう 1 つの記録も使いません。別々の Issue の記録は、並べてかまいません。
 - `Closes #45` は、本文にも、タイトルにも、コミットメッセージにも使いません。一部だけを実装する PR がマージされた時点で、Issue が閉じてしまうためです。
 - PR の `status` は、マージで閉じるかもしれない同じリポジトリの Issue を、`target.closing_issues` に返します。GitHub が閉じるために結び付けている Issue（本文の閉じるキーワードと、Development での手作業の結び付き。GraphQL の `closingIssuesReferences`）と、タイトル、本文、コミットメッセージの閉じるキーワード（`close`、`fixes`、`resolved` など）の後にある Issue です。キーワードは、GitHub が実際に閉じるより広く拾います。コミットか結び付きを最後まで読めなかった場合は `null` です（GitHub は PR のコミットを 250 件までしか返しません）。`dev-cycle` は、ここにあるすべての Issue を、このマージで完全に解決すると確かめた場合だけマージに進みます。記録で `partial` か `plan` とした Issue は、解決しません。記録のない PR や、記録にない Issue（親の Epic など）も同じです。解決しない Issue があるか、確かめられないか、`null` の場合は、マージの前に止まります。
+- GitHub は、リポジトリ名を付けたキーワード（`closes owner/name#12`）や Development の結び付きで、ほかのリポジトリの Issue も閉じることがあります。PR の `status` は、それらを `target.closing_issues_elsewhere` に `owner/name#12` の形で返します。リポジトリ名は大文字と小文字を区別せずに比べ、最初に見つけた綴りで返します。`dev-cycle` はほかのリポジトリを変えないので、ここに 1 つでもあれば、その Issue が解決するかにかかわらず、マージの前に止まります。`closing_issues` が `null` のときは、これも `null` です。
 
 ### 実装方針の記録
 

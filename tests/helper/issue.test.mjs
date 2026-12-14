@@ -189,6 +189,14 @@ test("a required request on an Issue stops it until the user answers", () => {
   const declined = state([ask("waiting"), ask("declined")]);
   assert.deepEqual(declined.state_reasons, ["user_request_declined"]);
 
+  // When the comments could not be read to the end, the wait is still
+  // reported, after the reason that comes first: there is no version to
+  // record an answer for, and an answer may be among those not read.
+  const unread = state([ask("waiting")], { events_truncated: true });
+  assert.equal(unread.state, "stopped");
+  assert.deepEqual(unread.state_reasons, ["events_incomplete", "user_request_waiting"]);
+  assert.equal(unread.target.issue_version, null);
+
   const answered = state([ask("waiting"), ask("answered")]);
   assert.equal(answered.state, "waiting_start");
   assert.equal(answered.user_requests[0].result_head_sha, current);
@@ -371,14 +379,25 @@ test("the status of a pull request gives the Issues its body links to", () => {
 });
 
 test("the status of a pull request gives the Issues its merge may close", () => {
-  const closing = (pr, found) => computeStatus(snapshot([], { pr: { ...snapshot().pr, ...pr }, closing: found })).target.closing_issues;
+  const target = (pr, found) => computeStatus(snapshot([], { pr: { ...snapshot().pr, ...pr }, closing: found })).target;
+  const closing = (pr, found) => target(pr, found).closing_issues;
   const read = { commits: ["Add a part\n\nFixes #45", "Refs #16"], linked: [{ number: 46, repository: "example/project" }, { number: 9, repository: "other/project" }] };
   // A keyword in a commit message closes an Issue as one in the body does,
   // also when the body has a correct link record.
   assert.deepEqual(closing({ title: "Close #47", body: `${link(45)}\n\nresolves example/project#48, closes other/project#49` }, read), [45, 46, 47, 48]);
   assert.deepEqual(closing({ title: "t", body: link(45) }, { commits: ["Implement the status"], linked: [] }), []);
+  // An Issue of another repository may be closed too: by a keyword with its
+  // name or its URL, or by a link GitHub gives. It is given apart, once.
+  const elsewhere = target({ title: "Close #47", body: "closes other/project#49, fixes https://github.com/Other/Project/issues/49" }, read);
+  assert.deepEqual(elsewhere.closing_issues, [45, 46, 47]);
+  assert.deepEqual(elsewhere.closing_issues_elsewhere, ["other/project#49", "other/project#9"]);
+  assert.deepEqual(target({ title: "t", body: "b" }, { commits: [], linked: [] }).closing_issues_elsewhere, []);
+  // The name of this repository is compared without case.
+  assert.deepEqual(target({ title: "t", body: "closes Example/Project#50" }, { commits: [], linked: [] }).closing_issues, [50]);
   // Unknown when the commits or the links could not be read in full.
   assert.equal(closing({ title: "t", body: "b" }, { commits: null, linked: [] }), null);
   assert.equal(closing({ title: "t", body: "b" }, { commits: [], linked: null }), null);
+  assert.equal(target({ title: "t", body: "b" }, { commits: [], linked: null }).closing_issues_elsewhere, null);
   assert.equal(computeStatus(snapshot()).target.closing_issues, null);
+  assert.equal(computeStatus(snapshot()).target.closing_issues_elsewhere, null);
 });

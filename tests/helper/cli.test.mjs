@@ -26,7 +26,8 @@ const comment = (id, body, extra = {}) => ({
 // table entry may be a function of how many times its path has been read, so
 // that a test can move the head or the base branch during a read. GraphQL
 // answers the edit lookup from `routes.edited`, and the Issues linked for
-// closing from `routes.closing`.
+// closing from `routes.closing`: a number is an Issue of this repository,
+// { number, repository } one of another.
 function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
   const reads = new Map();
   const gh = async (args, { input } = {}) => {
@@ -40,7 +41,7 @@ function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
       }
       const { query, variables } = JSON.parse(input);
       if (query.includes("closingIssuesReferences")) {
-        const nodes = (routes.closing ?? []).map((number) => ({ number, repository: { nameWithOwner: "example/project" } }));
+        const nodes = (routes.closing ?? []).map((item) => (typeof item === "number" ? { number: item, repository: { nameWithOwner: "example/project" } } : { number: item.number, repository: { nameWithOwner: item.repository } }));
         return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { totalCount: nodes.length, nodes } } } } }), stderr: "" };
       }
       const ids = variables.ids;
@@ -421,13 +422,18 @@ test("the status of a pull request gives the Issues its merge may close", async 
   table[`${REPO}/pulls/7`].body = "- 実装対象: #45\n\n<!-- coding-agent-issue-link:v1\nissue: 45\nscope: partial\n-->";
   table[`${REPO}/pulls/7`].commits = 2;
   table[`${REPO}/pulls/7/commits`] = [{ commit: { message: "Add a part" } }, { commit: { message: "Fix the tests\n\nCloses #45" } }];
-  table.closing = [46];
-  assert.deepEqual((await run(fakeGh(table))).target.closing_issues, [45, 46]);
+  table.closing = [46, { number: 9, repository: "other/project" }];
+  const found = await run(fakeGh(table));
+  assert.deepEqual(found.target.closing_issues, [45, 46]);
+  // GitHub may close an Issue of another repository too: it is given apart.
+  assert.deepEqual(found.target.closing_issues_elsewhere, ["other/project#9"]);
   assert.deepEqual((await run(fakeGh(routes()))).target.closing_issues, []);
+  assert.deepEqual((await run(fakeGh(routes()))).target.closing_issues_elsewhere, []);
   // Not known when a commit or the links could not be read.
   table[`${REPO}/pulls/7`].commits = 3;
   assert.equal((await run(fakeGh(table))).target.closing_issues, null);
   assert.equal((await run(fakeGh(routes(), { graphql: "fail" }))).target.closing_issues, null);
+  assert.equal((await run(fakeGh(routes(), { graphql: "fail" }))).target.closing_issues_elsewhere, null);
   const unread = routes();
   delete unread[`${REPO}/pulls/7/commits`];
   assert.equal((await run(fakeGh(unread))).target.closing_issues, null);

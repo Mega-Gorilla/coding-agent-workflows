@@ -514,6 +514,16 @@ test("an Issue as the target goes on only with the one pull request linked to it
     assert.ok(part.includes(word), word);
   }
   assert.ok(!part.includes("say that nothing has started"));
+  // Without every comment there is no version to record an answer for, and
+  // an answer may be among those not read: the wait is not asked again.
+  const user = part.split("\n").find((line) => line.startsWith("| `user` |"));
+  const incomplete = user.indexOf("When they hold `events_incomplete`, deal with it first");
+  assert.ok(incomplete >= 0 && incomplete < user.indexOf("For `user_request_waiting` and `user_request_declined`"));
+  assert.ok(user.includes("Whatever other reasons there are, put no request to the user again and record nothing"));
+  // README names every condition for going on from an Issue.
+  const readme = await read("README.md");
+  assert.ok(readme.includes("Issueが開いていて、結び付いたPRが1件だけで、そのPRが開いていて信頼でき、ほかに止まる理由がなければ、そのPRで続けます"));
+  assert.ok(readme.includes("作った後に本文が編集されたPRは、本文を確かめてから、`/dev-cycle <PRの番号>`とPRを指定すれば続けられます"));
   for (const next of ["pull_request", "start", "user", "none"]) {
     assert.match(part, new RegExp(`^\\| \`${next}\` \\|`, "m"), next);
   }
@@ -566,7 +576,13 @@ test("the link record of the reference links a pull request, and only a full one
   assert.ok(reference.includes("This holds also for a pull request without a link record, and for an Issue that no record names, such as a parent Epic"));
   assert.ok(reference.includes("Go on to the merge only when you checked that it fully resolves every Issue named there"));
   assert.ok(reference.includes("When one is not fully resolved, or you cannot tell, stop before the merge, as a required step"));
-  assert.ok(reference.includes("It is `null` when the commits or the links could not be read in full. Run `status` once more; when it is still `null`, stop the same way"));
+  assert.ok(reference.includes("Both are `null` when the commits or the links could not be read in full. Run `status` once more; when it is still `null`, stop the same way"));
+  // An Issue of another repository is never closed by this flow.
+  assert.ok(finish.includes("`target.closing_issues_elsewhere` gives those of other repositories. This flow changes nothing in another repository (Boundaries), so while it names one, never merge, whether or not that Issue is resolved: stop, as a required step"));
+  assert.ok(reference.includes("This flow changes nothing in another repository, so never merge while it names one, whether or not that Issue is resolved: stop, as a required step"));
+  const elsewhere = computeStatus(snapshot([], { pr: { ...snapshot().pr, title: "t", body: "Fixes other/project#3" }, closing: { commits: [], linked: [] } })).target;
+  assert.deepEqual(elsewhere.closing_issues, []);
+  assert.deepEqual(elsewhere.closing_issues_elsewhere, ["other/project#3"]);
   assert.ok(reference.includes("say that the commits or the Development links could not be read in full, and that the user can check both of them"));
   const legacy = computeStatus(snapshot([], { pr: { ...snapshot().pr, title: "Add a part", body: "Refs #23" }, closing: { commits: ["Add a part\n\nCloses #23"], linked: [] } })).target;
   assert.deepEqual(legacy.issue_links, []);
