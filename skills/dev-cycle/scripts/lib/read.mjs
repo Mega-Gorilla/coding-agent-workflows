@@ -6,8 +6,8 @@ import { api, apiList } from "./gh.mjs";
 import { ChangedWhileReadingError, collectAncestry, collectIssueSnapshot, collectSnapshot, collectVersion, issueFields, sameVersion } from "./snapshot.mjs";
 import { computeIssueStatus, computeStatus } from "./status.mjs";
 
-// How many times the records are read again when the head or the base tip
-// moved during a read.
+// How many times the records are read again when the head, the base tip, or
+// the title or the body of the pull request changed during a read.
 const READ_ATTEMPTS = 3;
 
 // Returns { snapshot, status }. `fixed` is { owner, repo, number }.
@@ -23,14 +23,15 @@ export async function readPullRequest(gh, fixed, { projectChat = { registered: f
       status = computeStatus(snapshot, options);
     }
     delete status.needs;
-    // The head and the base tip were read first and everything else after.
-    // Read them once more: an answer is returned only when it was computed
-    // for the versions that are still current at the end of the read.
+    // The head, the base tip, the title, and the body were read first and
+    // everything else after. Read them once more: an answer is returned only
+    // when it was computed for the versions that are still current at the
+    // end of the read, and for the link records and the keywords there are.
     if (sameVersion(snapshot, await collectVersion(gh, fixed))) {
       return { snapshot, status };
     }
   }
-  throw new ChangedWhileReadingError(`the head or the base branch of the pull request changed during each of ${READ_ATTEMPTS} reads; run the command again`);
+  throw new ChangedWhileReadingError(`the head, the base branch, or the title or the body of the pull request changed during each of ${READ_ATTEMPTS} reads; run the command again`);
 }
 
 // Returns { snapshot, status } for an Issue. The Issue was read first and

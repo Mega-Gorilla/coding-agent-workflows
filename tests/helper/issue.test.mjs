@@ -117,6 +117,29 @@ test("an answer of the user is for the current version until anything comes afte
   assert.equal(state([ask("waiting", { head_sha: base }), ask("answered", { head_sha: decided.target.issue_version })]).user_requests[0].for_current_version, false);
 });
 
+test("an answer given again to the same request is for the version with the earlier answer", () => {
+  const base = version([]);
+  const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });
+  // The user answers, and then corrects the answer on the same request. The
+  // version holds the newest answer only, and the corrected one was given
+  // for the version that held the first.
+  const first = [ask("waiting", { head_sha: base }), ask("answered", { head_sha: base })];
+  const withFirst = state(first).target.issue_version;
+  const corrected = (head_sha) => state([...first, { body: ask("answered", { head_sha }), rest_id: 950, id: "issue_comment:950" }]);
+  const again = corrected(withFirst);
+  assert.notEqual(again.target.issue_version, withFirst);
+  assert.equal(again.user_requests.length, 1);
+  assert.equal(again.user_requests[0].result_head_sha, withFirst);
+  assert.equal(again.user_requests[0].for_current_version, true);
+  // Given for the version before the first answer, it is not.
+  assert.equal(corrected(base).user_requests[0].for_current_version, false);
+  // Neither is it when the corrected answer is declined: the request then
+  // took no decision, and the version is the one without any.
+  const declined = state([...first, { body: ask("declined", { head_sha: withFirst }), rest_id: 950, id: "issue_comment:950" }]);
+  assert.equal(declined.target.issue_version, base);
+  assert.equal(declined.user_requests[0].state, "declined");
+});
+
 test("a required request on an Issue stops it until the user answers", () => {
   const current = version([]);
   const ask = (said, extra = {}) => userRequest(said, { head_sha: current, workflow_id: "none", ...extra });

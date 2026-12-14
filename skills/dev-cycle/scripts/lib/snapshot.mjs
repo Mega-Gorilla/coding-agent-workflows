@@ -234,8 +234,12 @@ export async function collectVersion(gh, { owner, repo, number }) {
 }
 
 // Whether two readings are of the same versions.
+// Whether two reads of a pull request saw the same version of it. The title
+// and the body count too: the body holds the link records, and both may
+// hold keywords that close Issues at the merge.
 export function sameVersion(a, b) {
-  return a.pr.state === b.pr.state && a.pr.head_sha === b.pr.head_sha && a.pr.base_ref === b.pr.base_ref && a.base_sha === b.base_sha;
+  return a.pr.state === b.pr.state && a.pr.head_sha === b.pr.head_sha && a.pr.base_ref === b.pr.base_ref && a.base_sha === b.base_sha
+    && a.pr.title === b.pr.title && a.pr.body === b.pr.body;
 }
 
 const SHA = /^[0-9a-f]{40}$/;

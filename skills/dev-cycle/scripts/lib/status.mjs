@@ -1001,26 +1001,36 @@ export function computeIssueStatus(snapshot) {
   // The decisions of the user that were taken: the result of each request
   // that the user answered, or whose requirement the user changed, in the
   // order the results were posted. A request the user declined took none.
+  // A later result of the same request replaces the earlier one.
   const results = new Map(requests.map((record) => [record.event.id, record]));
-  const taken = requestStates
+  const takenIn = (states) => states
     .filter((request) => ["answered", "withdrawn"].includes(request.state))
     .map((request) => results.get(request.result_event))
     .sort((a, b) => byTime(a.event, b.event));
+  const taken = takenIn(requestStates);
   const plans = planComments(snapshot);
-  const digest = (count) => versionOf(snapshot.issue, plans, taken.slice(0, count).map(({ event }) => ({ id: event.rest_id, body: event.body })));
+  const versionWith = (decisions) => versionOf(snapshot.issue, plans, decisions.map(({ event }) => ({ id: event.rest_id, body: event.body })));
   // Later records may be missing, and so may plans and decisions.
-  const version = snapshot.events_truncated ? null : digest(taken.length);
+  const version = snapshot.events_truncated ? null : versionWith(taken);
+  // A decision that was taken is part of the version from then on, so
+  // recording it changes the version. The newest one was given for the
+  // version just before it: the decisions that the records posted before it
+  // had taken, with the title, the body, and the plans there are now. An
+  // earlier result of the same request counts there, though this one
+  // replaced it.
+  const newest = taken.at(-1) ?? null;
+  const before = version !== null && newest
+    ? versionWith(takenIn(userRequestStates(requests.filter((record) => byTime(record.event, newest.event) < 0), [])))
+    : null;
   const userRequests = requestStates.map((request) => {
-    const index = taken.findIndex((record) => record.event.id === request.result_event);
     let current = false;
-    if (version !== null && index === -1) {
+    if (version !== null && !taken.some((record) => record.event.id === request.result_event)) {
       current = (request.result_head_sha ?? request.head_sha) === version;
     } else if (version !== null) {
-      // A decision that was taken is part of the version from then on, so
-      // recording it changes the version. Its result is for the current
-      // version when nothing came after it: it is the newest decision, and it
-      // was given for the version just before it.
-      current = index === taken.length - 1 && request.result_head_sha === digest(index);
+      // Its result is for the current version when nothing came after it:
+      // it is the newest decision, and it was given for the version just
+      // before it.
+      current = request.result_event === newest.event.id && request.result_head_sha === before;
     }
     return { ...request, for_current_version: current };
   });

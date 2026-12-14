@@ -497,6 +497,14 @@ test("an Issue as the target goes on only with the one pull request linked to it
     "are not built yet",
     "For `multiple_pull_requests` and `untrusted_open_pull_request`",
     "never choose one yourself",
+    // Before implementing from an Issue is built, a stop says what was
+    // found, and asks the user how to go on.
+    "For `merged_pull_request`, read the body of that pull request and the report after its merge, and say which part of the Issue it did and what is left",
+    "For `closed_pull_request`, read the comments and the events around its closing, and say why it was closed",
+    "Then ask the user how to go on",
+    // A closed Issue is not left at a report.
+    "The Issue is closed. Report `target.state_reason`",
+    "Ask the user whether anything is to be done for it, such as reopening it, and do nothing for it until the user says so",
     "record the answer on the Issue, with `target.issue_version` as `head_sha`",
     "never take that for an Issue without pull requests",
   ]) {
@@ -546,9 +554,18 @@ test("the link record of the reference links a pull request, and only a full one
   // Before the merge, a keyword anywhere that GitHub reads stops a part from
   // closing its Issue, also next to a correct link record.
   const finish = section(skill, "Finish");
-  assert.ok(finish.includes("when a link record gives an Issue as `partial` or `plan` and `target.closing_issues` names it, or is `null`, stop, as a required step"));
+  // Every Issue the merge may close is checked, with a link record or
+  // without one, as in a pull request opened before the records.
+  assert.ok(finish.includes("Go on only when you checked that the merge fully resolves each one of them: never one that a link record gives as `partial` or `plan`, and for any other, such as one named only in a commit message, against what that Issue asks for"));
+  assert.ok(finish.includes("When one is not, or you cannot tell, or `target.closing_issues` is `null`, stop, as a required step"));
   assert.ok(merge.includes("check everything that step 3 checks"));
-  assert.ok(reference.includes("When it names an Issue that a record gives as `partial` or `plan`, or is `null` while there is such a record, stop before the merge, as a required step"));
+  assert.ok(reference.includes("This holds also for a pull request without a link record, and for an Issue that no record names, such as a parent Epic"));
+  assert.ok(reference.includes("Go on to the merge only when you checked that it fully resolves every Issue named there"));
+  assert.ok(reference.includes("When one is not fully resolved, or you cannot tell, stop before the merge, as a required step"));
+  assert.ok(reference.includes("It is `null` when the commits or the links could not be read in full. Run `status` once more; when it is still `null`, stop the same way"));
+  const legacy = computeStatus(snapshot([], { pr: { ...snapshot().pr, title: "Add a part", body: "Refs #23" }, closing: { commits: ["Add a part\n\nCloses #23"], linked: [] } })).target;
+  assert.deepEqual(legacy.issue_links, []);
+  assert.deepEqual(legacy.closing_issues, [23]);
   const closing = computeStatus(snapshot([], { pr: { ...snapshot().pr, title: "Add the first part", body }, closing: { commits: ["Add the first part\n\nCloses #45"], linked: [] } })).target;
   assert.deepEqual(closing.issue_links, [{ issue: 45, scope: "partial" }]);
   assert.deepEqual(closing.closing_issues, [45]);

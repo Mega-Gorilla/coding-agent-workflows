@@ -198,6 +198,34 @@ test("a head that moves during the read is not answered with the older head", as
   assert.equal(result.state, "waiting_review");
 });
 
+test("a title or a body that changes during the read is not answered with the older one", async () => {
+  const link = [
+    "<!-- coding-agent-issue-link:v1",
+    "issue: 45",
+    "scope: partial",
+    "-->",
+  ].join("\n");
+  const table = (first, later) => {
+    const value = routes(settled);
+    const pull = value[`${REPO}/pulls/7`];
+    value[`${REPO}/pulls/7`] = (count) => ({ ...pull, ...(count === 1 ? first : later) });
+    return value;
+  };
+  // The link record is gone by the end of the read, with the same head.
+  const unlinked = await run(fakeGh(table({ body: link }, { body: "書き直した本文。" })));
+  assert.equal(unlinked.target.head_sha, HEAD);
+  assert.deepEqual(unlinked.target.issue_links, []);
+  // A keyword that closes the Issue is added to the title.
+  const closing = await run(fakeGh(table({ title: "Add the first part", body: link }, { title: "Add the first part, closes #45", body: link })));
+  assert.deepEqual(closing.target.issue_links, [{ issue: 45, scope: "partial" }]);
+  assert.deepEqual(closing.target.closing_issues, [45]);
+  // A body that keeps changing gives no answer.
+  const value = routes(settled);
+  const pull = value[`${REPO}/pulls/7`];
+  value[`${REPO}/pulls/7`] = (count) => ({ ...pull, body: `本文 ${count}` });
+  await assert.rejects(run(fakeGh(value)), { code: "changed_while_reading" });
+});
+
 test("versions that keep moving give an error instead of an answer", async () => {
   const moving = { [branch]: (count) => tip(String(count % 10).repeat(40)) };
   await assert.rejects(run(fakeGh(routes(settled, moving))), { code: "changed_while_reading" });
@@ -312,7 +340,8 @@ test("an Issue is read again when it or its comments change during the read", as
   for (const [label, first, then] of [
     ["added", [], [plan("方針")]],
     ["edited", [plan("前の方針")], [{ ...plan("方針"), updated_at: "2026-01-03T00:00:00Z" }]],
-    ["deleted", [plan("方針"), comment(2, "メモ")], [plan("方針")]],
+    // The deleted comment is a plan of its own, which the version counted.
+    ["deleted", [plan("方針"), comment(2, "## 実装方針\n\n消した方針\n\n<!-- coding-agent-issue-plan:v1\nroute: plan\n-->")], [plan("方針")]],
   ]) {
     const result = await run(fakeGh(issueRoutes({ extra: { [`${REPO}/issues/7/comments`]: (read) => (read <= 1 ? first : then) } })));
     assert.equal(result.target.issue_version, withPlan.target.issue_version, label);
