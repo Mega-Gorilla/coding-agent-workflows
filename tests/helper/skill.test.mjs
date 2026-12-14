@@ -646,7 +646,9 @@ test("a choice on the way is looked into first, and the user decides only what i
   assert.ok(/## Claude が決めたこと\n\n<[^>]*Claude が自分で決めたこと[^>]*>\n\n## ユーザーが確認した結果/.test(code));
   assert.ok(code.includes("5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。"));
   assert.ok(code.includes("影響が大きいもの（本番、保存されたデータ、費用、安全、多くの人に及ぶものなど）、戻しにくいもの（元に戻せないものを含む）"));
-  assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるものは、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。"));
+  assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるもの、Claude とレビュアーが合意できないまま決めたもの（見直しの案を出し直しても反対された、2 回の見直しの後も修正を求める判定が 9 回続いた、新しい根拠のないまま同じ議論が続いた）は、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。"));
+  // The request gives what a decision in a dispute rests on.
+  assert.ok(code.includes("レビュアーとの議論に関わるものは、指摘の ID と、反論が続いた回数、修正を求める判定が続いた回数も>"));
   // A misjudged decision is a finding by the table the reviewer sorts with too.
   assert.ok(line(code, "| 指摘（直すまで承認しない） |").includes("「Claude が決めたこと」が、見直しの案にすべきものか、ユーザーが決めるものに当たる（進め方の 5）"));
   assert.ok(check.includes("途中でユーザーが決めたことと、Claude が決めたことと理由"));
