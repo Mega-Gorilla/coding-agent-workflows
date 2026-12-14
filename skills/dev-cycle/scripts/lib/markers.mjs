@@ -249,6 +249,9 @@ const SCHEMAS = {
 // - A line without the indentation of its item, or without the ">" of its
 //   quote, ends it. But a line that goes on with the paragraph before it
 //   stays in it: one that starts no block of its own.
+// - A paragraph ends with a line of "=" or "-" under it, which makes a
+//   heading of it, and none starts with four spaces: the line after either
+//   goes on with no paragraph.
 //
 // It reads no tabs as indentation, and knows of HTML only that a line
 // starting with "<" starts a block.

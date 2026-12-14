@@ -14,6 +14,8 @@ const state = (comments, overrides) => computeStatus(snapshot(comments, override
 // material posted next is 103.
 const settled = [review("approved"), cleanup("clean"), consistency("approved")];
 const MATERIAL = "issue_comment:103";
+// Three backticks: the fence of a code block, and the mark of a code span.
+const F = "\u0060".repeat(3);
 const text = (record) => `${record}\n\n## 最終確認の資料\n\n> 承認は、チャットでの発言だけから受けます。\n\n### 概要\n\nこの関数は、空の入力で落ちます。直しますか。\n\nImplementer: Claude (model unknown)\n`;
 // Everything a review, a fix, or a merge is decided from.
 const decided = ({ state: name, state_reasons, next, request, review: code, followup, cleanup: cleaned, consistency: check, user_requests, later_feedback, unexpected_decisions, ready_if_consistency_is_skipped }) =>
@@ -174,7 +176,6 @@ test("a record of the material shown in a code block is an explanation, not mate
 test("a record shown in a code block after a code span of three backticks is still an explanation", () => {
   // GitHub shows the first line as a paragraph with a code span, and the
   // record below it inside a code block.
-  const F = "\u0060".repeat(3);
   const span = `${F}html${F}`;
   for (const explained of [
     `記録は ${span} の中に書きます。\n\n${F}\n${finalReport()}\n${F}\n\nこれで合っていますか。`,
@@ -203,7 +204,6 @@ test("a record shown in a code block after a code span of three backticks is sti
 });
 
 test("a record shown in a code block after one in a list item or a quote is still an explanation", () => {
-  const F = "\u0060".repeat(3);
   const shown = (fence) => [fence, finalReport(), fence, "", "この形式でよいですか。"];
   for (const lines of [
     // The block of the list item ends inside the item.
@@ -279,7 +279,6 @@ test("a record shown in a code block after one in a list item or a quote is stil
 });
 
 test("the record of the material counts only as the first lines of its comment", () => {
-  const F = "\u0060".repeat(3);
   const figure = `${F}mermaid\nflowchart LR\n  A --> B\n${F}`;
   const misplaced = ["record must be the first lines of the comment"];
   // As the reference has it: the record first, the figures after it.
