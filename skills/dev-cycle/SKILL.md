@@ -185,7 +185,7 @@ An operation is refused when the user denies it, or when it is blocked without a
 
 | The step is | Do |
 | --- | --- |
-| required: without it an acceptance criterion cannot be met or judged, or this flow cannot go on, or a choice is the user's (Decisions) | Post the request record, then stop and ask here: which step, why it is needed, why it was refused, and what the user can do. If the record itself cannot be posted, ask without it |
+| required: without it an acceptance criterion cannot be met or judged, or this flow cannot go on, or a choice is the user's (Decisions) | Post the request record, then stop and ask here: which step, why it is needed, why it was refused, and what the user can do. If the record itself cannot be posted, ask without it, but only for an operation or a check. A choice of the user's is never asked without its record: follow Decisions |
 | optional | Go on. Name it as unverified in the next comment you post on the pull request, and in the final confirmation material |
 
 - For a decision, show what Decisions below says.

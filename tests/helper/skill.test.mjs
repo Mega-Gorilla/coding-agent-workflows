@@ -631,7 +631,11 @@ test("a choice on the way is looked into first, and the user decides only what i
     assert.ok(decisions.includes(part), part);
   }
   // A choice of the user's stops the flow as every required step does.
-  assert.ok(line(section(skill, "Requests to the user"), "| required:").includes("or a choice is the user's (Decisions)"));
+  const required = line(section(skill, "Requests to the user"), "| required:");
+  assert.ok(required.includes("or a choice is the user's (Decisions)"));
+  // Only an operation or a check is asked without its record: a new session
+  // knows of a choice that waits from the record alone.
+  assert.ok(required.includes("If the record itself cannot be posted, ask without it, but only for an operation or a check. A choice of the user's is never asked without its record: follow Decisions |"));
   assert.ok(section(skill, "Before every push").includes("Decisions, under Requests to the user, says which choices are not yours"));
   assert.ok(section(skill, "Finish").includes("- what you decided yourself on the way, and why, and what the user decided on the way;"));
   // The reviewer reads what Claude decided, and says whether it was Claude's
