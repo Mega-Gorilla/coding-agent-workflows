@@ -1,8 +1,9 @@
-// Decides the state of a pull request from a snapshot of its GitHub records.
-// This module is pure: it reads nothing and keeps nothing, so the same records
-// always give the same answer.
+// Decides the state of a pull request, or of an Issue, from a snapshot of its
+// GitHub records. This module is pure: it reads nothing and keeps nothing, so
+// the same records always give the same answer.
 
-import { parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
+import { createHash } from "node:crypto";
+import { isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
 import { KINDS, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
@@ -19,6 +20,9 @@ const NEXT = {
   stopped: "user",
   merged: "none",
   closed: "none",
+  // Only for an Issue.
+  pull_request_open: "pull_request",
+  waiting_start: "start",
 };
 
 function byTime(a, b) {
@@ -250,9 +254,13 @@ export function knownWorkflowIds(snapshot) {
 // Whether the pull request itself can be trusted: not from a fork, and by an
 // author who can push and is not a bot.
 function pullRequestTrust(snapshot) {
-  const authorPush = snapshot.pr.author ? snapshot.permissions[snapshot.pr.author] : null;
+  return trustOf(snapshot.pr, snapshot.permissions);
+}
+
+function trustOf(pr, permissions) {
+  const authorPush = pr.author ? permissions[pr.author] : null;
   const reasons = [];
-  if (snapshot.pr.is_cross_repository) {
+  if (pr.is_cross_repository) {
     reasons.push("fork");
   }
   if (authorPush === false) {
@@ -260,10 +268,26 @@ function pullRequestTrust(snapshot) {
   } else if (authorPush !== true) {
     reasons.push("author_permission_unverified");
   }
-  if (snapshot.pr.author_type === "Bot") {
+  if (pr.author_type === "Bot") {
     reasons.push("author_is_bot");
   }
   return { trusted: reasons.length === 0, reasons };
+}
+
+// The Issues a pull request body names in link records
+// (references/issue-link.md): [{ issue, scope }]. A record that is malformed,
+// and every record of an Issue that is named twice, is left out and reported.
+function issueLinks(body, diagnostics, where) {
+  const links = parseMarkers(body).filter((marker) => marker.type === "issue-link");
+  for (const marker of links.filter((item) => !item.valid)) {
+    diagnostics.push({ ...where, problem: "malformed_record", record: "issue-link", detail: marker.errors });
+  }
+  const valid = links.filter((marker) => marker.valid);
+  const named = (issue) => valid.filter((marker) => marker.data.issue === issue).length;
+  for (const issue of new Set(valid.filter((marker) => named(marker.data.issue) > 1).map((marker) => marker.data.issue))) {
+    diagnostics.push({ ...where, problem: "repeated_issue_link", issue: Number(issue) });
+  }
+  return valid.filter((marker) => named(marker.data.issue) === 1).map((marker) => ({ issue: Number(marker.data.issue), scope: marker.data.scope }));
 }
 
 // What the header of the next request must say, so that the request and
@@ -548,6 +572,7 @@ function userRequestStates(requestRecords, diagnostics) {
       required,
       state,
       blocking: required && (state === "waiting" || state === "declined"),
+      result_head_sha: result ? result.data.head_sha : null,
       request_event: request.event.id,
       result_event: result ? result.event.id : null,
     };
@@ -792,6 +817,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       merge_base_sha: mergeBase,
       head_ref: snapshot.pr.head_ref,
       head_sha: head,
+      issue_links: issueLinks(snapshot.pr.body, diagnostics, { pull_request: snapshot.number }),
     },
     pr_trust: pullRequestTrust(snapshot),
     state: null,
@@ -855,5 +881,134 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   if (compare.length > 0) {
     result.needs = { compare };
   }
+  return result;
+}
+
+// The version of an Issue: a digest of its title, its body, and every comment
+// that holds an implementation plan (`coding-agent-issue-plan:v1`), in the
+// order they were posted. Plans of authors known to have no push permission,
+// and of bots, are left out, so that nobody outside can change the version.
+// An edited plan stays in: its text changed, and so does the version. One
+// whose author's permission could not be checked stays in as well, so that a
+// failed check does not change the version either. Requests to the user and
+// their results are left out: recording an agreement must not change the
+// version that was agreed to.
+export function issueVersion(snapshot) {
+  const plans = [...snapshot.events]
+    .sort(byTime)
+    .filter((event) => event.kind === "issue_comment" && parseMarkers(event.body).some((marker) => marker.type === "issue-plan"))
+    .filter((event) => event.author_type !== "Bot" && !(event.author && snapshot.permissions[event.author] === false))
+    .map((event) => ({ id: event.rest_id, body: event.body }));
+  const text = JSON.stringify({ title: snapshot.issue.title, body: snapshot.issue.body, plans });
+  return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+}
+
+// The state of an Issue: whether it is open, its version, the pull requests
+// linked to it, and the requests to the user posted on it. The helper decides
+// neither the size nor the plan; that is for the Skill.
+export function computeIssueStatus(snapshot) {
+  const { events, records, diagnostics } = readRecords(snapshot);
+  const unused = (record, problem) => {
+    diagnostics.push({ event: record.event.id, problem, record: record.type });
+    events.find(({ event }) => event.id === record.event.id).summary.used = false;
+  };
+  // On an Issue, only requests to the user that name a version of an Issue,
+  // and plans, are records of their own.
+  const requests = [];
+  for (const record of records) {
+    if (record.type === "user-request") {
+      if (isIssueVersion(record.data.head_sha)) {
+        requests.push(record);
+      } else {
+        unused(record, "not_an_issue_version");
+      }
+    } else if (record.type !== "issue-plan") {
+      unused(record, "record_not_for_issue");
+    }
+  }
+  // Later records may be missing, and so may plans.
+  const version = snapshot.events_truncated ? null : issueVersion(snapshot);
+  const userRequests = userRequestStates(requests, diagnostics).map((request) => ({
+    ...request,
+    for_current_version: version !== null && (request.result_head_sha ?? request.head_sha) === version,
+  }));
+
+  // A pull request is linked only when its body has a link record for this
+  // Issue. Any other mention, as of a parent Epic, is listed and not used.
+  const linked = [];
+  const mentioned = [];
+  for (const mention of [...snapshot.mentions].sort((a, b) => a.number - b.number)) {
+    const pull = mention.pull;
+    const link = pull ? issueLinks(pull.body, diagnostics, { pull_request: mention.number }).find((item) => item.issue === snapshot.number) : undefined;
+    if (link) {
+      linked.push({
+        number: mention.number,
+        url: pull.url,
+        state: pull.state,
+        draft: pull.draft,
+        head_ref: pull.head_ref,
+        scope: link.scope,
+        ...trustOf(pull, snapshot.permissions),
+      });
+    } else {
+      mentioned.push({ number: mention.number, url: mention.url, state: mention.state });
+    }
+  }
+  const open = linked.filter((pull) => pull.state === "open");
+  const current = open.length === 1 && open[0].trusted ? open[0].number : null;
+
+  const result = {
+    schema: SCHEMA,
+    target: {
+      kind: "issue",
+      repository: snapshot.repository,
+      number: snapshot.number,
+      url: snapshot.issue.url,
+      state: snapshot.issue.state,
+      state_reason: snapshot.issue.state_reason,
+      issue_version: version,
+    },
+    state: null,
+    state_reasons: [],
+    next: null,
+    pull_requests: { complete: !snapshot.mentions_truncated, current, linked, mentioned },
+    user_requests: userRequests,
+    events: events.map(({ summary }) => summary),
+    diagnostics,
+  };
+  if (snapshot.issue.state !== "open") {
+    result.state = "closed";
+    result.next = NEXT.closed;
+    return result;
+  }
+  const stops = [];
+  if (snapshot.events_truncated) {
+    stops.push("events_incomplete");
+  }
+  if (snapshot.mentions_truncated) {
+    // A pull request of this Issue may be among those not read.
+    stops.push("pull_requests_incomplete");
+  }
+  if (open.length > 1) {
+    stops.push("multiple_open_pull_requests");
+  } else if (open.length === 1 && current === null) {
+    stops.push("untrusted_open_pull_request");
+  }
+  if (userRequests.some((request) => request.blocking && request.state === "waiting")) {
+    stops.push("user_request_waiting");
+  }
+  if (userRequests.some((request) => request.blocking && request.state === "declined")) {
+    stops.push("user_request_declined");
+  }
+  const [state, reason] = open.length > 0 ? ["pull_request_open", "open_pull_request"] : ["waiting_start", "no_open_pull_request"];
+  if (stops.length > 0) {
+    result.state = "stopped";
+    result.state_reasons = stops;
+    result.state_without_stop = state;
+  } else {
+    result.state = state;
+    result.state_reasons = [reason];
+  }
+  result.next = NEXT[result.state];
   return result;
 }

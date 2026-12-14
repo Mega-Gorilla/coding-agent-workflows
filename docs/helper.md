@@ -6,7 +6,7 @@ Claude Code が実装し、Codex がレビューする流れのための小さ�
 
 ## `status`
 
-対象の PR について、GitHub の記録を読み直し、現在の状態を JSON で返します。読み取りだけを行います。GitHub への書き込みも、Codex の起動もしません。手元には何も保存しません。GitHub に書き込むコマンドは、`review` だけです。
+対象の PR か Issue について、GitHub の記録を読み直し、現在の状態を JSON で返します。読み取りだけを行います。GitHub への書き込みも、Codex の起動もしません。手元には何も保存しません。GitHub に書き込むコマンドは、`review` だけです。
 
 ```text
 node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
@@ -14,14 +14,14 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 | 対象の書き方 | 意味 |
 | --- | --- |
-| `32`、`#32` | `--repo` のリポジトリ、または作業フォルダーのリポジトリの PR |
-| `owner/name#32` | 指定したリポジトリの PR |
-| `https://github.com/owner/name/pull/32` | その PR |
+| `32`、`#32` | `--repo` のリポジトリ、または作業フォルダーのリポジトリの PR か Issue |
+| `owner/name#32` | 指定したリポジトリの PR か Issue |
+| `https://github.com/owner/name/pull/32`、`https://github.com/owner/name/issues/45` | その PR か Issue |
 
 | 終了コード | 意味 |
 | --- | --- |
 | 0 | 実行できた。状態は `state` を読む |
-| 1 | GitHub を読めなかった（`error.code` は `github`）。または、読み取りのたびに `HEAD` か base の先頭が変わった（`changed_while_reading`）。時間をおいて実行し直す |
+| 1 | GitHub を読めなかった（`error.code` は `github`）。または、読み取りのたびに `HEAD` か base の先頭（Issue ではタイトルか本文）が変わった（`changed_while_reading`）。時間をおいて実行し直す |
 | 2 | 使い方の誤り（`error.code` は `usage`） |
 
 ### 状態
@@ -35,7 +35,8 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | `ready` | ユーザーの最終確認に進める | `final_confirmation` |
 | `stopped` | ユーザーの対応が要る。理由は `state_reasons` にある | `user` |
 | `merged`、`closed` | PR が開いていない | `none` |
-| `unsupported` | 対象が Issue である（事前レビューは、まだ作っていない） | `none` |
+
+対象が Issue の場合の状態は、下の「Issue を対象にした場合」にあります。
 
 `stopped` のときは、止まっていなければどの状態かを `state_without_stop` に出します。`waiting_consistency` のときは、整合性の確認を省けるかどうかを `ready_if_consistency_is_skipped` に出します。整合性の確認の記録が 1 つでもあると、判定にかかわらず `false` になります。`approved` 以外で終わった確認は、省くと指摘が落ちます。`approved` で終わった確認も、その後に `HEAD` か base ブランチが変わったか、ユーザーが修正を依頼したので、確認し直す必要があります（別の PR が先にマージされた場合など）。規模が小さい変更で実際に省くかどうかは、入口の Skill が決めます。
 
@@ -43,7 +44,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 | 項目 | 内容 |
 | --- | --- |
-| `target` | リポジトリ、番号、`head_sha`、base ブランチと、その現在の先頭（`base_sha`）。状態は、この 2 つの版に対する答えである。PR 全体の差分の起点（`merge_base_sha`。2 つの版の共通祖先）も返す |
+| `target` | リポジトリ、番号、`head_sha`、base ブランチと、その現在の先頭（`base_sha`）。状態は、この 2 つの版に対する答えである。PR 全体の差分の起点（`merge_base_sha`。2 つの版の共通祖先）も返す。PR の本文にある結び付きの記録（下の「PR と Issue の結び付きの記録」）を `issue_links`（`issue` と `scope` の組）に返す |
 | `pr_trust` | PR を信頼できるかどうか。フォークからの PR と、push 権限のない作者の PR は、信頼しない |
 | `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、その答えが判定の対象とした共通祖先（`merge_base_sha`。答えに書かれていなければ `null`）、指摘ごとの状態、読み飛ばされた指摘（`passed_over`）、その記録の後に投稿された、位置づけられない答え（`unverified_answers`。下の「位置づけられない答え」）、修正を求めるレビューが続いた回数（`changes_requested_in_a_row`） |
 | `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
@@ -89,7 +90,8 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 - 依頼（`state: waiting`）には、`workflow_id`、`request_id`、`head_sha`、`items`（待っている指摘の ID）、`required` を書きます。レビューがまだない PR では、`workflow_id` を `none` とします。
 - 結果の `state` は、`answered`、`declined`、`withdrawn` のどれかです。複数ある場合は、最も新しいものを使います。
-- 結果は、依頼と同じ `workflow_id`、`items`、`required` を繰り返します。違う結果（`user_request_result_mismatch`）は使わず、依頼は未回答のままにします。`head_sha` は、違っていてもかまいません。
+- 結果は、依頼と同じ `workflow_id`、`items`、`required` を繰り返します。違う結果（`user_request_result_mismatch`）は使わず、依頼は未回答のままにします。`head_sha` は、違っていてもかまいません。`user_requests` は、結果の `head_sha` を `result_head_sha` に返します（結果がなければ `null`）。
+- Issue に投稿する依頼と結果では、`head_sha` に Issue の版（`issue_version`）を書きます。
 - 同じ `request_id` の 2 件目の依頼（`repeated_user_request`）と、依頼のない結果（`user_request_result_without_request`）も使わず、`diagnostics` に出します。
 
 ### ユーザーの修正の依頼の記録
@@ -99,13 +101,61 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 - 依頼の記録は、整理と整合性の確認の周の区切りになります。それより前の整理の記録と整合性の確認は数えないので、次の承認の後に、もう一度整理と整合性の確認を求めます（上の「整理」と「整合性の確認」）。push する変更がない場合も同じです。
 - 依頼の記録が現在の `HEAD` を対象にしていて、その後にレビュー記録がない間は、`waiting_fix`（`user_revision_requested`）を返します（上の「ユーザーの修正の依頼」）。
 
+### Issue を対象にした場合
+
+対象が Issue の場合は、Issue の状態、版、結び付いた PR、Issue にあるユーザーへの依頼を返します（[#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45)）。Issue から実装と PR の作成に進む手順は、まだ Skill にありません。決まりの全体は、計画の [3.3](plans/2026-12-09-claude-codex-bridge/helper.md#33-状態の考え方) にあります。
+
+| `state` | 意味 | `next` |
+| --- | --- | --- |
+| `pull_request_open` | Issue が開いていて、結び付いた開いている PR が 1 件だけあり、その PR を信頼できる。番号は `pull_requests.current` にある | `pull_request` |
+| `waiting_start` | Issue が開いていて、結び付いた開いている PR がない | `start` |
+| `stopped` | ユーザーの対応が要る。理由は `state_reasons` にある | `user` |
+| `closed` | Issue が閉じている | `none` |
+
+| `state_reasons`（`stopped`） | 意味 |
+| --- | --- |
+| `user_request_waiting`、`user_request_declined` | Issue に、必須のユーザーへの依頼があり、回答待ちか、断られた |
+| `multiple_open_pull_requests` | 結び付いた開いている PR が 2 件以上ある |
+| `untrusted_open_pull_request` | 結び付いた開いている PR が 1 件だけで、信頼できない（フォーク、push 権限のない作者、bot） |
+| `events_incomplete` | Issue のコメントを最後まで読めなかった。`issue_version` は `null` になる |
+| `pull_requests_incomplete` | Issue のタイムラインを最後まで読めなかった |
+
+| 項目 | 内容 |
+| --- | --- |
+| `target` | リポジトリ、番号、開閉の状態（`state`）とその理由（`state_reason`）、Issue の版（`issue_version`） |
+| `pull_requests` | 最後まで読めたか（`complete`）、続ける PR の番号（`current`。なければ `null`）、結び付いた PR（`linked`。番号、状態、ブランチ、`scope`、信頼できるかと理由）、記録なしで言及しただけの PR（`mentioned`） |
+| `user_requests` | Issue にあるユーザーへの依頼と結果。最新の記録（結果があれば結果、なければ依頼）の版が現在の版と一致するかを、`for_current_version` に返す |
+| `events`、`diagnostics` | PR の場合と同じ |
+
+- **Issue の版** — タイトル、本文、実装方針の記録（下の「実装方針の記録」）を持つコメントから計算した値で、`sha256:` に 64 桁の 16 進数を続けた形です。計算するのは、UTF-8 の JSON `{"title": …, "body": …, "plans": [{"id": …, "body": …}, …]}` の SHA-256 です。`plans` は、実装方針の記録を持つコメントの ID と本文を、投稿の順に並べたものです。push 権限がないと分かっている人と bot のコメントは除き、編集されたものと、権限を確かめられなかったものは含めます。外の人の投稿で版が変わらず、権限を確かめられたかどうかでも版が変わらないようにするためです。コードブロックの中に例として書かれた記録は、数えません。
+- **版に含めないもの** — ユーザーへの依頼と結果の記録、ほかのコメント、ラベル、開閉の状態です。依頼と結果を含めると、合意を記録したとたんに、合意した版が変わってしまいます。
+- **読み取りの途中の変化** — Issue を最初と最後に読み、タイトルか本文が変わっていたら、読み直します。3 回続けて変わった場合は、エラー（`changed_while_reading`）にします。
+- **結び付いた PR** — Issue のタイムラインにある言及（`cross-referenced`）から、同じリポジトリの PR を候補にします。本文に、この Issue を指す結び付きの記録がある PR だけを、全体を読んで `linked` に入れます。それ以外の言及（親の Epic としての言及、`Refs #23` など）は `mentioned` に入れるだけです。マージ済みの PR と閉じた PR は、一覧に出すだけで、状態の決定には使いません。
+- **PR の信頼** — フォークからの PR、push 権限のない作者の PR、bot の PR は、信頼しません。PR の本文の編集は問いません。
+- **読めなかった場合** — GitHub を読めなかった場合は、終了コード 1 のエラーにします。PR がないとはみなしません。
+- **Issue の記録** — Issue のコメントで使う記録は、ユーザーへの依頼（`head_sha` が Issue の版のもの）と、実装方針の記録だけです。`head_sha` が SHA の依頼（`not_an_issue_version`）と、ほかの記録（`record_not_for_issue`）は使わず、`diagnostics` に出します。信頼の決まりは、PR の場合と同じです。
+- **言及の遅れ** — GitHub が言及をタイムラインに載せるまでに、少し時間がかかることがあります。PR を作った直後は、まだ `linked` に出ないことがあります。
+
+### PR と Issue の結び付きの記録
+
+PR が、どの Issue をどこまで実装するかを示す記録（`coding-agent-issue-link:v1`）です。PR の本文に置きます。書き方は、Skill の [`references/issue-link.md`](../skills/dev-cycle/references/issue-link.md) にあります。
+
+- `issue` は、同じリポジトリの Issue の番号です。`scope` は、`full`（この PR で Issue が完了する）、`partial`（Issue の一部）、`plan`（大きな Issue の計画ドキュメント）のどれかです。
+- 本文には、人が読む節にも `#45` のように Issue の番号を書きます。GitHub はこの言及から PR を Issue のタイムラインに載せ、`status` はそこから PR を探します。
+- 1 つの本文に同じ Issue の記録が 2 つある場合（`repeated_issue_link`）と、形が正しくない場合は使いません。別々の Issue の記録は、並べてかまいません。
+- `Closes #45` は使いません。一部だけを実装する PR がマージされた時点で、Issue が閉じてしまうためです。
+
+### 実装方針の記録
+
+規模が「中」以上の Issue で、実装方針を書いた Issue のコメントの印（`coding-agent-issue-plan:v1`）です。項目は `route`（`plan` は中、`split` は大）だけで、方針の本文は同じコメントに書きます。このコメントは Issue の版に含まれます。方針を書き直すときは、編集せずに新しいコメントを投稿します。Skill がこの記録を書くのは、Issue から始める手順を加えたときからです。
+
 ### できないこと
 
 - 自由な文章の内容は判断しません。記録のないコメントを、承認や指摘として扱いません。正式なレビューで、現在の `HEAD` に「変更を求める」が付いた場合だけ、承認の後でも `waiting_fix` を返します。
 - 同じ指摘の対立が何往復したかは、コードレビューと整合性の確認のそれぞれについて、記録の並びから数えるだけです（`unchanged_dispute_rounds`）。数えるのは、同じ `workflow_id` の中だけです。同じ理由の繰り返しかどうかは、判断しません。
 - 修正を求める判定が何回続いたかも、コードレビューと整合性の確認のそれぞれについて、数えるだけです（`changes_requested_in_a_row`）。流れが違っても続けて数えます。承認か、`blocked` や `needs_user_decision` の判定か、必須のユーザーへの依頼への回答（`answered` か `withdrawn`）があると、0 に戻ります。質問（`commented`）は、数えず、0 にも戻しません。
 - プロジェクトのチャットについては、手元の控えに登録があるかどうかだけを返します。そのチャットを実際に使えるかどうかは、確かめません。それは、`project-chat` と `review` が確かめます。控えの場所と形式は仮のものです。
-- Issue を対象にした状態は、返しません。
+- Issue を対象にした場合は、事実を返すだけです。規模や実装方針は判断しません。
 
 ## 試験
 

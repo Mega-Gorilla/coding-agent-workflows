@@ -78,3 +78,22 @@ test("does not read a record that is not closed before another comment", () => {
   const broken = `<!-- coding-agent-review:v1\nworkflow_id: ${WF}\n<!-- other -->\n-->`;
   assert.ok(parseMarkers(broken).every((found) => !found.valid));
 });
+
+test("reads the link record of a pull request and the plan record of an Issue", () => {
+  const [link] = parseMarkers(`- 実装対象: #45\n\n${marker("issue-link", { issue: 45, scope: "partial" })}`);
+  assert.equal(link.type, "issue-link");
+  assert.equal(link.valid, true);
+  assert.deepEqual(link.data, { issue: "45", scope: "partial" });
+  for (const scope of ["full", "partial", "plan"]) {
+    assert.equal(parseMarkers(marker("issue-link", { issue: 1, scope }))[0].valid, true, scope);
+  }
+  for (const fields of [{ issue: 0, scope: "full" }, { issue: "#45", scope: "full" }, { issue: 45, scope: "done" }, { issue: 45 }, { scope: "full" }]) {
+    assert.equal(parseMarkers(marker("issue-link", fields))[0].valid, false, JSON.stringify(fields));
+  }
+  for (const route of ["plan", "split"]) {
+    assert.equal(parseMarkers(marker("issue-plan", { route }))[0].valid, true, route);
+  }
+  assert.equal(parseMarkers(marker("issue-plan", { route: "direct" }))[0].valid, false);
+  // A request on an Issue names a version of the Issue in place of a head.
+  assert.equal(parseMarkers(userRequest("waiting", { head_sha: `sha256:${"a".repeat(64)}` }))[0].valid, true);
+});

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { BASE, HEAD, MERGE_BASE, REQ, WF, cleanup, consistency, review, snapshot } from "./fixtures.mjs";
 
 const read = async (path) => (await readFile(new URL(`../../${path}`, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
@@ -457,22 +457,85 @@ test("the final report is guarded by a last status, and by every next step it ma
 });
 
 test("the Skill names only fields that status returns", async () => {
-  const files = ["SKILL.md", "references/request.md", "references/user-request.md", "references/final-confirmation.md"];
+  const files = ["SKILL.md", "references/request.md", "references/user-request.md", "references/final-confirmation.md", "references/issue-link.md"];
   const text = (await Promise.all(files.map((file) => read(`skills/dev-cycle/${file}`)))).join("\n");
   const result = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]));
-  const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
-  assert.ok(named.has("consistency.findings") && named.has("review.findings"));
-  for (const path of named) {
-    let at = result;
+  const { events, permissions, edit_source } = snapshot();
+  const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source });
+  const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust|pull_requests)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
+  assert.ok(named.has("consistency.findings") && named.has("review.findings") && named.has("target.issue_version") && named.has("pull_requests.current"));
+  // A field of an Issue is named for an Issue, and every other one for a pull request.
+  const has = (root, path) => {
+    let at = root;
     for (const key of path.split(".")) {
       // Present only while a blocked workflow may be resumed.
       if (key === "resumable_workflow_id") {
-        break;
+        return true;
       }
-      assert.ok(at !== null && typeof at === "object" && key in at, path);
+      if (at === null || typeof at !== "object" || !(key in at)) {
+        return false;
+      }
       at = at[key];
     }
+    return true;
+  };
+  for (const path of named) {
+    assert.ok(has(result, path) || has(issue, path), path);
   }
+});
+
+test("an Issue as the target goes on only with the one pull request linked to it", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const part = section(skill, "An Issue as the target");
+  for (const word of [
+    "run `check` as in step 2, then `status`",
+    "Only a link record in a pull request's body links it to the Issue",
+    "never take one of them for the Issue's pull request",
+    "take `pull_requests.current` as the target, keep it fixed, and go on from step 3 of Start",
+    "are not built yet",
+    "never choose one yourself",
+    "record the answer on the Issue, with `target.issue_version` as `head_sha`",
+    "never take that for an Issue without pull requests",
+  ]) {
+    assert.ok(part.includes(word), word);
+  }
+  for (const next of ["pull_request", "start", "user", "none"]) {
+    assert.match(part, new RegExp(`^\\| \`${next}\` \\|`, "m"), next);
+  }
+  const authorization = section(skill, "Authorization");
+  assert.ok(authorization.includes("when the target is an Issue, for the one pull request that `status` gives for it"));
+  assert.ok(authorization.includes("the result of a request to the user that waits on that Issue, once the user answers it in this conversation"));
+  assert.ok((await read("skills/dev-cycle/references/user-request.md")).includes("On an Issue, `target.issue_version`"));
+});
+
+test("the link record of the reference links a pull request, and only a full one closes its Issue", async () => {
+  const reference = await read("skills/dev-cycle/references/issue-link.md");
+  const [template] = [...reference.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
+  const body = template
+    .replaceAll("<Issue の番号>", "45")
+    .replace(/<Epic の番号。[^>]*>/, "16")
+    .replace(/<全体、[^>]*>/, "部分実装（3 つのうち 1 つ目）")
+    .replace("<full か partial か plan>", "partial");
+  assert.ok(!/<(?!!--)[^>]*>/.test(body.replace(/<!--[\s\S]*?-->/, "")), "every placeholder is filled in");
+  const [found, ...rest] = parseMarkers(body);
+  assert.equal(rest.length, 0);
+  assert.equal(found.type, "issue-link");
+  assert.equal(found.valid, true);
+  // The line that GitHub reads as a mention names the same Issue.
+  assert.match(body, /^- 実装対象: #45$/m);
+  assert.ok(!/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #\d/i.test(body), "no closing keyword");
+
+  const { events, permissions, edit_source } = snapshot();
+  const pull = { url: "u", state: "open", draft: false, head_ref: "feat", is_cross_repository: false, author: "maintainer", author_type: "User", body };
+  const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [{ number: 60, url: "u", state: "open", pull }], mentions_truncated: false, permissions, edit_source });
+  assert.equal(issue.pull_requests.current, 60);
+  assert.equal(issue.pull_requests.linked[0].scope, "partial");
+
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const merge = section(skill, "Approval and the merge");
+  assert.ok(merge.includes("Close one only when its `scope` is `full` and it is fully resolved; for `partial` and `plan`, post the report and leave it open"));
+  assert.ok(reference.includes("Do not write `Closes #<n>`"));
+  assert.ok(skill.includes("Read [references/issue-link.md](references/issue-link.md) before writing the body of a pull request for an Issue"));
 });
 
 test("the cleanup record for nothing to clean is one the helper accepts", async () => {

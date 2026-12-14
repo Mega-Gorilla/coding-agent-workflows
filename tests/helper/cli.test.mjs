@@ -229,12 +229,104 @@ test("a fork is reported as an untrusted pull request", async () => {
   assert.deepEqual((await run(fakeGh(table))).pr_trust.reasons, ["fork"]);
 });
 
-test("an issue target is reported as not supported yet", async () => {
-  const table = routes();
-  table[`${REPO}/issues/7`] = { html_url: "https://github.com/example/project/issues/7", state: "open" };
-  const result = await run(fakeGh(table));
+// An Issue (number 7) that pull requests 8, 9, and 10 mention. Only 8 names
+// it in a link record; 10 is of another repository.
+function issueRoutes({ issue = {}, comments = [], timeline = null, extra = {} } = {}) {
+  const linkBody = "## 対象 Issue\n\n- 実装対象: #7\n\n<!-- coding-agent-issue-link:v1\nissue: 7\nscope: partial\n-->";
+  const source = (number, body, repository = "example/project", more = {}) => ({
+    event: "cross-referenced",
+    source: { type: "issue", issue: { number, body, state: "open", html_url: `https://github.com/${repository}/pull/${number}`, pull_request: { merged_at: null }, repository: { full_name: repository }, ...more } },
+  });
+  return routes([], {
+    [`${REPO}/issues/7`]: { html_url: "https://github.com/example/project/issues/7", state: "open", state_reason: null, title: "Issue", body: "目的", ...issue },
+    [`${REPO}/issues/7/comments`]: comments,
+    [`${REPO}/issues/7/timeline`]: timeline ?? [
+      { event: "labeled" },
+      source(8, linkBody),
+      source(9, "Refs #7"),
+      source(10, linkBody, "someone/project"),
+      // An Issue that mentions it is no pull request.
+      { event: "cross-referenced", source: { type: "issue", issue: { number: 11, body: linkBody, state: "open", repository: { full_name: "example/project" } } } },
+    ],
+    [`${REPO}/pulls/8`]: {
+      html_url: "https://github.com/example/project/pull/8",
+      state: "open",
+      merged: false,
+      draft: false,
+      body: linkBody,
+      user: user("maintainer"),
+      base: { ref: "main", repo: { full_name: "example/project" } },
+      head: { ref: "feat/issue-7", sha: HEAD, repo: { full_name: "example/project" } },
+    },
+    ...extra,
+  });
+}
+
+test("an Issue target gives its version, its linked pull request, and its requests to the user", async () => {
+  const calls = [];
+  const result = await run(fakeGh(issueRoutes(), { calls }));
   assert.equal(result.target.kind, "issue");
-  assert.equal(result.state, "unsupported");
+  assert.equal(result.target.number, 7);
+  assert.match(result.target.issue_version, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(result.state, "pull_request_open");
+  assert.equal(result.next, "pull_request");
+  assert.equal(result.pull_requests.current, 8);
+  assert.deepEqual(result.pull_requests.linked.map((item) => [item.number, item.head_ref, item.scope, item.trusted]), [[8, "feat/issue-7", "partial", true]]);
+  assert.deepEqual(result.pull_requests.mentioned.map((item) => item.number), [9]);
+  // Only the pull request whose body names the Issue is read in full.
+  assert.ok(calls.some((call) => call.endsWith(`${REPO}/pulls/8`)));
+  assert.ok(!calls.some((call) => /pulls\/(9|10|11)$/.test(call)));
+  // Reading an Issue writes nothing.
+  assert.ok(calls.every((call) => !call.includes("--method")));
+});
+
+test("an Issue is read again when its title or body changes during the read", async () => {
+  // Read 1 tells an Issue from a pull request, read 2 starts the snapshot,
+  // and the last read checks that nothing changed.
+  const moving = (changeAfter) => issueRoutes({ extra: { [`${REPO}/issues/7`]: (read) => ({ html_url: "https://github.com/example/project/issues/7", state: "open", title: read <= changeAfter ? "Before" : "After", body: "目的" }) } });
+  const settled = await run(fakeGh(moving(2)));
+  const after = await run(fakeGh(issueRoutes({ issue: { title: "After" } })));
+  assert.equal(settled.target.issue_version, after.target.issue_version);
+
+  const always = issueRoutes({ extra: { [`${REPO}/issues/7`]: (read) => ({ html_url: "https://github.com/example/project/issues/7", state: "open", title: `T${read}`, body: "目的" }) } });
+  await assert.rejects(run(fakeGh(always)), (error) => error.code === "changed_while_reading");
+});
+
+test("an Issue whose mentions cannot be read is an error, not an Issue without pull requests", async () => {
+  for (const broken of [{ [`${REPO}/issues/7/timeline`]: 500 }, { [`${REPO}/pulls/8`]: 502 }, { [`${REPO}/issues/7/comments`]: 500 }]) {
+    await assert.rejects(run(fakeGh(issueRoutes({ extra: broken }))), (error) => error.code === "github", Object.keys(broken)[0]);
+  }
+  const printed = [];
+  const code = await main(["status", "example/project#7"], { gh: fakeGh(issueRoutes({ extra: { [`${REPO}/issues/7/timeline`]: 500 } })), write: (text) => printed.push(JSON.parse(text)) });
+  assert.equal(code, 1);
+  assert.equal(printed.at(-1).error.code, "github");
+});
+
+test("a request on an Issue is read with the trust rules of a pull request", async () => {
+  const first = await run(fakeGh(issueRoutes()));
+  const request = (state, extra = {}) =>
+    `<!-- coding-agent-user-request:v1\nworkflow_id: none\nrequest_id: 33333333-3333-4333-8333-333333333333\nhead_sha: ${first.target.issue_version}\nitems: none\nrequired: yes\nstate: ${state}\n-->`;
+  const waiting = await run(fakeGh(issueRoutes({ comments: [comment(1, request("waiting"))] })));
+  assert.equal(waiting.state, "stopped");
+  assert.deepEqual(waiting.state_reasons, ["user_request_waiting"]);
+  assert.equal(waiting.user_requests[0].for_current_version, true);
+  // A request does not change the version it was made for.
+  assert.equal(waiting.target.issue_version, first.target.issue_version);
+
+  // Edited, it is not used.
+  const edited = issueRoutes({ comments: [comment(1, request("waiting"))] });
+  edited.edited = ["IC_1"];
+  assert.equal((await run(fakeGh(edited))).state, "pull_request_open");
+
+  const answered = await run(fakeGh(issueRoutes({ comments: [comment(1, request("waiting")), comment(2, request("answered"))] })));
+  assert.equal(answered.state, "pull_request_open");
+});
+
+test("the status of a pull request gives the link records of its body", async () => {
+  const table = routes();
+  table[`${REPO}/pulls/7`].body = "- 実装対象: #45\n\n<!-- coding-agent-issue-link:v1\nissue: 45\nscope: full\n-->";
+  assert.deepEqual((await run(fakeGh(table))).target.issue_links, [{ issue: 45, scope: "full" }]);
+  assert.deepEqual((await run(fakeGh(routes()))).target.issue_links, []);
 });
 
 test("the command line prints JSON and uses exit codes 0, 1, and 2", async () => {
