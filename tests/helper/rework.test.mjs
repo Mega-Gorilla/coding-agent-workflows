@@ -3,8 +3,9 @@
 // are real Git: the pushes, and the protection against overwriting a branch
 // that moved, are Git's own. The reviews are real runs of the helper, with
 // the stand-in Codex. GitHub is the stand-in of the review tests, with an
-// Issue kept in memory; nothing here talks to GitHub or starts the real
-// Codex.
+// Issue kept in memory and served to the helper, so that the version of the
+// Issue is the one `status` gives for it (Issue #64); nothing here talks to
+// GitHub or starts the real Codex.
 //
 // What the implementer does is written out below as `carryOut`: the steps of
 // Rework in the `dev-cycle` Skill, with the checks it names. The Skill test
@@ -17,11 +18,42 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { marker } from "./fixtures.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
 const ISSUE_TEXT = "## 受け入れ条件\n\n- [ ] 元の条件\n";
+const ISSUE = 9;
+
+// The stand-in GitHub of the lab, with the Issue added to it: its title and
+// body, its comments, and a timeline that no pull request is on. Every other
+// call goes to the lab.
+function withIssue(gh, issue) {
+  const at = `repos/example/project/issues/${ISSUE}`;
+  const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+  return async (args, options) => {
+    if (args[0] === "api" && args[1] !== "graphql" && !args.includes("--method")) {
+      const [path, query = ""] = args.at(-1).split("?");
+      const page = Number(/(?:^|&)page=(\d+)/.exec(query)?.[1] ?? 1);
+      if (path === at) {
+        return ok({ html_url: `https://github.com/example/project/issues/${ISSUE}`, state: "open", state_reason: null, title: issue.title, body: issue.body });
+      }
+      if (path === `${at}/comments`) {
+        // A list that has no end fills every page, and the helper stops
+        // reading at its limit of pages.
+        return ok(issue.endless ? ENDLESS : issue.comments.slice((page - 1) * 100, page * 100));
+      }
+      if (path === `${at}/timeline`) {
+        return ok([]);
+      }
+    }
+    return gh(args, options);
+  };
+}
+
+// One full page of comments without a record.
+const ENDLESS = Array.from({ length: 100 }, (_, index) => ({ id: 7000 + index, user: { login: "maintainer", type: "User" }, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", body: "メモ" }));
 
 // A bare remote made from the repository of the lab, and two checkouts of its
 // feature branch. The pull request's head is whatever the remote holds.
@@ -42,7 +74,24 @@ async function world(context) {
   Object.defineProperty(context.world, "head", { get: () => git(remote, "rev-parse", "refs/heads/feature"), set: () => {}, configurable: true });
   context.world.mergeBaseOf = (base, head) => git(remote, "merge-base", base, head);
 
-  const issue = { number: 9, body: ISSUE_TEXT, edited_at: "2026-01-01T00:00:00Z", comments: [], edits: [], created: [] };
+  const issue = { number: ISSUE, title: "見直しの対象", body: ISSUE_TEXT, comments: [], endless: false, edits: [], created: [] };
+  // A comment on the Issue, as GitHub would store it.
+  let nextComment = 900;
+  issue.comment = (body) => {
+    nextComment += 1;
+    const time = `2026-01-01T01:${String(nextComment % 60).padStart(2, "0")}:00Z`;
+    const added = { id: nextComment, node_id: `IC_issue_${nextComment}`, user: { login: "maintainer", type: "User" }, created_at: time, updated_at: time, body };
+    issue.comments.push(added);
+    return added;
+  };
+  // The version of the Issue: `target.issue_version` of a `status` of it,
+  // read from GitHub anew at every call. Null when `status` gives none.
+  const gh = withIssue(context.gh, issue);
+  const issueVersion = async () => {
+    const now = await readStatus(gh, { target: { number: ISSUE }, repository: null });
+    assert.equal(now.target.kind, "issue");
+    return now.target.issue_version;
+  };
   const commit = async (where, file, text) => {
     await writeFile(join(where, file), text);
     git(where, "add", ".");
@@ -54,12 +103,17 @@ async function world(context) {
   const push = (where) => spawnSync("git", ["-C", where, "push", "-q", "origin", "HEAD:feature"], { encoding: "utf8", env }).status === 0;
   const isAncestor = (older, newer) => spawnSync("git", ["-C", remote, "merge-base", "--is-ancestor", older, newer], { env }).status === 0;
   const holds = (sha, file) => spawnSync("git", ["-C", remote, "cat-file", "-e", `${sha}:${file}`], { env }).status === 0;
-  return { remote, checkouts, issue, git, commit, push, isAncestor, holds };
+  return { remote, checkouts, issue, issueVersion, git, commit, push, isAncestor, holds };
 }
 
-// The version of the Issue that a proposal names: when the body was last
-// edited, and the newest comment.
-const issueVersion = (issue) => `${issue.edited_at} ${issue.comments.at(-1)?.id ?? "none"}`;
+// The version that the Skill used to name: when the body was last edited,
+// which the number of edits stands for here, and the newest comment. Kept
+// only to show where it and the version of `status` differ; nothing is
+// decided from it.
+const earlierVersion = (issue) => `${issue.edits.length} ${issue.comments.at(-1)?.id ?? "none"}`;
+
+// A plan of the Issue: a comment that holds one plan record.
+const plan = (text) => `## 実装方針\n\n${text}\n\n${marker("issue-plan", { route: "plan" })}`;
 
 // A code review run by the helper, with the header taken from `status`, of
 // whatever the remote holds now.
@@ -77,9 +131,10 @@ const asksForChanges = (findings) => (head) => `## レビュー結果\n\n### [F1
 const agrees = (head) =>
   `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, "F1=open")}\n`;
 
-// The implementer's answer that proposes a rework, naming the Issue as read.
-function propose(context, setting, head) {
-  const named = issueVersion(setting.issue);
+// The implementer's answer that proposes a rework, naming the Issue and the
+// version that a `status` of it gives as the proposal is written.
+async function propose(context, setting, head) {
+  const named = await setting.issueVersion();
   const proposal = marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "not_applied", reviewed_head_sha: head, result_head_sha: head, finding_statuses: "F1=not_applied" });
   context.world.comment(`## 見直しの案\n\n直す Issue: #9（${named}）\n\n${proposal}\n`);
   return named;
@@ -95,17 +150,19 @@ function agreement(context) {
 // review that gave it is the newest one, with no later answer that cannot be
 // placed, and about the current head and the merge base there is now, which
 // has to be known, while
-// nothing stops the flow, and while the Issue is the version the proposal
-// named. That is checked before anything is done, and once more right before
-// each write to an Issue: the edit of the named one, and the one opened for
-// what moved out. The code is changed first and pushed last. `meanwhile` is
-// what happens elsewhere before the check for the edit, and `afterEdit`
-// what happens before the check for the new Issue.
+// nothing stops the flow, and while a `status` of the Issue gives the version
+// the proposal named. A version that cannot be read is not that version, also
+// when the proposal named none. That is checked before anything is done, and
+// once more right before each write to an Issue: the edit of the named one,
+// and the one opened for what moved out. The code is changed first and pushed
+// last. `meanwhile` is what happens elsewhere before the check for the edit,
+// and `afterEdit` what happens before the check for the new Issue.
 async function carryOut(context, setting, { named, checkout, meanwhile = async () => {}, afterEdit = async () => {} }) {
   const agreed = agreement(context);
   const stillHolds = async () => {
     const now = await context.status();
-    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && now.review.unverified_answers.length === 0 && issueVersion(setting.issue) === named;
+    const version = await setting.issueVersion();
+    return !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && now.review.unverified_answers.length === 0 && version !== null && version === named;
   };
   if (!(await stillHolds())) {
     return { carried: false, stopped: "before_start" };
@@ -118,8 +175,9 @@ async function carryOut(context, setting, { named, checkout, meanwhile = async (
   }
   setting.issue.edits.push({ body: `${setting.issue.body}\n## 見直しの記録\n\n合意したレビュー: ${agreed}\n` });
   setting.issue.body = setting.issue.edits.at(-1).body;
-  // The edit changed the Issue: the version to hold to is now this one.
-  named = issueVersion(setting.issue);
+  // The edit changed the version of the Issue, as a change by this run: the
+  // version to hold to is now the one that `status` gives right after it.
+  named = await setting.issueVersion();
   await afterEdit();
   if (!(await stillHolds())) {
     // The edit stays; the response says what was edited.
@@ -135,7 +193,8 @@ async function agreedOnA(context, setting) {
   const a = context.world.head;
   const first = await reviewNow(context, setting, asksForChanges("F1=open"));
   assert.equal(first.result, "posted", first.reason);
-  const named = propose(context, setting, a);
+  const named = await propose(context, setting, a);
+  assert.match(named, /^sha256:[0-9a-f]{64}$/);
   const yes = await reviewNow(context, setting, agrees);
   assert.equal(yes.result, "posted", yes.reason);
   const now = await context.status();
@@ -258,6 +317,10 @@ test("83: with the head still A, or with the agreement given again on B, the rew
     // The original words stay, and the record names the review that agreed.
     assert.ok(setting.issue.body.startsWith(ISSUE_TEXT));
     assert.ok(setting.issue.body.includes(`合意したレビュー: ${agreement(context)}`));
+    // The edit of this run changed the version of the Issue, and the Issue
+    // for what moved out was opened all the same: the run went by the
+    // version it read right after its own edit.
+    assert.notEqual(await setting.issueVersion(), named);
     const r = context.world.head;
     assert.equal(setting.git(setting.remote, "rev-parse", `${r}~1`), a);
     // The next review confirms it.
@@ -270,7 +333,7 @@ test("83: with the head still A, or with the agreement given again on B, the rew
     const b = await pushB(setting);
     await reviewsBNext(context, setting, b);
     // The proposal is made again for B, about the Issue as it is now.
-    const named = propose(context, setting, b);
+    const named = await propose(context, setting, b);
     const yes = await reviewNow(context, setting, agrees);
     assert.deepEqual([yes.result, yes.target.head_sha], ["posted", b]);
     setting.git(setting.checkouts.one, "pull", "-q", "--ff-only", "origin", "feature");
@@ -281,15 +344,146 @@ test("83: with the head still A, or with the agreement given again on B, the rew
   });
 });
 
-test("83: an Issue changed since the version the proposal named is not edited", async () => {
+test("83: an Issue whose body changed since the version the proposal named is not edited", async () => {
   await lab(async (context) => {
     const setting = await world(context);
     const { a, named } = await agreedOnA(context, setting);
-    setting.issue.comments.push({ id: 900, body: "条件を足します。" });
+    setting.issue.body = `${ISSUE_TEXT}- [ ] 足した条件\n`;
+    assert.notEqual(await setting.issueVersion(), named);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(result, { carried: false, stopped: "before_start" });
+    assert.deepEqual([setting.issue.edits, setting.issue.created], [[], []]);
+    assert.equal(context.world.head, a);
+  });
+});
+
+// The three cases in which the version of `status` and the one the Skill
+// named before, the time of the last edit of the body and the newest comment,
+// give different answers (Issue #64).
+
+test("83: a comment without a record on the Issue leaves the agreement as it is", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    const before = earlierVersion(setting.issue);
+    setting.issue.comment("進み具合を教えてください。");
+    // The newest comment is another one, and the version is the same.
+    assert.notEqual(earlierVersion(setting.issue), before);
+    assert.equal(await setting.issueVersion(), named);
+    // Nothing is proposed again: the rework is carried out, also when such
+    // a comment comes between the checks.
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one, meanwhile: async () => setting.issue.comment("ありがとうございます。"), afterEdit: async () => setting.issue.comment("確認しました。") });
+    assert.deepEqual(result, { carried: true, pushed: true });
+    assert.deepEqual([setting.issue.edits.length, setting.issue.created.length], [1, 1]);
+    assert.equal(setting.git(setting.remote, "rev-parse", `${context.world.head}~1`), a);
+  });
+});
+
+test("83: a plan of the Issue edited in its comment ends the agreement, with no comment added", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const planned = setting.issue.comment(plan("元の方針"));
+    const { a, named } = await agreedOnA(context, setting);
+    const before = earlierVersion(setting.issue);
+    // The same comment, with another text.
+    planned.body = plan("変えた方針");
+    planned.updated_at = "2026-01-02T00:00:00Z";
+    context.world.edited.add(planned.node_id);
+    assert.equal(earlierVersion(setting.issue), before);
+    assert.notEqual(await setting.issueVersion(), named);
     const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(result, { carried: false, stopped: "before_start" });
     nothingWritten(setting);
     assert.equal(context.world.head, a);
+  });
+});
+
+test("83: a title of the Issue that changed ends the agreement, with the body and the comments as they were", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    const before = earlierVersion(setting.issue);
+    setting.issue.title = "見直しの対象（範囲を広げる）";
+    assert.equal(earlierVersion(setting.issue), before);
+    assert.notEqual(await setting.issueVersion(), named);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(result, { carried: false, stopped: "before_start" });
+    nothingWritten(setting);
+    assert.equal(context.world.head, a);
+  });
+
+  // Changed after the first check, right before the Issue is edited.
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one, meanwhile: async () => (setting.issue.title = "別の題名") });
+    assert.deepEqual(result, { carried: false, stopped: "before_issue" });
+    nothingWritten(setting);
+    assert.equal(context.world.head, a);
+  });
+
+  // Changed by someone else after this run edited the Issue: the version is
+  // no longer the one read right after the edit, so no Issue is opened and
+  // nothing is pushed. The edit stays.
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => (setting.issue.title = "別の題名") });
+    assert.deepEqual(result, { carried: false, stopped: "before_new_issue" });
+    assert.deepEqual([setting.issue.edits.length, setting.issue.created], [1, []]);
+    assert.equal(context.world.head, a);
+  });
+});
+
+test("83: an Issue whose version cannot be read is not edited", async () => {
+  // The comments of the Issue cannot be read to the end, so `status` gives no
+  // version: the agreement is not taken to hold.
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    setting.issue.endless = true;
+    assert.equal(await setting.issueVersion(), null);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(result, { carried: false, stopped: "before_start" });
+    nothingWritten(setting);
+    assert.equal(context.world.head, a);
+    // Read to the end again, it is the version the proposal named.
+    setting.issue.endless = false;
+    assert.equal(await setting.issueVersion(), named);
+  });
+
+  // No version when the proposal was written either: a version that is not
+  // known equals no other one that is not known.
+  await lab(async (context) => {
+    const setting = await world(context);
+    setting.issue.endless = true;
+    const a = context.world.head;
+    const first = await reviewNow(context, setting, asksForChanges("F1=open"));
+    assert.equal(first.result, "posted", first.reason);
+    const named = await propose(context, setting, a);
+    assert.equal(named, null);
+    const yes = await reviewNow(context, setting, agrees);
+    assert.equal(yes.result, "posted", yes.reason);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(result, { carried: false, stopped: "before_start" });
+    nothingWritten(setting);
+  });
+
+  // It cannot be read right before the edit, or right before the Issue for
+  // what moved out is opened.
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { named } = await agreedOnA(context, setting);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one, meanwhile: async () => (setting.issue.endless = true) });
+    assert.deepEqual(result, { carried: false, stopped: "before_issue" });
+    nothingWritten(setting);
+  });
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { named } = await agreedOnA(context, setting);
+    const result = await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => (setting.issue.endless = true) });
+    assert.deepEqual(result, { carried: false, stopped: "before_new_issue" });
+    assert.deepEqual([setting.issue.edits.length, setting.issue.created], [1, []]);
   });
 });
 
@@ -299,7 +493,7 @@ test("83: an agreement that names no merge base is not carried out while the bas
     const a = context.world.head;
     const first = await reviewNow(context, setting, asksForChanges("F1=open"));
     assert.equal(first.result, "posted", first.reason);
-    const named = propose(context, setting, a);
+    const named = await propose(context, setting, a);
     // An agreement in the form of the helpers before the merge base was
     // written: no line for the diff of the pull request, and the identifier
     // of a request without it.

@@ -204,21 +204,33 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   const has = (start, ...parts) => parts.forEach((part) => assert.ok(line(rework, start).includes(part), part));
   assert.ok(rework.includes("It does not stop the flow"));
   has("1. **Propose.**", "undo an earlier fix", "narrow the scope", "another Issue", "change what the Issue asks for", "Push nothing of it yet.", "「見直しの案」", "what is lost");
-  has("1. **Propose.**", "name the Issue it stands in and the version you read", "name none and edit none later");
+  // The version of an Issue is the one `status` gives for it (Issue #64),
+  // read as the proposal is written, and no longer a date and a comment.
+  has("1. **Propose.**", "name the Issue it stands in and the version you read: `target.issue_version` from a `status` of that Issue, run as you write the proposal", "If it is not clear which Issue that is, or `status` gives no version for it, name none and edit none later");
+  assert.ok(!/last edited|newest comment|reading the named Issue again/.test(rework));
   has("2. **Ask.**", "「見直しの案への答え」", "To agree is not to approve", "until a later review has seen it carried out", "that approval does not count: request another review once it is carried out");
   has("3. **Agreed:**", "unless something stops the run, carry it out before any other step, also in a new session", "what an interrupted run already did", "name the review that agreed");
   // An agreement is worth nothing for a version the reviewer did not see.
-  has("   - The agreement holds only for what the reviewer saw.", "a new `status`", "reading the named Issue again", "before you start, and once more right before each write to an Issue, the edit of the named one and the Issue you open");
+  has("   - The agreement holds only for what the reviewer saw.", "a new `status` of the pull request and one of the named Issue, from which only `target.issue_version` is read here", "before you start, and once more right before each write to an Issue, the edit of the named one and the Issue you open");
   has("   - Find the very review that says 「合意」.", "It has to be the newest one", "`review.latest.event` names its comment, `review.for_current_head` is true, `review.merge_base_sha` is `target.merge_base_sha`, and not null", "and `review.unverified_answers` is empty", "`consistency.record.event`, `consistency.valid`, which covers the base too, and `consistency.unverified_answers`, which has to be empty", "The other values alone show nothing: a later review makes them true again without agreeing to anything.");
   has("   - Otherwise, after another push for example,", "the agreement no longer holds", "Edit no Issue, open none, and push nothing of it, not even on top of that push.", "Do what `next` says.", "carries the proposal again if it is still needed, and only the new answer counts");
   has("   - If the terms in the Issue,", "a decision about them, changed since the version you named", "other than by such a run", "edit nothing and propose again");
+  // What the version follows, and what it does not: a title or a plan that
+  // changed ends the agreement without a new comment, and a comment without
+  // a record does not.
+  has("   - If the terms in the Issue,", "They changed when the `status` of the named Issue gives another `target.issue_version` than the one you named", "its title, its body, a plan on it, or a decision of the user recorded on it is no longer the same, also when no comment was added", "A comment without such a record changes no version, and alone is no reason to propose again.");
+  // A version that cannot be read shows nothing.
+  has("   - When that `status` gives no version,", "`target.issue_version` is `null`, as when the comments could not be read to the end", "or because it fails", "the agreement is not known to hold", "Run it once more.", "When there is still no version, edit no Issue, open none, push nothing of it, and stop and report it.");
   has("   - Change the code,", "the plan on the branch", "Push nothing yet.");
   has("   - In the named Issue, and no other,", "keep the original words", "「見直しの記録」", "If the agreement stops holding after the edit, open no Issue and push nothing", "say in the response what was edited");
+  // The run's own edit changes the version, and is no change that ends the
+  // agreement: the version read right after it is the one to hold to.
+  has("   - In the named Issue, and no other,", "This edit changes the version of the Issue, as a change by such a run: run `status` of the Issue right after it, and hold to the version it gives from then on.");
   has("   - Push last,", "name the review that agreed in the commit message", "Say in the response what you carried out, also when nothing was pushed", "go on with the Loop");
   // The versions are checked before anything is written, and the push comes
   // last: until then the head is the one the reviewer agreed on, so a run that
   // was interrupted can be taken up again.
-  const steps = ["   - The agreement holds only", "   - Find the very review", "   - Otherwise, after another push", "   - If the terms in the Issue,", "   - Change the code,", "   - In the named Issue, and no other,", "   - Push last,"].map((start) => rework.indexOf(start));
+  const steps = ["   - The agreement holds only", "   - Find the very review", "   - Otherwise, after another push", "   - If the terms in the Issue,", "   - When that `status` gives no version,", "   - Change the code,", "   - In the named Issue, and no other,", "   - Push last,"].map((start) => rework.indexOf(start));
   assert.ok(!steps.includes(-1));
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   // A new session finds it before it follows `next`.
@@ -257,9 +269,23 @@ test("a request shows a rework for what it is, next to the original terms", asyn
   const text = await read("skills/dev-cycle/references/request.md");
   const proposal = /\n### While a rework is proposed\n([\s\S]*?)\n## Consistency check/.exec(text)[1];
   assert.ok(proposal.includes("in a code review and in a consistency check alike"));
-  for (const part of ["## 見直しの案", "変更前", "変更後", "理由", "失うもの", "### 見直しの案への答え", "「合意」か「反対」", "承認を得るために条件を緩める案", "本番、保存されたデータ、費用、安全に影響する案", "元に戻せない案", "ユーザーの判断が要る", "合意する場合の判定は `changes_requested`", "案が反映されたことを次のレビューで確かめるまで、未解決のまま", "新しい ID の指摘", "直す Issue: <番号、本文の最後の編集の日時、最後のコメントの ID。", "前の合意: <合意したレビューと、その後に変わったこと。"]) {
+  for (const part of ["## 見直しの案", "変更前", "変更後", "理由", "失うもの", "### 見直しの案への答え", "「合意」か「反対」", "承認を得るために条件を緩める案", "本番、保存されたデータ、費用、安全に影響する案", "元に戻せない案", "ユーザーの判断が要る", "合意する場合の判定は `changes_requested`", "案が反映されたことを次のレビューで確かめるまで、未解決のまま", "新しい ID の指摘", "直す Issue: <番号と、読んだ版（その Issue を対象にした `status` の `target.issue_version`）。", "前の合意: <合意したレビューと、その後に変わったこと。"]) {
     assert.ok(proposal.includes(part), part);
   }
+  // The version a proposal names is the one of `status`, in the request as
+  // in the Skill and in the plan (Issue #64).
+  assert.ok(!/最後の編集の日時|最後のコメント/.test(text));
+  const named = line(text, "| 直す Issue |");
+  for (const part of ["`target.issue_version` from the `status` of that Issue", "Never a date or the ID of a comment", "「なし」 when the proposal names none"]) {
+    assert.ok(named.includes(part), part);
+  }
+  const flow = await read("docs/plans/2026-12-09-claude-codex-bridge/flow.md");
+  const planned = line(flow, "| 合意した Issue の版を確かめる |");
+  for (const part of ["その Issue を対象にした `status` が返す `issue_version`", "タイトル、本文、実装方針の記録、採用したユーザーの判断のどれか", "記録のないコメントが加わっただけでは、版は変わらないので、案を出し直さない", "版を読めない場合（`issue_version` が `null` の場合と、`status` が失敗した場合）は、合意が続いているとはみなさない", "Issue の編集も作成も push もせずに、止まって報告する"]) {
+    assert.ok(planned.includes(part), part);
+  }
+  assert.ok(!/最後の編集の日時|最後のコメント/.test(planned));
+  assert.ok(line(flow, "| 自分の編集で変わった版 |").includes("編集の直後に `status` で版を読み"));
   // The helper checks that a review of the same HEAD read the whole diff.
   assert.ok(proposal.includes("A code review reads the whole diff again, also on the same HEAD"));
   // It is asked again once the agreement no longer holds, and decides nothing yet.
