@@ -16,6 +16,11 @@ export function isIssueVersion(value) {
   return ISSUE_VERSION.test(String(value));
 }
 
+// Whether a value is the number of an Issue, as a link record writes it.
+export function isIssueNumber(value) {
+  return ISSUE_NUMBER.test(String(value));
+}
+
 function oneOf(...values) {
   return (value) => (values.includes(value) ? null : `must be one of ${values.join(", ")}`);
 }

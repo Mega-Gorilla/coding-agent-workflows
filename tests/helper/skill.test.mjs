@@ -492,7 +492,10 @@ test("an Issue as the target goes on only with the one pull request linked to it
     "Only a link record in a pull request's body links it to the Issue",
     "never take one of them for the Issue's pull request",
     "take `pull_requests.current` as the target, keep it fixed, and go on from step 3 of Start",
+    // The link may have changed between the two readings.
+    "Go on only if the `status` of that pull request names the Issue in `target.issue_links`",
     "are not built yet",
+    "For `multiple_pull_requests` and `untrusted_open_pull_request`",
     "never choose one yourself",
     "record the answer on the Issue, with `target.issue_version` as `head_sha`",
     "never take that for an Issue without pull requests",
@@ -526,16 +529,29 @@ test("the link record of the reference links a pull request, and only a full one
   assert.ok(!/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?) #\d/i.test(body), "no closing keyword");
 
   const { events, permissions, edit_source } = snapshot();
-  const pull = { url: "u", state: "open", draft: false, head_ref: "feat", is_cross_repository: false, author: "maintainer", author_type: "User", body };
+  const pull = { url: "u", state: "open", draft: false, head_ref: "feat", is_cross_repository: false, author: "maintainer", author_type: "User", body, body_edited: false };
   const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [{ number: 60, url: "u", state: "open", pull }], mentions_truncated: false, permissions, edit_source });
   assert.equal(issue.pull_requests.current, 60);
   assert.equal(issue.pull_requests.linked[0].scope, "partial");
 
   const skill = await read("skills/dev-cycle/SKILL.md");
   const merge = section(skill, "Approval and the merge");
-  assert.ok(merge.includes("Close one only when its `scope` is `full` and it is fully resolved; for `partial` and `plan`, post the report and leave it open"));
-  assert.ok(reference.includes("Do not write `Closes #<n>`"));
+  assert.ok(merge.includes("Close one of a link record only when its `scope` is `full` and it is fully resolved; for `partial` and `plan`, post the report and leave it open"));
+  // A pull request opened before the records closes its Issue as before.
+  assert.ok(merge.includes("Close the one named without a link record only when it is fully resolved, as before"));
+  assert.ok(reference.includes("A pull request without a link record, such as one opened before these records"));
+  assert.ok(reference.includes("Do not write `Closes #<n>`, `Fixes #<n>`, or any other closing keyword for the Issue: not in the body, the title, or a commit message"));
   assert.ok(skill.includes("Read [references/issue-link.md](references/issue-link.md) before writing the body of a pull request for an Issue"));
+
+  // Before the merge, a keyword anywhere that GitHub reads stops a part from
+  // closing its Issue, also next to a correct link record.
+  const finish = section(skill, "Finish");
+  assert.ok(finish.includes("when a link record gives an Issue as `partial` or `plan` and `target.closing_issues` names it, or is `null`, stop, as a required step"));
+  assert.ok(merge.includes("check everything that step 3 checks"));
+  assert.ok(reference.includes("When it names an Issue that a record gives as `partial` or `plan`, or is `null` while there is such a record, stop before the merge, as a required step"));
+  const closing = computeStatus(snapshot([], { pr: { ...snapshot().pr, title: "Add the first part", body }, closing: { commits: ["Add the first part\n\nCloses #45"], linked: [] } })).target;
+  assert.deepEqual(closing.issue_links, [{ issue: 45, scope: "partial" }]);
+  assert.deepEqual(closing.closing_issues, [45]);
 });
 
 test("the cleanup record for nothing to clean is one the helper accepts", async () => {

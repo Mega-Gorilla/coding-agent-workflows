@@ -1,7 +1,7 @@
 // Reads everything `status` needs from GitHub into one plain object. Nothing
 // is cached on disk: every call reads the current records again.
 
-import { api, apiList, editInfo, GhError } from "./gh.mjs";
+import { api, apiList, closingIssueReferences, editInfo, GhError } from "./gh.mjs";
 import { parseMarkers } from "./markers.mjs";
 
 function login(user) {
@@ -45,20 +45,28 @@ export async function collectIssueKind(gh, { owner, repo, number }) {
   return { is_pull_request: Boolean(issue.pull_request), url: issue.html_url ?? null, state: issue.state ?? null };
 }
 
-// The parts of an Issue its version is computed from, besides its plans:
-// when they differ between two readings, the Issue changed while it was read.
-export function issueText(issue) {
-  return { title: String(issue?.title ?? ""), body: String(issue?.body ?? "") };
+// The parts of an Issue that its state and version are computed from,
+// besides its comments: when they differ between two readings, the Issue
+// changed while it was read.
+export function issueFields(issue) {
+  return {
+    state: issue?.state ?? null,
+    state_reason: issue?.state_reason ?? null,
+    title: String(issue?.title ?? ""),
+    body: String(issue?.body ?? ""),
+  };
 }
 
 // Edit status of the events: GraphQL `lastEditedAt` when available,
 // otherwise the REST timestamps. `null` means unknown, which is treated as
-// not trusted. Returns where it came from.
-async function markEdits(gh, events) {
+// not trusted. Returns where it came from. For the pull requests in
+// `pulls`, it sets whether their body was edited: GraphQL only, because
+// every push updates the REST timestamp of a pull request.
+async function markEdits(gh, events, pulls = []) {
   let edited = new Map();
   let source = "graphql";
   try {
-    edited = await editInfo(gh, events.map((item) => item.node_id).filter(Boolean));
+    edited = await editInfo(gh, [...events, ...pulls].map((item) => item.node_id).filter(Boolean));
   } catch (error) {
     if (!(error instanceof GhError)) {
       throw error;
@@ -74,6 +82,10 @@ async function markEdits(gh, events) {
     } else {
       item.edited = null;
     }
+  }
+  for (const pull of pulls) {
+    const info = pull.node_id ? edited.get(pull.node_id) : undefined;
+    pull.body_edited = info ? info.lastEditedAt !== null : null;
   }
   return source;
 }
@@ -107,6 +119,7 @@ export async function collectIssueSnapshot(gh, { owner, repo, number }) {
       const baseRepository = read.base?.repo?.full_name ?? repository;
       pull = {
         url: read.html_url ?? null,
+        node_id: read.node_id ?? null,
         state: read.merged ? "merged" : read.state,
         draft: Boolean(read.draft),
         head_ref: read.head?.ref ?? null,
@@ -129,15 +142,25 @@ export async function collectIssueSnapshot(gh, { owner, repo, number }) {
   for (const name of logins) {
     permissions[name] = await pushPermission(gh, repository, name);
   }
-  const editSource = await markEdits(gh, events);
+  // Whether the author of a record can push decides whether the record
+  // counts, and with it the state and the version. When that cannot be
+  // checked, neither is known: a request to the user would drop out, and a
+  // plan would change the version.
+  const unchecked = new Set(events.filter((item) => item.author && permissions[item.author] === null && parseMarkers(item.body).length > 0).map((item) => item.author));
+  if (unchecked.size > 0) {
+    throw new GhError(`could not check whether ${[...unchecked].join(", ")} can push to ${repository}`);
+  }
+  const editSource = await markEdits(
+    gh,
+    events,
+    mentions.map((item) => item.pull).filter(Boolean),
+  );
   return {
     repository,
     number,
     issue: {
       url: issue.html_url ?? null,
-      state: issue.state ?? null,
-      state_reason: issue.state_reason ?? null,
-      ...issueText(issue),
+      ...issueFields(issue),
     },
     events,
     events_truncated: comments.truncated,
@@ -184,7 +207,9 @@ export async function collectVersion(gh, { owner, repo, number }) {
     is_cross_repository: headRepository === null || headRepository.toLowerCase() !== baseRepository.toLowerCase(),
     author: login(pull.user),
     author_type: pull.user?.type ?? null,
-    // Holds the link records that name the Issues it implements.
+    // The title and the body may close Issues at the merge, and the body
+    // holds the link records that name the Issues it implements.
+    title: pull.title ?? "",
     body: pull.body ?? "",
     // Where the commits of this pull request can be fetched from, and who
     // can see the repository. Both come from the repository the pull request
@@ -261,6 +286,7 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
   }
 
   const editSource = await markEdits(gh, events);
+  const closing = await collectClosing(gh, { owner, repo, number }, pull);
 
   return {
     repository,
@@ -279,7 +305,36 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
     events_truncated: comments.truncated || reviews.truncated || inline.truncated,
     permissions,
     edit_source: editSource,
+    closing,
   };
+}
+
+// What may close Issues when the pull request is merged, besides its title
+// and body: the messages of its commits, and the Issues that GitHub links to
+// it for closing. Either is null when it could not be read in full. GitHub
+// lists at most 250 commits of a pull request, so the list is whole only
+// when it has as many as the pull request says it holds.
+async function collectClosing(gh, { owner, repo, number }, pull) {
+  let commits = null;
+  try {
+    const list = await apiList(gh, `repos/${owner}/${repo}/pulls/${number}/commits`);
+    if (!list.truncated && Number.isInteger(pull.commits) && list.items.length === pull.commits) {
+      commits = list.items.map((item) => String(item?.commit?.message ?? ""));
+    }
+  } catch (error) {
+    if (!(error instanceof GhError)) {
+      throw error;
+    }
+  }
+  let linked = null;
+  try {
+    linked = await closingIssueReferences(gh, owner, repo, number);
+  } catch (error) {
+    if (!(error instanceof GhError)) {
+      throw error;
+    }
+  }
+  return { commits, linked };
 }
 
 // How `sha` relates to the current head: "identical", "ahead" (the head

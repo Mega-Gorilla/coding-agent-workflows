@@ -3,7 +3,7 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
+import { isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
 import { KINDS, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
@@ -275,19 +275,61 @@ function trustOf(pr, permissions) {
 }
 
 // The Issues a pull request body names in link records
-// (references/issue-link.md): [{ issue, scope }]. A record that is malformed,
-// and every record of an Issue that is named twice, is left out and reported.
+// (references/issue-link.md). `links` is [{ issue, scope }]. `unusable`
+// lists the Issues that records name but that no record links: one of their
+// records is malformed, or two records name the same Issue. Which Issue a
+// record names is read from a malformed record too, so that it never leaves
+// another record for the same Issue in use.
 function issueLinks(body, diagnostics, where) {
-  const links = parseMarkers(body).filter((marker) => marker.type === "issue-link");
-  for (const marker of links.filter((item) => !item.valid)) {
-    diagnostics.push({ ...where, problem: "malformed_record", record: "issue-link", detail: marker.errors });
+  const records = parseMarkers(body).filter((marker) => marker.type === "issue-link");
+  const named = (marker) => (isIssueNumber(marker.data.issue) ? Number(marker.data.issue) : null);
+  const unusable = new Set();
+  const counts = new Map();
+  for (const marker of records) {
+    const issue = named(marker);
+    if (!marker.valid) {
+      diagnostics.push({ ...where, problem: "malformed_record", record: "issue-link", detail: marker.errors });
+      if (issue !== null) {
+        unusable.add(issue);
+      }
+    }
+    if (issue !== null) {
+      counts.set(issue, (counts.get(issue) ?? 0) + 1);
+    }
   }
-  const valid = links.filter((marker) => marker.valid);
-  const named = (issue) => valid.filter((marker) => marker.data.issue === issue).length;
-  for (const issue of new Set(valid.filter((marker) => named(marker.data.issue) > 1).map((marker) => marker.data.issue))) {
-    diagnostics.push({ ...where, problem: "repeated_issue_link", issue: Number(issue) });
+  for (const [issue, count] of counts) {
+    if (count > 1) {
+      diagnostics.push({ ...where, problem: "repeated_issue_link", issue });
+      unusable.add(issue);
+    }
   }
-  return valid.filter((marker) => named(marker.data.issue) === 1).map((marker) => ({ issue: Number(marker.data.issue), scope: marker.data.scope }));
+  const links = records.filter((marker) => marker.valid && !unusable.has(named(marker))).map((marker) => ({ issue: named(marker), scope: marker.data.scope }));
+  return { links, unusable: [...unusable] };
+}
+
+// A closing keyword and the Issue it names: #12, owner/name#12, or the URL of
+// an Issue. It matches more than GitHub may act on, never less.
+const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:#|(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:#|\/issues\/))0*([1-9][0-9]*)\b/gi;
+
+// The Issues of this repository that the merge of the pull request may close:
+// those GitHub links to it for closing, and those named after a closing
+// keyword in its title, its body, or the message of one of its commits.
+// null when the commits or the links could not be read in full.
+function closingIssues(snapshot) {
+  const closing = snapshot.closing;
+  if (!closing || closing.commits === null || closing.linked === null) {
+    return null;
+  }
+  const here = (name) => !name || name.toLowerCase() === snapshot.repository.toLowerCase();
+  const numbers = closing.linked.filter((item) => here(item.repository)).map((item) => item.number);
+  for (const text of [snapshot.pr.title, snapshot.pr.body, ...closing.commits]) {
+    for (const match of String(text ?? "").matchAll(CLOSING)) {
+      if (here(match[1])) {
+        numbers.push(Number(match[2]));
+      }
+    }
+  }
+  return [...new Set(numbers.filter(Number.isInteger))].sort((a, b) => a - b);
 }
 
 // What the header of the next request must say, so that the request and
@@ -817,7 +859,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       merge_base_sha: mergeBase,
       head_ref: snapshot.pr.head_ref,
       head_sha: head,
-      issue_links: issueLinks(snapshot.pr.body, diagnostics, { pull_request: snapshot.number }),
+      issue_links: issueLinks(snapshot.pr.body, diagnostics, { pull_request: snapshot.number }).links,
+      closing_issues: closingIssues(snapshot),
     },
     pr_trust: pullRequestTrust(snapshot),
     state: null,
@@ -884,23 +927,51 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   return result;
 }
 
-// The version of an Issue: a digest of its title, its body, and every comment
-// that holds an implementation plan (`coding-agent-issue-plan:v1`), in the
-// order they were posted. Plans of authors known to have no push permission,
-// and of bots, are left out, so that nobody outside can change the version.
-// An edited plan stays in: its text changed, and so does the version. One
-// whose author's permission could not be checked stays in as well, so that a
-// failed check does not change the version either. Requests to the user and
-// their results are left out: recording an agreement must not change the
-// version that was agreed to.
-export function issueVersion(snapshot) {
-  const plans = [...snapshot.events]
+// The plans of an Issue that its version is computed from, in the order they
+// were posted: every comment that holds one well-formed plan record
+// (`coding-agent-issue-plan:v1`) and nothing else, by an author who can push
+// and is not a bot, so that nobody outside changes the version. An edited
+// plan stays in: its text changed, and so does the version.
+function planComments(snapshot) {
+  return [...snapshot.events]
     .sort(byTime)
-    .filter((event) => event.kind === "issue_comment" && parseMarkers(event.body).some((marker) => marker.type === "issue-plan"))
-    .filter((event) => event.author_type !== "Bot" && !(event.author && snapshot.permissions[event.author] === false))
+    .filter((event) => {
+      if (event.kind !== "issue_comment" || event.author_type === "Bot" || !event.author || snapshot.permissions[event.author] !== true) {
+        return false;
+      }
+      const markers = parseMarkers(event.body);
+      return markers.length === 1 && markers[0].type === "issue-plan" && markers[0].valid;
+    })
     .map((event) => ({ id: event.rest_id, body: event.body }));
-  const text = JSON.stringify({ title: snapshot.issue.title, body: snapshot.issue.body, plans });
+}
+
+// A version of an Issue: a digest of its title, its body, its plans, and the
+// decisions of the user that were taken, each list in the order it was posted.
+function versionOf(issue, plans, decisions) {
+  const text = JSON.stringify({ title: issue.title, body: issue.body, plans, decisions });
   return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+}
+
+// The version of an Issue, as `computeIssueStatus` gives it.
+export function issueVersion(snapshot) {
+  return computeIssueStatus(snapshot).target.issue_version;
+}
+
+// Whether a pull request linked to an Issue can be gone on with: it can be
+// trusted as a pull request, its link record is usable, and its body was
+// never edited, so that the record is the one its author wrote when the
+// pull request was opened.
+function linkTrust(pull, permissions, usable) {
+  const { reasons } = trustOf(pull, permissions);
+  if (pull.body_edited === true) {
+    reasons.push("body_edited");
+  } else if (pull.body_edited !== false) {
+    reasons.push("body_edit_status_unknown");
+  }
+  if (!usable) {
+    reasons.push("link_record_unusable");
+  }
+  return { trusted: reasons.length === 0, reasons };
 }
 
 // The state of an Issue: whether it is open, its version, the pull requests
@@ -926,12 +997,33 @@ export function computeIssueStatus(snapshot) {
       unused(record, "record_not_for_issue");
     }
   }
-  // Later records may be missing, and so may plans.
-  const version = snapshot.events_truncated ? null : issueVersion(snapshot);
-  const userRequests = userRequestStates(requests, diagnostics).map((request) => ({
-    ...request,
-    for_current_version: version !== null && (request.result_head_sha ?? request.head_sha) === version,
-  }));
+  const requestStates = userRequestStates(requests, diagnostics);
+  // The decisions of the user that were taken: the result of each request
+  // that the user answered, or whose requirement the user changed, in the
+  // order the results were posted. A request the user declined took none.
+  const results = new Map(requests.map((record) => [record.event.id, record]));
+  const taken = requestStates
+    .filter((request) => ["answered", "withdrawn"].includes(request.state))
+    .map((request) => results.get(request.result_event))
+    .sort((a, b) => byTime(a.event, b.event));
+  const plans = planComments(snapshot);
+  const digest = (count) => versionOf(snapshot.issue, plans, taken.slice(0, count).map(({ event }) => ({ id: event.rest_id, body: event.body })));
+  // Later records may be missing, and so may plans and decisions.
+  const version = snapshot.events_truncated ? null : digest(taken.length);
+  const userRequests = requestStates.map((request) => {
+    const index = taken.findIndex((record) => record.event.id === request.result_event);
+    let current = false;
+    if (version !== null && index === -1) {
+      current = (request.result_head_sha ?? request.head_sha) === version;
+    } else if (version !== null) {
+      // A decision that was taken is part of the version from then on, so
+      // recording it changes the version. Its result is for the current
+      // version when nothing came after it: it is the newest decision, and it
+      // was given for the version just before it.
+      current = index === taken.length - 1 && request.result_head_sha === digest(index);
+    }
+    return { ...request, for_current_version: current };
+  });
 
   // A pull request is linked only when its body has a link record for this
   // Issue. Any other mention, as of a parent Epic, is listed and not used.
@@ -939,23 +1031,25 @@ export function computeIssueStatus(snapshot) {
   const mentioned = [];
   for (const mention of [...snapshot.mentions].sort((a, b) => a.number - b.number)) {
     const pull = mention.pull;
-    const link = pull ? issueLinks(pull.body, diagnostics, { pull_request: mention.number }).find((item) => item.issue === snapshot.number) : undefined;
-    if (link) {
+    const found = pull ? issueLinks(pull.body, diagnostics, { pull_request: mention.number }) : null;
+    const link = found?.links.find((item) => item.issue === snapshot.number);
+    if (link || found?.unusable.includes(snapshot.number)) {
       linked.push({
         number: mention.number,
         url: pull.url,
         state: pull.state,
         draft: pull.draft,
         head_ref: pull.head_ref,
-        scope: link.scope,
-        ...trustOf(pull, snapshot.permissions),
+        scope: link ? link.scope : null,
+        ...linkTrust(pull, snapshot.permissions, Boolean(link)),
       });
     } else {
       mentioned.push({ number: mention.number, url: mention.url, state: mention.state });
     }
   }
   const open = linked.filter((pull) => pull.state === "open");
-  const current = open.length === 1 && open[0].trusted ? open[0].number : null;
+  const only = linked.length === 1 ? linked[0] : null;
+  const current = only && only.state === "open" && only.trusted ? only.number : null;
 
   const result = {
     schema: SCHEMA,
@@ -989,9 +1083,11 @@ export function computeIssueStatus(snapshot) {
     // A pull request of this Issue may be among those not read.
     stops.push("pull_requests_incomplete");
   }
-  if (open.length > 1) {
-    stops.push("multiple_open_pull_requests");
-  } else if (open.length === 1 && current === null) {
+  if (linked.length > 1) {
+    // Which one to go on with, and what the merged ones did, is the user's
+    // to say.
+    stops.push("multiple_pull_requests");
+  } else if (only && only.state === "open" && !only.trusted) {
     stops.push("untrusted_open_pull_request");
   }
   if (userRequests.some((request) => request.blocking && request.state === "waiting")) {
@@ -1000,7 +1096,9 @@ export function computeIssueStatus(snapshot) {
   if (userRequests.some((request) => request.blocking && request.state === "declined")) {
     stops.push("user_request_declined");
   }
-  const [state, reason] = open.length > 0 ? ["pull_request_open", "open_pull_request"] : ["waiting_start", "no_open_pull_request"];
+  // Without a pull request that is open, the Issue waits for its start, and
+  // the reason says whether the one linked pull request was merged or closed.
+  const [state, reason] = open.length > 0 ? ["pull_request_open", "open_pull_request"] : ["waiting_start", only ? `${only.state}_pull_request` : "no_pull_request"];
   if (stops.length > 0) {
     result.state = "stopped";
     result.state_reasons = stops;

@@ -44,7 +44,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 | 項目 | 内容 |
 | --- | --- |
-| `target` | リポジトリ、番号、`head_sha`、base ブランチと、その現在の先頭（`base_sha`）。状態は、この 2 つの版に対する答えである。PR 全体の差分の起点（`merge_base_sha`。2 つの版の共通祖先）も返す。PR の本文にある結び付きの記録（下の「PR と Issue の結び付きの記録」）を `issue_links`（`issue` と `scope` の組）に返す |
+| `target` | リポジトリ、番号、`head_sha`、base ブランチと、その現在の先頭（`base_sha`）。状態は、この 2 つの版に対する答えである。PR 全体の差分の起点（`merge_base_sha`。2 つの版の共通祖先）も返す。PR の本文にある結び付きの記録（下の「PR と Issue の結び付きの記録」）を `issue_links`（`issue` と `scope` の組）に、マージで閉じるかもしれない同じリポジトリの Issue を `closing_issues` に返す |
 | `pr_trust` | PR を信頼できるかどうか。フォークからの PR と、push 権限のない作者の PR は、信頼しない |
 | `review` | 最新の信頼できるレビュー記録、それが現在の `HEAD` を対象にしているか、その答えが判定の対象とした共通祖先（`merge_base_sha`。答えに書かれていなければ `null`）、指摘ごとの状態、読み飛ばされた指摘（`passed_over`）、その記録の後に投稿された、位置づけられない答え（`unverified_answers`。下の「位置づけられない答え」）、修正を求めるレビューが続いた回数（`changes_requested_in_a_row`） |
 | `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
@@ -107,16 +107,16 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 | `state` | 意味 | `next` |
 | --- | --- | --- |
-| `pull_request_open` | Issue が開いていて、結び付いた開いている PR が 1 件だけあり、その PR を信頼できる。番号は `pull_requests.current` にある | `pull_request` |
-| `waiting_start` | Issue が開いていて、結び付いた開いている PR がない | `start` |
+| `pull_request_open` | Issue が開いていて、結び付いた PR が 1 件だけで、開いていて、信頼できる。番号は `pull_requests.current` にある | `pull_request` |
+| `waiting_start` | Issue が開いていて、結び付いた開いている PR がない。理由は、結び付いた PR がない（`no_pull_request`）、1 件だけでマージ済み（`merged_pull_request`）、1 件だけで閉じている（`closed_pull_request`）のどれか | `start` |
 | `stopped` | ユーザーの対応が要る。理由は `state_reasons` にある | `user` |
 | `closed` | Issue が閉じている | `none` |
 
 | `state_reasons`（`stopped`） | 意味 |
 | --- | --- |
 | `user_request_waiting`、`user_request_declined` | Issue に、必須のユーザーへの依頼があり、回答待ちか、断られた |
-| `multiple_open_pull_requests` | 結び付いた開いている PR が 2 件以上ある |
-| `untrusted_open_pull_request` | 結び付いた開いている PR が 1 件だけで、信頼できない（フォーク、push 権限のない作者、bot） |
+| `multiple_pull_requests` | 結び付いた PR が、状態にかかわらず 2 件以上ある。どれで続けるかと、マージ済みの PR が何をしたかは、ユーザーが決める |
+| `untrusted_open_pull_request` | 結び付いた PR が 1 件だけで、開いていて、信頼できない。理由は `pull_requests.linked` の `reasons` にある（下の「PR の信頼」） |
 | `events_incomplete` | Issue のコメントを最後まで読めなかった。`issue_version` は `null` になる |
 | `pull_requests_incomplete` | Issue のタイムラインを最後まで読めなかった |
 
@@ -124,15 +124,20 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | --- | --- |
 | `target` | リポジトリ、番号、開閉の状態（`state`）とその理由（`state_reason`）、Issue の版（`issue_version`） |
 | `pull_requests` | 最後まで読めたか（`complete`）、続ける PR の番号（`current`。なければ `null`）、結び付いた PR（`linked`。番号、状態、ブランチ、`scope`、信頼できるかと理由）、記録なしで言及しただけの PR（`mentioned`） |
-| `user_requests` | Issue にあるユーザーへの依頼と結果。最新の記録（結果があれば結果、なければ依頼）の版が現在の版と一致するかを、`for_current_version` に返す |
+| `user_requests` | Issue にあるユーザーへの依頼と結果。その記録が現在の版に対するものかを、`for_current_version` に返す（下の「ユーザーの判断と版」） |
 | `events`、`diagnostics` | PR の場合と同じ |
 
-- **Issue の版** — タイトル、本文、実装方針の記録（下の「実装方針の記録」）を持つコメントから計算した値で、`sha256:` に 64 桁の 16 進数を続けた形です。計算するのは、UTF-8 の JSON `{"title": …, "body": …, "plans": [{"id": …, "body": …}, …]}` の SHA-256 です。`plans` は、実装方針の記録を持つコメントの ID と本文を、投稿の順に並べたものです。push 権限がないと分かっている人と bot のコメントは除き、編集されたものと、権限を確かめられなかったものは含めます。外の人の投稿で版が変わらず、権限を確かめられたかどうかでも版が変わらないようにするためです。コードブロックの中に例として書かれた記録は、数えません。
-- **版に含めないもの** — ユーザーへの依頼と結果の記録、ほかのコメント、ラベル、開閉の状態です。依頼と結果を含めると、合意を記録したとたんに、合意した版が変わってしまいます。
-- **読み取りの途中の変化** — Issue を最初と最後に読み、タイトルか本文が変わっていたら、読み直します。3 回続けて変わった場合は、エラー（`changed_while_reading`）にします。
-- **結び付いた PR** — Issue のタイムラインにある言及（`cross-referenced`）から、同じリポジトリの PR を候補にします。本文に、この Issue を指す結び付きの記録がある PR だけを、全体を読んで `linked` に入れます。それ以外の言及（親の Epic としての言及、`Refs #23` など）は `mentioned` に入れるだけです。マージ済みの PR と閉じた PR は、一覧に出すだけで、状態の決定には使いません。
-- **PR の信頼** — フォークからの PR、push 権限のない作者の PR、bot の PR は、信頼しません。PR の本文の編集は問いません。
-- **読めなかった場合** — GitHub を読めなかった場合は、終了コード 1 のエラーにします。PR がないとはみなしません。
+- **Issue の版** — タイトル、本文、実装方針の記録（下の「実装方針の記録」）を持つコメント、採用したユーザーの判断から計算した値で、`sha256:` に 64 桁の 16 進数を続けた形です。計算するのは、UTF-8 の JSON `{"title": …, "body": …, "plans": [{"id": …, "body": …}, …], "decisions": [{"id": …, "body": …}, …]}` の SHA-256 です。
+  - `plans` は、実装方針の記録を 1 つだけ持ち、ほかの記録を持たないコメントの ID と本文を、投稿の順に並べたものです。記録の形が正しいもので、投稿者に push 権限があり、bot でないものに限ります。外の人の投稿で版を変えさせないためです。編集されたものは含めます。本文が変わるので、版も変わります。
+  - `decisions` は、ユーザーへの依頼の結果のうち、`answered` と `withdrawn` の記録（採用したユーザーの判断）の ID と本文を、投稿の順に並べたものです。依頼ごとに、使われている最新の結果だけを数えます。`declined` は判断を採用していないので、数えません。
+  - コードブロックの中に例として書かれた記録は、数えません。
+- **ユーザーの判断と版** — 採用した判断は、記録したときから版に含まれるので、記録すると版が変わります。そこで、採用した判断の `for_current_version` は、それが最も新しい採用した判断で、記録の `head_sha` が、その判断を含めない直前の版と一致するときに `true` にします。判断の後に、タイトル、本文、実装方針、別の採用した判断が加わると、`false` になります。採用していない依頼と結果（回答待ち、`declined`）は、版を変えないので、記録の版（結果があれば結果、なければ依頼）が現在の版と一致するかで決めます。
+- **版に含めないもの** — 回答待ちの依頼と `declined` の結果、ほかのコメント、ラベル、開閉の状態です。
+- **読み取りの途中の変化** — Issue を最初に読み、コメントとタイムラインを読んだ後に、Issue とコメントの一覧をもう一度読みます。開閉の状態とその理由、タイトル、本文のどれかが変わっていた場合と、コメントが加わった、編集された（`updated_at` が変わった）、消された場合は、最初から読み直します。3 回続けて変わった場合は、エラー（`changed_while_reading`）にします。
+- **結び付いた PR** — Issue のタイムラインにある言及（`cross-referenced`）から、同じリポジトリの PR を候補にします。本文に、この Issue を指す結び付きの記録がある PR だけを、全体を読んで `linked` に入れます。その記録の形が正しくない場合と、同じ Issue の記録が 2 つある場合も、`linked` に入れます（`scope` は `null`。下の「PR の信頼」）。それ以外の言及（親の Epic としての言及、`Refs #23` など）は `mentioned` に入れるだけです。
+- **PR の信頼** — フォークからの PR（`fork`）、push 権限のない作者の PR（`author_no_push_permission`、確かめられなければ `author_permission_unverified`）、bot の PR（`author_is_bot`）は、信頼しません。PR を作った後に本文が編集された PR（`body_edited`。GraphQL で確かめられなければ `body_edit_status_unknown`）と、この Issue の記録を使えない PR（`link_record_unusable`）も、信頼しません。結び付きの記録が、PR を作った人の書いたものとは限らないためです。PR の本文を編集できる権限は、リポジトリに push できる権限とは別です。
+- **読めなかった場合** — GitHub を読めなかった場合は、終了コード 1 のエラーにします。PR がないとはみなしません。記録（依頼の記録や実装方針の記録など）を持つコメントの投稿者について、push 権限を確かめられなかった場合も、同じエラーにします。その記録を使うかどうかが決まらず、状態も版も決まらないためです。
+- **版を返さない場合** — コメントの一覧を最後まで読めなかった場合だけ、`issue_version` を `null` にします。タイムラインだけが上限で切れた場合は、コメントはすべて読めているので、版を返します（状態は `pull_requests_incomplete` で止まります）。
 - **Issue の記録** — Issue のコメントで使う記録は、ユーザーへの依頼（`head_sha` が Issue の版のもの）と、実装方針の記録だけです。`head_sha` が SHA の依頼（`not_an_issue_version`）と、ほかの記録（`record_not_for_issue`）は使わず、`diagnostics` に出します。信頼の決まりは、PR の場合と同じです。
 - **言及の遅れ** — GitHub が言及をタイムラインに載せるまでに、少し時間がかかることがあります。PR を作った直後は、まだ `linked` に出ないことがあります。
 
@@ -142,8 +147,9 @@ PR が、どの Issue をどこまで実装するかを示す記録（`coding-ag
 
 - `issue` は、同じリポジトリの Issue の番号です。`scope` は、`full`（この PR で Issue が完了する）、`partial`（Issue の一部）、`plan`（大きな Issue の計画ドキュメント）のどれかです。
 - 本文には、人が読む節にも `#45` のように Issue の番号を書きます。GitHub はこの言及から PR を Issue のタイムラインに載せ、`status` はそこから PR を探します。
-- 1 つの本文に同じ Issue の記録が 2 つある場合（`repeated_issue_link`）と、形が正しくない場合は使いません。別々の Issue の記録は、並べてかまいません。
-- `Closes #45` は使いません。一部だけを実装する PR がマージされた時点で、Issue が閉じてしまうためです。
+- 1 つの本文に同じ Issue の記録が 2 つある場合（`repeated_issue_link`）と、形が正しくない場合は使いません。形が正しくない記録からも Issue の番号を読み、同じ Issue のもう 1 つの記録も使いません。別々の Issue の記録は、並べてかまいません。
+- `Closes #45` は、本文にも、タイトルにも、コミットメッセージにも使いません。一部だけを実装する PR がマージされた時点で、Issue が閉じてしまうためです。
+- PR の `status` は、マージで閉じるかもしれない同じリポジトリの Issue を、`target.closing_issues` に返します。GitHub が閉じるために結び付けている Issue（本文の閉じるキーワードと、Development での手作業の結び付き。GraphQL の `closingIssuesReferences`）と、タイトル、本文、コミットメッセージの閉じるキーワード（`close`、`fixes`、`resolved` など）の後にある Issue です。キーワードは、GitHub が実際に閉じるより広く拾います。コミットか結び付きを最後まで読めなかった場合は `null` です（GitHub は PR のコミットを 250 件までしか返しません）。`dev-cycle` は、記録で `partial` か `plan` とした Issue がここにあるか、`null` の場合は、マージの前に止まります。
 
 ### 実装方針の記録
 

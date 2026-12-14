@@ -36,7 +36,7 @@ function mention(number, { body = null, state = "open", ...pull } = {}) {
     state,
     pull: body === null
       ? null
-      : { url: `https://github.com/example/project/pull/${number}`, state, draft: false, head_ref: `feature-${number}`, is_cross_repository: false, author: "maintainer", author_type: "User", body, ...pull },
+      : { url: `https://github.com/example/project/pull/${number}`, state, draft: false, head_ref: `feature-${number}`, is_cross_repository: false, author: "maintainer", author_type: "User", body, body_edited: false, ...pull },
   };
 }
 
@@ -46,12 +46,12 @@ test("an open Issue without a linked pull request waits for its start", () => {
   assert.equal(result.target.state, "open");
   assert.match(result.target.issue_version, /^sha256:[0-9a-f]{64}$/);
   assert.equal(result.state, "waiting_start");
-  assert.deepEqual(result.state_reasons, ["no_open_pull_request"]);
+  assert.deepEqual(result.state_reasons, ["no_pull_request"]);
   assert.equal(result.next, "start");
   assert.deepEqual(result.pull_requests, { complete: true, current: null, linked: [], mentioned: [] });
 });
 
-test("the version follows the title, the body, and the plans, and not requests to the user", () => {
+test("the version follows the title, the body, the plans, and the decisions of the user that were taken", () => {
   const base = version([]);
   assert.equal(version([]), base, "the same records give the same version");
   assert.notEqual(version([], { title: "Another title" }), base);
@@ -66,19 +66,55 @@ test("the version follows the title, the body, and the plans, and not requests t
   // A plan is identified by its comment, not only by its text.
   assert.notEqual(version([{ body: plan(), rest_id: 900, id: "issue_comment:900" }]), planned);
 
-  // Nobody without push permission changes the version, and no bot does. An
-  // author whose permission could not be checked does, so that a failed
-  // check never changes it.
+  // Nobody without push permission changes the version, and no bot does.
+  // Reading an Issue stops with an error before an author's permission is
+  // left unknown, so such a plan is never counted either.
   assert.equal(version([{ body: plan(), author: "outsider" }]), base);
   assert.equal(version([{ body: plan(), author: "helper[bot]", author_type: "Bot" }]), base);
-  assert.notEqual(version([{ body: plan(), author: "stranger" }]), base);
-  // A plan quoted as an example is not a plan.
+  assert.equal(version([{ body: plan(), author: "stranger" }]), base);
+  // A plan quoted as an example is not a plan, nor is a malformed one, nor
+  // one that shares its comment with another record.
   assert.equal(version(["例:\n\n```html\n" + marker("issue-plan", { route: "plan" }) + "\n```"]), base);
+  assert.equal(version([`## 実装方針\n\n${marker("issue-plan", { route: "direct" })}`]), base);
+  assert.equal(version([`${plan()}\n\n${marker("issue-plan", { route: "split" })}`]), base);
 
-  // Recording a request, its answer, or any other comment leaves it as it is.
+  // A request, a declined one, or any other comment leaves it as it is.
   const asked = userRequest("waiting", { head_sha: base, workflow_id: "none" });
-  const answered = userRequest("answered", { head_sha: base, workflow_id: "none" });
-  assert.equal(version([asked, answered, "進めてください。"]), base);
+  const declined = userRequest("declined", { head_sha: base, workflow_id: "none" });
+  assert.equal(version([asked, declined, "進めてください。"]), base);
+  // A decision the user took changes it, and so does one whose requirement
+  // the user changed.
+  for (const said of ["answered", "withdrawn"]) {
+    assert.notEqual(version([asked, userRequest(said, { head_sha: base, workflow_id: "none" })]), base, said);
+  }
+});
+
+test("an answer of the user is for the current version until anything comes after it", () => {
+  const base = version([]);
+  const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });
+  const SECOND = "44444444-4444-4444-8444-444444444444";
+  const answered = [ask("waiting", { head_sha: base }), ask("answered", { head_sha: base })];
+  const decided = state(answered);
+  // Recording the answer made it part of the version, and it is still the
+  // answer for the version there is now.
+  assert.notEqual(decided.target.issue_version, base);
+  assert.equal(decided.user_requests[0].result_head_sha, base);
+  assert.equal(decided.user_requests[0].for_current_version, true);
+
+  // A plan, or a change of the body, after it makes it an answer for an
+  // earlier version.
+  assert.equal(state([...answered, plan()]).user_requests[0].for_current_version, false);
+  assert.equal(state(answered, { body: "## 目的\n\n変わった目的。" }).user_requests[0].for_current_version, false);
+  // So does a later decision, which is then the one for the current version.
+  const later = state([...answered, ask("waiting", { request_id: SECOND, head_sha: decided.target.issue_version }), ask("answered", { request_id: SECOND, head_sha: decided.target.issue_version })]);
+  assert.deepEqual(later.user_requests.map((request) => request.for_current_version), [false, true]);
+  // A request that the user declined takes no decision, and changes nothing.
+  const refused = state([...answered, ask("waiting", { request_id: SECOND, head_sha: decided.target.issue_version }), ask("declined", { request_id: SECOND, head_sha: decided.target.issue_version })]);
+  assert.equal(refused.target.issue_version, decided.target.issue_version);
+  assert.deepEqual(refused.user_requests.map((request) => request.for_current_version), [true, true]);
+  // An answer recorded for any other version than the one before it is not
+  // for the current version.
+  assert.equal(state([ask("waiting", { head_sha: base }), ask("answered", { head_sha: decided.target.issue_version })]).user_requests[0].for_current_version, false);
 });
 
 test("a required request on an Issue stops it until the user answers", () => {
@@ -100,6 +136,7 @@ test("a required request on an Issue stops it until the user answers", () => {
   assert.equal(answered.state, "waiting_start");
   assert.equal(answered.user_requests[0].result_head_sha, current);
   assert.equal(answered.user_requests[0].for_current_version, true);
+  assert.notEqual(answered.target.issue_version, current);
 
   // After the Issue is edited, the answer is for an earlier version.
   const edited = state([ask("waiting"), ask("answered")], { body: "## 目的\n\n変わった目的。" });
@@ -162,18 +199,30 @@ test("only a pull request with a link record for the Issue is linked to it", () 
   assert.deepEqual(result.pull_requests.mentioned.map((item) => [item.number, item.state]), [[16, "merged"], [20, "open"]]);
 });
 
-test("two open linked pull requests, or one that cannot be trusted, stop the Issue", () => {
+test("two linked pull requests, whatever their state, or an open one that cannot be trusted, stop the Issue", () => {
   const two = state([], { mentions: [mention(21, { body: link(45) }), mention(22, { body: link(45), draft: true })] });
   assert.equal(two.state, "stopped");
-  assert.deepEqual(two.state_reasons, ["multiple_open_pull_requests"]);
+  assert.deepEqual(two.state_reasons, ["multiple_pull_requests"]);
   assert.equal(two.state_without_stop, "pull_request_open");
   assert.equal(two.pull_requests.current, null);
+
+  // A merged part and an open one: the user says which to go on with, and
+  // what the merged one did.
+  const parts = state([], { mentions: [mention(21, { body: link(45), state: "merged" }), mention(23, { body: link(45, "full") })] });
+  assert.deepEqual(parts.state_reasons, ["multiple_pull_requests"]);
+  assert.equal(parts.pull_requests.current, null);
+  const done = state([], { mentions: [mention(21, { body: link(45), state: "merged" }), mention(22, { body: link(45), state: "closed" })] });
+  assert.deepEqual(done.state_reasons, ["multiple_pull_requests"]);
+  assert.equal(done.state_without_stop, "waiting_start");
 
   for (const [pull, reasons] of [
     [{ is_cross_repository: true }, ["fork"]],
     [{ author: "outsider" }, ["author_no_push_permission"]],
     [{ author: "stranger" }, ["author_permission_unverified"]],
     [{ author: "helper[bot]", author_type: "Bot" }, ["author_is_bot"]],
+    // Its link record may not be the one its author wrote.
+    [{ body_edited: true }, ["body_edited"]],
+    [{ body_edited: null }, ["body_edit_status_unknown"]],
   ]) {
     const result = state([], { mentions: [mention(21, { body: link(45), ...pull })] });
     assert.deepEqual(result.state_reasons, ["untrusted_open_pull_request"], reasons.join());
@@ -182,31 +231,43 @@ test("two open linked pull requests, or one that cannot be trusted, stop the Iss
   }
 });
 
-test("merged and closed linked pull requests are listed and do not decide the state", () => {
-  const result = state([], { mentions: [mention(21, { body: link(45, "plan"), state: "merged" }), mention(22, { body: link(45), state: "closed" })] });
-  assert.equal(result.state, "waiting_start");
-  assert.deepEqual(result.pull_requests.linked.map((item) => [item.number, item.state, item.scope]), [[21, "merged", "plan"], [22, "closed", "partial"]]);
-
-  // One merged and one open: the open one is the current one.
-  const open = state([], { mentions: [mention(21, { body: link(45), state: "merged" }), mention(23, { body: link(45, "full") })] });
-  assert.equal(open.state, "pull_request_open");
-  assert.equal(open.pull_requests.current, 23);
+test("one merged or closed linked pull request is listed, and the Issue waits for its start", () => {
+  for (const [pullState, reason] of [["merged", "merged_pull_request"], ["closed", "closed_pull_request"]]) {
+    const result = state([], { mentions: [mention(21, { body: link(45, "plan"), state: pullState })] });
+    assert.equal(result.state, "waiting_start");
+    assert.deepEqual(result.state_reasons, [reason]);
+    assert.equal(result.pull_requests.current, null);
+    assert.deepEqual(result.pull_requests.linked.map((item) => [item.number, item.state, item.scope]), [[21, pullState, "plan"]]);
+  }
 });
 
-test("a repeated or malformed link record links nothing", () => {
-  const twice = state([], { mentions: [mention(21, { body: `${link(45)}\n\n${marker("issue-link", { issue: 45, scope: "full" })}` })] });
-  assert.equal(twice.state, "waiting_start");
-  assert.deepEqual(twice.pull_requests.mentioned.map((item) => item.number), [21]);
+test("a pull request whose link record for the Issue is repeated or malformed is linked, and cannot be gone on with", () => {
+  const unusable = (body) => state([], { mentions: [mention(21, { body })] });
+  const twice = unusable(`${link(45)}\n\n${marker("issue-link", { issue: 45, scope: "full" })}`);
+  assert.equal(twice.state, "stopped");
+  assert.deepEqual(twice.state_reasons, ["untrusted_open_pull_request"]);
+  assert.deepEqual(twice.pull_requests.linked.map((item) => [item.number, item.scope, item.reasons]), [[21, null, ["link_record_unusable"]]]);
   assert.deepEqual(twice.diagnostics, [{ pull_request: 21, problem: "repeated_issue_link", issue: 45 }]);
 
-  const malformed = state([], { mentions: [mention(21, { body: marker("issue-link", { issue: 45, scope: "done" }) })] });
-  assert.equal(malformed.state, "waiting_start");
-  assert.equal(malformed.diagnostics[0].problem, "malformed_record");
-  assert.equal(malformed.diagnostics[0].record, "issue-link");
+  const malformed = unusable(marker("issue-link", { issue: 45, scope: "done" }));
+  assert.deepEqual(malformed.state_reasons, ["untrusted_open_pull_request"]);
+  assert.deepEqual(malformed.diagnostics.map((item) => [item.problem, item.record]), [["malformed_record", "issue-link"]]);
 
-  // A record quoted as an example links nothing either.
-  const quoted = state([], { mentions: [mention(21, { body: "```html\n" + marker("issue-link", { issue: 45, scope: "full" }) + "\n```" })] });
+  // A malformed record never leaves the other record of the same Issue in use.
+  const mixed = unusable(`${link(45, "full")}\n\n${marker("issue-link", { issue: 45, scope: "ful" })}`);
+  assert.deepEqual(mixed.state_reasons, ["untrusted_open_pull_request"]);
+  assert.equal(mixed.pull_requests.linked[0].scope, null);
+  assert.deepEqual(mixed.diagnostics.map((item) => item.problem), ["malformed_record", "repeated_issue_link"]);
+
+  // A record of another Issue in the same body links that Issue only.
+  const other = unusable(`${link(45)}\n\n${marker("issue-link", { issue: 44, scope: "nope" })}`);
+  assert.equal(other.state, "pull_request_open");
+  assert.equal(other.pull_requests.linked[0].scope, "partial");
+
+  // A record quoted as an example links nothing.
+  const quoted = unusable("```html\n" + marker("issue-link", { issue: 45, scope: "full" }) + "\n```");
   assert.equal(quoted.state, "waiting_start");
+  assert.deepEqual(quoted.pull_requests.mentioned.map((item) => item.number), [21]);
 });
 
 test("lists that could not be read to the end stop the Issue, and no version is given without every comment", () => {
@@ -218,8 +279,10 @@ test("lists that could not be read to the end stop the Issue, and no version is 
   const mentions = state([], { mentions_truncated: true, mentions: [mention(21, { body: link(45) })] });
   assert.deepEqual(mentions.state_reasons, ["pull_requests_incomplete"]);
   assert.equal(mentions.pull_requests.complete, false);
-  // The pull request that was found is still reported.
+  // The pull request that was found is still reported, and every comment was
+  // read, so the version is known.
   assert.equal(mentions.pull_requests.current, 21);
+  assert.equal(mentions.target.issue_version, version([]));
 });
 
 test("a closed Issue is reported as closed, whatever else there is", () => {
@@ -243,5 +306,22 @@ test("the status of a pull request gives the Issues its body links to", () => {
   const repeated = withBody(`${link(45)}\n\n${link(45, "full")}`);
   assert.deepEqual(repeated.target.issue_links, []);
   assert.deepEqual(repeated.diagnostics, [{ pull_request: 7, problem: "repeated_issue_link", issue: 45 }]);
+  // A malformed record of the same Issue leaves the well-formed one unused too.
+  const mixed = withBody(`${link(45, "full")}\n\n${marker("issue-link", { issue: 45, scope: "ful" })}\n\n${link(23)}`);
+  assert.deepEqual(mixed.target.issue_links, [{ issue: 23, scope: "partial" }]);
+  assert.deepEqual(mixed.diagnostics.map((item) => item.problem), ["malformed_record", "repeated_issue_link"]);
   assert.deepEqual(computeStatus(snapshot()).target.issue_links, []);
+});
+
+test("the status of a pull request gives the Issues its merge may close", () => {
+  const closing = (pr, found) => computeStatus(snapshot([], { pr: { ...snapshot().pr, ...pr }, closing: found })).target.closing_issues;
+  const read = { commits: ["Add a part\n\nFixes #45", "Refs #16"], linked: [{ number: 46, repository: "example/project" }, { number: 9, repository: "other/project" }] };
+  // A keyword in a commit message closes an Issue as one in the body does,
+  // also when the body has a correct link record.
+  assert.deepEqual(closing({ title: "Close #47", body: `${link(45)}\n\nresolves example/project#48, closes other/project#49` }, read), [45, 46, 47, 48]);
+  assert.deepEqual(closing({ title: "t", body: link(45) }, { commits: ["Implement the status"], linked: [] }), []);
+  // Unknown when the commits or the links could not be read in full.
+  assert.equal(closing({ title: "t", body: "b" }, { commits: null, linked: [] }), null);
+  assert.equal(closing({ title: "t", body: "b" }, { commits: [], linked: null }), null);
+  assert.equal(computeStatus(snapshot()).target.closing_issues, null);
 });

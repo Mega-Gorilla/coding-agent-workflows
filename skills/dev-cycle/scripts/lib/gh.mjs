@@ -131,6 +131,28 @@ export async function editInfo(gh, nodeIds) {
   return info;
 }
 
+const CLOSING_QUERY =
+  "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { closingIssuesReferences(first: 100) { totalCount nodes { number repository { nameWithOwner } } } } } }";
+
+// The Issues that GitHub links to a pull request to close at its merge: by
+// a closing keyword in its body, or by hand. Returns [{ number, repository }],
+// or null when GitHub gives only a part of them.
+export async function closingIssueReferences(gh, owner, name, number) {
+  const body = JSON.stringify({ query: CLOSING_QUERY, variables: { owner, name, number } });
+  const result = await gh(["api", "graphql", "--input", "-"], { input: body });
+  if (result.code !== 0) {
+    throw failure(result, "GraphQL closing issue lookup");
+  }
+  const references = parse(result.stdout, "GraphQL closing issue lookup")?.data?.repository?.pullRequest?.closingIssuesReferences;
+  if (!references || !Array.isArray(references.nodes)) {
+    throw new GhError("GraphQL closing issue lookup returned no references");
+  }
+  if (references.totalCount !== references.nodes.length) {
+    return null;
+  }
+  return references.nodes.map((node) => ({ number: node?.number, repository: node?.repository?.nameWithOwner ?? null }));
+}
+
 // The repository selected for the working directory (GH_REPO, the gh default,
 // or one unambiguous remote), as "owner/name".
 export async function currentRepository(gh) {

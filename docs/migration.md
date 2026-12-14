@@ -133,6 +133,7 @@ package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを
 
 - `pr-cleanup`は、整理するものがなかった場合も、短い記録（`status: clean`）をPRに投稿します。以前は投稿しませんでした。
 - `pr-review`、`pr-followup`、`pr-cleanup`は、Web検索で確かめた場合に、根拠のURLを記録に書きます。
+- package 0.14.0から、PRの本文に、実装するIssueを示す記録（`coding-agent-issue-link:v1`）を書きます。Issueを指定した`/dev-cycle 45`は、この記録からPRを探します。記録のない進行中のPRも、`/dev-cycle <PR>`でそのまま続けられます。マージの後は、これまでどおり、名前を挙げたIssueが完全に解決したときに閉じます。
 
 watch／loopの4つのSkillは、`dev-cycle`が試験版でなくなるときに削除する予定です。それまでは、これまでどおり使えます。
 
