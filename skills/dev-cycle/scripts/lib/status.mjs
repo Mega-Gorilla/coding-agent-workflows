@@ -952,11 +952,6 @@ function versionOf(issue, plans, decisions) {
   return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
 }
 
-// The version of an Issue, as `computeIssueStatus` gives it.
-export function issueVersion(snapshot) {
-  return computeIssueStatus(snapshot).target.issue_version;
-}
-
 // Whether a pull request linked to an Issue can be gone on with: it can be
 // trusted as a pull request, its link record is usable, and its body was
 // never edited, so that the record is the one its author wrote when the

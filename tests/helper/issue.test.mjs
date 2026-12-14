@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computeIssueStatus, computeStatus, issueVersion } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { HEAD, REQ, marker, review, snapshot, userRequest } from "./fixtures.mjs";
 
 // What `status` reads about an Issue, with comments given as for a pull
@@ -22,7 +22,7 @@ function issueSnapshot(comments = [], { title = "Start from an Issue", body = "#
 }
 
 const state = (comments, options) => computeIssueStatus(issueSnapshot(comments, options));
-const version = (comments, options) => issueVersion(issueSnapshot(comments, options));
+const version = (comments, options) => state(comments, options).target.issue_version;
 
 const plan = (text = "実装方針") => `## 実装方針\n\n${text}\n\n${marker("issue-plan", { route: "plan" })}`;
 const link = (issue, scope = "partial") => `## 対象 Issue\n\n- 実装対象: #${issue}\n\n${marker("issue-link", { issue, scope })}`;
@@ -89,7 +89,7 @@ test("the version follows the title, the body, the plans, and the decisions of t
   }
 });
 
-test("an answer of the user is for the current version until anything comes after it", () => {
+test("an answer of the user is for the current version until the version changes after it", () => {
   const base = version([]);
   const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });
   const SECOND = "44444444-4444-4444-8444-444444444444";
