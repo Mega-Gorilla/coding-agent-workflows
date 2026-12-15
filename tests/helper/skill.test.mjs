@@ -1438,6 +1438,8 @@ test("a session that is there already is matched on four things, without reading
   for (const part of ["run `git fetch origin`", "the one in the brief of every session you found, archived ones included", "each one in that list that has the branch", "each one there that is `detached`"]) {
     assert.ok(left.includes(part), part);
   }
+  assert.ok(line(look, "**Work left behind**").includes("A review that runs always counts, whoever started it."));
+  assert.ok(line(look, "- For the review,").includes("A dedicated session does not start before it ended"));
   // Every reason it waits for is one that `status` returns.
   const waiting = line(look, "| The session, and it waits for the user");
   const { final_reports: reports } = computeStatus(snapshot([review("approved")]));
@@ -1468,10 +1470,18 @@ test("until the later pull requests, the dedicated session takes the user's answ
 test("a worktree is fetched before it is used again, and one without a branch is checked in its own way", async () => {
   const text = await read("skills/dev-cycle/references/dedicated-session.md");
   const prepare = section(text, "Prepare the worktree");
-  assert.ok(line(prepare, "1. Check that `origin` is the repository").includes("run `git fetch origin`, also when a worktree is there already. `origin/<branch>` has to be `target.head_sha` now"));
-  assert.ok(prepare.indexOf("git fetch origin") < prepare.indexOf("git merge --ff-only origin/<branch>"));
+  assert.ok(prepare.includes("4. Bring it up to date. Start only when its `HEAD` is `target.head_sha`."));
+  const current = section(text, "Bring a worktree up to date");
+  const first = line(current, "1. Check that `origin` is the repository of the target, and nothing else");
+  for (const part of ["`git remote get-url --push --all origin`", "run `git fetch origin`", "`origin/<branch>` has to be `target.head_sha` now"]) {
+    assert.ok(first.includes(part), part);
+  }
+  assert.ok(current.indexOf("git fetch origin") < current.indexOf("git merge --ff-only"));
+  assert.ok(line(current, "| Any other:").includes("Leave everything as it is."));
+  // A session that stood still is brought up to date before it goes on.
+  assert.ok(line(text, "3. Run `status`, and check the Issue").includes("bring the worktree of the brief up to date (above), before any other step"));
   const detached = section(text, "A worktree without a branch");
-  for (const part of ["for a fix and for the cleanup alike", "name the repository of the target", "`origin/<branch>` is `target.head_sha` of a new `status`", "`git merge-base --is-ancestor origin/<branch> HEAD` succeeds", "`git push origin HEAD:refs/heads/<branch>`. Never force it", "edit and push nothing, and stop as `blocked`"]) {
+  for (const part of ["for a fix and for the cleanup alike", "Every address of `origin`, for the fetch and for the push, is the repository of the target", "`origin/<branch>` is `target.head_sha` of a new `status`", "`git merge-base --is-ancestor origin/<branch> HEAD` succeeds", "`git push origin HEAD:refs/heads/<branch>`. Never force it", "edit and push nothing, and stop as `blocked`"]) {
     assert.ok(detached.includes(part), part);
   }
   // The two Skills ask for the check that it stands in for.
