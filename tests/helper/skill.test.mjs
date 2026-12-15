@@ -1487,6 +1487,10 @@ test("a dedicated session gets a new worktree, moves none by itself, and checks 
   const arrives = text.slice(text.indexOf("\n**The message to go on arrives.**"), text.indexOf("\nFrom then on:\n"));
   assert.ok(line(arrives, "3. Do all of When the session goes on (above)").includes("It begins before the first `status`, and runs it. Then check the Issue"));
   assert.doesNotMatch(arrives.slice(0, arrives.indexOf("\n3. ")), /`status`/);
+  // Then the checks of Start come again, the project chat among them.
+  assert.ok(line(arrives, "5. Take steps 2 and 3 of Start in the Skill again").includes("`check`, `status`, and `project-chat`, before any fix, cleanup, or post"));
+  assert.ok(arrives.indexOf("\n3. Do all of When the session goes on") < arrives.indexOf("\n5. Take steps 2 and 3 of Start"));
+  assert.ok(line(section(await read("skills/dev-cycle/SKILL.md"), "Start"), "3. Run `status` and `project-chat`.").includes("also one that goes on from an earlier one"));
   // Nothing in the file moves a worktree that is there.
   assert.doesNotMatch(text, /git (?:merge --ff-only|checkout|reset|stash|clean|pull|rebase)/);
   assert.doesNotMatch(text, /git status --porcelain(?! --untracked-files=all)/);

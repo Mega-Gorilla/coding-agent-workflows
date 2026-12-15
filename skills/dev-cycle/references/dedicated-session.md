@@ -156,7 +156,7 @@ invocation: <ユーザーの入力。そのまま写す>
 2. `invocation` has to hold an explicit `/dev-cycle` for this pull request, or for the Issue in `issue`. Otherwise do nothing, and say so.
 3. Do all of When the session goes on (above) for the worktree of the brief. It begins before the first `status`, and runs it. Then check the Issue when `issue` names one.
 4. The pace is the one that this `invocation` gives, as Pace in the Skill says, from now on: `1段階ずつ` holds also when the run went on by itself before, and without such words the pace is the usual one for this kind of session.
-5. Go on from what `status` returns. Repeat nothing that is done or under way. The message answers no request that waits: put it to the user again, in this chat.
+5. Take steps 2 and 3 of Start in the Skill again, `check`, `status`, and `project-chat`, before any fix, cleanup, or post: a project chat that could be used before the stop may be gone. When they stop the run, stop. Otherwise go on from what `status` returns. Repeat nothing that is done or under way. The message answers no request that waits: put it to the user again, in this chat.
 
 From then on:
 
