@@ -106,8 +106,8 @@ export function parseStatusList(value) {
 const sha = matches(SHA, "a complete 40-character lowercase SHA");
 const uuid = matches(UUID, "a lowercase UUID");
 
-// The formats of the records. `dev-cycle` posts a revision request when the
-// user asks for changes at the final confirmation
+// The formats of the records of version 1. `dev-cycle` posts a revision
+// request when the user asks for changes at the final confirmation
 // (references/final-confirmation.md).
 const SCHEMAS = {
   review: {
@@ -222,6 +222,50 @@ const SCHEMAS = {
     },
   },
 };
+
+// The formats of version 2. A record of version 1 stays as it is.
+//
+// A request to the user is of version 2 when it asks the user to check
+// something, and gives each thing to check an ID. Its results are always of
+// version 2: they say what kind of answer the user gave and, for a check,
+// which of those things the user checked, on which commit
+// (references/user-request.md).
+const CHECK_RESULTS = ["passed", "failed", "not_checked"];
+const SCHEMAS_V2 = {
+  "user-request": {
+    // It starts its comment, as the record of the material does, and what
+    // follows is text for people: whatever that text holds, and however its
+    // code blocks are read, it neither hides the record nor adds one.
+    first: true,
+    alone: true,
+    fields: {
+      ...SCHEMAS["user-request"].fields,
+      answer_kind: oneOf("verification", "decision", "criteria_change", "operation"),
+      checks: statusList("V", CHECK_RESULTS),
+      // The commit the user checked, pushed or not. `unknown` when it cannot
+      // be told, `none` when the record says of no check that it was made.
+      verified_sha: (value) => (["none", "unknown"].includes(value) || SHA.test(value) ? null : "must be a complete SHA, unknown, or none"),
+    },
+    check(data) {
+      const checks = parseStatusList(data.checks);
+      const checked = checks.some(({ status }) => status !== "not_checked");
+      if (data.state === "waiting" && (data.answer_kind !== "verification" || checks.length === 0)) {
+        return "waiting must name what to check; any other request is of version 1";
+      }
+      if (data.state !== "answered" || data.answer_kind !== "verification") {
+        return checked || data.verified_sha !== "none" ? "only an answer of the kind verification says what was checked" : null;
+      }
+      if (checks.length > 0 && !checked) {
+        return "answered must say of at least one check that it was made";
+      }
+      return data.verified_sha === "none" ? "a verification must name the commit, or unknown" : null;
+    },
+  },
+};
+
+// The formats by version. A type is looked up as a name of its own, so that
+// one such as "constructor" is not found on every object.
+const FORMATS = { 1: SCHEMAS, 2: SCHEMAS_V2 };
 
 // Removes fenced code blocks, so that a record quoted as an example is not
 // read as a record. A line opens a block as GitHub reads it: a run of
@@ -448,7 +492,7 @@ export function parseMarkers(body) {
   for (const match of text.matchAll(MARKER)) {
     const [, type, versionText, block] = match;
     const version = Number(versionText);
-    const schema = version === 1 ? SCHEMAS[type] : undefined;
+    const schema = Object.hasOwn(FORMATS[version] ?? {}, type) ? FORMATS[version][type] : undefined;
     const marker = { type, version, known: Boolean(schema), valid: false, errors: [], data: {} };
     found.push(marker);
     if (!schema) {
@@ -493,6 +537,9 @@ export function parseMarkers(body) {
       }
     }
     marker.valid = marker.errors.length === 0;
+    if (schema.alone && match.index === 0) {
+      break;
+    }
   }
   return found;
 }

@@ -618,11 +618,54 @@ function consistencyState(snapshot, reviews, followups, unverified, boundary) {
   return consistency;
 }
 
+// A request that still waits for an answer, or for the rest of one.
+const WAITING = ["waiting", "partial"];
+
+// The things a request asks the user to check, or a result speaks of, as
+// [{ id, status }]. A record of version 1 names none.
+const checksOf = ({ data }) => parseStatusList(data.checks ?? "none");
+
+// Which result it is, the head at which it was posted, and whether the head
+// moved since. `head` is null on an Issue.
+const recordedAt = (result, head) => ({
+  result_head_sha: result ? result.data.head_sha : null,
+  head_moved_since_result: result && head !== null ? result.data.head_sha !== head : null,
+  result_event: result ? result.event.id : null,
+});
+
+// What the user checked, and on which commit: one entry for each thing the
+// request names, or one for the whole answer when it names none. Each thing
+// goes by the newest result that says it was checked, so that two of them
+// can be checked on two commits. `verified_head` compares that commit with
+// the head there is now, and nothing more: what changed in between, and
+// whether it matters, is for the agent to find out. Each entry also says at
+// which head its own result was posted, which the newest result of the
+// request does not tell when the answers came one by one. An answer of version 1
+// does not say what kind it is, nor what was checked. Other answers check
+// nothing. On an Issue there is no head to compare with.
+function verifiedBy({ request, result, checked }, head) {
+  const entry = (check, status, record) => {
+    const named = record?.data.verified_sha ?? "unknown";
+    const sha = named === "unknown" ? null : named;
+    const relation = sha === null ? "unknown" : sha === head ? "same" : "different";
+    return { check, result: status, verified_sha: sha, verified_head: record && head !== null ? relation : null, ...recordedAt(record, head) };
+  };
+  const checks = checksOf(request);
+  if (checks.length > 0) {
+    return checks.map(({ id }) => entry(id, checked.get(id)?.status ?? "not_checked", checked.get(id)?.record ?? null));
+  }
+  const answered = result?.data.state === "answered" && ["verification", undefined].includes(result.data.answer_kind);
+  return answered ? [entry(null, null, result)] : [];
+}
+
 // Requests to the user. A result is a later record with the same request id
 // that repeats what was asked: a result about something else answers
-// nothing. The head may have moved on since.
-function userRequestStates(requestRecords, diagnostics) {
-  const subject = ({ data }) => [data.workflow_id, data.required, ...data.items.split(",").sort()].join(" ");
+// nothing. The head may have moved on since, which `head_moved_since_result`
+// and `verified` show and which stops nothing. While an answer leaves out
+// something the request names, the request is `partial`, and goes on waiting
+// for the rest. `head` is null on an Issue.
+function userRequestStates(requestRecords, diagnostics, head = null) {
+  const subject = (record) => [record.data.workflow_id, record.data.required, ...record.data.items.split(",").sort(), ...checksOf(record).map(({ id }) => id).sort()].join(" ");
   const requests = new Map();
   for (const record of requestRecords) {
     const id = record.data.request_id;
@@ -630,18 +673,24 @@ function userRequestStates(requestRecords, diagnostics) {
       if (requests.has(id)) {
         diagnostics.push({ event: record.event.id, problem: "repeated_user_request" });
       } else {
-        requests.set(id, { request: record, result: null });
+        requests.set(id, { request: record, result: null, checked: new Map() });
       }
     } else if (!requests.has(id)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_without_request" });
     } else if (subject(record) !== subject(requests.get(id).request)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_mismatch" });
     } else {
-      requests.get(id).result = record;
+      const entry = requests.get(id);
+      entry.result = record;
+      for (const { id: check, status } of checksOf(record).filter((item) => item.status !== "not_checked")) {
+        entry.checked.set(check, { status, record });
+      }
     }
   }
-  return [...requests.values()].map(({ request, result }) => {
-    const state = result ? result.data.state : "waiting";
+  return [...requests.values()].map((entry) => {
+    const { request, result, checked } = entry;
+    const recorded = result ? result.data.state : "waiting";
+    const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
     const required = request.data.required === "yes";
     return {
       request_id: request.data.request_id,
@@ -650,10 +699,11 @@ function userRequestStates(requestRecords, diagnostics) {
       items: request.data.items,
       required,
       state,
-      blocking: required && (state === "waiting" || state === "declined"),
-      result_head_sha: result ? result.data.head_sha : null,
+      blocking: required && (WAITING.includes(state) || state === "declined"),
+      answer_kind: result?.data.answer_kind ?? null,
+      verified: verifiedBy(entry, head),
       request_event: request.event.id,
-      result_event: result ? result.event.id : null,
+      ...recordedAt(result, head),
     };
   });
 }
@@ -771,7 +821,7 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
   if (consistency.valid && ["needs_user_decision", "blocked"].includes(consistencyRecord.data.decision)) {
     stops.push(`consistency_${consistencyRecord.data.decision}`);
   }
-  if (userRequests.some((request) => request.blocking && request.state === "waiting")) {
+  if (userRequests.some((request) => request.blocking && WAITING.includes(request.state))) {
     stops.push("user_request_waiting");
   }
   if (userRequests.some((request) => request.blocking && request.state === "declined")) {
@@ -905,7 +955,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const consistencyRecord = consistencyReviews.at(-1) ?? null;
   unverified.consistency = unverifiedAfter("consistency-review", consistencyRecord);
   const consistency = consistencyState(snapshot, consistencyReviews, of("followup"), unverified.consistency, boundary);
-  const userRequests = userRequestStates(of("user-request"), diagnostics);
+  const userRequests = userRequestStates(of("user-request"), diagnostics, head);
   // The user's latest answer to a required request.
   const decided = userRequests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
   const lastDecided = of("user-request").filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
@@ -1088,12 +1138,19 @@ export function computeIssueStatus(snapshot) {
   // The decisions of the user that were taken: the result of each request
   // that the user answered, or whose requirement the user changed, in the
   // order the results were posted. A request the user declined took none.
-  // A later result of the same request replaces the earlier one.
+  // A later result of the same request replaces the earlier one, except for
+  // what the user checked: each thing goes by a result of its own
+  // (`verified`), and every one of those counts, once each. They count as
+  // well while the rest waits or was declined, next to the newest result,
+  // so that a change of what is gone by always changes the version.
   const results = new Map(requests.map((record) => [record.event.id, record]));
-  const takenIn = (states) => states
-    .filter((request) => ["answered", "withdrawn"].includes(request.state))
-    .map((request) => results.get(request.result_event))
-    .sort((a, b) => byTime(a.event, b.event));
+  const takenIn = (states) => {
+    const taken = states.flatMap((request) => {
+      const checked = request.verified.map((item) => item.result_event).filter((id) => id !== null);
+      return checked.length > 0 || ["answered", "withdrawn"].includes(request.state) ? [...checked, request.result_event] : [];
+    });
+    return [...new Set(taken)].map((id) => results.get(id)).sort((a, b) => byTime(a.event, b.event));
+  };
   const taken = takenIn(requestStates);
   const plans = planComments(snapshot);
   const texts = (decisions) => decisions.map(({ event }) => ({ id: event.rest_id, body: event.body }));
@@ -1193,7 +1250,7 @@ export function computeIssueStatus(snapshot) {
   } else if (open.length === 1 && !open[0].trusted) {
     stops.push("untrusted_open_pull_request");
   }
-  if (userRequests.some((request) => request.blocking && request.state === "waiting")) {
+  if (userRequests.some((request) => request.blocking && WAITING.includes(request.state))) {
     stops.push("user_request_waiting");
   }
   if (userRequests.some((request) => request.blocking && request.state === "declined")) {

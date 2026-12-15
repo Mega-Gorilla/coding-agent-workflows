@@ -266,7 +266,8 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 7 | 見直しで示す Issue の版を、`status` の版に合わせる。別の小さい PR にして、6 と並べて実装する | [#64](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/64) |
 | 7a | コードレビューで、レビュアーがテストを実行できるようにする。8 の前に行う（2026-12-15 にユーザーが決定）。小さい変更で、以後のすべてのコードレビューに効くためである。8 のコードレビューから、直した依頼文を使う | [#67](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/67) |
 | 7b | 子 J の、結び付いた PR が 2 件以上あるときの再開を緩める。ヘルパーの `status` だけの小さい PR である。8 の前に行い、7a と並べて進める（2026-12-15 にユーザーが決定） | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
-| 7c | `dev-cycle` を、PR ごとの専用のセッションで動かす。子 I から切り出した。10 の前に入れる案で、着手の時期はユーザーが決める（2026-12-15 にユーザーが Issue の作成を決定） | [#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69) |
+| 7c | ユーザーの回答が効く範囲を記録し、`HEAD` が動いたら見直す。7d の検討から分けた。7d より先に実装する（2026-12-15 にユーザーが決定） | [#71](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/71) |
+| 7d | `dev-cycle` を、PR ごとの専用のセッションで動かす。子 I から切り出した。10 の前に入れる案で、着手の時期はユーザーが決める（2026-12-15 にユーザーが Issue の作成を決定）。7c の後に実装する（2026-12-15 にユーザーが決定） | [#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69) |
 | 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 10 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |

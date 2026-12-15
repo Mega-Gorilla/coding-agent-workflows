@@ -16,9 +16,11 @@ It has these seven headings, in this order. Keep every one, and write 「なし�
 | 2 | 目的 | The Issue and its purpose. The terms the reviews went by: the original ones, next to those a rework or the user changed |
 | 3 | 実装内容 | What changed, by area. Use a figure or a table where it is clearer than text |
 | 4 | 結果 | Each acceptance criterion, with what shows that it is met, or that it is not |
-| 5 | 検証 | What was run on this `head_sha`, or on the same content, with the commands and the results. Keep what the reviewers ran apart from what they only read |
+| 5 | 検証 | What was run on this `head_sha`, or on the same content, with the commands and the results. Keep what the reviewers ran apart from what they only read. What the user checked, with the version it was checked on |
 | 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小. What you decided yourself on the way, with the reason, and what the user decided on the way |
-| 7 | 確認点 | What the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, a consistency check skipped because the size is 小 and why, and what changes for others once it is merged |
+| 7 | 確認点 | What the user should look at: unverified items, optional checks that were not made or no longer hold, what the user checked on another version than this `head_sha` (below), rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, a consistency check skipped because the size is 小 and why, and what changes for others once it is merged |
+
+What the user checked holds for the version it was checked on. When that is another one than this `head_sha`, or is not known, 確認点 gives for each such check: what was checked, the version, or that it is not known, what changed since, and whether you take it to hold still, with the reason. An optional check that no longer holds, that you cannot tell about, or that still waits for an answer stands there as not checked, and holds nothing back. A required check that no longer holds, or that you cannot tell about, is no item for this list: no material is made until the user has checked again (What an answer covers, in the Skill).
 
 ### Three depths
 

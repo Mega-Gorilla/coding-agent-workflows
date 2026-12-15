@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { HEAD, REQ, marker, review, snapshot, userRequest } from "./fixtures.mjs";
+import { HEAD, REQ, checkRequest, marker, review, snapshot, userRequest, userResult } from "./fixtures.mjs";
 
 // What `status` reads about an Issue, with comments given as for a pull
 // request, and the pull requests that mention it.
@@ -206,6 +207,94 @@ test("an answer given again to the same request is for the version with the earl
   const unknown = state([...first, { body: ask("answered", { head_sha: withFirst }), rest_id: 950, id: "issue_comment:950" }], { events_truncated: true });
   assert.equal(unknown.target.issue_version, null);
   assert.deepEqual(unknown.user_requests.map((request) => request.for_current_version), [false]);
+});
+
+// A request that names two things to check, each answered by a result of its
+// own, as posts with IDs that stay when one of them is edited.
+const NONE = { workflow_id: "none" };
+const CHECKS = "V1=not_checked,V2=not_checked";
+const said = (checks, extra = {}) => userResult("verification", { ...NONE, checks, verified_sha: HEAD, ...extra });
+function posted(contents) {
+  const comments = [];
+  for (const [index, content] of contents.entries()) {
+    const head_sha = version(comments);
+    comments.push({ body: content(head_sha), rest_id: 900 + index, id: `issue_comment:${900 + index}` });
+  }
+  return comments;
+}
+const versions = ({ target }) => [target.issue_version, target.issue_version_without_body];
+const edited = (comments, index) => comments.map((comment, at) => (at === index ? { ...comment, edited: true } : comment));
+
+test("the version follows every result that a thing to check goes by", () => {
+  const SECOND = "44444444-4444-4444-8444-444444444444";
+  const comments = posted([
+    (head_sha) => checkRequest(CHECKS, { ...NONE, head_sha }),
+    (head_sha) => said("V1=failed,V2=not_checked", { head_sha }),
+    (head_sha) => said("V1=passed,V2=not_checked", { head_sha }),
+    (head_sha) => said("V1=not_checked,V2=passed", { head_sha }),
+    (head_sha) => userRequest("waiting", { ...NONE, request_id: SECOND, head_sha }),
+    (head_sha) => userResult("decision", { ...NONE, request_id: SECOND, head_sha }),
+  ]);
+  const before = state(comments);
+  assert.deepEqual(before.user_requests.map((request) => [request.state, request.for_current_version]), [["answered", false], ["answered", true]]);
+  // The correction of V1 is edited, so V1 goes by the earlier result again.
+  // The decision was taken on what is no longer so.
+  const after = state(edited(comments, 2));
+  assert.deepEqual([before, after].map((found) => found.user_requests[0].verified[0].result), ["passed", "failed"]);
+  for (const [index, value] of versions(after).entries()) {
+    assert.notEqual(value, versions(before)[index]);
+  }
+  assert.deepEqual(after.user_requests.map((request) => request.for_current_version), [false, false]);
+  // The result that the correction replaced counts for nothing.
+  const without = state(edited(comments, 1));
+  assert.deepEqual(versions(without), versions(before));
+  // A result that two things go by counts once (docs/helper.md gives the
+  // digest).
+  const whole = posted([(head_sha) => checkRequest(CHECKS, { ...NONE, head_sha }), (head_sha) => said("V1=passed,V2=passed", { head_sha })]);
+  const { title, body } = issueSnapshot().issue;
+  const content = JSON.stringify({ title, body, plans: [], decisions: [{ id: 901, body: whole[1].body }] });
+  assert.equal(version(whole), `sha256:${createHash("sha256").update(content, "utf8").digest("hex")}`);
+});
+
+test("what was checked counts for the version while the rest waits, and when it is declined or no longer needed", () => {
+  const ask = (head_sha) => checkRequest(CHECKS, { ...NONE, head_sha });
+  const part = (head_sha) => said("V1=passed,V2=not_checked", { head_sha });
+  const end = (name) => (head_sha) => said(CHECKS, { head_sha, state: name, verified_sha: "none" });
+  const base = version([]);
+  // Nothing was checked: neither the request nor a refusal changes it.
+  assert.equal(version(posted([ask])), base);
+  assert.equal(version(posted([ask, end("declined")])), base);
+  const partial = state(posted([ask, part]));
+  assert.deepEqual([partial.user_requests[0].state, partial.user_requests[0].for_current_version], ["partial", true]);
+  assert.notEqual(partial.target.issue_version, base);
+  for (const name of ["declined", "withdrawn"]) {
+    const comments = posted([ask, part, end(name)]);
+    const ended = state(comments);
+    assert.deepEqual([ended.user_requests[0].state, ended.user_requests[0].verified[0].result, ended.user_requests[0].for_current_version], [name, "passed", true]);
+    assert.notEqual(ended.target.issue_version, partial.target.issue_version);
+    // What was checked is gone by still, so its loss shows.
+    assert.notEqual(version(edited(comments, 1)), ended.target.issue_version);
+  }
+  // A whole answer that the user takes back changes the version too.
+  const whole = posted([ask, (head_sha) => said("V1=passed,V2=passed", { head_sha }), end("declined")]);
+  assert.notEqual(version(whole), version(whole.slice(0, 2)));
+});
+
+test("an answer to a part of an old request on an Issue keeps the stop when the rest is asked for first", () => {
+  const REST = "77777777-7777-4777-8777-777777777777";
+  const options = { mentions: [mention(21, { body: link(45, "full") })] };
+  const old = (head_sha) => userRequest("waiting", { ...NONE, head_sha });
+  const part = (head_sha) => said("none", { head_sha });
+  const rest = (head_sha) => checkRequest("V1=not_checked", { ...NONE, request_id: REST, head_sha });
+  const answer = (head_sha) => said("V1=passed", { request_id: REST, head_sha });
+  const comments = posted([old, rest, part, answer]);
+  for (const count of [1, 2, 3]) {
+    const { next, state_reasons } = state(comments.slice(0, count), options);
+    assert.deepEqual([next, state_reasons], ["user", ["user_request_waiting"]], count);
+  }
+  assert.equal(state(comments, options).next, "pull_request");
+  // With the result alone the Issue would go on without the rest.
+  assert.equal(state(posted([old, part]), options).next, "pull_request");
 });
 
 test("a required request on an Issue stops it until the user answers", () => {
