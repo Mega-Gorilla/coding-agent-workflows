@@ -2,17 +2,12 @@
 // is in it, the copy of Node.js that stands in for `gh` included (about
 // 85 MB), so removing this one folder is all the tidying there is.
 
-import { mkdir, mkdtemp, readdir, realpath, rm, rmdir } from "node:fs/promises";
+import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
-// The folders of all runs are in one that nothing else is put into, so that
-// the tidying never meets a folder of someone else, whatever its name.
-export const workFolder = (parent = tmpdir()) => join(parent, "coding-agent-evals-work");
-
-// The name tells which program the folder belongs to. A file in it could be
-// gone when the removal was stopped halfway, and then nobody would know.
-const NAME = /^run-(\d+)-[A-Za-z0-9]{6}$/;
+// The name tells which program made the folder.
+const NAME = /^coding-agent-evals-(\d+)-[A-Za-z0-9]{6}$/;
 
 // Windows holds on to a program for a moment after it ended.
 export async function removeFolder(path) {
@@ -33,33 +28,16 @@ function runs(pid) {
   }
 }
 
-// Removes the folders of earlier runs that were killed, and so could not
-// remove their own. One whose program still runs, or that does not say whose
-// it is, stays.
-export async function sweep(parent = tmpdir()) {
-  const removed = [];
-  const work = workFolder(parent);
-  for (const name of await readdir(work).catch(() => [])) {
-    const pid = Number(NAME.exec(name)?.[1]);
-    if (pid > 0 && !runs(pid) && (await removeFolder(join(work, name)))) {
-      removed.push(name);
-    }
-  }
-  return removed;
+// The folders that earlier runs seem to have left: one that was killed could
+// not remove its own. They are only told to the user. A name is no proof of
+// who made a folder, so nothing is removed but what this run made itself.
+export async function leftBehind(parent = tmpdir()) {
+  const names = await readdir(parent).catch(() => []);
+  return names.filter((name) => NAME.test(name) && !runs(Number(NAME.exec(name)[1]))).map((name) => join(parent, name));
 }
 
 export async function makeScratch(parent = tmpdir()) {
   // The full name of the folder: the short form that Windows may give for
   // the temporary folder is another text for the same place.
-  const work = workFolder(parent);
-  await mkdir(work, { recursive: true });
-  return realpath(await mkdtemp(join(work, `run-${process.pid}-`)));
-}
-
-// Removes the folder of a run, and the one around it when no other run uses
-// it. Returns whether the first one is gone.
-export async function removeScratch(path) {
-  const gone = await removeFolder(path);
-  await rmdir(dirname(path)).catch(() => {});
-  return gone;
+  return realpath(await mkdtemp(join(parent, `coding-agent-evals-${process.pid}-`)));
 }

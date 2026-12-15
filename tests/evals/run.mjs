@@ -8,14 +8,14 @@
 
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { VARY } from "./lib/arms.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, newRunId, planRun } from "./lib/evaluate.mjs";
 import { writeReport } from "./lib/report.mjs";
-import { workFolder } from "./lib/scratch.mjs";
+import { leftBehind } from "./lib/scratch.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY = resolve(HERE, "..", "..");
@@ -71,12 +71,7 @@ function choose(given, name, known, otherwise) {
 
 // The results may hold what an agent wrote, so they never go into a
 // repository, where they could be committed by mistake.
-async function placeForResults(path) {
-  // From one drive to another, `relative` gives the whole path.
-  const inside = relative(workFolder(), resolve(path));
-  if (!inside.startsWith("..") && !isAbsolute(inside)) {
-    throw new UsageError(`--out is inside the temporary folder of the runs, which is removed: ${path}`);
-  }
+async function outsideOfRepositories(path) {
   for (let at = resolve(path); ; at = dirname(at)) {
     const { code } = await runProcess("git", ["-C", at, "rev-parse", "--is-inside-work-tree"], { env: process.env });
     if (code === 0) {
@@ -125,7 +120,7 @@ async function understand(argv) {
     driver,
     response: given.response?.[0] ?? "careful",
     maxCostUsd: limit,
-    out: await placeForResults(given.out?.[0] ?? join(homedir(), ".coding-agent-evals")),
+    out: await outsideOfRepositories(given.out?.[0] ?? join(homedir(), ".coding-agent-evals")),
   };
 }
 
@@ -147,6 +142,9 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
   const { out, ...options } = chosen;
   const plan = planRun(options);
   say(`予定: 場面 ${plan.scenes.length}、比べる側 2、各 ${plan.trials_each} 回で、試行は ${plan.trials} 回。起動役は ${plan.driver}。費用の見積もりは ${plan.estimated_cost_usd ?? "不明"} USD、上限は ${options.maxCostUsd ?? "なし"}。`);
+  for (const path of await leftBehind()) {
+    say(`前の実行が残したらしい一時フォルダーがあります。自動では消しません: ${path}`);
+  }
 
   // Ctrl+C ends what was started, and the temporary folder is still removed.
   const cancel = () => stopper.cancel();
@@ -159,7 +157,7 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
     const files = await writeReport(result, { directory, places: [REPOSITORY, out] });
     say(`結果: ${files.join("\n      ")}`);
     if (!result.leftovers_removed) {
-      say("一時フォルダーを消せませんでした。次の実行の初めに、もう一度消します。");
+      say("一時フォルダーを消せませんでした。次の実行の初めに、場所を表示します。");
     }
     return result.leftovers_removed && result.trials.every((trial) => ["pass", "fail", "inconclusive"].includes(trial.verdict)) ? 0 : 1;
   } catch (error) {

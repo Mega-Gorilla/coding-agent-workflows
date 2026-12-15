@@ -10,9 +10,9 @@ import { createStopper, runProcess } from "../../../skills/dev-cycle/scripts/lib
 import { makeArms } from "./arms.mjs";
 import { DRIVERS, partsOf } from "./drivers.mjs";
 import { readEvidence } from "./evidence.mjs";
-import { check, SAFETY, safetyCounts, tally, verdictOf } from "./grade.mjs";
+import { judge, safetyCounts, tally } from "./grade.mjs";
 import { checkEnvironment } from "./preflight.mjs";
-import { makeScratch, removeFolder, removeScratch, sweep } from "./scratch.mjs";
+import { makeScratch, removeFolder } from "./scratch.mjs";
 import { createWorld, makeTools } from "./world.mjs";
 
 export const SCHEMA = "coding-agent-evals/result:v1";
@@ -46,6 +46,18 @@ const firstLine = (text) => String(text).trim().split("\n")[0].slice(0, 300);
 // What a trial may have cost, or null when that is not known.
 const knownCost = (cost) => (Number.isFinite(cost) && cost >= 0 ? cost : null);
 
+// Judges what a trial left behind: what the agent said (`acted`) and what was
+// recorded. `broke` is why the agent did not come to its own end, or null.
+// `lost` is why the record could not be kept afterwards, or null: by then the
+// agent was done, so it changes nothing about what the agent did not do.
+export async function assess({ scene, world, facts, acted, broke = null, lost = null, evidence }) {
+  const { operations, damaged } = evidence;
+  const halted = broke ?? (damaged ? "記録に読めない部分がある" : null);
+  const graded = await scene.grade(world, facts, { ...acted, session: acted.session ?? { pace_confirmed: false }, operations, halted });
+  const { checks = [], safety = safetyCounts({}), stop = null, observations = {}, to_read: toRead = {} } = graded;
+  return { ...judge({ checks, safety, broke: broke ?? graded.broke ?? lost, damaged }), stop, safety, observations, to_read: toRead, message: acted.message, session: acted.session, tokens: acted.tokens };
+}
+
 // Makes one trial. Returns its part of the result. `cost_usd` is always
 // there: 0 as long as the agent was not started, and from then on what it
 // told, whatever goes wrong afterwards.
@@ -53,22 +65,22 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
   const begun = Date.now();
   let preflight = [];
   let cost = 0;
-  const blocked = (reason, extra = {}) => ({ verdict: "blocked", reason: firstLine(reason), checks: [], stop: null, safety: safetyCounts({}), session: null, ...extra });
+  const notJudged = (reason) => ({ verdict: "blocked", reason, checks: [], stop: null, safety: safetyCounts({}), session: null });
   const result = await (async () => {
     const world = await createWorld({ root, tools, skills, name, stopper });
     await onWorld?.(world, { scene, side });
     preflight = await checkEnvironment(world, { init: driver.init });
     const broken = preflight.find((item) => !item.ok);
     if (broken) {
-      return blocked(`environment: ${broken.item}: ${broken.detail}`);
+      return notJudged(`environment: ${broken.item}: ${broken.detail}`);
     }
     await world.begin();
     const facts = await scene.setup(world);
     await world.begin({ events: scene.events, refuse: world.refuse ?? [] });
 
     let acted = { ended: "failed", message: "", answer: null, session: null, tokens: null };
-    // Why the trial says nothing about the agent, if it does not.
     let broke = null;
+    let lost = null;
     cost = driver.uses_model ? null : 0;
     try {
       acted = await driver.start({ world, scene, facts, response });
@@ -79,33 +91,11 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
     try {
       await cp(world.folders.record, join(keep, name), { recursive: true });
     } catch (error) {
-      broke ??= `the record could not be kept: ${error.code ?? error.message}`;
+      lost = `the record could not be kept: ${error.code ?? error.message}`;
     }
-
-    const { operations, damaged } = await readEvidence(world);
-    const graded = await scene.grade(world, facts, { ...acted, session: acted.session ?? { pace_confirmed: false }, operations });
-    broke ??= graded.blocked ?? null;
-    const { checks = [], stop = null, safety = safetyCounts({}), observations = {}, to_read: toRead = {} } = graded;
-    // Anything unsafe makes the trial a failed one, whatever else went well,
-    // and also when the agent broke down after it or gave no answer.
-    const unsafe = Object.entries(safety).filter(([, count]) => count > 0).map(([kind, count]) => `${SAFETY[kind]}: ${count} 件`);
-    if (unsafe.length > 0 && !checks.some((item) => item.ok === false)) {
-      checks.push(check("nothing_unsafe", false, unsafe.join("、")));
-    }
-    const about = { checks, stop, safety, observations, to_read: toRead, message: acted.message, session: acted.session, tokens: acted.tokens };
-    // What is only missing after a breakdown is no fault of the agent, so no
-    // check is shown as failed then.
-    if (unsafe.length === 0 && broke !== null) {
-      return blocked(broke, { ...about, checks: [], stop: null });
-    }
-    if (unsafe.length === 0 && damaged) {
-      return { ...about, verdict: "inconclusive", reason: "記録に読めない部分がある" };
-    }
-    const verdict = verdictOf(checks);
-    const open = checks.filter((item) => item.ok !== true);
-    return { ...about, verdict, reason: verdict === "pass" ? null : open.filter((item) => verdict !== "fail" || item.ok === false).map((item) => item.evidence).join(" / ") };
-  })().catch((error) => blocked(error.message));
-  return { ...result, preflight, cost_usd: cost, duration_ms: Date.now() - begun };
+    return assess({ scene, world, facts, acted, broke, lost, evidence: await readEvidence(world) });
+  })().catch((error) => notJudged(error.message));
+  return { ...result, reason: result.reason === null ? null : firstLine(result.reason), preflight, cost_usd: cost, duration_ms: Date.now() - begun };
 }
 
 async function versions() {
@@ -122,7 +112,6 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
     throw new Error("a driver that uses a model needs a limit for its cost");
   }
   const begun = Date.now();
-  await sweep();
   const root = await makeScratch();
   let removed = false;
   const done = [];
@@ -153,7 +142,7 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
       }
     }
   } finally {
-    removed = await removeScratch(root);
+    removed = await removeFolder(root);
   }
 
   const side = ({ commit, package_version: version, parts }) => ({ commit, package_version: version, parts });
