@@ -142,4 +142,4 @@
 
 114〜117 は、ユーザーの回答が効く範囲を記録するようにしたときに加えた（[#71](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/71)）。114〜116 は、合成した記録でヘルパーのテストに入れた（`tests/helper/answer-scope.test.mjs`）。116 の古いヘルパーは、このリポジトリの履歴から取り出した 0.15.3 で確かめる。117 は、Skill と参照ファイルの文をテストで照合した。実際のモデルでの判断（聞き直すかどうか、説明の分かりやすさ）は、確かめていない（[#56](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/56) の仕組みで扱う）。
 
-118〜123 は、`dev-cycle` を専用のセッションで動かせるようにしたときに加えた（[#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69) の PR 1）。123 のうち、版と説明を返すことは、ヘルパーのテストに入れた（`tests/helper/skill-version.test.mjs`）。ほかは、Skill と参照ファイルの文をテストで照合した。実際のアプリでの提案と、専用のセッションの開始は、PR 1 のレビューと、導入した後の次の PR で確かめる。122 は、#69 の PR 2 と PR 3 で、元のセッションが受ける形に変わる。
+118〜123 は、`dev-cycle` を専用のセッションで動かせるようにしたときに加えた（[#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69) の PR 1）。123 のうち、版と説明を返すことは、ヘルパーのテストに入れた（`tests/helper/skill-version.test.mjs`）。ほかは、Skill と参照ファイルの文をテストで照合した。実際のアプリでの提案と、専用のセッションの開始は、導入した後の次の PR で確かめる。122 は、#69 の PR 2 と PR 3 で、元のセッションが受ける形に変わる。
