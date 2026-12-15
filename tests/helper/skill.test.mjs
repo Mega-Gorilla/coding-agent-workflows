@@ -164,7 +164,7 @@ test("the records of a request to the user are ones the helper accepts, and stop
   // in part is followed by one for the rest before its result.
   assert.ok(line(text, "A record of version 2 is the first thing in its comment").includes("After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result"));
   const rest = line(text, "- A request of version 1 that is still open");
-  for (const part of ["first post a new required request for what is left, see in `status` that it waits, and only then post the result of the old one", "a check is of version 2, a decision or an operation of version 1", "When both are left, post one of each."]) {
+  for (const part of ["first post a new required request for what is left, see in `status` that it waits, and only then post the result of the old one", "a check is of version 2, a decision or an operation of version 1", "When both are left, post one of each.", "This holds on an Issue as on a pull request, and the new request goes where the old one stands.", "If it cannot be posted, or `status` does not show it waiting, post no result of the old one"]) {
     assert.ok(rest.includes(part), part);
   }
   // Only a required request holds the push back.
@@ -771,7 +771,8 @@ test("an Issue as the target goes on only with the one pull request linked to it
   }
   const authorization = section(skill, "Authorization");
   assert.ok(authorization.includes("when the target is an Issue, for the one pull request that `status` gives for it"));
-  assert.ok(authorization.includes("the result of a request to the user that waits on that Issue, once the user answers it in this conversation"));
+  assert.ok(authorization.includes("the result of a request to the user that waits on that Issue, once the user answers it in this conversation, and, when that answer leaves open a part of a required request of version 1, the new request for that part, on the same Issue"));
+  assert.ok(skill.includes("When the user answered only a part of a required request of version 1, post the request for the rest on the Issue first"));
   assert.ok((await read("skills/dev-cycle/references/user-request.md")).includes("On an Issue, `target.issue_version`"));
 });
 

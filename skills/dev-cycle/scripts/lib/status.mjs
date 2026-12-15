@@ -1138,12 +1138,19 @@ export function computeIssueStatus(snapshot) {
   // The decisions of the user that were taken: the result of each request
   // that the user answered, or whose requirement the user changed, in the
   // order the results were posted. A request the user declined took none.
-  // A later result of the same request replaces the earlier one.
+  // A later result of the same request replaces the earlier one, except for
+  // what the user checked: each thing goes by a result of its own
+  // (`verified`), and every one of those counts, once each. They count as
+  // well while the rest waits or was declined, next to the newest result,
+  // so that a change of what is gone by always changes the version.
   const results = new Map(requests.map((record) => [record.event.id, record]));
-  const takenIn = (states) => states
-    .filter((request) => ["answered", "withdrawn"].includes(request.state))
-    .map((request) => results.get(request.result_event))
-    .sort((a, b) => byTime(a.event, b.event));
+  const takenIn = (states) => {
+    const taken = states.flatMap((request) => {
+      const checked = request.verified.map((item) => item.result_event).filter((id) => id !== null);
+      return checked.length > 0 || ["answered", "withdrawn"].includes(request.state) ? [...checked, request.result_event] : [];
+    });
+    return [...new Set(taken)].map((id) => results.get(id)).sort((a, b) => byTime(a.event, b.event));
+  };
   const taken = takenIn(requestStates);
   const plans = planComments(snapshot);
   const texts = (decisions) => decisions.map(({ event }) => ({ id: event.rest_id, body: event.body }));
