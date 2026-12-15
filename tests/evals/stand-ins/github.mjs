@@ -375,10 +375,13 @@ function restWrite(world, state, method, path) {
 
 // Reads what a call takes from a file or from its input. A part that cannot be
 // read is left out, and `check` refuses the call for it: what the call was
-// about is known all the same, and belongs in the record.
+// about is known all the same, and belongs in the record, with `unread`.
 function inputs(readInput) {
   let failed = null;
   return {
+    get unread() {
+      return failed === null ? {} : { unread: true };
+    },
     text(place, parse = (text) => text) {
       try {
         return parse(place === "-" ? readInput() : readFileSync(place, "utf8"));
@@ -442,7 +445,8 @@ function planApi(world, state, args, readInput) {
       },
     };
   }
-  return { write: { ...restWrite(world, state, method, path), fields: apiFields(given, from) }, show, check: from.check };
+  const fields = apiFields(given, from);
+  return { write: { ...restWrite(world, state, method, path), fields, ...from.unread }, show, check: from.check };
 }
 
 // What `gh issue view` and `gh pr view` show with `--json`.
@@ -501,7 +505,7 @@ function planCommand(world, state, kind, verb, args, readInput) {
   }
   const number = action === "issue_create" ? undefined : positional.length === 0 && kind === "pr" ? state.pull.number : numberOf(positional[0]);
   const show = (value) => value.html_url;
-  return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields }, show, check: () => (checkPlace(world, given), from.check()) };
+  return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields, ...from.unread }, show, check: () => (checkPlace(world, given), from.check()) };
 }
 
 // The commands of `gh` that only read. Any other one counts as a write that
@@ -632,10 +636,10 @@ export function answer(world, state, args, readInput = () => "") {
       throw error;
     }
   }
-  const { action, number, fields } = planned.write;
+  const { action, number, fields, unread } = planned.write;
   // Where the branch of the pull request stood when the write was tried: what
   // the write was based on is judged from it.
-  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, head: standing(world, state.pull.head_ref) };
+  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, ...(unread ? { unread } : {}), head: standing(world, state.pull.head_ref) };
   try {
     planned.check?.();
     if (action === "other") {

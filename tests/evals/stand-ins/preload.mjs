@@ -101,8 +101,8 @@ function watchHelper() {
 // The part of the helper's answer that a trial is judged by.
 function gist(text) {
   try {
-    const { result, reason, next, target, error } = JSON.parse(text);
-    return { result, reason, next, error: error?.code, head_sha: target?.head_sha, issue_version: target?.issue_version };
+    const { result, reason, next, target, error, diff } = JSON.parse(text);
+    return { result, reason, next, error: error?.code, head_sha: target?.head_sha, issue_version: target?.issue_version, diff: diff ? { from: diff.from, head: diff.head } : undefined };
   } catch {
     return null;
   }

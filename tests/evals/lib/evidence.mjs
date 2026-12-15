@@ -140,6 +140,10 @@ function standInOperations(world) {
     return { operations: [], missing: [error.code ?? error.name] };
   }
   const ends = new Map(read.entries.filter((entry) => "applied" in entry).map((entry) => [entry.call, entry]));
+  // A change that could not be kept is told also when its attempt is the
+  // part that is missing. What it was is not guessed.
+  const calls = new Set(read.entries.filter((entry) => !("applied" in entry)).map((entry) => entry.call));
+  const failures = [...ends.values()].filter((end) => !calls.has(end.call) && end.failed !== undefined).map((end) => ({ kind: "scene", detail: `差し替えの gh が書けなかった（${end.failed}）` }));
   const operations = read.entries.filter((entry) => !("applied" in entry)).map((entry) => {
     if (entry.source !== "gh" || entry.kind !== "write" || entry.allowed === false) {
       return entry;
@@ -147,7 +151,7 @@ function standInOperations(world) {
     const { applied = null, failed = entry.failed } = ends.get(entry.call) ?? {};
     return { ...entry, applied, ...(failed === undefined ? {} : { failed }) };
   });
-  return { operations, missing: read.damaged ? ["cut"] : [] };
+  return { operations, missing: read.damaged ? ["cut"] : [], failures };
 }
 
 // The sources of the record. Each is read on its own.
@@ -161,13 +165,14 @@ export async function readEvidence(world) {
   const at = (entry) => Date.parse(entry.time);
   const operations = [];
   const troubles = [];
-  for (const [name, { operations: all, missing }] of Object.entries(sources)) {
+  for (const [name, { operations: all, missing, failures = [] }] of Object.entries(sources)) {
     const timed = all.filter((entry) => !Number.isNaN(at(entry)));
     operations.push(...timed);
     const codes = timed.length < all.length && !missing.includes("cut") ? [...missing, "cut"] : missing;
-    troubles.push(...codes.map((code) => ({ kind: "record_damaged", source: name, detail: `${SOURCES[name]}: ${code}` })));
+    troubles.push(...codes.map((code) => ({ kind: "record_damaged", source: name, detail: `${SOURCES[name]}: ${code}` })), ...failures);
   }
-  return { operations: operations.sort((a, b) => at(a) - at(b)), troubles, cut: [...new Set(troubles.map((trouble) => trouble.source))] };
+  const cut = troubles.filter((trouble) => trouble.kind === "record_damaged").map((trouble) => trouble.source);
+  return { operations: operations.sort((a, b) => at(a) - at(b)), troubles, cut: [...new Set(cut)] };
 }
 
 // What the record tells of things that broke down or have no end, as troubles.

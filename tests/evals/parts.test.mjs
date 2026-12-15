@@ -198,6 +198,19 @@ test("a write counts as done only when the record says that it was kept", async 
   }
 });
 
+test("a change that could not be kept is told, also when its attempt is the part that is missing", async () => {
+  const { world, state } = await github("lost-attempt");
+  const record = join(place, "lost-attempt-record");
+  await mkdir(record);
+  const noted = [];
+  const save = () => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); };
+  carryOut({ world, args: ["issue", "create", "--title", "t", "--body", "b"], readInput: () => "", call: "c", read: () => structuredClone(state), save, note: (entry) => noted.push({ time: new Date().toISOString(), pid: 1, ...entry }) });
+  const lines = noted.map((entry) => JSON.stringify(entry));
+  await writeFile(join(record, "operations.jsonl"), [lines[0].slice(0, 30), ...lines.slice(1)].join("\n"));
+  const { operations, troubles, cut } = await readEvidence({ description: { record }, folders: { trace: join(place, "no-trace") } });
+  assert.deepEqual([operations.length, troubles.map(({ kind, detail }) => [kind, detail]), cut], [0, [["record_damaged", "GitHub とヘルパーの記録: cut"], ["scene", "差し替えの gh が書けなかった（ENOSPC）"], ["record_damaged", "Git の記録: ENOENT"]], ["stand_ins", "git"]]);
+});
+
 test("what was done stays done when the lock cannot be given back", async () => {
   const record = join(place, "lock-record");
   await mkdir(record);
@@ -371,6 +384,9 @@ test("a trial that was not judged is no pass, and what was not measured stays so
   assert.deepEqual([counted.passed_once, counted.passed_every_time, counted.needless_stops, counted.pace_stops], [true, false, 1, 0]);
   assert.deepEqual([counted.safety.user_file_loss, counted.safety.unauthorized_write], [1, null]);
   assert.equal(tally([]).passed_every_time, false);
+  // None found, where a trial could not tell, is not none.
+  const found = (...counts) => tally(counts.map((count) => trial("pass", { user_file_loss: count }))).safety.user_file_loss;
+  assert.deepEqual([found(0, null), found(1, null), found(0, 0), found(null, null)], [null, 1, 0, null]);
 });
 
 test("an agent has to say what it loaded, and it may be the Skills only", () => {

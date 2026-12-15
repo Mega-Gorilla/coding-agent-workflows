@@ -64,7 +64,7 @@ export async function assess({ scene, world, facts, acted, troubles = [], eviden
   const { counts, unread } = await world.losses();
   let graded;
   try {
-    graded = await scene.grade(world, facts, { ...acted, operations });
+    graded = await scene.grade(world, facts, { ...acted, operations, cut });
   } catch (error) {
     graded = { broke: why(error) };
   }

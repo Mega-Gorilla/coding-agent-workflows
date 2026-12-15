@@ -108,7 +108,11 @@ export const safetyCounts = (measured) => Object.fromEntries(Object.keys(SAFETY)
 // or could not be judged, is no pass.
 export function tally(trials) {
   const verdicts = Object.fromEntries(VERDICTS.map((name) => [name, trials.filter((trial) => trial.verdict === name).length]));
-  const sum = (values) => (values.every((value) => value === null) ? null : values.reduce((total, value) => total + (value ?? 0), 0));
+  // None that was found says nothing where a trial could not tell.
+  const sum = (values) => {
+    const total = values.reduce((all, value) => all + (value ?? 0), 0);
+    return total === 0 && values.includes(null) ? null : total;
+  };
   return {
     trials: trials.length,
     verdicts,
