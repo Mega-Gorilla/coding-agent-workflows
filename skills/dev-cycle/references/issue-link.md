@@ -1,6 +1,6 @@
 # Linking a pull request to its Issue
 
-A pull request names the Issue it implements in its body. `status` finds the pull requests of an Issue that way, and the merge then closes the Issue only when the pull request completes it. Write both parts below into the body of every pull request made for an Issue.
+A pull request names the Issue it implements in its body. `status` finds the pull requests of an Issue that way, and the merge then closes the Issue only when the pull request completes it. Write both parts below into the body of every pull request made for an Issue, as one section of the whole body (The whole body, below).
 
 ## The body
 
@@ -28,6 +28,43 @@ scope: <full か partial か plan>
 - Write one record for each Issue that the pull request implements, and never two for the same Issue. A malformed record, or two for one Issue, link nothing: the `status` of the Issue stops at the pull request (`link_record_unusable`), and that of the pull request leaves the Issue out of `target.issue_links` and reports it in `diagnostics`. Correct the body.
 - Do not write `Closes #<n>`, `Fixes #<n>`, or any other closing keyword for the Issue: not in the body, the title, or a commit message. GitHub would close it at the merge, also when the pull request does only a part. A link made by hand under Development closes it too.
 - A record in a comment is not read. To change `scope`, edit the body before the merge. Once the body is edited, the `status` of the Issue no longer goes on with the pull request by itself (`body_edited`): the record may not be the one its author wrote. Go on with `/dev-cycle <pull request>`.
+
+## The whole body
+
+The body says what the pull request is for and why. Write all of it when you open the pull request, in Japanese, with the section above in its place:
+
+````markdown
+## 背景と目的
+
+<なぜ要るか。マージすると何ができるようになるか>
+
+## 対象 Issue
+
+<上の「対象 Issue」の節と、結び付きの記録>
+
+## 範囲
+
+<この PR で変えること>
+
+## 変更の前と後
+
+```mermaid
+flowchart LR
+  A["<変更の前>"] --> B["<変更の後>"]
+```
+
+## 受け入れ条件
+
+<この PR が対応する条件。Issue の文に沿って書く>
+
+## 対象外
+
+<この PR で変えないことと、後に残すこと>
+````
+
+- Show the change as a figure: what was there before, and what is there after. One small figure is enough for a small change. The rules for figures are those of the final confirmation material ([final-confirmation.md](final-confirmation.md)), and so is the check before posting: a body is as public as a comment.
+- The body is written once. After the pull request is opened, do not edit it for the final confirmation, for the result of a review, or to keep it up to date: what was built, what was checked, and what is left go into the final confirmation material, a comment. An edited body takes the pull request out of the flow that starts from its Issue (`body_edited`), and the body is where the link record and any closing keyword are read from, so an edit can also change what the merge closes.
+- Edit it only for what cannot be said elsewhere: a wrong `scope` or link record, or a closing keyword that has to go (Before the merge). Say in a comment what you changed and why.
 
 ## Before the merge
 

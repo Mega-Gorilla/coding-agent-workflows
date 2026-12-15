@@ -47,6 +47,12 @@ export const userRequest = (state, extra = {}) =>
 
 export const revisionRequest = (extra = {}) => marker("revision-request", { head_sha: HEAD, ...extra });
 
+// The record of final confirmation material. By default it is written from
+// the first three comments of a snapshot: a code review, a cleanup, and a
+// consistency check, with no request of the user for changes.
+export const finalReport = (extra = {}) =>
+  marker("final-report", { head_sha: HEAD, base_sha: BASE, base_ref: "main", review_event: "issue_comment:100", consistency_event: "issue_comment:102", revision_event: "none", ...extra });
+
 // A snapshot of an open pull request with code changes and no records.
 // `comments` is a list of bodies or of { body, ...event overrides }, in order.
 export function snapshot(comments = [], overrides = {}) {

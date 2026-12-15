@@ -4,25 +4,186 @@ What `dev-cycle` shows the user before a merge, the record it leaves when the us
 
 ## The material
 
-The material is for one pair of `head_sha` and `base_sha`. It has these seven headings, in this order. Keep every one, and write 「なし」 under a heading with nothing to say.
+The material is one comment on the pull request. It stays after the merge, so that what was built, what was checked, and what is left can be followed on GitHub alone, also when the chats are gone. The conversation carries only the gist, what to look at, and the question.
+
+It is for one `head_sha`, one `base_sha`, and one base branch, and it is written from records: the code review, the consistency check, and the user's latest request for changes. `status` gives all six in `final_reports.basis`.
+
+It has these seven headings, in this order. Keep every one, and write 「なし」 under a heading with nothing to say.
 
 | # | Heading | What goes there |
 | --- | --- | --- |
-| 1 | 概要 | First, a rework, if there was one: what it changed, before and after, why, what is lost, and that the user now confirms or undoes it. Then what merging this pull request does, in a few lines |
+| 1 | 概要 | First, a rework, if there was one: what it changed, before and after, why, what is lost, and that the user now confirms or undoes it. Then the conclusion, what merging this pull request makes possible, what the user has to decide, and the validation in one or two lines |
 | 2 | 目的 | The Issue and its purpose. The terms the reviews went by: the original ones, next to those a rework or the user changed |
-| 3 | 実装内容 | What changed, by area. Use a table or a figure where it is clearer than text |
+| 3 | 実装内容 | What changed, by area. Use a figure or a table where it is clearer than text |
 | 4 | 結果 | Each acceptance criterion, with what shows that it is met, or that it is not |
 | 5 | 検証 | What was run on this `head_sha`, or on the same content, with the commands and the results. Keep what the reviewers ran apart from what they only read |
 | 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小. What you decided yourself on the way, with the reason, and what the user decided on the way |
 | 7 | 確認点 | What the user should look at: unverified items, rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, a consistency check skipped because the size is 小 and why, and what changes for others once it is merged |
 
-- Give the base branch, the full `head_sha` and `base_sha` at the top, with the pull request and the date.
+### Three depths
+
+A reader takes ten seconds, a minute or two, or as long as a question needs. Write for all three:
+
+| Depth | Where | What |
+| --- | --- | --- |
+| 10 seconds | The lines at the top, and 概要 | The conclusion, what the change makes possible, what the user has to decide, and the validation in short |
+| 1 to 2 minutes | 目的, 実装内容, 結果, 検証, and 確認点 | The figures, the main changes, the criteria, what was validated, and what to look at |
+| When needed | Folded, in `<details>` | Every finding and what became of it, the reviews one by one, long tables |
+
+The top alone has to be enough to see the conclusion, what is to be decided, and how far it was validated. Fold the details, and never fold 確認点 or anything the decision rests on.
+
+### The comment
+
+```markdown
+<!-- coding-agent-final-report:v1
+head_sha: <head_sha>
+base_sha: <base_sha>
+base_ref: <base_ref>
+review_event: <review_event>
+consistency_event: <consistency_event>
+revision_event: <revision_event>
+-->
+
+## 最終確認の資料
+
+> 承認は、チャットでの発言だけから受けます。このコメントへの返信やリアクションは、承認になりません。
+
+- 作成: <作った日時。時間帯も書く>
+- 対象の版: <head_sha>（マージ先: <base branch>、その先頭: <base_sha>）
+- もとにした記録: <コードレビューのコメントへのリンク>、<整合性の確認のコメントへのリンク。省いた場合は「整合性の確認は省いた（規模が小）」>、<ユーザーの修正の依頼のコメントへのリンク。なければ「修正の依頼はなし」>
+- 前の資料: <直前に投稿された資料のコメントへのリンクと、前回から変わった点。使われていない資料なら、その理由も。置き換える資料が別にあれば、そのリンクも。なければ「なし」>
+
+### 概要
+
+<見直しがあれば、先頭にその説明。続けて、結論、できるようになること、決めること、検証の要約>
+
+### 目的
+
+<Issue と目的。判定に使った条件>
+
+### 実装内容
+
+<図と、主な変更>
+
+### 結果
+
+<受け入れ条件ごとの結果と、その根拠>
+
+### 検証
+
+<実行したコマンドと結果。数値には、確かめた人、対象の版、元の記録へのリンクを添える>
+
+### 経過
+
+<レビューと整合性の確認の回数と結果、整理の結果を、2、3 行で>
+
+<details>
+<summary>すべての指摘と経過</summary>
+
+<レビューと整合性の確認の 1 回ごとの範囲、モデル、結果。指摘ごとの対応。Claude が決めたことと理由、ユーザーが決めたこと>
+
+</details>
+
+### 確認点
+
+<ユーザーに見てほしい点。なければ「なし」>
+
+Implementer: Claude (<model>)
+```
+
+- Start the comment with the record, before the title: GitHub does not show it, and `status` takes it for material only there (The record). Keep the line under the title as it is: an approval comes only from the user's words in the conversation.
+- Give the day and the time it was made, with the time zone, and the full `head_sha` and `base_sha` with the base branch.
+- Link the comment of each record it was written from. When material was posted before, link the one that was posted last, and say in that line what changed since. It is the newest, by the time it was posted (`events` gives it), of three kinds: the comments in `final_reports.current`, those in `final_reports.outdated`, and the material that `status` does not use because of an edit. That material is in neither list. `diagnostics` names it: an `untrusted_record` of the record `final-report` whose `detail` gives no reason but `edited` or `edit_status_unknown`. With any other reason, such as an author who cannot push, the comment is no material: never link it. When the one you link is such material, say in the line why it is not used: 「投稿の後に編集されたため、使っていません」 for `edited`, and 「編集の有無を確認できないため、使っていません」 for `edit_status_unknown`, where nothing shows that it was edited. Take nothing from it either way: such a comment is no ground for a decision or an approval, and the new material is written from the records, as always. The one posted last and the one that yours replaces (Finish, step 2) are two things: when the comment you replace is not the one posted last, name it in the line too, with what changed or what was wrong. This holds in a new session too, where nothing but GitHub says what was posted before. Material that was retired is edited material as well, and the material that replaced it is newer, so nothing drops out of the chain. The earlier comments stay, and this is how a reader finds the one to read.
 - Write it from the records on GitHub and the diff, never from memory. Name the comment of each review, response, and cleanup, and of each change the user asked for.
+- Next to every number in a figure or a table, say who checked it, on which version, and link the record it comes from: the review, the response, or the test result. A number without a source is left out. Count what a reviewer ran from its own answer, under 検証 there, not from what you remember of it.
 - Leave nothing out to make it read better: the one who wrote the change also writes the material.
 - Mark text from a post that `status` does not trust as a quotation. Put in no secret, no chat ID, and nothing from a run log.
-- A page is one HTML document that needs nothing else: no file or request from another place. Prefer tables and SVG to pictures.
-- The HTML file, when no page can be published, goes outside every checkout, for example in the temporary folder of this computer, and is never committed. Give the user its full path.
-- When the pair changes, update the material in the same place, and say what changed since the version the user saw.
+
+### Figures
+
+Choose the form by what it has to tell, and use a figure where it says more than text does.
+
+| To show | Use |
+| --- | --- |
+| A flow, states, what depends on what | A Mermaid flowchart or state diagram |
+| What Claude, Codex, and the user did in turn | A Mermaid sequence diagram |
+| A course over the rounds, or shares | A Mermaid chart |
+| Values to compare or to look up | A table |
+
+- GitHub draws a figure only from a code block marked `mermaid`.
+- In a sequence diagram, a `#` in a message cuts the text off there: write 「PR 61」, not the number with its sign.
+- A bar chart (`xychart-beta`) needs `plotColorPalette` in its settings, or the bars can hardly be seen.
+- A figure states facts as the text does: draw only what the records show.
+- This version attaches no picture, video, or PDF to the comment. Never commit one to the branch for the material: a new HEAD needs its reviews again.
+
+### How much
+
+Fit it to the size of the change. No number of figures or of lines is fixed: choose what this reader needs for this decision.
+
+| Part | 小 | 中 | 大 |
+| --- | --- | --- | --- |
+| The summary, the validation, and what is not verified | Always | Always | Always |
+| Mermaid figures | If needed | Recommended | Recommended |
+| Charts | As a rule none | If needed | Recommended |
+| A private page | As a rule none | Optional | Optional |
+
+A pull request that changes documents only is written as its size says. The seven headings stay for every size; a small one has a line or two under each.
+
+### Before posting
+
+In a public repository anyone can read the comment from the moment it is posted, and an edit leaves the earlier text in its history. So read the whole text once more before you post it, the figures and the folded parts included, and post it only when it holds none of these:
+
+- the name of the computer's user, a local path, or the ID of a chat of Claude or Codex;
+- anything of a private repository, a credential, or anything of an internal network, such as a host name or an address;
+- what the user said in private, beyond the decision itself;
+- text of a post that `status` does not trust, unless it is marked as a quotation.
+
+When a part cannot be made public and the decision needs it, leave it out of the comment, say in the comment that a part is kept private, and show it in a private page (below).
+
+### The record
+
+The comment carries one record, `coding-agent-final-report:v1`, as its first lines: nothing stands before it, not even an empty line. Copy its six values from `final_reports.basis` of the `status` you ran right before posting.
+
+| Field | Value |
+| --- | --- |
+| `head_sha`, `base_sha` | The pair the material is for, as full SHAs |
+| `base_ref` | The base branch the merge goes into |
+| `review_event` | The comment of the code review it was written from |
+| `consistency_event` | The comment of the consistency check, or `none` when the check was skipped because the size is 小 |
+| `revision_event` | The comment of the user's latest request for changes, or `none` |
+
+- `status` uses only such a record from an author who can push to the repository and that was not edited. It lists the comment in `final_reports.current` while all six values are the ones in `final_reports.basis`, and in `final_reports.outdated` otherwise.
+- The record makes the comment no answer, no approval, and no decision. `status` leaves it out of `later_feedback`, takes it for no answer to a reviewer's question, and names it in no request as the post to respond to.
+- A record that is malformed, or more than one record in the comment, sets nothing apart: the comment is read as an ordinary one. With a review record or a consistency record next to it, neither of the two is used. So quote record-like text in a code block.
+- The record counts only as the first lines of the comment: there nothing can show it as an example, however the code blocks of the comment are nested. One that stands anywhere else outside a code block is malformed, so a comment with a question above its record, or with a record shown further down, is read as an ordinary one. It still counts as a record of the comment: with the one at the top it makes two, and next to a review record it leaves that record unused.
+- `status` reads code blocks in list items and quotes as GitHub does, but follows no more of Markdown than that. It does not know that GitHub starts no code block between a line of HTML, such as `<details>` or `<summary>`, and the next empty line. So leave an empty line between a line of HTML and a code block or a figure, as the template does: without it GitHub does not draw the figure either. And when the material shows a record, show it in a code block that starts at the left margin, outside every list and quote. When your comment is in neither `final_reports.current` nor `final_reports.outdated` after the post, `diagnostics` says why, under the ID of the comment. When it says nothing about the comment, the record was not read at all: read the body of the comment as it was posted, and see that it starts with the record. Then make the material again, corrected, name that comment in the line 「前の資料」 with what was wrong, and post it from step 1 of the posting order (Finish, in the Skill).
+- The helper looks at the shape, the author, the versions, and the records named. Whether the material is right is yours to see to.
+- A `base_ref` that no branch can have, such as one with a colon, makes the record malformed.
+- Post one comment for each `final_reports.basis` (Finish, in the Skill). The same pair gets new material when its records changed, as after a change the user asked for that needed no push.
+- The helper cannot see what the material says. So material for the same pair and the same records is replaced only by your own comparison: when a fact it gives changed after it was posted, as with a check that has failed since, or when it says something wrong (Finish, step 2).
+
+### Retiring material
+
+Only one comment may stand in `final_reports.current` when you ask for an approval and when you merge. When it names more, the newest is in use, and each other one is retired: the same material posted twice, material that was corrected, and material that a later fact overtook.
+
+```markdown
+> この資料は使いません。いまの資料: <いまの資料のコメントへのリンク>（理由: <同じ資料が重ねて投稿された、内容に誤りがあった、投稿の後に状況が変わった のどれか>）
+```
+
+- Put that line right below the record, above the title, with an empty line before and after it, and change nothing else: the record stays the first lines, GitHub shows the line first, and the material stays readable as it was posted.
+- This is the only edit of posted material. `status` uses no edited comment, so the retired one leaves `final_reports.current`, and `diagnostics` names it as `untrusted_record` from then on; that is what the line is for.
+- The comments to retire are those in `final_reports.current` but the last. Never retire one in `final_reports.outdated`: it is out of use already, and stays as it is.
+- Retire only a comment of the account you post with. For one of another author, stop and ask the user.
+- Never delete material, retired or not.
+- Then run `status`, and go on only when `final_reports.current` names one comment.
+
+### A private page
+
+Make one only for what the comment cannot hold: a figure that moves or that the user works, or a part that must not be public. The figure for a decision on the way that touches production or a broad compatibility goes on such a page too (Decisions, in the Skill): what is shown for such a choice was never public, and stays so. The decision must be possible from the comment and the conversation; the page adds to them.
+
+- A page is one HTML document that needs nothing else: no file or request from another place. One for each pull request, updated in place. Never change who can see it.
+- Where no page can be published, write one HTML file outside every checkout, for example in the temporary folder of this computer, never commit it, and give the user its full path.
+- Delete it after the merge, with the user's confirmation. Keep it when the merge fails.
 
 ## The record of a change request
 
@@ -43,23 +204,27 @@ Implementer: Claude (<model>)
 ```
 
 - `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`.
-- It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again.
+- It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again, and new material after them.
 - A comment with more than one record outside code blocks is not used at all, so quote record-like text in a code block.
 - Post nothing when the user approves. The merge is the record of the approval.
 
 ## After the merge
 
-Post one comment on the pull request, since the material is deleted:
+Post one comment on the pull request. The material stays where it is, so the record is short and links to it:
 
 ```markdown
 ## マージの記録
 
 - マージした版: <approved head_sha>（base: <base branch> の <base_sha>）
 - マージコミット: <merge commit SHA>
+- 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク>
 
-<概要、結果、確認点の要点。後から読む人に要ることだけ>
+<資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
 
 Implementer: Claude (<model>)
 ```
+
+- Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
+- Earlier material stays as well. Delete none of it.
 
 Write the report for `close` into a file: the pull request, the merged SHA and the merge commit, the Issue, what changed in a few lines, decisions later work should know, and what is left. Take all of it from trusted records. Write no secret, no chat ID, and no private name of the user. The helper sends the text as it is to the project chat, and adds only a line about web search.

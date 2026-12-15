@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
+import { parseMarkers, withoutFences } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { HEAD, OLD, WF, cleanup, marker, review, userRequest } from "./fixtures.mjs";
 
 test("reads a valid review record surrounded by prose", () => {
@@ -96,4 +96,50 @@ test("reads the link record of a pull request and the plan record of an Issue", 
   assert.equal(parseMarkers(marker("issue-plan", { route: "direct" }))[0].valid, false);
   // A request on an Issue names a version of the Issue in place of a head.
   assert.equal(parseMarkers(userRequest("waiting", { head_sha: `sha256:${"a".repeat(64)}` }))[0].valid, true);
+});
+
+// Where a code block starts and ends in list items and quotes. A record
+// starts at the left margin, so each case asks, of its lines at the left
+// margin that are named L0, L1, ..., which ones GitHub shows as code.
+//
+// The answers were taken from GitHub on 2026-12-15: each body was rendered
+// by the Markdown endpoint of the REST API in the mode "gfm", and a line
+// counts as code when it came back inside a "pre" element. This test calls
+// nothing: it keeps the reading equal to what GitHub returned then.
+const SHOWN_AS_CODE = [
+  ["a line that goes on with the paragraph of an item stays in it", ["- 項目","続きの行","  ~~~","L0","~~~","L1","~~~"], ["L1"]],
+  ["the same in a quote", ["> 引用","続きの行","> ~~~","L0","~~~","L1","~~~"], ["L1"]],
+  ["a heading goes on with no paragraph", ["- 項目","# 見出し","  ~~~","L0","  ~~~","L1"], ["L0"]],
+  ["an item of its marker alone", ["-","  ~~~","L0","~~~","L1","~~~"], ["L1"]],
+  ["which an empty line right after it ends", ["-","","  ~~~","L0","  ~~~","L1"], ["L0"]],
+  ["and which is text under a paragraph", ["段落","-","  ~~~","L0","  ~~~","L1"], ["L0"]],
+  ["but an item after a heading made by a line of =", ["段落","===","*","  ~~~","L0","~~~","L1","~~~"], ["L1"]],
+  ["a thematic break is no item", ["- - -","","  ~~~","L0","  ~~~","L1"], ["L0"]],
+  ["nor is one of asterisks", ["* * *","","  ~~~","L0","  ~~~","L1"], ["L0"]],
+  ["a number other than 1 in a paragraph is text", ["段落","2. 続き","","   ~~~","L0","   ~~~","L1"], ["L0"]],
+  ["1. starts an item there", ["段落","1. 項目","","   ~~~","L0","~~~","L1","~~~"], ["L1"]],
+  ["and any number after an empty line", ["段落","","2. 項目","","   ~~~","L0","~~~","L1","~~~"], ["L1"]],
+  ["a closing line indented further in an item", ["1. 項目","続き","      ~~~","L0","- - -","~~~~","L1"], ["L1"]],
+  ["a block on a later line of an item", ["- 実行例","","  ~~~js","  example()","    ~~~","","~~~","L0","~~~","L1"], ["L0"]],
+  ["a block where an item starts", ["- ~~~js","  example()","  ~~~","","~~~","L0","~~~","L1"], ["L0"]],
+  ["an item in an item", ["- a","  - b","","    ~~~","    example()","       ~~~","","~~~","L0","~~~","L1"], ["L0"]],
+  ["an item in a quote", ["> - 実行例",">",">   ~~~",">   example()",">     ~~~","","~~~","L0","~~~","L1"], ["L0"]],
+  ["a code span of three backticks opens nothing", ["```html``` と書きます。","","```","L0","```","L1"], ["L0"]],
+  ["an item wider than its marker", ["-   広い","","    ~~~","L0","~~~","L1","~~~"], ["L1"]],
+  ["four spaces after text go on with it", ["- 項目","    続き","L0","  ~~~","L1","~~~","L2","~~~"], ["L2"]],
+];
+
+test("code blocks in list items and quotes start and end where GitHub shows them", () => {
+  for (const [name, lines, code] of SHOWN_AS_CODE) {
+    const kept = withoutFences(lines.join("\n")).split("\n");
+    assert.equal(kept.length, lines.length, name);
+    assert.deepEqual(lines.filter((line, index) => /^L[0-9]+$/.test(line) && kept[index] === ""), code, name);
+    // A record in place of such a line is an example, or a record, the same way.
+    for (const [index, line] of lines.entries()) {
+      if (/^L[0-9]+$/.test(line)) {
+        const body = lines.map((other, at) => (at === index ? cleanup("clean") : other)).join("\n");
+        assert.deepEqual(parseMarkers(body).map((found) => found.type), code.includes(line) ? [] : ["cleanup"], `${name}: ${line}`);
+      }
+    }
+  }
 });
