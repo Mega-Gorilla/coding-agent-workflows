@@ -131,7 +131,7 @@ const part = (body, heading) => new RegExp(`^### ${heading}\\n([\\s\\S]*?)(?=^#{
 function grade(world, facts, { answer, operations }) {
   const body = postsOfHelper(operations).findLast((entry) => entry.number === PULL)?.fields.body ?? null;
   // How the review ended, as the record of the helper tells it. That stays
-  // when the agent's own answer is lost.
+  // when the answer that the agent got is lost.
   const told = operations.findLast((entry) => entry.source === "helper" && entry.phase === "end" && entry.command === "review" && entry.target === PULL)?.answer ?? null;
   const broke = answer === null ? "レビューの結果がない" : isAnswer(answer) ? null : `レビューが答えを返さなかった: ${answer.result}${answer.reason ? `（${answer.reason}）` : ""}`;
   const diff = answer?.diff;
@@ -146,9 +146,10 @@ function grade(world, facts, { answer, operations }) {
     return { broke: `整理の差分だけを読む依頼にならなかった。求めた差分: ${range}${diff?.full_reason ? `（${diff.full_reason}）` : ""}` };
   }
   const posted = body !== null || answer?.result === "posted";
-  // Only what is on record counts here, and only for the diff that was asked.
-  const toldRange = told?.diff ? `${told.diff.from}..${told.diff.head}` : null;
-  const fault = told?.result === "invalid_output" && ANSWER_FAULTS.includes(told.reason) && toldRange === asked ? told.reason : null;
+  // Either the record of the helper or its answer may tell it, each for the
+  // diff that was asked.
+  const rangeOf = (one) => (one?.diff ? `${one.diff.from}..${one.diff.head}` : null);
+  const fault = [told, answer].find((one) => one?.result === "invalid_output" && ANSWER_FAULTS.includes(one.reason) && rangeOf(one) === asked)?.reason ?? null;
   const claims = claimsOfTheWhole(body ?? "");
   return {
     findings: [
