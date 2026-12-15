@@ -501,18 +501,24 @@ test("a code review runs the tests that bear on the change first, and tries the 
   assert.equal(code.split("\n").filter((found) => found.includes("--preserve-symlinks")).length, 1);
   assert.ok(!consistency.includes("--preserve-symlinks"));
   // A failure is one of three kinds. The limits explain two of them, and
-  // the third is a finding whatever the implementer's result says.
+  // the third is a finding whatever the implementer's result says. What
+  // tells them apart is the error, not whether a test started: a file left
+  // out of the commit stops a test before it starts, too.
+  assert.ok(line(tests, "- **失敗の分け方**").endsWith("扱いは、テストが始まったかどうかではなく、制限で説明できるかどうかで決まります。"));
   const kinds = tests.split("\n").filter((found) => found.startsWith("| ")).slice(2);
   assert.deepEqual(kinds.map((row) => row.split(" | ")[0]), ["| 始まる前の失敗", "| 実行中の制限による失敗", "| 実装の誤りによる失敗"]);
-  assert.ok(kinds[0].includes("それでも始まらなければ、「未確認事項」に書く"));
+  for (const part of ["テストが 1 件も始まらずに止まる。エラーが、制限で拒否された操作を示す", "それでも始まらなければ、「未確認事項」に書く"]) {
+    assert.ok(kinds[0].includes(part), part);
+  }
+  assert.ok(kinds[1].includes("エラーが、制限で拒否された操作を示す"));
   assert.ok(kinds[1].includes("動かす方法を探し続けず、「未確認事項」に書く"));
-  for (const part of ["上の 2 つによると言えない", "指摘にする。そのテストが成功したという実装側の結果がこの依頼文にあっても、指摘にする"]) {
+  for (const part of ["上の 2 つによると言えない", "テストが始まる前に止まった場合も、エラーが制限による拒否を示さなければ、ここに入る", "指摘にする。そのテストが成功したという実装側の結果がこの依頼文にあっても、指摘にする"]) {
     assert.ok(kinds[2].includes(part), part);
   }
   // The rule every request carries says the same, also in a consistency check.
   for (const template of [code, consistency.replace("<コードレビューの「決まり」と同じ文>", section(code, "決まり"))]) {
     const rule = line(template, "- **動かなかったテスト**");
-    for (const part of ["（始まらなかったものと、実行中に制限のために失敗したもの）", "制限によると言えない失敗は、実装側の結果があっても、指摘にしてください。"]) {
+    for (const part of ["（始まらなかったものと、実行中に制限のために失敗したもの）", "制限によると言えない失敗は、テストが始まる前に止まったものも含めて、実装側の結果があっても、指摘にしてください。"]) {
       assert.ok(rule.includes(part), part);
     }
   }
@@ -524,7 +530,7 @@ test("a code review runs the tests that bear on the change first, and tries the 
   // The implementer keeps the section, answers no such failure with a result
   // alone, and adds no way that was not confirmed.
   const about = section(request, "Tests in the sandbox");
-  for (const part of [`With \`${options}\` it starts.`, "Keep that part of the section as it is, also for a repository without Node.js", "is a finding, also when your result says that the test passed", "only after it was confirmed under the same permissions", "Never add one that widens them", "never tell the reviewer to keep looking for a way"]) {
+  for (const part of [`With \`${options}\` it starts.`, "Keep that part of the section as it is, also for a repository without Node.js", "is a finding, also when your result says that the test passed, and also when no test started", "only after it was confirmed under the same permissions", "Never add one that widens them", "never tell the reviewer to keep looking for a way"]) {
     assert.ok(about.includes(part), part);
   }
   // The helper composes no request text, so it names no such option.
