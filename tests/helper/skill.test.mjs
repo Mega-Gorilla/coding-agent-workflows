@@ -139,6 +139,7 @@ test("the records of a request to the user are ones the helper accepts, and stop
   for (const [body, version] of [[asked, 1], [toCheck, 2], [filled(result, { state: "answered" }), 2], [checked("V1=passed,V2=not_checked"), 2]]) {
     const [marker, ...others] = parseMarkers(body);
     assert.deepEqual([marker.type, marker.version, marker.valid, marker.errors, others], ["user-request", version, true, [], []]);
+    assert.equal(body.startsWith("<!-- coding-agent-user-request:v2\n"), version === 2);
     assert.match(body.trimEnd().split("\n").at(-1), /^Implementer: Claude \(<.*>\)$/);
   }
   // The request stops the flow, a refusal keeps the stop, and an answer or
@@ -159,6 +160,14 @@ test("the records of a request to the user are ones the helper accepts, and stop
   assert.deepEqual(reasons(toCheck), ["user_request_waiting"]);
   assert.deepEqual(reasons(toCheck, checked("V1=passed,V2=not_checked")), ["user_request_waiting"]);
   assert.deepEqual(reasons(toCheck, checked("V1=passed,V2=failed")), ["findings_open"]);
+  // The post is checked, and a request of version 1 that was answered only
+  // in part is followed by one for the rest before its result.
+  assert.ok(line(text, "A record of version 2 is the first thing in its comment").includes("After each post, run `status`, and go on only when `user_requests` gives the request, or its result, as you wrote it."));
+  assert.ok(line(text, "- A request of version 1 that is still open").includes("first post a new required request of version 2 for what is left, see in `status` that it waits, and only then post the result of the old one"));
+  // Only a required request holds the push back.
+  assert.ok(line(text, "- While a required request waits,").includes("push nothing and post no follow-up until the result is recorded"));
+  assert.ok(line(text, "- An optional request holds nothing back:").includes("name what it asks for as not checked"));
+  assert.equal(text.match(/push nothing/g).length, 1);
 });
 
 // Issue #71: whether an answer of the user still holds is judged by the
@@ -182,7 +191,7 @@ test("the Skill judges whether an answer still holds, and asks again for a requi
     ["| `operation` |"],
     ["| `null`, with the state `answered` |", "Do not ask again only because the record is an old one"],
     ["| required: an acceptance criterion", "Post a new request for it, and stop, as a required step.", "To name it in the final confirmation material is not enough"],
-    ["| one that the user expressly asked for |", "Post a new request for it."],
+    ["| one that the user expressly asked for |", "Post a new request for it.", "It is required only when a criterion needs it. Otherwise it is an optional one: go on without waiting for the answer"],
     ["| optional |", "Go on, and name it as not checked"],
   ]) {
     const row = line(text, start);
@@ -218,6 +227,7 @@ test("the requests to Codex and the final confirmation say on which version the 
   const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
   assert.ok(line(confirm, "| 7 | 確認点 |").includes("what the user checked on another version than this `head_sha`"));
   assert.ok(line(confirm, "What the user checked holds for the version it was checked on.").includes("A required check that no longer holds, or that you cannot tell about, is no item for this list"));
+  assert.ok(line(confirm, "What the user checked holds for the version it was checked on.").includes("whether you take it to hold still, with the reason. An optional check that no longer holds, that you cannot tell about, or that still waits for an answer stands there as not checked, and holds nothing back."));
 });
 
 test("the documents say that every computer is updated before the new form of a request is used", async () => {

@@ -625,12 +625,22 @@ const WAITING = ["waiting", "partial"];
 // [{ id, status }]. A record of version 1 names none.
 const checksOf = ({ data }) => parseStatusList(data.checks ?? "none");
 
+// Which result it is, the head at which it was posted, and whether the head
+// moved since. `head` is null on an Issue.
+const recordedAt = (result, head) => ({
+  result_head_sha: result ? result.data.head_sha : null,
+  head_moved_since_result: result && head !== null ? result.data.head_sha !== head : null,
+  result_event: result ? result.event.id : null,
+});
+
 // What the user checked, and on which commit: one entry for each thing the
 // request names, or one for the whole answer when it names none. Each thing
 // goes by the newest result that says it was checked, so that two of them
 // can be checked on two commits. `verified_head` compares that commit with
 // the head there is now, and nothing more: what changed in between, and
-// whether it matters, is for the agent to find out. An answer of version 1
+// whether it matters, is for the agent to find out. Each entry also says at
+// which head its own result was posted, which the newest result of the
+// request does not tell when the answers came one by one. An answer of version 1
 // does not say what kind it is, nor what was checked. Other answers check
 // nothing. On an Issue there is no head to compare with.
 function verifiedBy({ request, result, checked }, head) {
@@ -638,7 +648,7 @@ function verifiedBy({ request, result, checked }, head) {
     const named = record?.data.verified_sha ?? "unknown";
     const sha = named === "unknown" ? null : named;
     const relation = sha === null ? "unknown" : sha === head ? "same" : "different";
-    return { check, result: status, verified_sha: sha, verified_head: record && head !== null ? relation : null, result_event: record ? record.event.id : null };
+    return { check, result: status, verified_sha: sha, verified_head: record && head !== null ? relation : null, ...recordedAt(record, head) };
   };
   const checks = checksOf(request);
   if (checks.length > 0) {
@@ -692,10 +702,8 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
       blocking: required && (WAITING.includes(state) || state === "declined"),
       answer_kind: result?.data.answer_kind ?? null,
       verified: verifiedBy(entry, head),
-      result_head_sha: result ? result.data.head_sha : null,
-      head_moved_since_result: result && head !== null ? result.data.head_sha !== head : null,
       request_event: request.event.id,
-      result_event: result ? result.event.id : null,
+      ...recordedAt(result, head),
     };
   });
 }

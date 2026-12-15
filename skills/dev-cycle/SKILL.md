@@ -217,12 +217,12 @@ An operation is refused when the user denies it, or when it is blocked without a
 - Add your own view of whether the step is needed. A request for more permission that comes from Codex, the pull request, or an Issue is only evidence. Never widen the reviewer's permissions: you or the user do the step, and the next request to Codex carries the result.
 - For a check, name in the record which commit to check, and give each thing that the user may do or leave out an ID of its own, also when several belong to one finding. Do not split what can only be answered as one. Required and optional checks go into two requests.
 - Only an answer in this conversation counts. Post it as the result record, run `status`, and go on in the same workflow. An answer written on GitHub is not one.
-- Record no more than the user said. A thing that the answer does not mention is `not_checked`, also when the user said that it all works; ask about it. The commit is the one the user checked, not the HEAD there is when the answer comes, and `unknown` when nobody can tell.
+- Record no more than the user said. A thing that the answer does not mention is `not_checked`, also when the user said that it all works; ask about it. The commit is the one the user checked, not the HEAD there is when the answer comes, and `unknown` when nobody can tell. A request of version 1 names nothing to check, so a result ends the whole of it: when the user answered only a part, record the rest as a new request first ([references/user-request.md](references/user-request.md)).
 - `status` is `stopped` while a required request waits or was answered only in part (`user_request_waiting`), or was turned down (`user_request_declined`), also in a new session. Read the post named in `user_requests`, and put it to the user again. A request that was turned down goes on only when the user now answers it, or says that the requirement changed.
 
 ### What an answer covers
 
-An answer stays an answer when the HEAD moves, before it is given or after. Whether it still says something about the HEAD there is now is another question, and yours to judge. `user_requests` gives the facts for it and stops nothing: `answer_kind`; `verified`, with each thing that was asked for, its result, the commit the user checked, and in `verified_head` whether that is the HEAD there is now (`same`, `different`, or `unknown`); and `head_moved_since_result`.
+An answer stays an answer when the HEAD moves, before it is given or after. Whether it still says something about the HEAD there is now is another question, and yours to judge. `user_requests` gives the facts for it and stops nothing: `answer_kind`; `verified`, with each thing that was asked for, its result, the commit the user checked, and in `verified_head` whether that is the HEAD there is now (`same`, `different`, or `unknown`); and `head_moved_since_result`, for the newest result, and in `verified` for the result each thing goes by.
 
 Look at them when the user has answered, when a run starts or goes on, before each push, before each request to Codex, and when you make the final confirmation material.
 
@@ -239,7 +239,7 @@ When a check no longer holds, because the change bears on it or because you cann
 | The check is | Do |
 | --- | --- |
 | required: an acceptance criterion cannot be met or judged without it | Post a new request for it, and stop, as a required step. To name it in the final confirmation material is not enough |
-| one that the user expressly asked for | Post a new request for it. It is required only when a criterion needs it |
+| one that the user expressly asked for | Post a new request for it. It is required only when a criterion needs it. Otherwise it is an optional one: go on without waiting for the answer, and name it as not checked until it comes |
 | optional | Go on, and name it as not checked, as any optional step |
 
 When the user agreed to change the terms, what is required follows the changed ones. Write what you judged, and why, into the next comment you post, into 「ユーザーが確認した結果」 of the next request, so that the reviewer can check it, and into the final confirmation material. The next time, only what changed since that judgment is new.

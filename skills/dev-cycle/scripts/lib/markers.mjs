@@ -233,6 +233,11 @@ const SCHEMAS = {
 const CHECK_RESULTS = ["passed", "failed", "not_checked"];
 const SCHEMAS_V2 = {
   "user-request": {
+    // It starts its comment, as the record of the material does, and what
+    // follows is text for people: whatever that text holds, and however its
+    // code blocks are read, it neither hides the record nor adds one.
+    first: true,
+    alone: true,
     fields: {
       ...SCHEMAS["user-request"].fields,
       answer_kind: oneOf("verification", "decision", "criteria_change", "operation"),
@@ -532,6 +537,9 @@ export function parseMarkers(body) {
       }
     }
     marker.valid = marker.errors.length === 0;
+    if (schema.alone && match.index === 0) {
+      break;
+    }
   }
   return found;
 }

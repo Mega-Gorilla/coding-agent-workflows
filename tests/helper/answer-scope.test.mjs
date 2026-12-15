@@ -94,7 +94,7 @@ test("a push after the answer shows, and stops nothing", () => {
     state: "answered",
     blocking: false,
     answer_kind: "verification",
-    verified: [{ check: "V1", result: "passed", verified_sha: HEAD, verified_head: "same", result_event: "issue_comment:102" }],
+    verified: [{ check: "V1", result: "passed", verified_sha: HEAD, verified_head: "same", result_head_sha: HEAD, head_moved_since_result: false, result_event: "issue_comment:102" }],
     result_head_sha: HEAD,
     head_moved_since_result: false,
     request_event: "issue_comment:101",
@@ -137,8 +137,8 @@ test("an answer to a part of a required request keeps the stop until the rest is
   assert.deepEqual([first.state, first.state_reasons, first.next], ["stopped", ["user_request_waiting"], "user"]);
   assert.deepEqual([first.user_requests[0].state, first.user_requests[0].blocking], ["partial", true]);
   assert.deepEqual(first.user_requests[0].verified, [
-    { check: "V1", result: "passed", verified_sha: HEAD, verified_head: "same", result_event: "issue_comment:102" },
-    { check: "V2", result: "not_checked", verified_sha: null, verified_head: null, result_event: null },
+    { check: "V1", result: "passed", verified_sha: HEAD, verified_head: "same", result_head_sha: HEAD, head_moved_since_result: false, result_event: "issue_comment:102" },
+    { check: "V2", result: "not_checked", verified_sha: null, verified_head: null, result_head_sha: null, head_moved_since_result: null, result_event: null },
   ]);
   // The rest is checked on a later commit. Each keeps its own.
   const rest = userResult("verification", { checks: "V2=failed,V1=not_checked", verified_sha: NEWER, head_sha: NEWER });
@@ -158,6 +158,76 @@ test("an answer to a part of a required request keeps the stop until the rest is
   // An optional one stops nothing, and what is left can be read.
   const optional = state([approved, checkRequest("V1=not_checked,V2=not_checked", { required: "no" }), userResult("verification", { checks: "V1=passed,V2=not_checked", verified_sha: HEAD, required: "no" })]);
   assert.deepEqual([optional.state, optional.user_requests[0].state, optional.user_requests[0].blocking], ["approved_waiting_cleanup", "partial", false]);
+});
+
+test("a push between two answers shows for the thing that was answered before it", () => {
+  const asked = checkRequest("V1=not_checked,V2=not_checked", { head_sha: OLD });
+  const first = (head_sha, verified_sha) => userResult("verification", { checks: "V1=passed,V2=not_checked", verified_sha, head_sha });
+  const second = userResult("verification", { checks: "V1=not_checked,V2=passed", verified_sha: HEAD });
+  // The same commit was checked both times. Only whether it was pushed when
+  // the first answer was recorded is another.
+  for (const verified_sha of [HEAD, "unknown"]) {
+    for (const [head_sha, moved] of [[HEAD, false], [OLD, true]]) {
+      const status = state([approved, asked, first(head_sha, verified_sha), second]);
+      const [request] = status.user_requests;
+      assert.deepEqual(request.verified.map((item) => [item.check, item.result_head_sha, item.head_moved_since_result]), [["V1", head_sha, moved], ["V2", HEAD, false]]);
+      assert.deepEqual([request.state, request.result_head_sha, request.head_moved_since_result], ["answered", HEAD, false]);
+      assert.equal(status.state, "approved_waiting_cleanup");
+    }
+  }
+});
+
+// Text that an agent may write around a record. GitHub starts no code block
+// at the "~~~" inside the block of HTML, while the helper reads one there.
+const HTML = "<details>\n~~~\n</details>\n\n";
+const shown = (record) => `${HTML}~~~\n${record}\n~~~\n`;
+
+test("a record of the second version starts its comment, and what the text holds changes nothing", () => {
+  const asked = checkRequest("V1=not_checked");
+  const waits = (comments) => {
+    const status = state([approved, ...comments]);
+    assert.deepEqual([status.state_reasons, status.user_requests.length, status.user_requests[0]?.state], [["user_request_waiting"], 1, "waiting"], comments.at(-1));
+    return status.diagnostics;
+  };
+  // Below the request stands text of any kind, also an example of its answer.
+  for (const text of [HTML, "~~~\nopen", shown(passed(HEAD)), passed(HEAD), shown(review("approved")), userRequest("answered"), shown(userRequest("waiting"))]) {
+    assert.deepEqual(waits([`${asked}\n\n${text}`]), [], text);
+    // The same below a result: it stays the answer it is.
+    const answered = state([approved, asked, `${passed(HEAD)}\n\n${text}`]);
+    assert.deepEqual([answered.user_requests.map((request) => request.state), answered.diagnostics], [["answered"], []], text);
+  }
+  // A result further down answers nothing, whatever stands before it.
+  const misplaced = [{ event: "issue_comment:102", problem: "malformed_record", record: "user-request", detail: ["record must be the first lines of the comment"] }];
+  for (const before of ["\n", "The user checked it.\n\n"]) {
+    assert.deepEqual(waits([asked, `${before}${passed(HEAD)}`]), misplaced);
+  }
+  assert.deepEqual(waits([asked, shown(passed(HEAD))]), misplaced);
+  // Nor is a request there one. It is reported.
+  const below = state([approved, `Please check.\n\n${asked}`]);
+  assert.deepEqual([below.user_requests, below.diagnostics.map((item) => item.problem)], [[], ["malformed_record"]]);
+  // A malformed record at the top is reported, and nothing below it is used.
+  const broken = parseMarkers(`${asked.replace("V1=not_checked", "V1")}\n\n${passed(HEAD)}`);
+  assert.deepEqual(broken.map((item) => item.valid), [false]);
+  // A record of the first version is read where it stood before.
+  assert.deepEqual(only([approved, `Please decide.\n\n${userRequest("waiting")}`]).state, "waiting");
+  assert.deepEqual(state([approved, `${userRequest("waiting")}\n\n${userRequest("answered")}`]).diagnostics.map((item) => item.problem), ["multiple_records"]);
+});
+
+test("an answer to a part of a request of the first version keeps the stop when the rest is asked for first", () => {
+  const REST = "77777777-7777-4777-8777-777777777777";
+  const old = userRequest("waiting");
+  const part = userResult("verification", { verified_sha: HEAD });
+  const rest = checkRequest("V1=not_checked", { request_id: REST });
+  const steps = [approved, old, rest, part, passed(HEAD, { request_id: REST })];
+  const reasons = (count) => state(steps.slice(0, count)).state_reasons;
+  for (const count of [2, 3, 4]) {
+    assert.deepEqual(reasons(count), ["user_request_waiting"], count);
+  }
+  assert.notDeepEqual(reasons(5), ["user_request_waiting"]);
+  assert.deepEqual(state(steps).user_requests.map((request) => [request.state, request.blocking]), [["answered", false], ["answered", false]]);
+  // The other way round the stop would end in between: the first version
+  // names nothing that could be left.
+  assert.deepEqual(only([approved, old, part]).state, "answered");
 });
 
 test("the count of reviews in a row starts again with a whole answer, not with a part of one", () => {
@@ -197,7 +267,7 @@ test("a decision is answered for good, and says whether the head moved since", (
   }
   // A check that a request of the first version asked for has no ID.
   const request = only([approved, userRequest("waiting"), userResult("verification", { verified_sha: OLD })]);
-  assert.deepEqual(request.verified, [{ check: null, result: null, verified_sha: OLD, verified_head: "different", result_event: "issue_comment:102" }]);
+  assert.deepEqual(request.verified, [{ check: null, result: null, verified_sha: OLD, verified_head: "different", result_head_sha: HEAD, head_moved_since_result: false, result_event: "issue_comment:102" }]);
 });
 
 test("a result of the first version stays an answer, and what it covers is not known", () => {
@@ -206,7 +276,7 @@ test("a result of the first version stays an answer, and what it covers is not k
     const [request] = status.user_requests;
     assert.notEqual(status.state, "stopped");
     assert.deepEqual([request.state, request.blocking, request.answer_kind], ["answered", false, null]);
-    assert.deepEqual(request.verified, [{ check: null, result: null, verified_sha: null, verified_head: "unknown", result_event: "issue_comment:102" }]);
+    assert.deepEqual(request.verified, [{ check: null, result: null, verified_sha: null, verified_head: "unknown", result_head_sha: HEAD, head_moved_since_result: head !== HEAD, result_event: "issue_comment:102" }]);
     assert.equal(request.head_moved_since_result, head !== HEAD);
   }
   // Without an answer there is nothing to tell the range of.
@@ -227,7 +297,8 @@ test("an answer on an Issue says what it covers, with no head to compare with", 
   assert.notEqual(decided.target.issue_version, waiting.target.issue_version);
   const part = on([checkRequest("V1=not_checked,V2=not_checked", fields), userResult("verification", { ...fields, checks: "V1=passed,V2=not_checked", verified_sha: OLD })]);
   assert.deepEqual([part.state, part.state_reasons, part.user_requests[0].state], ["stopped", ["user_request_waiting"], "partial"]);
-  assert.deepEqual([part.user_requests[0].verified[0].verified_sha, part.user_requests[0].verified[0].verified_head], [OLD, null]);
+  const [checked] = part.user_requests[0].verified;
+  assert.deepEqual([checked.verified_sha, checked.verified_head, checked.result_head_sha, checked.head_moved_since_result], [OLD, null, version, null]);
 });
 
 // The helper of 0.15.3, the last one that knows only the first version, read
