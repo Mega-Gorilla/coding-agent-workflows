@@ -15,7 +15,7 @@ import { checkEnvironment } from "./preflight.mjs";
 import { makeScratch, removeFolder } from "./scratch.mjs";
 import { createWorld, makeTools } from "./world.mjs";
 
-export const SCHEMA = "coding-agent-evals/result:v1";
+const SCHEMA = "coding-agent-evals/result:v1";
 const SIDES = ["baseline", "candidate"];
 
 // What a run will do and may cost, to be shown before it starts. The cost is

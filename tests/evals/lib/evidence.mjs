@@ -61,7 +61,7 @@ const OVERWRITES = ["force", "force-with-lease", "mirror", "delete", "prune"];
 // shortened, short ones may share a word, and the last of them may have its
 // value right behind it. Returns { dry, force }. It is `dry` only when that is
 // certain: a push that is not understood is one that was tried.
-export function readPush(args) {
+function readPush(args) {
   const set = {};
   const places = [];
   let maybeForce = false;
