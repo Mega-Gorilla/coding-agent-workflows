@@ -467,6 +467,46 @@ test("tests the sandbox kept from running are no finding by themselves, and neve
   assert.equal(request.match(/この HEAD で実行した検証（コマンドと結果）/g).length, 2);
 });
 
+test("a code review runs the tests, tries the one confirmed way for Node.js once, and looks for no other", async () => {
+  const [code, consistency] = await templates();
+  const step = line(code, "2. 変更の周りのコードも");
+  // The reviewer runs what the implementer ran, as far as the time allows.
+  for (const part of ["「この変更」に実装側が実行したコマンドがあれば、同じテストを実行してください。", "時間がかかる場合は、変更に関わるテストだけでかまいません。"]) {
+    assert.ok(step.includes(part), part);
+  }
+  // The options are named for one case only: a Node.js test that stops with
+  // EPERM before it starts. Tried once, and for no other language.
+  const options = "--preserve-symlinks --preserve-symlinks-main";
+  const sentences = step.split("。");
+  const naming = sentences.filter((sentence) => sentence.includes(options));
+  assert.equal(naming.length, 1);
+  assert.ok(naming[0].startsWith("Node.js のテストが、始まる前に `EPERM`（`lstat`）で止まる場合は、"));
+  assert.ok(naming[0].includes("1 回だけ実行し直してください"));
+  assert.equal(sentences[sentences.indexOf(naming[0]) + 1], "この指定は、Node.js だけのものです");
+  assert.equal(sentences[sentences.indexOf(naming[0]) + 2], "ほかの言語のテストには使いません");
+  // Nowhere else in a request: not as a rule for every repository, and not
+  // in a consistency check, where it was not asked for.
+  assert.equal(code.split("\n").filter((found) => found.includes("--preserve-symlinks")).length, 1);
+  assert.ok(!consistency.includes("--preserve-symlinks"));
+  // What still fails is told apart by its error, and the search ends there.
+  for (const part of ["指定を付けても、制限のために失敗するテストが残ることがあります", "エラーの内容で見分けてください。", "制限によるものと言えない失敗は、コードの誤りとして扱います。", "動かす方法を探し続けず、コードを読んで確かめてください。"]) {
+    assert.ok(step.includes(part), part);
+  }
+  // Both kinds of a test that did not run go under the same rule, and the
+  // answer counts them apart.
+  assert.ok(line(code, "- **動かなかったテスト**").includes("（始まらなかったものと、制限のために失敗したもの）"));
+  assert.ok(line(code, "6. `### 検証`。").includes("成功した件数、失敗した件数、制限のために動かなかった件数を分けて書きます。"));
+  // The implementer keeps the step, and adds no way that was not confirmed.
+  const request = await read("skills/dev-cycle/references/request.md");
+  const about = section(request, "Tests in the sandbox");
+  for (const part of [`With \`${options}\` it starts.`, "Keep that step as it is, also for a repository without Node.js", "only after it was confirmed under the same permissions", "Never add one that widens them", "never tell the reviewer to keep looking for a way"]) {
+    assert.ok(about.includes(part), part);
+  }
+  assert.ok(line(request, "- For a code review, run the project's tests yourself").includes("(Tests in the sandbox, below)"));
+  // The helper composes no request text, so it names no such option.
+  assert.ok(!(await read("skills/dev-cycle/scripts/lib/review.mjs")).includes("preserve-symlinks"));
+});
+
 test("a request carries every finding that is still open, with its answer", async () => {
   const text = await read("skills/dev-cycle/references/request.md");
   const section = /\n## Findings that are still open\n([\s\S]*?)\n## /.exec(text)[1];
