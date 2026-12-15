@@ -40,10 +40,10 @@ A session that no brief started, and that only shows the same number, is often t
 
 **Work left behind** is changes that are not committed, commits that are not pushed, or a review that still runs. Changes and commits that you made yourself in this conversation are none. A review that runs always counts, whoever started it.
 
-- For the changes and the commits, run `git fetch origin`, and look in each of these worktrees: the one in the brief of every session you found, archived ones included, also when `git worktree list` does not show it; each one in that list that has the branch; and each one there that is `detached`, when `git merge-base HEAD origin/<branch>` in it names a commit that the base branch does not have. A commit is not pushed when `origin/<branch>` does not hold it.
+- For the changes and the commits, run `git fetch origin`, and look in each of these worktrees: the one in the brief of every session you found, archived ones included, also when `git worktree list` does not show it; each one in that list that has the branch; and each one there that is `detached`, when `git merge-base HEAD origin/<branch>` in it names a commit that the base branch does not have. A change is whatever `git status --porcelain --untracked-files=all` shows: without the option, a setting can hide new files. A commit is not pushed when `origin/<branch>` does not hold it.
 - When you cannot tell whether a worktree belongs to this pull request, show it as a candidate that you cannot match.
 - For the review, read the list of running programs for one that runs `bridge.mjs` with `review` and this pull request, and stop none. When you started it in this conversation, it is no obstacle to going on here, where you wait for its end anyway. A dedicated session does not start before it ended: both would go on from the same answer.
-- This shows nothing about another computer, or about another clone that no brief names; say so when it matters. A clean worktree is no work left behind: use it again.
+- This shows nothing about another computer, or about another clone that no brief names; say so when it matters. A clean worktree is no work left behind. Leave it where it is.
 
 When the session answers that its first message names something else, it was the wrong one. It did nothing. Show it to the user as a candidate that does not match.
 
@@ -63,27 +63,26 @@ When the user chooses to go on here, do so, and do not ask again for this pull r
 
 ## Prepare the worktree
 
-After the choice, and before the start:
+A dedicated session always gets a new worktree. One that is there already is neither used again nor moved: it may hold files and commits that nobody remembers.
 
-1. Do step 1 of Bring a worktree up to date (below) in a checkout of the repository, before you make or choose a worktree.
-2. Use a clean worktree of the pull request when there is one that nobody works in, and that is not the folder of this session. Otherwise make one outside every other checkout, with `git worktree add <path> <branch>`.
-3. One branch cannot be checked out in two places. When it is checked out elsewhere, as in the folder of this session, leave that folder as it is, and make the worktree without a branch: `git worktree add --detach <path> origin/<branch>`. Tell the user that the other folder falls behind.
-4. Bring it up to date. Start only when its `HEAD` is `target.head_sha`. When it holds commits of its own, they are work left behind: stop and ask.
+After the choice, and before the start, in a checkout of the repository:
 
-## Bring a worktree up to date
+1. Check the addresses of `origin` (below), and run `git fetch origin`. `origin/<branch>` has to be `target.head_sha` now. When it is not, run `status` once more, and stop and say so when they still differ.
+2. Make the worktree in a new folder outside every checkout, at that very commit and without a branch: `git worktree add --detach <new path> <target.head_sha>`. A branch can be checked out in one place only, and it may be in use elsewhere, as in the folder of this session.
+3. Check that its `HEAD` is `target.head_sha`. Tell the user that a folder in which the branch is checked out falls behind with the first push.
 
-The starting session does this before the start, and the dedicated session when a message to go on arrives: the pull request may have moved while it stood still.
+**The addresses of `origin`.** Each address that `git remote get-url --all origin` and `git remote get-url --push --all origin` give has to be the repository of the target: a push goes to every one of them. When one is another repository, or cannot be told, stop and say so.
 
-1. Check that `origin` is the repository of the target, and nothing else: each address that `git remote get-url --all origin` and `git remote get-url --push --all origin` give. A push goes to every one of them. Then run `git fetch origin`. `origin/<branch>` has to be `target.head_sha` now. When it is not, run `status` once more. When they still differ, or an address is of another repository, or cannot be told, stop and say so.
-2. Compare the worktree with `origin/<branch>`:
+## When the session goes on
 
-| The worktree | Do |
-| --- | --- |
-| Its `HEAD` is `origin/<branch>`, or is built on it (`git merge-base --is-ancestor origin/<branch> HEAD` succeeds) | Change nothing. In a dedicated session, its own commits and changes are its own work under way |
-| It is only behind (`git merge-base --is-ancestor HEAD origin/<branch>` succeeds), and `git status --porcelain` shows nothing | With the branch: `git merge --ff-only --no-overwrite-ignore origin/<branch>`. Without a branch: `git checkout --detach --no-overwrite-ignore origin/<branch>` |
-| Any other: behind with changes that are not committed, or with commits that `origin/<branch>` does not have | Leave everything as it is. Stop, and tell the user what is there |
+A dedicated session that takes up its work again, after a message to go on or after a stop, looks at its worktree first. The pull request may have moved while it stood still. Nothing is moved by itself here.
 
-Keep `--no-overwrite-ignore`: without it, both commands replace a file that Git ignores, such as local settings, and `git status` does not show that file. When the command refuses because a file is in the way, leave the file, and stop and name it to the user.
+1. Note the head of the pull request that you saw last in this conversation, from a `status` or your own push, before you fetch anything.
+2. Run `status`, check the addresses of `origin`, run `git fetch origin`, and look at the `HEAD` of the worktree and at `git status --porcelain --untracked-files=all`.
+3. Go on only in one of these two cases:
+   - `HEAD` is `target.head_sha`, and there are no changes;
+   - `target.head_sha` is the head you noted, `HEAD` is that commit or built on it, and everything the worktree has beyond it, each commit of `git log <target.head_sha>..HEAD` and each change, is unfinished work that you did in this conversation.
+4. In any other case, leave everything as it is, and stop: show the user both commits and what the worktree holds, and ask how to go on. That includes a head that moved forward or back, and work or a head that you cannot place, as after a summary of the conversation. That `HEAD` is built on the branch shows nothing: it may hold a commit that the user took out.
 
 ## A worktree without a branch
 
@@ -91,9 +90,9 @@ Keep `--no-overwrite-ignore`: without it, both commands replace a file that Git 
 
 | What | When |
 | --- | --- |
-| Every address of `origin`, for the fetch and for the push, is the repository of the target (step 1 above) | Before the first edit, and before each push |
+| Every address of `origin`, for the fetch and for the push, is the repository of the target (The addresses of `origin`, above) | Before the first edit, and before each push |
 | After `git fetch origin`, `origin/<branch>` is `target.head_sha` of a new `status`, with `<branch>` from its `target.head_ref` | Before the first edit, and before each push |
-| `HEAD` is that SHA before the first edit, and is built on it before the push: `git merge-base --is-ancestor origin/<branch> HEAD` succeeds. When it is only behind, bring it up to date first (above) | Before the first edit, and before each push |
+| `HEAD` is that SHA before the first edit, but for unfinished work of your own (When the session goes on, above), and is built on it before the push: `git merge-base --is-ancestor origin/<branch> HEAD` succeeds, and the commits in between are your own | Before the first edit, and before each push |
 | The push names its goal in full: `git push origin HEAD:refs/heads/<branch>`. Never force it, and push to nothing else | At each push |
 
 When one of them does not hold, edit and push nothing, and stop as `blocked`, as those Skills say.
@@ -155,7 +154,7 @@ invocation: <ユーザーの入力。そのまま写す>
 
 1. Compare the repository, the number, the branch, and the worktree with those of your first message. When one differs, or no brief started this session, do nothing, and answer only that.
 2. `invocation` has to hold an explicit `/dev-cycle` for this pull request, or for the Issue in `issue`. Otherwise do nothing, and say so.
-3. Run `status`, and check the Issue when `issue` names one. Then bring the worktree of the brief up to date (above), before any other step.
+3. Run `status`, and check the Issue when `issue` names one. Then look at the worktree of the brief, as When the session goes on (above) says, before any other step.
 4. The pace is the one that this `invocation` gives, as Pace in the Skill says, from now on: `1段階ずつ` holds also when the run went on by itself before, and without such words the pace is the usual one for this kind of session.
 5. Go on from what `status` returns. Repeat nothing that is done or under way. The message answers no request that waits: put it to the user again, in this chat.
 

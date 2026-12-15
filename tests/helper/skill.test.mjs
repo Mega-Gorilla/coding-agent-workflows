@@ -1467,19 +1467,25 @@ test("until the later pull requests, the dedicated session takes the user's answ
   assert.ok(line(text, "| The user's answers and the approval of a merge |").includes("Takes them, in its own chat."));
 });
 
-test("a worktree is fetched before it is used again, and one without a branch is checked in its own way", async () => {
+test("a dedicated session gets a new worktree, moves none by itself, and checks one without a branch in its own way", async () => {
   const text = await read("skills/dev-cycle/references/dedicated-session.md");
   const prepare = section(text, "Prepare the worktree");
-  assert.ok(prepare.includes("4. Bring it up to date. Start only when its `HEAD` is `target.head_sha`."));
-  const current = section(text, "Bring a worktree up to date");
-  const first = line(current, "1. Check that `origin` is the repository of the target, and nothing else");
-  for (const part of ["`git remote get-url --push --all origin`", "run `git fetch origin`", "`origin/<branch>` has to be `target.head_sha` now"]) {
-    assert.ok(first.includes(part), part);
+  assert.ok(prepare.includes("One that is there already is neither used again nor moved"));
+  assert.ok(line(prepare, "1. Check the addresses of `origin`").includes("`origin/<branch>` has to be `target.head_sha` now"));
+  assert.ok(line(prepare, "2. Make the worktree in a new folder").includes("`git worktree add --detach <new path> <target.head_sha>`"));
+  const addresses = line(prepare, "**The addresses of `origin`.**");
+  for (const part of ["`git remote get-url --all origin`", "`git remote get-url --push --all origin`", "a push goes to every one of them"]) {
+    assert.ok(addresses.includes(part), part);
   }
-  assert.ok(current.indexOf("git fetch origin") < current.indexOf("git merge --ff-only"));
-  assert.ok(line(current, "| Any other:").includes("Leave everything as it is."));
-  // A session that stood still is brought up to date before it goes on.
-  assert.ok(line(text, "3. Run `status`, and check the Issue").includes("bring the worktree of the brief up to date (above), before any other step"));
+  // A session that stood still goes on in two cases, and else asks.
+  const again = section(text, "When the session goes on");
+  for (const part of ["before you fetch anything", "`git status --porcelain --untracked-files=all`", "`HEAD` is `target.head_sha`, and there are no changes;", "`target.head_sha` is the head you noted, `HEAD` is that commit or built on it", "is unfinished work that you did in this conversation", "leave everything as it is, and stop", "a head that moved forward or back", "as after a summary of the conversation"]) {
+    assert.ok(again.includes(part), part);
+  }
+  assert.ok(line(text, "3. Run `status`, and check the Issue").includes("as When the session goes on (above) says, before any other step"));
+  // Nothing in the file moves a worktree that is there.
+  assert.doesNotMatch(text, /git (?:merge --ff-only|checkout|reset|stash|clean|pull|rebase)/);
+  assert.doesNotMatch(text, /git status --porcelain(?! --untracked-files=all)/);
   const detached = section(text, "A worktree without a branch");
   for (const part of ["for a fix and for the cleanup alike", "Every address of `origin`, for the fetch and for the push, is the repository of the target", "`origin/<branch>` is `target.head_sha` of a new `status`", "`git merge-base --is-ancestor origin/<branch> HEAD` succeeds", "`git push origin HEAD:refs/heads/<branch>`. Never force it", "edit and push nothing, and stop as `blocked`"]) {
     assert.ok(detached.includes(part), part);
