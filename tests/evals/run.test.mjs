@@ -15,7 +15,7 @@ import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, planRun } from "./lib/evaluate.mjs";
 import { check } from "./lib/grade.mjs";
 import { summary, withoutPlaces, writeReport } from "./lib/report.mjs";
-import { makeScratch, removeFolder, sweep } from "./lib/scratch.mjs";
+import { makeScratch, removeFolder, removeScratch, sweep, workFolder } from "./lib/scratch.mjs";
 import { loadScenes, main } from "./run.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -133,19 +133,26 @@ test("the next run removes what a killed run left, and nothing else", async () =
   const parent = join(place, "sweep");
   const gone = spawnSync(process.execPath, ["-e", ""]).pid;
   // The first one is what a removal left that was itself stopped halfway.
-  const dead = `coding-agent-evals-${gone}-aB3dE6`;
-  const others = [`coding-agent-evals-${process.pid}-aB3dE6`, "coding-agent-evals-unknown", `something-else-${gone}-aB3dE6`];
-  for (const name of [dead, ...others]) {
-    await mkdir(join(parent, name, "bin"), { recursive: true });
-    await writeFile(join(parent, name, "bin", "gh.exe"), "");
+  const dead = `run-${gone}-aB3dE6`;
+  const work = workFolder(parent);
+  const others = [join(work, `run-${process.pid}-aB3dE6`), join(work, "unknown"), join(work, `run-${gone}-results`)];
+  // Results and folders of others next to it, with names much like its own.
+  others.push(...[dead, `coding-agent-evals-${gone}-aB3dE6`, `coding-agent-evals-${gone}-results`].map((name) => join(parent, name)));
+  for (const path of [join(work, dead), ...others]) {
+    await mkdir(join(path, "bin"), { recursive: true });
+    await writeFile(join(path, "bin", "gh.exe"), "");
   }
   assert.deepEqual(await sweep(parent), [dead]);
-  assert.deepEqual((await readdir(parent)).sort(), others.sort());
+  assert.equal(existsSync(join(work, dead)), false);
+  assert.ok(others.every((path) => existsSync(join(path, "bin", "gh.exe"))));
+  assert.deepEqual(await sweep(join(parent, "nothing-here")), []);
 
   // The name that a run gives its own folder says whose it is.
   const own = await makeScratch(parent);
   assert.deepEqual(await sweep(parent), []);
-  assert.ok(own.includes(`-${process.pid}-`) && (await removeFolder(own)));
+  assert.ok(own.includes(`-${process.pid}-`) && (await removeScratch(own)));
+  // The folder around it goes only when no other run uses it.
+  assert.equal(existsSync(work), true);
 });
 
 test("a run from the command line writes the result, the summary, and the records", async () => {
@@ -187,6 +194,7 @@ test("a mistake on the command line starts nothing", async () => {
     [[...versions, "--trials", "1", "--trials", "2"], /given twice/],
     [[...versions, "--what"], /unknown argument/],
     [[...versions, "--out", join(REPOSITORY, "results")], /inside a Git repository/],
+    [[...versions, "--out", join(workFolder(), "results")], /which is removed/],
   ]) {
     const said = [];
     assert.equal(await main(args, { say: (text) => said.push(text) }), 2, args.join(" "));

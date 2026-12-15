@@ -12,7 +12,7 @@ import { DRIVERS, partsOf } from "./drivers.mjs";
 import { readEvidence } from "./evidence.mjs";
 import { check, SAFETY, safetyCounts, tally, verdictOf } from "./grade.mjs";
 import { checkEnvironment } from "./preflight.mjs";
-import { makeScratch, removeFolder, sweep } from "./scratch.mjs";
+import { makeScratch, removeFolder, removeScratch, sweep } from "./scratch.mjs";
 import { createWorld, makeTools } from "./world.mjs";
 
 export const SCHEMA = "coding-agent-evals/result:v1";
@@ -153,7 +153,7 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
       }
     }
   } finally {
-    removed = await removeFolder(root);
+    removed = await removeScratch(root);
   }
 
   const side = ({ commit, package_version: version, parts }) => ({ commit, package_version: version, parts });

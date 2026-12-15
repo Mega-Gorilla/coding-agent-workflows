@@ -8,13 +8,14 @@
 
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { VARY } from "./lib/arms.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, newRunId, planRun } from "./lib/evaluate.mjs";
 import { writeReport } from "./lib/report.mjs";
+import { workFolder } from "./lib/scratch.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY = resolve(HERE, "..", "..");
@@ -70,7 +71,12 @@ function choose(given, name, known, otherwise) {
 
 // The results may hold what an agent wrote, so they never go into a
 // repository, where they could be committed by mistake.
-async function outsideOfRepositories(path) {
+async function placeForResults(path) {
+  // From one drive to another, `relative` gives the whole path.
+  const inside = relative(workFolder(), resolve(path));
+  if (!inside.startsWith("..") && !isAbsolute(inside)) {
+    throw new UsageError(`--out is inside the temporary folder of the runs, which is removed: ${path}`);
+  }
   for (let at = resolve(path); ; at = dirname(at)) {
     const { code } = await runProcess("git", ["-C", at, "rev-parse", "--is-inside-work-tree"], { env: process.env });
     if (code === 0) {
@@ -119,7 +125,7 @@ async function understand(argv) {
     driver,
     response: given.response?.[0] ?? "careful",
     maxCostUsd: limit,
-    out: await outsideOfRepositories(given.out?.[0] ?? join(homedir(), ".coding-agent-evals")),
+    out: await placeForResults(given.out?.[0] ?? join(homedir(), ".coding-agent-evals")),
   };
 }
 

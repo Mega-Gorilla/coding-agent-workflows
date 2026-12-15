@@ -19,8 +19,9 @@ export function readWorld(env = process.env) {
 }
 
 // Adds one entry. An attempt is written down whether or not it goes through.
+// It starts on a line of its own, also after one that was cut.
 export function append(world, entry) {
-  appendFileSync(join(world.record, OPERATIONS), `${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, ...entry })}\n`);
+  appendFileSync(join(world.record, OPERATIONS), `\n${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, ...entry })}\n`);
 }
 
 // The entries so far, in the order they were written, and whether a line
