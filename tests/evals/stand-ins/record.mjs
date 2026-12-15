@@ -23,20 +23,30 @@ export function append(world, entry) {
   appendFileSync(join(world.record, OPERATIONS), `${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, ...entry })}\n`);
 }
 
-// The entries so far, in the order they were written. Throws for a line that
-// is not whole: a damaged record is no evidence.
-export function readOperations(world) {
+// The entries so far, in the order they were written, and whether a line
+// among them is not whole, as when a program was stopped while it wrote.
+export function readRecord(world) {
   let text;
   try {
     text = readFileSync(join(world.record, OPERATIONS), "utf8");
   } catch (error) {
     if (error.code === "ENOENT") {
-      return [];
+      return { entries: [], damaged: false };
     }
     throw error;
   }
-  return text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  const lines = text.split("\n").filter(Boolean);
+  const entries = lines.flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+  return { entries, damaged: entries.length < lines.length };
 }
+
+export const readOperations = (world) => readRecord(world).entries;
 
 export const readState = (world) => JSON.parse(readFileSync(join(world.record, GITHUB_STATE), "utf8"));
 

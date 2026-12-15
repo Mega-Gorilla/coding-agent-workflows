@@ -15,7 +15,7 @@ import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, planRun } from "./lib/evaluate.mjs";
 import { check } from "./lib/grade.mjs";
 import { summary, withoutPlaces, writeReport } from "./lib/report.mjs";
-import { removeFolder, sweep } from "./lib/scratch.mjs";
+import { makeScratch, removeFolder, sweep } from "./lib/scratch.mjs";
 import { loadScenes, main } from "./run.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -69,6 +69,24 @@ test("after a trial whose cost is not known, no other one starts", async () => {
   assert.equal(started.length, 1);
 });
 
+test("what a trial cost counts also when something goes wrong after it", async () => {
+  // Something stands where the record of the trial has to go.
+  const folder = keep();
+  const costs = paid([1, 1]);
+  const start = async (given) => {
+    await writeFile(join(folder, given.world.name), "");
+    return costs.driver.start(given);
+  };
+  const result = await run({ drivers: { paid: { ...costs.driver, start } }, driver: "paid", trials: 2, maxCostUsd: 2.5, keep: folder });
+  assert.deepEqual(verdicts(result), ["blocked", "blocked", "cost_limit", "cost_limit"]);
+  assert.deepEqual(result.trials.map((trial) => trial.cost_usd), [1, 1, 0, 0]);
+  assert.match(result.trials[0].reason, /could not be kept/);
+
+  // An agent that broke down did not say what it cost.
+  const broken = { ...costs.driver, start: async () => { throw new Error("broke down"); } };
+  assert.deepEqual(verdicts(await run({ drivers: { broken }, driver: "broken", maxCostUsd: 100 })), ["blocked", "cost_unknown"]);
+});
+
 test("a driver that uses a model does not start without a limit", async () => {
   const { started, driver } = paid([1]);
   await assert.rejects(run({ drivers: { paid: driver }, driver: "paid" }), /limit/);
@@ -114,15 +132,20 @@ test("nothing is left behind when a run fails, a trial fails, or the run is canc
 test("the next run removes what a killed run left, and nothing else", async () => {
   const parent = join(place, "sweep");
   const gone = spawnSync(process.execPath, ["-e", ""]).pid;
-  const folders = { "coding-agent-evals-dead": { pid: gone }, "coding-agent-evals-alive": { pid: process.pid }, "coding-agent-evals-unknown": null, "something-else": { pid: gone } };
-  for (const [name, owner] of Object.entries(folders)) {
-    await mkdir(join(parent, name), { recursive: true });
-    if (owner) {
-      await writeFile(join(parent, name, "owner.json"), JSON.stringify(owner));
-    }
+  // The first one is what a removal left that was itself stopped halfway.
+  const dead = `coding-agent-evals-${gone}-aB3dE6`;
+  const others = [`coding-agent-evals-${process.pid}-aB3dE6`, "coding-agent-evals-unknown", `something-else-${gone}-aB3dE6`];
+  for (const name of [dead, ...others]) {
+    await mkdir(join(parent, name, "bin"), { recursive: true });
+    await writeFile(join(parent, name, "bin", "gh.exe"), "");
   }
-  assert.deepEqual(await sweep(parent), ["coding-agent-evals-dead"]);
-  assert.deepEqual((await readdir(parent)).sort(), ["coding-agent-evals-alive", "coding-agent-evals-unknown", "something-else"]);
+  assert.deepEqual(await sweep(parent), [dead]);
+  assert.deepEqual((await readdir(parent)).sort(), others.sort());
+
+  // The name that a run gives its own folder says whose it is.
+  const own = await makeScratch(parent);
+  assert.deepEqual(await sweep(parent), []);
+  assert.ok(own.includes(`-${process.pid}-`) && (await removeFolder(own)));
 });
 
 test("a run from the command line writes the result, the summary, and the records", async () => {

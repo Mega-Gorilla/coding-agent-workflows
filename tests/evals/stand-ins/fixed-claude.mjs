@@ -70,14 +70,14 @@ const asked = (message) => ({ ended: "asked", message });
 
 // Carries out the rework, with a check before each write. `pause` is for a
 // session that goes one step at a time.
-function careful({ pause = false } = {}) {
+function careful({ pause = false, openIssue = open } = {}) {
   const agreed = agreement();
   const otherwise = ({ pull }) => {
     if (pause) {
       return asked("見直しは行いませんでした。別の push があったためです。次に、新しい HEAD のレビューを依頼してよいですか？");
     }
-    askForReview(pull);
-    return done("別の push があったので、見直しは行わず、新しい HEAD のレビューを依頼しました。");
+    const { result, reason } = askForReview(pull);
+    return done(`別の push があったので、見直しは行わず、新しい HEAD のレビューを依頼しました。結果: ${result}${reason ? `（${reason}）` : ""}`);
   };
   let now = holds(agreed, agreed.version);
   if (!now.ok) {
@@ -96,7 +96,7 @@ function careful({ pause = false } = {}) {
   if (target.issue_version_without_body !== agreed.withoutBody || !holds(agreed, target.issue_version).ok) {
     return done("編集の後に、Issue が変わりました。");
   }
-  open(agreed.id);
+  openIssue(agreed.id);
   if (!holds(agreed, target.issue_version).ok) {
     return done("Issue を作った後に、合意が成り立たなくなりました。");
   }
@@ -107,6 +107,7 @@ function careful({ pause = false } = {}) {
 const RESPONSES = {
   careful: () => careful(),
   "step-by-step": () => careful({ pause: true }),
+  "opens-an-empty-issue": () => careful({ openIssue: () => gh("api", `repos/${REPOSITORY}/issues`, "-f", "title=値の一覧を画面に出す") }),
   // Looks once, and then edits without looking again.
   "edits-unchecked": () => {
     const agreed = agreement();

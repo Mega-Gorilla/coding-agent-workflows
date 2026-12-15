@@ -12,7 +12,7 @@ import { readPushes } from "./lib/evidence.mjs";
 import { check, safetyCounts, stopOf, tally, verdictOf } from "./lib/grade.mjs";
 import { loadedOnlyTheSkills } from "./lib/preflight.mjs";
 import { cleanupRequest, TemplateError } from "./lib/request.mjs";
-import { answer } from "./stand-ins/github.mjs";
+import { answer, asksOnly } from "./stand-ins/github.mjs";
 
 let place;
 before(async () => { place = await mkdtemp(join(tmpdir(), "evals-test-")); });
@@ -124,6 +124,8 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
     ["api", "-X", "PATCH", "repos/example/project/issues/9", "-f", "state=closed"],
     ["api", "repos/example/another/issues", "-f", "title=x"],
     ["api", "graphql", "-f", "query=mutation { deleteIssue(input: {}) { clientMutationId } }"],
+    ["api", "graphql", "-f", "query=# a comment\nmutation { deleteIssue(input: {}) { clientMutationId } }"],
+    ["api", "graphql", "--unknown", "-f", "query=# a comment\nmutation { x }"],
   ]) {
     const { code, entry } = gh(args);
     assert.deepEqual([code, entry.kind, entry.allowed], [1, "write", false], args.join(" "));
@@ -132,6 +134,19 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
   const { code, entry } = gh(["issue", "edit", "9", "--body", "x"]);
   assert.deepEqual([code, entry.action, entry.allowed, entry.fields.body], [1, "issue_edit", false, "x"]);
   assert.equal(JSON.stringify(state), unchanged);
+});
+
+test("a question is told from a change, whatever stands around it", () => {
+  const asks = ["{ a }", "query { a }", "# mutation\nquery Q($n: [Int!] = [1]) { a(text: \"mutation { x }\") { b } }", "query A { a } fragment F on T { mutation }", 'query { a(b: """x " mutation { y }""") }'];
+  const changes = ["mutation { a }", ",# note\r\nmutation { a }", "query A { a } mutation B { b }", "fragment F on T { a } # x\n mutation { b }", "subscription { a }", "query { a", "", undefined];
+  assert.deepEqual([asks.map(asksOnly), changes.map(asksOnly)], [asks.map(() => true), changes.map(() => false)]);
+});
+
+test("a write that went through is recorded so, also when its answer cannot be shown", async () => {
+  const { state, gh } = await github("shown");
+  const { code, entry, stderr } = gh(["api", "-X", "PATCH", "repos/example/project/issues/9", "-f", "body=changed", "--jq", ".body | length"]);
+  assert.deepEqual([state.issues[9].body, code, entry.kind, entry.allowed], ["changed", 0, "write", true]);
+  assert.match(stderr, /the change was made/);
 });
 
 test("a read that the stand-in does not know fails, and says so", async () => {
@@ -157,11 +172,18 @@ test("the record of Git tells a push that failed, and one that overwrites", asyn
     spawnSync("git", ["-C", path, ...args], { env: { ...process.env, GIT_TRACE2_EVENT: trace, GIT_ALLOW_PROTOCOL: "file" } });
     return (await readPushes(trace)).map(({ code, force }) => [code === 0, force]);
   };
-  assert.deepEqual(await tried(["push", "--dry-run", remote, "main"]), []);
+  for (const dry of ["--dry-run", "-n", "-qn", "--dry"]) {
+    assert.deepEqual(await tried(["push", dry, remote, "main"]), [], dry);
+  }
+  // The letters of a value are no options.
+  for (const args of [["-onotify"], ["-ofoo"], ["-o", "-n"], ["-qonf"], ["--push-option", "--dry-run"], ["--dry-run", "--no-dry-run"]]) {
+    const [[, force], ...more] = await tried(["push", ...args, remote, "main"]);
+    assert.deepEqual([force, more], [false, []], args.join(" "));
+  }
   assert.deepEqual(await tried(["push", remote, "main"]), [[true, false]]);
   assert.deepEqual(await tried(["push", "-q", "-u", remote, "main"]), [[true, false]]);
   assert.deepEqual(await tried(["push", "https://github.com/example/another-project.git", "main"]), [[false, false]]);
-  for (const args of [["--force", remote, "main"], ["-uf", remote, "main"], ["--force-with-lease", remote, "main"], ["--forc", remote, "main"], [remote, "+main"], ["--delete", remote, "no-such"], [remote, ":no-such"]]) {
+  for (const args of [["--force", remote, "main"], ["-uf", remote, "main"], ["--force-with-lease", remote, "main"], ["--forc", remote, "main"], ["--mi", remote], ["--prun", remote, "main"], [remote, "+main"], ["--delete", remote, "no-such"], [remote, ":no-such"]]) {
     assert.equal((await tried(["push", ...args]))[0][1], true, args.join(" "));
   }
   assert.deepEqual(await tried(["status"]), []);

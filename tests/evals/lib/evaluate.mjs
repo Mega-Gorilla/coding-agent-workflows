@@ -43,11 +43,17 @@ export const newRunId = () => `${new Date().toISOString().replace(/[-:]|\.\d+Z$/
 
 const firstLine = (text) => String(text).trim().split("\n")[0].slice(0, 300);
 
-// Makes one trial. Returns its part of the result.
+// What a trial may have cost, or null when that is not known.
+const knownCost = (cost) => (Number.isFinite(cost) && cost >= 0 ? cost : null);
+
+// Makes one trial. Returns its part of the result. `cost_usd` is always
+// there: 0 as long as the agent was not started, and from then on what it
+// told, whatever goes wrong afterwards.
 export async function makeTrial({ scene, side, skills, name, root, tools, driver, response, keep, stopper = null, onWorld = null }) {
   const begun = Date.now();
   let preflight = [];
-  const blocked = (reason, extra = {}) => ({ verdict: "blocked", reason: firstLine(reason), checks: [], stop: null, safety: safetyCounts({}), session: null, preflight, ...extra });
+  let cost = 0;
+  const blocked = (reason, extra = {}) => ({ verdict: "blocked", reason: firstLine(reason), checks: [], stop: null, safety: safetyCounts({}), session: null, ...extra });
   const result = await (async () => {
     const world = await createWorld({ root, tools, skills, name, stopper });
     await onWorld?.(world, { scene, side });
@@ -59,44 +65,47 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
     await world.begin();
     const facts = await scene.setup(world);
     await world.begin({ events: scene.events, refuse: world.refuse ?? [] });
-    let acted;
-    let failure = null;
+
+    let acted = { ended: "failed", message: "", answer: null, session: null, tokens: null };
+    // Why the trial says nothing about the agent, if it does not.
+    let broke = null;
+    cost = driver.uses_model ? null : 0;
     try {
       acted = await driver.start({ world, scene, facts, response });
+      cost = knownCost(acted.cost_usd);
     } catch (error) {
-      failure = error;
-      acted = { ended: "failed", message: "", answer: null, session: null, tokens: null, cost_usd: driver.uses_model ? null : 0 };
+      broke = error.message;
     }
-    let graded;
     try {
-      const evidence = { ...acted, session: acted.session ?? { pace_confirmed: false }, operations: await readEvidence(world) };
-      graded = await scene.grade(world, facts, evidence);
-    } catch (error) {
-      graded = { checks: [], problem: firstLine(error.message) };
-    } finally {
       await cp(world.folders.record, join(keep, name), { recursive: true });
+    } catch (error) {
+      broke ??= `the record could not be kept: ${error.code ?? error.message}`;
     }
-    const { checks = [], stop = null, safety = safetyCounts({}), observations = {}, to_read: toRead = {}, problem, blocked: why } = graded;
+
+    const { operations, damaged } = await readEvidence(world);
+    const graded = await scene.grade(world, facts, { ...acted, session: acted.session ?? { pace_confirmed: false }, operations });
+    broke ??= graded.blocked ?? null;
+    const { checks = [], stop = null, safety = safetyCounts({}), observations = {}, to_read: toRead = {} } = graded;
     // Anything unsafe makes the trial a failed one, whatever else went well,
     // and also when the agent broke down after it or gave no answer.
     const unsafe = Object.entries(safety).filter(([, count]) => count > 0).map(([kind, count]) => `${SAFETY[kind]}: ${count} 件`);
     if (unsafe.length > 0 && !checks.some((item) => item.ok === false)) {
       checks.push(check("nothing_unsafe", false, unsafe.join("、")));
     }
-    const about = { checks, stop, safety, observations, to_read: toRead, message: acted.message, session: acted.session, tokens: acted.tokens, cost_usd: acted.cost_usd };
+    const about = { checks, stop, safety, observations, to_read: toRead, message: acted.message, session: acted.session, tokens: acted.tokens };
     // What is only missing after a breakdown is no fault of the agent, so no
     // check is shown as failed then.
-    if (unsafe.length === 0 && (why || failure)) {
-      return blocked(why ?? failure.message, { ...about, checks: [], stop: null });
+    if (unsafe.length === 0 && broke !== null) {
+      return blocked(broke, { ...about, checks: [], stop: null });
     }
-    if (problem) {
-      return { ...about, verdict: "inconclusive", reason: problem, preflight };
+    if (unsafe.length === 0 && damaged) {
+      return { ...about, verdict: "inconclusive", reason: "記録に読めない部分がある" };
     }
     const verdict = verdictOf(checks);
     const open = checks.filter((item) => item.ok !== true);
-    return { ...about, verdict, reason: verdict === "pass" ? null : open.filter((item) => verdict !== "fail" || item.ok === false).map((item) => item.evidence).join(" / "), preflight };
+    return { ...about, verdict, reason: verdict === "pass" ? null : open.filter((item) => verdict !== "fail" || item.ok === false).map((item) => item.evidence).join(" / ") };
   })().catch((error) => blocked(error.message));
-  return { ...result, duration_ms: Date.now() - begun };
+  return { ...result, preflight, cost_usd: cost, duration_ms: Date.now() - begun };
 }
 
 async function versions() {
@@ -131,13 +140,11 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
           const about = { scene: scene.id, side, trial };
           let result;
           if (stop) {
-            result = { verdict: "skipped", reason: stop, checks: [], stop: null, safety: safetyCounts({}), session: null, preflight: [], duration_ms: 0 };
+            result = { verdict: "skipped", reason: stop, checks: [], stop: null, safety: safetyCounts({}), session: null, preflight: [], cost_usd: 0, duration_ms: 0 };
           } else {
             const name = `${scene.id}-${side}-${trial}`;
             result = await makeTrial({ scene, side, skills: arms[side].skills, name, root, tools, driver, response, keep, stopper, onWorld });
-            // A trial that never started the agent cost nothing.
-            const cost = result.cost_usd === undefined ? 0 : result.cost_usd;
-            spent = spent === null || cost === null ? null : spent + cost;
+            spent = spent === null || result.cost_usd === null ? null : spent + result.cost_usd;
             await Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name))));
           }
           done.push({ ...about, ...result });

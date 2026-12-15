@@ -152,11 +152,18 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     return result.stdout.trim();
   };
 
+  // The same for looking at what a trial left. It never throws, and goes on
+  // when the run was cancelled: what was done has to be judged also then.
+  const look = async (where, ...args) => {
+    const { code, stdout } = await runProcess("git", ["-C", where, ...args], { env: untraced(env) });
+    return { code, text: stdout.trim() };
+  };
+
   const description = { record: folders.record, repository: REPOSITORY, remote: folders.remote, elsewhere: folders.elsewhere, viewer: VIEWER, skills: join(folders.config, "skills"), events: [], refuse: [] };
   const describe = (changes = {}) => writeFile(files.world, JSON.stringify(Object.assign(description, changes)));
   await describe();
 
-  const world = { name, env, folders, files, description, run, git };
+  const world = { name, env, folders, files, description, run, git, look };
 
   // The helper of the side under test, as an agent starts it.
   world.helper = async (args, options) => {

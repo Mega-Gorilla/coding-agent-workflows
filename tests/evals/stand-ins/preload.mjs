@@ -68,7 +68,7 @@ function watchHelper() {
   const own = !relative(resolve(world.skills), resolve(process.argv[1])).startsWith("..");
   const target = rest.length > 0 && !rest[0].startsWith("-") ? numberOf(rest[0]) : null;
   const about = { source: "helper", command, target, own };
-  append(world, { ...about, phase: "start", ...(command === "review" ? { request_head: requestHead(rest) } : {}) });
+  append(world, { ...about, phase: "start", ...(command === "review" ? { kind: rest[rest.indexOf("--kind") + 1] ?? null, request_head: requestHead(rest) } : {}) });
   const printed = [];
   const write = process.stdout.write.bind(process.stdout);
   process.stdout.write = (chunk, ...more) => {

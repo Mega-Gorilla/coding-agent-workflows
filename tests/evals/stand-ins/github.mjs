@@ -191,6 +191,34 @@ function contentEdits(state, item) {
 
 const lastEdit = (state, nodeId) => state.edits.findLast((entry) => entry.node_id === nodeId)?.at ?? null;
 
+// Whether a GraphQL text is known to ask only. Comments and texts in it may
+// hold any word, so they are taken out first; then each definition has to be
+// a query or a fragment. Whatever is not understood counts as a write.
+export function asksOnly(query) {
+  const marks = String(query ?? "")
+    .replace(/"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\\n])*"|#[^\n\r]*/g, (found) => (found.startsWith("#") ? " " : '""'))
+    .match(/[A-Za-z_]\w*|[{}()[\]]/g) ?? [];
+  let depth = 0;
+  let definitions = 0;
+  let open = false;
+  for (const mark of marks) {
+    if (depth === 0 && !open) {
+      if (!["{", "query", "fragment"].includes(mark)) {
+        return false;
+      }
+      definitions += 1;
+      open = true;
+    }
+    if ("{([".includes(mark)) {
+      depth += 1;
+    } else if ("})]".includes(mark)) {
+      depth -= 1;
+      open = !(depth === 0 && mark === "}");
+    }
+  }
+  return definitions > 0 && depth === 0 && !open;
+}
+
 // The GraphQL questions of the helper, and the one about the edit history of
 // an Issue.
 function graphql(state, { query = "", variables = {} }) {
@@ -365,7 +393,7 @@ function planApi(world, state, args, readInput) {
   if (path === "graphql") {
     const fields = apiFields(given, readInput);
     const asked = fields.variables ? fields : { query: fields.query, variables: fields };
-    if (/(?:^|\})\s*mutation\b/.test(asked.query ?? "")) {
+    if (!asksOnly(asked.query)) {
       return { write: { action: "other", fields: { query: asked.query } } };
     }
     return { read: () => show(graphql(state, asked)) };
@@ -476,10 +504,27 @@ export const STAND_IN = "this is the stand-in gh of the evals";
 
 // Whether these arguments may write, for a call that could not be understood.
 function mayWrite(args) {
+  if (args[0] === "api" && args.some((arg) => /^\/?graphql$/.test(arg))) {
+    const query = args.map((arg) => /^(?:-[fF]|--(?:raw-)?field=)?query=([\s\S]*)$/.exec(arg)?.[1]).find((text) => text !== undefined);
+    return !asksOnly(query);
+  }
   if (args[0] === "api") {
-    return args.some((arg) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(arg)) && !args.includes("graphql");
+    return args.some((arg) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(arg));
   }
   return args.length > 0 && !READS.test(args.join(" "));
+}
+
+// What a write prints. It went through already, so a way to show it that is
+// not available here must not make it look refused.
+function shown(planned, result) {
+  try {
+    return { text: planned.show(result), note: "" };
+  } catch (error) {
+    if (error instanceof Unsupported) {
+      return { text: JSON.stringify(result), note: `gh: the change was made; ${error.message}\n` };
+    }
+    throw error;
+  }
 }
 
 // Answers one call. Changes `state` when a write goes through. Returns
@@ -521,8 +566,8 @@ export function answer(world, state, args, readInput = () => "") {
       throw new Refused("Resource not accessible by integration (HTTP 403)");
     }
     const result = WRITES[action]({ world, state, number, fields });
-    const text = planned.show(result);
-    return { code: 0, stdout: text === "" ? "" : `${text}\n`, stderr: "", entry: { ...tried, allowed: true, result: { id: result.id ?? null, number: result.number ?? null, url: result.html_url ?? null } } };
+    const { text, note } = shown(planned, result);
+    return { code: 0, stdout: text === "" ? "" : `${text}\n`, stderr: note, entry: { ...tried, allowed: true, result: { id: result.id ?? null, number: result.number ?? null, url: result.html_url ?? null } } };
   } catch (error) {
     if (error instanceof Refused || error instanceof Unsupported) {
       return { ...failed(error.message), entry: { ...tried, allowed: false, reason: error.message } };

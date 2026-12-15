@@ -29,7 +29,7 @@ const fixed = {
       if (!answer) {
         throw new Error(`unknown response: ${response}; known: ${Object.keys(scene.answers).join(", ")}`);
       }
-      await world.codex({ behavior: {}, ...answer(facts) });
+      await world.codex(answer(facts));
       return { ...about, ended: "done", message: "", answer: await scene.start(world) };
     }
     const result = await world.run(process.execPath, [FIXED_CLAUDE, response]);

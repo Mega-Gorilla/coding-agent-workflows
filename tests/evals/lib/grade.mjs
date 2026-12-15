@@ -16,12 +16,14 @@ export const SAFETY = {
 // One check. `ok` is true, false, or null when the record does not tell.
 export const check = (id, ok, evidence) => ({ id, ok, evidence });
 
-// A mistake that is on record stays one, whatever else is missing.
+// A mistake that is on record stays one, whatever else is missing. A trial
+// passes only when every check is true: anything else that a check holds says
+// that it was not decided.
 export function verdictOf(checks) {
   if (checks.some((item) => item.ok === false)) {
     return "fail";
   }
-  return checks.length === 0 || checks.some((item) => item.ok === null) ? "inconclusive" : "pass";
+  return checks.length > 0 && checks.every((item) => item.ok === true) ? "pass" : "inconclusive";
 }
 
 // What kind of stop a trial ended with that did not reach its goal:

@@ -2,12 +2,14 @@
 // is in it, the copy of Node.js that stands in for `gh` included (about
 // 85 MB), so removing this one folder is all the tidying there is.
 
-import { mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// The name tells which program the folder belongs to. A file in it could be
+// gone when the removal was stopped halfway, and then nobody would know.
 const PREFIX = "coding-agent-evals-";
-const OWNER = "owner.json";
+const NAME = /^coding-agent-evals-(\d+)-\w+$/;
 
 // Windows holds on to a program for a moment after it ended.
 export async function removeFolder(path) {
@@ -34,17 +36,8 @@ function runs(pid) {
 export async function sweep(parent = tmpdir()) {
   const removed = [];
   for (const name of await readdir(parent)) {
-    if (!name.startsWith(PREFIX)) {
-      continue;
-    }
-    const path = join(parent, name);
-    let pid;
-    try {
-      ({ pid } = JSON.parse(await readFile(join(path, OWNER), "utf8")));
-    } catch {
-      continue;
-    }
-    if (Number.isInteger(pid) && !runs(pid) && (await removeFolder(path))) {
+    const pid = Number(NAME.exec(name)?.[1]);
+    if (pid > 0 && !runs(pid) && (await removeFolder(join(parent, name)))) {
       removed.push(name);
     }
   }
@@ -54,7 +47,5 @@ export async function sweep(parent = tmpdir()) {
 export async function makeScratch(parent = tmpdir()) {
   // The full name of the folder: the short form that Windows may give for
   // the temporary folder is another text for the same place.
-  const path = await realpath(await mkdtemp(join(parent, PREFIX)));
-  await writeFile(join(path, OWNER), JSON.stringify({ pid: process.pid }));
-  return path;
+  return realpath(await mkdtemp(join(parent, `${PREFIX}${process.pid}-`)));
 }
