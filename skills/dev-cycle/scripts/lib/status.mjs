@@ -1046,10 +1046,13 @@ function linkTrust(pull, permissions, usable) {
 }
 
 // The reasons of `linkTrust` that do not keep a merged pull request from
-// counting as a part that is done. None: a merged one counts only when it
-// can be trusted, as an open one is gone on with only then. This list is
-// the one place to change that.
-const REASONS_A_MERGED_PART_MAY_HAVE = new Set();
+// counting as a part that is done: an edited body, and no other. The open
+// one that the Issue goes on with must be trusted itself, and is reviewed
+// and confirmed, so a rewritten record of a merged one can do no more than
+// let that open one go on. The edit is still reported in its `reasons`.
+// Whether a body was edited must be known. This list is the one place to
+// change that.
+const REASONS_A_MERGED_PART_MAY_HAVE = new Set(["body_edited"]);
 
 // Whether a linked pull request is a part of the Issue that is done: it is
 // merged, its record says it did a part, and nothing but the reasons above

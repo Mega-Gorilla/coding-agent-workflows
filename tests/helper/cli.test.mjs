@@ -381,7 +381,7 @@ test("a linked pull request whose body was edited is not gone on with", async ()
   assert.deepEqual(unknown.pull_requests.linked[0].reasons, ["body_edit_status_unknown"]);
 });
 
-test("an Issue goes on with its one open pull request next to a merged part, and stops at a merged one whose body was edited", async () => {
+test("an Issue goes on with its one open pull request next to a merged part, also one whose body was edited", async () => {
   // Pull request 6 did a part of Issue 7 and was merged; 8 is open.
   const linkBody = "## 対象 Issue\n\n- 実装対象: #7\n\n<!-- coding-agent-issue-link:v1\nissue: 7\nscope: partial\n-->";
   const mentioned = (number, mergedAt) => ({
@@ -399,13 +399,24 @@ test("an Issue goes on with its one open pull request next to a merged part, and
   assert.equal(result.pull_requests.current, 8);
   assert.deepEqual(result.pull_requests.linked.map((item) => [item.number, item.state, item.scope, item.trusted]), [[6, "merged", "partial", true], [8, "open", "partial", true]]);
 
+  // The edit of the merged one is reported, and stops nothing.
   const edited = parts();
   edited.edited = ["PR_6"];
-  const stopped = await run(fakeGh(edited));
-  assert.equal(stopped.state, "stopped");
-  assert.deepEqual(stopped.state_reasons, ["multiple_pull_requests"]);
-  assert.deepEqual(stopped.pull_requests.linked.map((item) => [item.number, item.reasons]), [[6, ["body_edited"]], [8, []]]);
-  assert.equal(stopped.pull_requests.current, null);
+  const goesOn = await run(fakeGh(edited));
+  assert.equal(goesOn.state, "pull_request_open");
+  assert.equal(goesOn.pull_requests.current, 8);
+  assert.deepEqual(goesOn.pull_requests.linked.map((item) => [item.number, item.trusted, item.reasons]), [[6, false, ["body_edited"]], [8, true, []]]);
+
+  // The edit of the open one stops it, as it does without a merged part.
+  const openEdited = parts();
+  openEdited.edited = ["PR_8"];
+  const stopped = await run(fakeGh(openEdited));
+  assert.deepEqual([stopped.state, stopped.state_reasons, stopped.pull_requests.current], ["stopped", ["untrusted_open_pull_request"], null]);
+
+  // Without the edit lookup nothing is known of either body.
+  const unknown = await run(fakeGh(parts(), { graphql: "fail" }));
+  assert.deepEqual([unknown.state, unknown.state_reasons, unknown.pull_requests.current], ["stopped", ["multiple_pull_requests"], null]);
+  assert.deepEqual(unknown.pull_requests.linked.map((item) => item.reasons), [["body_edit_status_unknown"], ["body_edit_status_unknown"]]);
 });
 
 test("an Issue whose mentions cannot be read is an error, not an Issue without pull requests", async () => {

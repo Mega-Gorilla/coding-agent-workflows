@@ -399,11 +399,33 @@ test("an open pull request that cannot be trusted stops the Issue, also next to 
 });
 
 // Which reasons a merged part may have is one list in status.mjs
-// (REASONS_A_MERGED_PART_MAY_HAVE). It is empty: whether an edited body
-// should keep a merged one from counting was not decided when this was
-// written (Issue #45).
-test("a merged pull request that cannot be trusted is no part that is done", () => {
-  for (const [pull, reasons] of UNTRUSTED) {
+// (REASONS_A_MERGED_PART_MAY_HAVE): an edited body, and no other.
+test("a merged part whose body was edited still counts, and the edit is reported", () => {
+  const edited = { body_edited: true };
+  const withOpen = linkedTo(merged(21, "partial", edited), opened(23));
+  assert.deepEqual([withOpen.state, withOpen.state_reasons, withOpen.next], ["pull_request_open", ["open_pull_request"], "pull_request"]);
+  assert.equal(withOpen.pull_requests.current, 23);
+  // The Skill tells the user of the edit from what is listed here.
+  assert.deepEqual(withOpen.pull_requests.linked.map((item) => [item.number, item.state, item.trusted, item.reasons]), [[21, "merged", false, ["body_edited"]], [23, "open", true, []]]);
+
+  const alone = linkedTo(merged(21, "partial", edited), merged(22));
+  assert.deepEqual([alone.state, alone.state_reasons, alone.next], ["waiting_start", ["merged_pull_request"], "start"]);
+  assert.deepEqual(linkedTo(merged(21, "partial", edited), merged(22, "partial", edited), opened(24)).pull_requests.current, 24);
+
+  // The edit excuses nothing else: not another scope, not a second reason,
+  // and not an open one that was edited.
+  for (const [label, mentions, reasons] of [
+    ["edited and whole", [merged(21, "full", edited), opened(23)], ["multiple_pull_requests"]],
+    ["edited and of a fork", [merged(21, "partial", { ...edited, is_cross_repository: true }), opened(23)], ["multiple_pull_requests"]],
+    ["edited and open", [merged(21, "partial", edited), opened(23, "partial", edited)], ["untrusted_open_pull_request"]],
+  ]) {
+    const result = linkedTo(...mentions);
+    assert.deepEqual([result.state, result.state_reasons, result.pull_requests.current], ["stopped", reasons, null], label);
+  }
+});
+
+test("a merged pull request that cannot be trusted for another reason is no part that is done", () => {
+  for (const [pull, reasons] of UNTRUSTED.filter(([, reasons]) => reasons[0] !== "body_edited")) {
     const withOpen = linkedTo(merged(21, "partial", pull), opened(23));
     assert.equal(withOpen.state, "stopped", reasons.join());
     assert.deepEqual(withOpen.state_reasons, ["multiple_pull_requests"], reasons.join());
@@ -417,6 +439,8 @@ test("a merged pull request that cannot be trusted is no part that is done", () 
     const single = linkedTo(merged(21, "partial", pull));
     assert.deepEqual([single.state, single.state_reasons], ["waiting_start", ["merged_pull_request"]], reasons.join());
   }
+  // Five reasons are left: whether a body was edited must be known.
+  assert.equal(UNTRUSTED.filter(([, reasons]) => reasons[0] !== "body_edited").length, 5);
 });
 
 test("one merged or closed linked pull request is listed, and the Issue waits for its start", () => {
