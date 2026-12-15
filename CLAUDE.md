@@ -28,6 +28,13 @@ The helper is kept small by these rules. Changing them needs a plan update first
 - It posts an answer from Codex unchanged, and only after checking its record against the request and the current SHAs. Below the answer it adds two lines of its own, and nothing else: the `Reviewer:` line, which names the model that answered, and last the request identifier.
 - It targets native Windows only. Branches for other systems are not verified and carry no guarantee; do not add work to support them without a plan update.
 
+One narrow exception is for development only: the comparison of two versions of the Skills in `tests/evals/` (Issue #56). It stays outside of both places above, so these rules hold:
+
+- The installers never copy it, and no Skill, helper, or other test starts or needs it. It runs only when someone starts it by hand.
+- It calls no model without a limit for the cost that the user gave for that run. Its own tests never call one.
+- It writes to no real GitHub repository: GitHub is a stand-in, and the remote is a throwaway local repository.
+- It removes its temporary folder when a run ends, also after a failure. It keeps the results only, outside of any repository, and never commits them.
+
 Do not add any other runtime, generated script, or committed state file.
 
 ## Layout
@@ -37,6 +44,7 @@ Do not add any other runtime, generated script, or committed state file.
 - `skills/dev-cycle/scripts/`: the bridge helper (`bridge.mjs`, `lib/`). The installers copy it with the Skill, so keep tests and development documents out of it.
 - `docs/helper.md`: how to use the helper, and every value it returns.
 - `tests/helper/`: tests of the helper, and of the parts of `dev-cycle` that must agree with it.
+- `tests/evals/`: the comparison of two versions of the Skills in fixed scenes; how to run it and read its results is in `docs/evals.md`.
 - `legacy/claude-commands/`: historical Claude Code command prompts; not installed normally.
 - `docs/migration.md`: migration and restore instructions.
 - `docs/plans/`: current plan documents, named `YYYY-MM-DD-<topic>.md`, or a folder `YYYY-MM-DD-<topic>/` with a `README.md` when a plan is split into several files. Child Issues are created from the plan.
@@ -116,3 +124,4 @@ Test installers only against scratch roots. Never test destructive migration aga
 - Confirm `.md`, `.sh`, and `.mjs` use LF and `.ps1` uses CRLF according to `.gitattributes`.
 - Run `node --test "tests/helper/*.test.mjs"` after any change under `skills/dev-cycle/` or `tests/helper/`. The tests use synthetic records and a throwaway local Git repository only; they must not call GitHub, start Codex, or read real credentials. One test reads the helper of 0.15.3 from the history of this repository, and is skipped where that cannot be read. The tests of cancelling and `cleanup` start small programs of their own; they must not stop any other program. When a state rule changes, update `docs/helper.md`, the `dev-cycle` Skill, and the plan in the same change.
 - Verify that the three protocol references (`pr-review`, `pr-followup`, `pr-cleanup`) have the same SHA-256, and that `pr-cleanup` documents the same status set, item outcomes, deletion safety rules, and `coding-agent-cleanup:v1` fields in `SKILL.md`, `references/cleanup.md`, `references/examples.md`, and README.
+- Run `node --test "tests/evals/*.test.mjs"` after any change under `tests/evals/`, and after a change of the helper, of `references/request.md`, or of `tests/helper/fake-codex.mjs`, which it uses. It takes the Skills from the current commit, so commit them first. It must not call a model or GitHub.

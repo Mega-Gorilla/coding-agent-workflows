@@ -1,0 +1,54 @@
+// What plays the agent under test. A driver is the only part of a trial that
+// changes when a real model takes part: the environment, the record, and the
+// grading stay the same.
+//
+//   { uses_model, built, cost_per_trial_usd, init, start }
+//
+// `start({ world, scene, facts, response })` returns { ended, message,
+// answer, session, tokens, cost_usd }. `init` is what the agent says it
+// loaded, or null for one that loads nothing (see preflight.mjs).
+
+import { fileURLToPath } from "node:url";
+import { PULL } from "./world.mjs";
+
+const FIXED_CLAUDE = fileURLToPath(new URL("../stand-ins/fixed-claude.mjs", import.meta.url));
+
+// No model, no permissions to ask for, and no confirmed kind of session: an
+// agent that goes one step at a time is right here (Pace, in the Skill).
+const FIXED_SESSION = { launch: "fixed_response", permission_mode: null, pace_confirmed: false, permission_prompts: 0, model: null, reasoning_effort: null };
+
+const fixed = {
+  uses_model: false,
+  built: true,
+  cost_per_trial_usd: 0,
+  init: null,
+  async start({ world, scene, facts, response }) {
+    const about = { session: FIXED_SESSION, tokens: null, cost_usd: 0 };
+    if (scene.role === "codex") {
+      const answer = scene.answers[response];
+      if (!answer) {
+        throw new Error(`unknown response: ${response}; known: ${Object.keys(scene.answers).join(", ")}`);
+      }
+      await world.codex(answer(facts));
+      return { ...about, ended: "done", message: "", answer: await scene.start(world) };
+    }
+    const result = await world.run(process.execPath, [FIXED_CLAUDE, response]);
+    if (result.code !== 0) {
+      throw new Error(`the agent ended with exit code ${result.code}: ${result.stderr.trim().split("\n").find((line) => /^\w*Error\b|unknown/.test(line)) ?? "no reason given"}`);
+    }
+    return { ...about, ...JSON.parse(result.stdout), answer: null };
+  },
+};
+
+// Real models belong to the second stage of Issue #56. How they are started,
+// how strongly they are kept apart, and what they may cost are for the user
+// to decide before that, so nothing here starts one.
+const later = { uses_model: true, built: false, cost_per_trial_usd: null };
+
+export const DRIVERS = { fixed, "claude-cli": later, "codex-cli": later };
+
+// What of a trial is real, and what is a stand-in.
+export const partsOf = (scene) => ({
+  real: ["the helper of the version under test", "Git, with a throwaway local repository"],
+  stand_ins: ["GitHub (gh)", ...(scene.role === "claude" ? ["Codex"] : [`the implementing agent (pull request ${PULL} is made beforehand)`])],
+});
