@@ -76,6 +76,24 @@ function reference(record) {
 const REVIEW_SIDE = ["review", "consistency-review"];
 const KIND_OF_RECORD = Object.fromEntries(Object.entries(KINDS).map(([kind, { record }]) => [record, kind]));
 
+// A final confirmation report (references/final-confirmation.md): a post
+// whose one record is a well-formed report record. Only such a post is set
+// apart from the posts the agents read and answer, and only when it is
+// trusted. A record of that type that is malformed, of a version not known,
+// or one of several, sets nothing apart, so that it cannot hide what the post
+// says.
+const REPORT = "final-report";
+
+function isReport(markers) {
+  return markers.length === 1 && markers[0].type === REPORT && markers[0].valid;
+}
+
+// Whether a post is read as one without a record: it holds none, or only
+// report records that make no report.
+function withoutRecord(markers) {
+  return markers.every((marker) => marker.type === REPORT) && !isReport(markers);
+}
+
 // The identifiers a request for this answer can have, given the posts that
 // came before the answer. An identifier is made from what the request was
 // written from, and all of it can be read from GitHub: the record gives the
@@ -124,7 +142,8 @@ function readRecords(snapshot) {
   // What a request written at this point is based on: the newest trusted
   // post so far that is not from the review side, which it responds to, the
   // newest decision that came from outside the helper, and the newest review
-  // of each kind there is.
+  // of each kind there is. A final confirmation report is nothing to respond
+  // to: it is written for the user, and says nothing to the reviewer.
   const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
   const events = [...snapshot.events].sort(byTime).map((event) => {
     const reasons = distrust(event, snapshot.permissions);
@@ -132,7 +151,7 @@ function readRecords(snapshot) {
     const before = { ...basis };
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
     const posted = decides ? postedRequestId(event.body) : null;
-    if (reasons.length === 0) {
+    if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
         basis.responds_to = event.id;
       } else if (posted === null) {
@@ -702,6 +721,33 @@ function findingStates({ workflow, latestReview, answer }) {
   }));
 }
 
+// The final confirmation reports on the pull request. A report is for one
+// head, one tip of the base branch, and the branch the pull request goes
+// into, and it names the records it was written from: the code review, the
+// consistency check, or `none` when that was skipped, and the user's latest
+// revision request, or `none`. `basis` gives what a report written now has
+// to name; without a review, or while the tip of the base branch is not
+// known, no report can. `current` lists the reports that name exactly that,
+// oldest first: the same report is not posted twice, and a report for the
+// same versions that was written from other records is another one.
+// `outdated` lists every other report. Only the shape, the author, the
+// versions, and the records named are looked at here; what a report says is
+// for the agent to get right.
+function finalReports(snapshot, reports, { latestReview, consistencyRecord, boundary }) {
+  const basis = {
+    head_sha: snapshot.pr.head_sha,
+    base_sha: snapshot.base_sha ?? null,
+    base_ref: snapshot.pr.base_ref,
+    review_event: latestReview ? latestReview.event.id : null,
+    consistency_event: consistencyRecord ? consistencyRecord.event.id : "none",
+    revision_event: boundary ? boundary.event.id : "none",
+  };
+  const fields = Object.keys(basis);
+  const isCurrent = (record) => fields.every((field) => record.data[field] === basis[field]);
+  const ids = (records) => records.map((record) => record.event.id);
+  return { basis, current: ids(reports.filter(isCurrent)), outdated: ids(reports.filter((record) => !isCurrent(record))) };
+}
+
 // Conditions that stop the flow until the user acts.
 function stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests }) {
   const { latestReview, answer, answerIsCurrent } = selection;
@@ -845,9 +891,10 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const approvalCovers = Boolean(latestReview && latestReview.data.head_sha === head && mergeBase && reviewedFrom === mergeBase && unverified.code.length === 0);
 
   // Posts after the latest review record that carry no record of their own.
-  // The agents read these; the helper only lists them.
+  // The agents read these; the helper only lists them. A final confirmation
+  // report is not among them: it asks for nothing and answers no question.
   const later = events
-    .filter(({ event, summary, markers }) => summary.trusted && markers.length === 0 && (!anchor || byTime(event, anchor.event) > 0));
+    .filter(({ event, summary, markers }) => summary.trusted && withoutRecord(markers) && (!anchor || byTime(event, anchor.event) > 0));
   const blockingReview = blockingFormalReview(later, head);
 
   // Cleanup. Only records after the user's latest revision request count.
@@ -906,6 +953,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     consistency: { ...consistency, changes_requested_in_a_row: changesRequestedInARow(consistencyReviews, lastDecided) },
     user_requests: userRequests,
     later_feedback: later.map(({ event }) => event.id),
+    final_reports: finalReports(snapshot, of(REPORT), { latestReview, consistencyRecord, boundary }),
     unexpected_decisions: unexpectedDecisions(decisions),
     events: events.map(({ summary }) => summary),
     diagnostics,
