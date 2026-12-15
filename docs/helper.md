@@ -164,16 +164,16 @@ revision_event: none
 
 | `state` | 意味 | `next` |
 | --- | --- | --- |
-| `pull_request_open` | Issue が開いていて、結び付いた PR が 1 件だけで、開いていて、信頼できる。番号は `pull_requests.current` にある | `pull_request` |
-| `waiting_start` | Issue が開いていて、結び付いた開いている PR がない。理由は、結び付いた PR がない（`no_pull_request`）、1 件だけでマージ済み（`merged_pull_request`）、1 件だけで閉じている（`closed_pull_request`）のどれか | `start` |
+| `pull_request_open` | Issue が開いていて、結び付いた開いている PR が 1 件だけで、信頼できる。ほかに結び付いた PR があっても、どれも「マージ済みの一部」である（下の「結び付いた PR が 2 件以上ある場合」）。番号は `pull_requests.current` にある | `pull_request` |
+| `waiting_start` | Issue が開いていて、結び付いた開いている PR がない。理由は、結び付いた PR がない（`no_pull_request`）、マージ済み（`merged_pull_request`。1 件だけか、2 件以上で、どれも「マージ済みの一部」）、1 件だけで閉じている（`closed_pull_request`）のどれか | `start` |
 | `stopped` | ユーザーの対応が要る。理由は `state_reasons` にある | `user` |
 | `closed` | Issue が閉じている | `none` |
 
 | `state_reasons`（`stopped`） | 意味 |
 | --- | --- |
 | `user_request_waiting`、`user_request_declined` | Issue に、必須のユーザーへの依頼があり、回答待ちか、断られた |
-| `multiple_pull_requests` | 結び付いた PR が、状態にかかわらず 2 件以上ある。どれで続けるかと、マージ済みの PR が何をしたかは、ユーザーが決める |
-| `untrusted_open_pull_request` | 結び付いた PR が 1 件だけで、開いていて、信頼できない。理由は `pull_requests.linked` の `reasons` にある（下の「PR の信頼」） |
+| `multiple_pull_requests` | 結び付いた PR が 2 件以上あり、開いている PR が 2 件以上あるか、開いていない PR の中に「マージ済みの一部」でないものがある。どれで続けるかと、それらの PR が何をしたかは、ユーザーが決める |
+| `untrusted_open_pull_request` | 結び付いた開いている PR が 1 件だけで、信頼できない（ほかの PR は、あっても「マージ済みの一部」だけ）。理由は `pull_requests.linked` の `reasons` にある（下の「PR の信頼」） |
 | `events_incomplete` | Issue のコメントを最後まで読めなかった。`issue_version` は `null` になる。回答待ちなど、ほかの理由と一緒に返ることがある。読めなかった部分に回答があるかもしれないので、`dev-cycle` は、依頼を示し直さず、結果も記録しない |
 | `pull_requests_incomplete` | Issue のタイムラインを最後まで読めなかった |
 
@@ -194,7 +194,18 @@ revision_event: none
 - **見直しでの使い方** — `dev-cycle` の見直し（Rework）は、案に書く Issue の版と、合意の後の照合に、この値を使います（[#64](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/64)）。案を出すとき、直す前、Issue に書き込む直前（反対された案を Issue から戻す編集も含みます）、push の直前に、その Issue を対象に `status` を実行して照らします。案には、版と一緒に、本文を除いた版も書きます。タイトルだけの変更と、実装方針の記録の編集でも版が変わるので、案を出し直します。版が `null` の場合は、合意が続いているとはみなさず、Issue を編集しません。版が同じことは、続けてよいことを意味しません。Issue が閉じている場合（`target.state`）と、必須の依頼が回答待ちか断られた場合（`state_reasons` の `user_request_waiting`、`user_request_declined`）は、版が変わらないので、Skill が状態を別に確かめて止まります。記録のないコメントでも版は変わらないので、Claude が読んで判断します。その投稿を信頼できるかは、`events` の `trusted` で分かります（push 権限のない投稿者、bot、編集された投稿などは、信頼しません）。自分で本文を編集した後に、ほかに何も変わっていないことは、`issue_version_without_body` が案に書いた値のままであることで確かめます。本文は、書いたとおりであることと、編集の履歴に、ほかの編集がないことを、Claude が GitHub で確かめます。`user_requests` の `for_current_version` は、本文の編集だけで `false` に変わるので、この確かめには使いません。ヘルパーは、合意が続いているかも、コメントの意味も決めません。決めるのは Skill です。
 - **読み取りの途中の変化** — Issue を最初に読み、コメントとタイムラインを読んだ後に、Issue とコメントの一覧をもう一度読みます。開閉の状態とその理由、タイトル、本文のどれかが変わっていた場合と、コメントが加わった、編集された（`updated_at` が変わった）、消された場合は、最初から読み直します。3 回続けて変わった場合は、エラー（`changed_while_reading`）にします。
 - **結び付いた PR** — Issue のタイムラインにある言及（`cross-referenced`）から、同じリポジトリの PR を候補にします。本文に、この Issue を指す結び付きの記録がある PR だけを、全体を読んで `linked` に入れます。その記録の形が正しくない場合と、同じ Issue の記録が 2 つある場合も、`linked` に入れます（`scope` は `null`。下の「PR の信頼」）。それ以外の言及（親の Epic としての言及、`Refs #23` など）は `mentioned` に入れるだけです。
-- **PR の信頼** — フォークからの PR（`fork`）、push 権限のない作者の PR（`author_no_push_permission`、確かめられなければ `author_permission_unverified`）、bot の PR（`author_is_bot`）は、信頼しません。PR を作った後に本文が編集された PR（`body_edited`。GraphQL で確かめられなければ `body_edit_status_unknown`）と、この Issue の記録を使えない PR（`link_record_unusable`）も、信頼しません。結び付きの記録が、PR を作った人の書いたものとは限らないためです。PR の本文を編集できる権限は、リポジトリに push できる権限とは別です。
+- **結び付いた PR が 2 件以上ある場合** — Issue を複数の PR に分けて実装する場合のための決まりです。「マージ済みの一部」は、マージ済みで、結び付きの記録の `scope` が `partial` で、信頼できる PR（下の「PR の信頼」）です。
+
+  | 結び付いた PR | `state` | 理由 |
+  | --- | --- | --- |
+  | 開いている PR が 1 件で、信頼できる。ほかは、どれもマージ済みの一部 | `pull_request_open`（`current` は開いている PR） | `open_pull_request` |
+  | 開いている PR がなく、どれもマージ済みの一部 | `waiting_start` | `merged_pull_request` |
+  | 開いている PR が 1 件で、信頼できない。ほかは、どれもマージ済みの一部 | `stopped` | `untrusted_open_pull_request` |
+  | 開いている PR が 2 件以上ある | `stopped` | `multiple_pull_requests` |
+  | 開いていない PR の中に、閉じた未マージの PR、`scope` が `full` か `plan` のマージ済みの PR、信頼できないマージ済みの PR がある | `stopped` | `multiple_pull_requests` |
+
+  止まった場合も、`pull_requests.linked` に、それぞれの PR の状態、`scope`、信頼できるかと理由を返します。結び付いた PR が 1 件だけの場合の動きは、変わりません（マージ済みか閉じた PR が 1 件だけなら、`scope` と信頼にかかわらず、開始待ちです）。package 0.15.2 までは、結び付いた PR が 2 件以上あると、状態にかかわらず止まりました。
+- **PR の信頼** — フォークからの PR（`fork`）、push 権限のない作者の PR（`author_no_push_permission`、確かめられなければ `author_permission_unverified`）、bot の PR（`author_is_bot`）は、信頼しません。PR を作った後に本文が編集された PR（`body_edited`。GraphQL で確かめられなければ `body_edit_status_unknown`）と、この Issue の記録を使えない PR（`link_record_unusable`）も、信頼しません。結び付きの記録が、PR を作った人の書いたものとは限らないためです。PR の本文を編集できる権限は、リポジトリに push できる権限とは別です。マージ済みの PR も、同じ条件で確かめます。本文が編集されたマージ済みの PR は、「マージ済みの一部」に数えません。
 - **読めなかった場合** — GitHub を読めなかった場合は、終了コード 1 のエラーにします。PR がないとはみなしません。記録（依頼の記録や実装方針の記録など）を持つコメントの投稿者について、push 権限を確かめられなかった場合も、同じエラーにします。その記録を使うかどうかが決まらず、状態も版も決まらないためです。
 - **版を返さない場合** — コメントの一覧を最後まで読めなかった場合だけ、`issue_version` を `null` にします。タイムラインだけが上限で切れた場合は、コメントはすべて読めているので、版を返します（状態は `pull_requests_incomplete` で止まります）。
 - **Issue の記録** — Issue のコメントで使う記録は、ユーザーへの依頼（`head_sha` が Issue の版のもの）と、実装方針の記録だけです。`head_sha` が SHA の依頼（`not_an_issue_version`）と、ほかの記録（`record_not_for_issue`）は使わず、`diagnostics` に出します。信頼の決まりは、PR の場合と同じです。

@@ -298,35 +298,124 @@ test("only a pull request with a link record for the Issue is linked to it", () 
   assert.deepEqual(result.pull_requests.mentioned.map((item) => [item.number, item.state]), [[16, "merged"], [20, "open"]]);
 });
 
-test("two linked pull requests, whatever their state, or an open one that cannot be trusted, stop the Issue", () => {
-  const two = state([], { mentions: [mention(21, { body: link(45) }), mention(22, { body: link(45), draft: true })] });
-  assert.equal(two.state, "stopped");
-  assert.deepEqual(two.state_reasons, ["multiple_pull_requests"]);
-  assert.equal(two.state_without_stop, "pull_request_open");
-  assert.equal(two.pull_requests.current, null);
+// The ways a linked pull request cannot be trusted, each with its reason.
+const UNTRUSTED = [
+  [{ is_cross_repository: true }, ["fork"]],
+  [{ author: "outsider" }, ["author_no_push_permission"]],
+  [{ author: "stranger" }, ["author_permission_unverified"]],
+  [{ author: "helper[bot]", author_type: "Bot" }, ["author_is_bot"]],
+  // Its link record may not be the one its author wrote.
+  [{ body_edited: true }, ["body_edited"]],
+  [{ body_edited: null }, ["body_edit_status_unknown"]],
+];
+const merged = (number, scope = "partial", pull = {}) => mention(number, { body: link(45, scope), state: "merged", ...pull });
+const opened = (number, scope = "partial", pull = {}) => mention(number, { body: link(45, scope), ...pull });
+const linkedTo = (...mentions) => state([], { mentions });
 
-  // A merged part and an open one: the user says which to go on with, and
-  // what the merged one did.
-  const parts = state([], { mentions: [mention(21, { body: link(45), state: "merged" }), mention(23, { body: link(45, "full") })] });
-  assert.deepEqual(parts.state_reasons, ["multiple_pull_requests"]);
-  assert.equal(parts.pull_requests.current, null);
-  const done = state([], { mentions: [mention(21, { body: link(45), state: "merged" }), mention(22, { body: link(45), state: "closed" })] });
-  assert.deepEqual(done.state_reasons, ["multiple_pull_requests"]);
-  assert.equal(done.state_without_stop, "waiting_start");
-
-  for (const [pull, reasons] of [
-    [{ is_cross_repository: true }, ["fork"]],
-    [{ author: "outsider" }, ["author_no_push_permission"]],
-    [{ author: "stranger" }, ["author_permission_unverified"]],
-    [{ author: "helper[bot]", author_type: "Bot" }, ["author_is_bot"]],
-    // Its link record may not be the one its author wrote.
-    [{ body_edited: true }, ["body_edited"]],
-    [{ body_edited: null }, ["body_edit_status_unknown"]],
+test("next to merged parts, the Issue goes on with its one open pull request", () => {
+  for (const [label, mentions, current] of [
+    ["one merged part", [merged(21), opened(23, "full")], 23],
+    ["two merged parts", [merged(21), merged(22), opened(24)], 24],
+    // The open one need not be the newest.
+    ["an open one before the merged part", [opened(20, "partial", { draft: true }), merged(21)], 20],
   ]) {
-    const result = state([], { mentions: [mention(21, { body: link(45), ...pull })] });
+    const result = linkedTo(...mentions);
+    assert.equal(result.state, "pull_request_open", label);
+    assert.deepEqual(result.state_reasons, ["open_pull_request"], label);
+    assert.equal(result.next, "pull_request", label);
+    assert.equal(result.pull_requests.current, current, label);
+    assert.ok(!("state_without_stop" in result), label);
+  }
+  // Every linked one is still listed, with what its record says.
+  assert.deepEqual(linkedTo(merged(21), merged(22), opened(24)).pull_requests.linked.map((item) => [item.number, item.state, item.scope, item.trusted]), [
+    [21, "merged", "partial", true],
+    [22, "merged", "partial", true],
+    [24, "open", "partial", true],
+  ]);
+  // A required request that waits stops it all the same.
+  const current = version([]);
+  const waiting = state([userRequest("waiting", { head_sha: current, workflow_id: "none" })], { mentions: [merged(21), opened(23)] });
+  assert.deepEqual([waiting.state, waiting.state_reasons, waiting.state_without_stop], ["stopped", ["user_request_waiting"], "pull_request_open"]);
+});
+
+test("merged parts alone leave the Issue waiting for its start", () => {
+  for (const mentions of [[merged(21), merged(22)], [merged(21), merged(22), merged(24)]]) {
+    const result = linkedTo(...mentions);
+    assert.equal(result.state, "waiting_start");
+    assert.deepEqual(result.state_reasons, ["merged_pull_request"]);
+    assert.equal(result.next, "start");
+    assert.equal(result.pull_requests.current, null);
+    assert.equal(result.pull_requests.linked.length, mentions.length);
+  }
+});
+
+test("two open pull requests stop the Issue, whatever else is linked", () => {
+  for (const mentions of [[opened(21), opened(22, "partial", { draft: true })], [merged(20), opened(21), opened(22)]]) {
+    const two = linkedTo(...mentions);
+    assert.equal(two.state, "stopped");
+    assert.deepEqual(two.state_reasons, ["multiple_pull_requests"]);
+    assert.equal(two.state_without_stop, "pull_request_open");
+    assert.equal(two.next, "user");
+    assert.equal(two.pull_requests.current, null);
+  }
+});
+
+test("next to another, a closed pull request, or a merged one that is no part, stops the Issue", () => {
+  const closed = (number) => mention(number, { body: link(45), state: "closed" });
+  for (const [label, mentions, without] of [
+    // What a merged one that did the whole left open is the user's to say.
+    ["merged whole and open", [merged(21, "full"), opened(23)], "pull_request_open"],
+    ["merged plan and open", [merged(21, "plan"), opened(23)], "pull_request_open"],
+    ["closed and open", [closed(21), opened(23)], "pull_request_open"],
+    ["merged part, closed, and open", [merged(20), closed(21), opened(23)], "pull_request_open"],
+    ["merged part and closed", [merged(21), closed(22)], "waiting_start"],
+    ["merged part and merged whole", [merged(21), merged(22, "full")], "waiting_start"],
+    ["two closed", [closed(21), closed(22)], "waiting_start"],
+    // A record that links nothing says nothing of a part.
+    ["merged with a malformed record and open", [mention(21, { body: marker("issue-link", { issue: 45, scope: "done" }), state: "merged" }), opened(23)], "pull_request_open"],
+  ]) {
+    const result = linkedTo(...mentions);
+    assert.equal(result.state, "stopped", label);
+    assert.deepEqual(result.state_reasons, ["multiple_pull_requests"], label);
+    assert.equal(result.state_without_stop, without, label);
+    assert.equal(result.next, "user", label);
+    assert.equal(result.pull_requests.current, null, label);
+  }
+});
+
+test("an open pull request that cannot be trusted stops the Issue, also next to merged parts", () => {
+  for (const [pull, reasons] of UNTRUSTED) {
+    const result = linkedTo(opened(21, "partial", pull));
     assert.deepEqual(result.state_reasons, ["untrusted_open_pull_request"], reasons.join());
     assert.deepEqual(result.pull_requests.linked[0].reasons, reasons);
     assert.equal(result.pull_requests.current, null);
+
+    const afterParts = linkedTo(merged(19), merged(20), opened(21, "partial", pull));
+    assert.equal(afterParts.state, "stopped", reasons.join());
+    assert.deepEqual(afterParts.state_reasons, ["untrusted_open_pull_request"], reasons.join());
+    assert.equal(afterParts.state_without_stop, "pull_request_open");
+    assert.equal(afterParts.pull_requests.current, null);
+  }
+});
+
+// Which reasons a merged part may have is one list in status.mjs
+// (REASONS_A_MERGED_PART_MAY_HAVE). It is empty: whether an edited body
+// should keep a merged one from counting was not decided when this was
+// written (Issue #45).
+test("a merged pull request that cannot be trusted is no part that is done", () => {
+  for (const [pull, reasons] of UNTRUSTED) {
+    const withOpen = linkedTo(merged(21, "partial", pull), opened(23));
+    assert.equal(withOpen.state, "stopped", reasons.join());
+    assert.deepEqual(withOpen.state_reasons, ["multiple_pull_requests"], reasons.join());
+    assert.equal(withOpen.pull_requests.current, null);
+    assert.deepEqual(withOpen.pull_requests.linked.map((item) => [item.number, item.trusted, item.reasons]), [[21, false, reasons], [23, true, []]]);
+
+    const alone = linkedTo(merged(21, "partial", pull), merged(22));
+    assert.deepEqual([alone.state, alone.state_reasons, alone.state_without_stop], ["stopped", ["multiple_pull_requests"], "waiting_start"], reasons.join());
+
+    // The only linked one, it is listed as before, and the Issue waits.
+    const single = linkedTo(merged(21, "partial", pull));
+    assert.deepEqual([single.state, single.state_reasons], ["waiting_start", ["merged_pull_request"]], reasons.join());
   }
 });
 
@@ -382,6 +471,16 @@ test("lists that could not be read to the end stop the Issue, and no version is 
   // read, so the version is known.
   assert.equal(mentions.pull_requests.current, 21);
   assert.equal(mentions.target.issue_version, version([]));
+
+  // Next to merged parts too: another open one may be among those not read.
+  const parts = state([], { mentions_truncated: true, mentions: [merged(20), opened(21)] });
+  assert.deepEqual([parts.state, parts.state_reasons, parts.state_without_stop, parts.next], ["stopped", ["pull_requests_incomplete"], "pull_request_open", "user"]);
+  assert.equal(parts.pull_requests.current, 21);
+  const alone = state([], { mentions_truncated: true, mentions: [merged(20), merged(21)] });
+  assert.deepEqual([alone.state, alone.state_reasons, alone.state_without_stop], ["stopped", ["pull_requests_incomplete"], "waiting_start"]);
+  const both = state([], { mentions_truncated: true, mentions: [merged(20, "full"), opened(21)] });
+  assert.deepEqual(both.state_reasons, ["pull_requests_incomplete", "multiple_pull_requests"]);
+  assert.equal(both.pull_requests.current, null);
 });
 
 test("a closed Issue is reported as closed, whatever else there is", () => {

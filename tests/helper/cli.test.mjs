@@ -381,6 +381,33 @@ test("a linked pull request whose body was edited is not gone on with", async ()
   assert.deepEqual(unknown.pull_requests.linked[0].reasons, ["body_edit_status_unknown"]);
 });
 
+test("an Issue goes on with its one open pull request next to a merged part, and stops at a merged one whose body was edited", async () => {
+  // Pull request 6 did a part of Issue 7 and was merged; 8 is open.
+  const linkBody = "## 対象 Issue\n\n- 実装対象: #7\n\n<!-- coding-agent-issue-link:v1\nissue: 7\nscope: partial\n-->";
+  const mentioned = (number, mergedAt) => ({
+    event: "cross-referenced",
+    source: { type: "issue", issue: { number, body: linkBody, state: mergedAt ? "closed" : "open", html_url: `https://github.com/example/project/pull/${number}`, pull_request: { merged_at: mergedAt }, repository: { full_name: "example/project" } } },
+  });
+  const parts = () => {
+    const table = issueRoutes({ timeline: [mentioned(6, "2026-01-01T00:00:00Z"), mentioned(8, null)] });
+    table[`${REPO}/pulls/6`] = { ...table[`${REPO}/pulls/8`], html_url: "https://github.com/example/project/pull/6", node_id: "PR_6", state: "closed", merged: true, head: { ref: "feat/issue-7-first", sha: HEAD, repo: { full_name: "example/project" } } };
+    return table;
+  };
+  const result = await run(fakeGh(parts()));
+  assert.equal(result.state, "pull_request_open");
+  assert.equal(result.next, "pull_request");
+  assert.equal(result.pull_requests.current, 8);
+  assert.deepEqual(result.pull_requests.linked.map((item) => [item.number, item.state, item.scope, item.trusted]), [[6, "merged", "partial", true], [8, "open", "partial", true]]);
+
+  const edited = parts();
+  edited.edited = ["PR_6"];
+  const stopped = await run(fakeGh(edited));
+  assert.equal(stopped.state, "stopped");
+  assert.deepEqual(stopped.state_reasons, ["multiple_pull_requests"]);
+  assert.deepEqual(stopped.pull_requests.linked.map((item) => [item.number, item.reasons]), [[6, ["body_edited"]], [8, []]]);
+  assert.equal(stopped.pull_requests.current, null);
+});
+
 test("an Issue whose mentions cannot be read is an error, not an Issue without pull requests", async () => {
   for (const broken of [{ [`${REPO}/issues/7/timeline`]: 500 }, { [`${REPO}/pulls/8`]: 502 }, { [`${REPO}/issues/7/comments`]: 500 }]) {
     await assert.rejects(run(fakeGh(issueRoutes({ extra: broken }))), (error) => error.code === "github", Object.keys(broken)[0]);

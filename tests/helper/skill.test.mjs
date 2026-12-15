@@ -559,7 +559,11 @@ test("an Issue as the target goes on only with the one pull request linked to it
     "never choose one yourself",
     // Before implementing from an Issue is built, a stop says what was
     // found, and asks the user how to go on.
-    "For `merged_pull_request`, read the body of that pull request and the report after its merge, and say which part of the Issue it did and what is left",
+    "For `merged_pull_request`, read the body of each merged pull request in `pull_requests.linked` and the report after its merge, and say which part of the Issue each did and what is left",
+    // Several linked ones stop the Issue only when the helper cannot tell
+    // which to go on with; merged parts are named, and do not.
+    "and which merged ones in `pull_requests.linked`, if any, did earlier parts of the Issue",
+    "`multiple_pull_requests` means that two or more are open, or that one that is not open is no merged part: closed without a merge, merged with another `scope` than `partial`, or not trusted",
     "For `closed_pull_request`, read the comments and the events around its closing, and say why it was closed",
     "Then ask the user how to go on",
     // No link record found is no proof that nothing has started.
@@ -582,7 +586,9 @@ test("an Issue as the target goes on only with the one pull request linked to it
   assert.ok(user.includes("Whatever other reasons there are, put no request to the user again and record nothing"));
   // README names every condition for going on from an Issue.
   const readme = await read("README.md");
-  assert.ok(readme.includes("Issueが開いていて、結び付いたPRが1件だけで、そのPRが開いていて信頼でき、ほかに止まる理由がなければ、そのPRで続けます"));
+  assert.ok(readme.includes("Issueが開いていて、結び付いた開いているPRが1件だけで、そのPRが信頼でき、ほかに止まる理由がなければ、そのPRで続けます"));
+  assert.ok(readme.includes("ほかに結び付いたPRがあっても、どれもマージ済みで、Issueの一部だけを実装したもの（`scope: partial`）で、信頼できれば、同じように続けます"));
+  assert.ok(readme.includes("開いているPRが2件以上あるとき、閉じた未マージのPRや、Issueの全体を実装したマージ済みのPRがほかにあるとき"));
   assert.ok(readme.includes("作った後に本文が編集されたPRは、本文を確かめてから、`/dev-cycle <PRの番号>`とPRを指定すれば続けられます"));
   for (const next of ["pull_request", "start", "user", "none"]) {
     assert.match(part, new RegExp(`^\\| \`${next}\` \\|`, "m"), next);
