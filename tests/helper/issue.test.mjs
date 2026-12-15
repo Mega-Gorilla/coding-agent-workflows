@@ -336,6 +336,11 @@ test("next to merged parts, the Issue goes on with its one open pull request", (
   const current = version([]);
   const waiting = state([userRequest("waiting", { head_sha: current, workflow_id: "none" })], { mentions: [merged(21), opened(23)] });
   assert.deepEqual([waiting.state, waiting.state_reasons, waiting.state_without_stop], ["stopped", ["user_request_waiting"], "pull_request_open"]);
+  // The stop names no pull request, and the edit of a merged part is still
+  // there for the Skill to tell.
+  const edited = state([userRequest("waiting", { head_sha: current, workflow_id: "none" })], { mentions: [merged(21, "partial", { body_edited: true }), opened(23)] });
+  assert.deepEqual([edited.state_reasons, edited.next], [["user_request_waiting"], "user"]);
+  assert.deepEqual(edited.pull_requests.linked.map((item) => [item.number, item.reasons]), [[21, ["body_edited"]], [23, []]]);
 });
 
 test("merged parts alone leave the Issue waiting for its start", () => {

@@ -175,7 +175,7 @@ revision_event: none
 | `multiple_pull_requests` | 結び付いた PR が 2 件以上あり、開いている PR が 2 件以上あるか、開いていない PR の中に「マージ済みの一部」でないものがある。どれで続けるかと、それらの PR が何をしたかは、ユーザーが決める |
 | `untrusted_open_pull_request` | 結び付いた開いている PR が 1 件だけで、信頼できない（ほかの PR は、あっても「マージ済みの一部」だけ）。理由は `pull_requests.linked` の `reasons` にある（下の「PR の信頼」） |
 | `events_incomplete` | Issue のコメントを最後まで読めなかった。`issue_version` は `null` になる。回答待ちなど、ほかの理由と一緒に返ることがある。読めなかった部分に回答があるかもしれないので、`dev-cycle` は、依頼を示し直さず、結果も記録しない |
-| `pull_requests_incomplete` | Issue のタイムラインを最後まで読めなかった |
+| `pull_requests_incomplete` | Issue のタイムラインを最後まで読めなかった。読めなかった部分に、この Issue の PR があるかもしれない。読めた範囲に続けられる PR があっても（`current`）、`dev-cycle` は自分では進まず、どの PR で続けるかをユーザーに尋ねる |
 
 | 項目 | 内容 |
 | --- | --- |
@@ -204,7 +204,7 @@ revision_event: none
   | 開いている PR が 2 件以上ある | `stopped` | `multiple_pull_requests` |
   | 開いていない PR の中に、閉じた未マージの PR、`scope` が `full` か `plan` のマージ済みの PR、本文の編集のほかの理由で信頼できないマージ済みの PR がある | `stopped` | `multiple_pull_requests` |
 
-  止まった場合も、進む場合も、`pull_requests.linked` に、それぞれの PR の状態、`scope`、信頼できるかと理由を返します。本文が編集されたマージ済みの PR は、マージ済みの一部に数えても、`trusted` は `false`、`reasons` は `body_edited` のまま返ります。`dev-cycle` は、編集されていることをユーザーに伝えます。結び付いた PR が 1 件だけの場合の動きは、変わりません（マージ済みか閉じた PR が 1 件だけなら、`scope` と信頼にかかわらず、開始待ちです）。package 0.15.2 までは、結び付いた PR が 2 件以上あると、状態にかかわらず止まりました。
+  止まった場合も、進む場合も、`pull_requests.linked` に、それぞれの PR の状態、`scope`、信頼できるかと理由を返します。本文が編集されたマージ済みの PR は、マージ済みの一部に数えても、`trusted` は `false`、`reasons` は `body_edited` のまま返ります。`dev-cycle` は、編集されていることを、PR の番号と一緒にユーザーに伝えます。ほかの理由で止まった場合（必須の依頼の回答待ちなど）も、伝えます。結び付いた PR が 1 件だけの場合の動きは、変わりません（マージ済みか閉じた PR が 1 件だけなら、`scope` と信頼にかかわらず、開始待ちです）。package 0.15.2 までは、結び付いた PR が 2 件以上あると、状態にかかわらず止まりました。
 - **PR の信頼** — フォークからの PR（`fork`）、push 権限のない作者の PR（`author_no_push_permission`、確かめられなければ `author_permission_unverified`）、bot の PR（`author_is_bot`）は、信頼しません。PR を作った後に本文が編集された PR（`body_edited`。GraphQL で確かめられなければ `body_edit_status_unknown`）と、この Issue の記録を使えない PR（`link_record_unusable`）も、信頼しません。結び付きの記録が、PR を作った人の書いたものとは限らないためです。PR の本文を編集できる権限は、リポジトリに push できる権限とは別です。マージ済みの PR も、同じ条件で確かめ、結果を返します。ただし、結び付いた PR が 2 件以上ある場合の判定では、マージ済みの PR の本文の編集（`body_edited`）は、止まる理由にしません。続ける先の開いている PR は、それ自体が信頼でき、レビューと最終確認を通るためです。編集されたかを確かめられない場合（`body_edit_status_unknown`）と、ほかの理由は、マージ済みの PR でも止まります。残る弱点は、マージ済みの PR の `scope` が `full` から `partial` に書き換えられると、「全部を実装したのに Issue が開いたまま」という異常に気付けなくなることです。
 - **読めなかった場合** — GitHub を読めなかった場合は、終了コード 1 のエラーにします。PR がないとはみなしません。記録（依頼の記録や実装方針の記録など）を持つコメントの投稿者について、push 権限を確かめられなかった場合も、同じエラーにします。その記録を使うかどうかが決まらず、状態も版も決まらないためです。
 - **版を返さない場合** — コメントの一覧を最後まで読めなかった場合だけ、`issue_version` を `null` にします。タイムラインだけが上限で切れた場合は、コメントはすべて読めているので、版を返します（状態は `pull_requests_incomplete` で止まります）。
