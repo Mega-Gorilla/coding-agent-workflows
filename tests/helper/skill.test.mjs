@@ -629,7 +629,11 @@ test("an Issue as the target goes on only with the one pull request linked to it
     "never choose one yourself",
     // Before implementing from an Issue is built, a stop says what was
     // found, and asks the user how to go on.
-    "For `merged_pull_request`, read the body of that pull request and the report after its merge, and say which part of the Issue it did and what is left",
+    "For `merged_pull_request`, read the body of each merged pull request in `pull_requests.linked` and the report after its merge, and say which part of the Issue each did and what is left",
+    // Several linked ones stop the Issue only when the helper cannot tell
+    // which to go on with; merged parts are named, and do not.
+    "and which merged ones in `pull_requests.linked`, if any, did earlier parts of the Issue; then take",
+    "`multiple_pull_requests` means that two or more are open, or that one that is not open is no merged part: closed without a merge, merged with another `scope` than `partial`, or not trusted for another reason than an edited body",
     "For `closed_pull_request`, read the comments and the events around its closing, and say why it was closed",
     "Then ask the user how to go on",
     // No link record found is no proof that nothing has started.
@@ -650,9 +654,25 @@ test("an Issue as the target goes on only with the one pull request linked to it
   const incomplete = user.indexOf("When they hold `events_incomplete`, deal with it first");
   assert.ok(incomplete >= 0 && incomplete < user.indexOf("For `user_request_waiting` and `user_request_declined`"));
   assert.ok(user.includes("Whatever other reasons there are, put no request to the user again and record nothing"));
+  // An edited body does not stop a merged part, so the user is told of it,
+  // at every `next`: a stop for another reason, such as a request that
+  // waits, would otherwise hide it. So the rule stands below the table, in
+  // no row of it.
+  const outside = part.split("\n").filter((line) => !line.startsWith("|")).join("\n");
+  assert.ok(outside.includes("Whatever `next` is, a stop included: for each merged pull request in `pull_requests.linked` whose `reasons` hold `body_edited`, tell the user its number and that its body was edited after it was opened"));
+  assert.ok(outside.includes("Telling it records nothing, so it is told also when the comments could not be read to the end"));
+  assert.ok(!part.split("\n").some((line) => line.startsWith("|") && line.includes("body_edited")));
+  // A timeline that could not be read to the end may hide another pull
+  // request: the one that was found is never gone on with by itself.
+  const unread = user.indexOf("For `pull_requests_incomplete`, the timeline could not be read to the end, so a pull request of the Issue may be among those not read");
+  assert.ok(unread > incomplete);
+  assert.ok(user.slice(unread).includes("ask the user which pull request to go on with, if any. Never go on from `pull_requests.current` yourself; go on with one only when the user runs `/dev-cycle` with it"));
   // README names every condition for going on from an Issue.
   const readme = await read("README.md");
-  assert.ok(readme.includes("Issueが開いていて、結び付いたPRが1件だけで、そのPRが開いていて信頼でき、ほかに止まる理由がなければ、そのPRで続けます"));
+  assert.ok(readme.includes("Issueが開いていて、結び付いた開いているPRが1件だけで、そのPRが信頼でき、ほかに止まる理由がなければ、そのPRで続けます"));
+  assert.ok(readme.includes("ほかに結び付いたPRがあっても、どれもマージ済みで、Issueの一部だけを実装したもの（`scope: partial`）なら、同じように続けます"));
+  assert.ok(readme.includes("マージ済みのPRは、作った後に本文が編集されていても、止まる理由にしません（編集されていることは伝えます）"));
+  assert.ok(readme.includes("開いているPRが2件以上あるとき、閉じた未マージのPRや、Issueの全体を実装したマージ済みのPRがほかにあるとき"));
   assert.ok(readme.includes("作った後に本文が編集されたPRは、本文を確かめてから、`/dev-cycle <PRの番号>`とPRを指定すれば続けられます"));
   for (const next of ["pull_request", "start", "user", "none"]) {
     assert.match(part, new RegExp(`^\\| \`${next}\` \\|`, "m"), next);

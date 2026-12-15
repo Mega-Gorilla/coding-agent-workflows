@@ -1045,6 +1045,22 @@ function linkTrust(pull, permissions, usable) {
   return { trusted: reasons.length === 0, reasons };
 }
 
+// The reasons of `linkTrust` that do not keep a merged pull request from
+// counting as a part that is done: an edited body, and no other. The open
+// one that the Issue goes on with must be trusted itself, and is reviewed
+// and confirmed, so a rewritten record of a merged one can do no more than
+// let that open one go on. The edit is still reported in its `reasons`.
+// Whether a body was edited must be known. This list is the one place to
+// change that.
+const REASONS_A_MERGED_PART_MAY_HAVE = new Set(["body_edited"]);
+
+// Whether a linked pull request is a part of the Issue that is done: it is
+// merged, its record says it did a part, and nothing but the reasons above
+// speaks against the record. Next to such ones, the Issue goes on by itself.
+function isMergedPart(pull) {
+  return pull.state === "merged" && pull.scope === "partial" && pull.reasons.every((reason) => REASONS_A_MERGED_PART_MAY_HAVE.has(reason));
+}
+
 // The state of an Issue: whether it is open, its version, the pull requests
 // linked to it, and the requests to the user posted on it. The helper decides
 // neither the size nor the plan; that is for the Skill.
@@ -1132,8 +1148,12 @@ export function computeIssueStatus(snapshot) {
     }
   }
   const open = linked.filter((pull) => pull.state === "open");
-  const only = linked.length === 1 ? linked[0] : null;
-  const current = only && only.state === "open" && only.trusted ? only.number : null;
+  // With several linked ones, the Issue goes on by itself only when at most
+  // one is open and every other is a merged part. Which of two open ones to
+  // go on with, and what a closed one, a merged one that did the whole, or
+  // one whose record cannot be relied on means, is the user's to say.
+  const several = linked.length > 1 && (open.length > 1 || linked.some((pull) => pull.state !== "open" && !isMergedPart(pull)));
+  const current = open.length === 1 && open[0].trusted && !several ? open[0].number : null;
 
   const result = {
     schema: SCHEMA,
@@ -1168,11 +1188,9 @@ export function computeIssueStatus(snapshot) {
     // A pull request of this Issue may be among those not read.
     stops.push("pull_requests_incomplete");
   }
-  if (linked.length > 1) {
-    // Which one to go on with, and what the merged ones did, is the user's
-    // to say.
+  if (several) {
     stops.push("multiple_pull_requests");
-  } else if (only && only.state === "open" && !only.trusted) {
+  } else if (open.length === 1 && !open[0].trusted) {
     stops.push("untrusted_open_pull_request");
   }
   if (userRequests.some((request) => request.blocking && request.state === "waiting")) {
@@ -1182,8 +1200,9 @@ export function computeIssueStatus(snapshot) {
     stops.push("user_request_declined");
   }
   // Without a pull request that is open, the Issue waits for its start, and
-  // the reason says whether the one linked pull request was merged or closed.
-  const [state, reason] = open.length > 0 ? ["pull_request_open", "open_pull_request"] : ["waiting_start", only ? `${only.state}_pull_request` : "no_pull_request"];
+  // the reason says whether the linked ones were merged or closed. Several
+  // that do not stop the Issue are merged parts, all of them.
+  const [state, reason] = open.length > 0 ? ["pull_request_open", "open_pull_request"] : ["waiting_start", linked.length > 0 ? `${linked[0].state}_pull_request` : "no_pull_request"];
   if (stops.length > 0) {
     result.state = "stopped";
     result.state_reasons = stops;
