@@ -21,7 +21,7 @@ Match four things: the repository (`owner/name`), the number of the pull request
 1. **In this conversation.** When you started a session for this pull request here, its brief and the identifier that the app returned for it are here: that is the session.
 2. **In the app's list of sessions,** those started from this one first. A number of a pull request and a title are hints that give candidates. The list may leave out older and archived sessions, and need not show the repository or the branch. So a session that is not listed may still be there.
 3. **By one search** of the sessions, archived ones included, for the first line of the brief as it would be for this pull request (The brief, below), and for that line alone. Leave the worktree out of the search: it may be another one than the one you would guess. The result is a short excerpt for each session. Read that, and no conversation.
-4. **Is it the session that this brief started?** The search also finds sessions that only quote the brief: the one that wrote it, and any that read it in a note or a file. Take a hit only when the list says that another session started it, it is not the session that wrote the brief, all four things match, and no other hit is left. The worktree matches when the one in the excerpt is in `git worktree list`, with this branch, or `detached` at a commit of this pull request: where the branch was checked out elsewhere, the session works without one. Of the rest, the session itself knows best: the message to go on (below) has it compare the four with its own first message.
+4. **Is it the session that this brief started?** The search also finds sessions that only quote the brief: the one that wrote it, and any that read it in a note or a file. Take a hit only when the list says that another session started it, it is not the session that wrote the brief, all four things match, and no other hit is left. The worktree matches when the one in the excerpt is in `git worktree list` of this repository, `detached` or with this branch, at whatever commit: the session may have stopped with a commit that it did not push yet, and it checks its own commits when it goes on. Of the rest, the session itself knows best: the message to go on (below) has it compare the four with its own first message.
 
 A session that no brief started, and that only shows the same number, is often the one that wrote the pull request. While it is idle, it is no candidate. While it is working, it is one that you cannot match.
 
@@ -77,7 +77,7 @@ After the choice, and before the start, in a checkout of the repository:
 
 A dedicated session that takes up its work again, after a message to go on or after a stop, looks at its worktree first. The pull request may have moved while it stood still. Nothing is moved by itself here.
 
-1. Note the head of the pull request that you saw last in this conversation, from a `status` or your own push, before you fetch anything.
+1. Before the first `status` and the first fetch after the stop, note the head of the pull request that you saw last before it, from a `status` or your own push. A `status` that you ran since you took up the work again does not count: it would hide that the head moved. When you cannot tell that head, only the first case below is left.
 2. Run `status`, check the addresses of `origin`, run `git fetch origin`, and look at the `HEAD` of the worktree and at `git status --porcelain --untracked-files=all`.
 3. Go on only in one of these two cases:
    - `HEAD` is `target.head_sha`, and there are no changes;
@@ -154,7 +154,7 @@ invocation: <ユーザーの入力。そのまま写す>
 
 1. Compare the repository, the number, the branch, and the worktree with those of your first message. When one differs, or no brief started this session, do nothing, and answer only that.
 2. `invocation` has to hold an explicit `/dev-cycle` for this pull request, or for the Issue in `issue`. Otherwise do nothing, and say so.
-3. Run `status`, and check the Issue when `issue` names one. Then look at the worktree of the brief, as When the session goes on (above) says, before any other step.
+3. Do all of When the session goes on (above) for the worktree of the brief. It begins before the first `status`, and runs it. Then check the Issue when `issue` names one.
 4. The pace is the one that this `invocation` gives, as Pace in the Skill says, from now on: `1段階ずつ` holds also when the run went on by itself before, and without such words the pace is the usual one for this kind of session.
 5. Go on from what `status` returns. Repeat nothing that is done or under way. The message answers no request that waits: put it to the user again, in this chat.
 

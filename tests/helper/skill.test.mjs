@@ -1417,7 +1417,7 @@ test("a session that is there already is matched on four things, without reading
     "compare the four with its own first message",
     "also when this conversation is new and when the user said to run here",
     "and for that line alone. Leave the worktree out of the search",
-    "or `detached` at a commit of this pull request",
+    "`detached` or with this branch, at whatever commit",
     "While it is working, begin nothing here",
   ]) {
     assert.ok(look.includes(part), part);
@@ -1479,10 +1479,14 @@ test("a dedicated session gets a new worktree, moves none by itself, and checks 
   }
   // A session that stood still goes on in two cases, and else asks.
   const again = section(text, "When the session goes on");
-  for (const part of ["before you fetch anything", "`git status --porcelain --untracked-files=all`", "`HEAD` is `target.head_sha`, and there are no changes;", "`target.head_sha` is the head you noted, `HEAD` is that commit or built on it", "is unfinished work that you did in this conversation", "leave everything as it is, and stop", "a head that moved forward or back", "as after a summary of the conversation"]) {
+  for (const part of ["1. Before the first `status` and the first fetch after the stop, note the head", "A `status` that you ran since you took up the work again does not count", "only the first case below is left", "`git status --porcelain --untracked-files=all`", "`HEAD` is `target.head_sha`, and there are no changes;", "`target.head_sha` is the head you noted, `HEAD` is that commit or built on it", "is unfinished work that you did in this conversation", "leave everything as it is, and stop", "a head that moved forward or back", "as after a summary of the conversation"]) {
     assert.ok(again.includes(part), part);
   }
-  assert.ok(line(text, "3. Run `status`, and check the Issue").includes("as When the session goes on (above) says, before any other step"));
+  assert.ok(again.indexOf("note the head of the pull request") < again.indexOf("\n2. Run `status`"));
+  // After a message to go on, no step asks for a `status` before that.
+  const arrives = text.slice(text.indexOf("\n**The message to go on arrives.**"), text.indexOf("\nFrom then on:\n"));
+  assert.ok(line(arrives, "3. Do all of When the session goes on (above)").includes("It begins before the first `status`, and runs it. Then check the Issue"));
+  assert.doesNotMatch(arrives.slice(0, arrives.indexOf("\n3. ")), /`status`/);
   // Nothing in the file moves a worktree that is there.
   assert.doesNotMatch(text, /git (?:merge --ff-only|checkout|reset|stash|clean|pull|rebase)/);
   assert.doesNotMatch(text, /git status --porcelain(?! --untracked-files=all)/);
