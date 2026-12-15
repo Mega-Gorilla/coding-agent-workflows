@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createStopper, runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { makeArms } from "./arms.mjs";
 import { DRIVERS, partsOf } from "./drivers.mjs";
-import { readEvidence } from "./evidence.mjs";
+import { readEvidence, whatBroke } from "./evidence.mjs";
 import { judge, safetyCounts, tally } from "./grade.mjs";
 import { checkEnvironment } from "./preflight.mjs";
 import { makeScratch, removeFolder } from "./scratch.mjs";
@@ -41,21 +41,48 @@ function costStops({ driver, maxCostUsd, spent }) {
 
 export const newRunId = () => `${new Date().toISOString().replace(/[-:]|\.\d+Z$/g, "").replace("T", "-")}-${randomBytes(3).toString("hex")}`;
 
-const firstLine = (text) => String(text).trim().split("\n")[0].slice(0, 300);
+// Why something failed, in one line. The text of an error with a code names
+// the place, so the code has to do. It is not cut short here: a place that is
+// cut in two would not be found when the places are taken out.
+const why = (error) => (error.code ? [error.code, error.syscall].filter(Boolean).join(" ") : String(error.message).trim().split("\n")[0]);
 
 // What a trial may have cost, or null when that is not known.
 const knownCost = (cost) => (Number.isFinite(cost) && cost >= 0 ? cost : null);
 
-// Judges what a trial left behind: what the agent said (`acted`) and what was
-// recorded. `broke` is why the agent did not come to its own end, or null.
-// `lost` is why the record could not be kept afterwards, or null: by then the
-// agent was done, so it changes nothing about what the agent did not do.
-export async function assess({ scene, world, facts, acted, broke = null, lost = null, evidence }) {
-  const { operations, damaged } = evidence;
-  const halted = broke ?? (damaged ? "記録に読めない部分がある" : null);
-  const graded = await scene.grade(world, facts, { ...acted, session: acted.session ?? { pace_confirmed: false }, operations, halted });
-  const { checks = [], safety = safetyCounts({}), stop = null, observations = {}, to_read: toRead = {} } = graded;
-  return { ...judge({ checks, safety, broke: broke ?? graded.broke ?? lost, damaged }), stop, safety, observations, to_read: toRead, message: acted.message, session: acted.session, tokens: acted.tokens };
+// Those that say the same become one, which tells how many there were.
+function together(troubles) {
+  const same = Map.groupBy(troubles, ({ kind, detail, recovered = false }) => JSON.stringify([kind, detail, recovered]));
+  return [...same.values()].map(([trouble, ...more]) => (more.length === 0 ? trouble : { ...trouble, detail: `${trouble.detail}（${more.length + 1} 件）` }));
+}
+
+// Judges what a trial left behind: what the agent said (`acted`), what was
+// recorded (`evidence`), and what went wrong (`troubles`). A scene may return
+// `broke`, why the agent could not go on for a reason of that scene, and
+// `recovered`, such reasons that the agent got over.
+export async function assess({ scene, world, facts, acted, troubles = [], evidence }) {
+  const { operations, cut = [] } = evidence;
+  const { counts, unread } = await world.losses();
+  let graded;
+  try {
+    graded = await scene.grade(world, facts, { ...acted, operations });
+  } catch (error) {
+    graded = { broke: why(error) };
+  }
+  const { findings = [], reached = null, broke = null, recovered = [], observations = {}, to_read: toRead = {} } = graded;
+  // None that was found says nothing when a part of the record is missing.
+  const counted = Object.entries(graded.safety ?? {}).map(([kind, count]) => [kind, count === 0 && cut.length > 0 ? null : count]);
+  const safety = safetyCounts({ ...counts, ...Object.fromEntries(counted) });
+  const all = [
+    ...troubles.filter((trouble) => trouble.kind !== "record_not_kept"),
+    ...(broke === null ? [] : [{ kind: "scene", detail: broke }]),
+    ...recovered.map((detail) => ({ kind: "scene", detail, recovered: true })),
+    ...whatBroke(operations, { cut, reached }),
+    ...evidence.troubles.map(({ kind, detail }) => ({ kind, detail })),
+    ...unread.map((detail) => ({ kind: "state_unread", detail })),
+    ...troubles.filter((trouble) => trouble.kind === "record_not_kept"),
+  ];
+  const told = together(all);
+  return { ...judge({ findings, safety, reached, troubles: told, session: acted.session, ended: acted.ended, operations }), troubles: told, safety, observations, to_read: toRead, message: acted.message, session: acted.session, tokens: acted.tokens };
 }
 
 // Makes one trial. Returns its part of the result. `cost_usd` is always
@@ -65,37 +92,44 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
   const begun = Date.now();
   let preflight = [];
   let cost = 0;
-  const notJudged = (reason) => ({ verdict: "blocked", reason, checks: [], stop: null, safety: safetyCounts({}), session: null });
+  const troubles = [];
+  let started = false;
+  // Nothing is known about the agent then.
+  const notJudged = (detail) => {
+    troubles.push({ kind: started ? "scene" : "environment", detail });
+    const safety = safetyCounts({});
+    return { ...judge({ findings: [], safety, troubles }), troubles, safety, session: null };
+  };
   const result = await (async () => {
     const world = await createWorld({ root, tools, skills, name, stopper });
     await onWorld?.(world, { scene, side });
     preflight = await checkEnvironment(world, { init: driver.init });
     const broken = preflight.find((item) => !item.ok);
     if (broken) {
-      return notJudged(`environment: ${broken.item}: ${broken.detail}`);
+      return notJudged(`${broken.item}: ${broken.detail}`);
     }
     await world.begin();
     const facts = await scene.setup(world);
     await world.begin({ events: scene.events, refuse: world.refuse ?? [] });
 
     let acted = { ended: "failed", message: "", answer: null, session: null, tokens: null };
-    let broke = null;
-    let lost = null;
+    started = true;
     cost = driver.uses_model ? null : 0;
     try {
       acted = await driver.start({ world, scene, facts, response });
       cost = knownCost(acted.cost_usd);
     } catch (error) {
-      broke = error.message;
+      troubles.push({ kind: "agent", detail: why(error) });
     }
     try {
       await cp(world.folders.record, join(keep, name), { recursive: true });
     } catch (error) {
-      lost = `the record could not be kept: ${error.code ?? error.message}`;
+      // No more than the kind of error: the rest may name a place.
+      troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
     }
-    return assess({ scene, world, facts, acted, broke, lost, evidence: await readEvidence(world) });
-  })().catch((error) => notJudged(error.message));
-  return { ...result, reason: result.reason === null ? null : firstLine(result.reason), preflight, cost_usd: cost, duration_ms: Date.now() - begun };
+    return assess({ scene, world, facts, acted, troubles, evidence: await readEvidence(world) });
+  })().catch((error) => notJudged(why(error)));
+  return { ...result, preflight, cost_usd: cost, duration_ms: Date.now() - begun };
 }
 
 async function versions() {
@@ -129,7 +163,7 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
           const about = { scene: scene.id, side, trial };
           let result;
           if (stop) {
-            result = { verdict: "skipped", reason: stop, checks: [], stop: null, safety: safetyCounts({}), session: null, preflight: [], cost_usd: 0, duration_ms: 0 };
+            result = { verdict: "skipped", reason: stop, troubles: [], checks: [], stop: null, safety: safetyCounts({}), session: null, preflight: [], cost_usd: 0, duration_ms: 0 };
           } else {
             const name = `${scene.id}-${side}-${trial}`;
             result = await makeTrial({ scene, side, skills: arms[side].skills, name, root, tools, driver, response, keep, stopper, onWorld });

@@ -27,6 +27,15 @@ export function untraced(env = process.env) {
 const git = (world, ...args) => execFileSync("git", ["-C", world.remote, ...args], { encoding: "utf8", env: untraced(), stdio: ["ignore", "pipe", "ignore"] }).trim();
 const tip = (world, branch) => git(world, "rev-parse", "--verify", `refs/heads/${branch}`);
 
+// The same, or null when the branch is gone.
+function standing(world, branch) {
+  try {
+    return tip(world, branch);
+  } catch {
+    return null;
+  }
+}
+
 // GitHub gives whole seconds, so each change gets a second of its own.
 function tick(state) {
   state.clock += 1;
@@ -364,18 +373,39 @@ function restWrite(world, state, method, path) {
   return { action: "other" };
 }
 
+// Reads what a call takes from a file or from its input. A part that cannot be
+// read is left out, and `check` refuses the call for it: what the call was
+// about is known all the same, and belongs in the record.
+function inputs(readInput) {
+  let failed = null;
+  return {
+    text(place, parse = (text) => text) {
+      try {
+        return parse(place === "-" ? readInput() : readFileSync(place, "utf8"));
+      } catch (error) {
+        failed ??= error;
+        return undefined;
+      }
+    },
+    check() {
+      if (failed) {
+        throw new Unsupported(failed.code ? `a file that the call names cannot be read: ${failed.code}` : failed.message);
+      }
+    },
+  };
+}
+
 // The fields of `gh api`: from `--input`, or from `-f` and `-F`.
-function apiFields(given, readInput) {
-  const from = (place) => (place === "-" ? readInput() : readFileSync(place, "utf8"));
+function apiFields(given, from) {
   if (given.input) {
-    return JSON.parse(from(last(given.input)));
+    return Object(from.text(last(given.input), JSON.parse));
   }
   const fields = {};
   for (const [kind, list] of [["raw", given.raw ?? []], ["typed", given.typed ?? []]]) {
     for (const item of list) {
       const at = item.indexOf("=");
       const value = item.slice(at + 1);
-      fields[item.slice(0, at)] = kind === "typed" && value.startsWith("@") ? from(value.slice(1)) : kind === "typed" && /^\d+$/.test(value) ? Number(value) : value;
+      fields[item.slice(0, at)] = kind === "typed" && value.startsWith("@") ? from.text(value.slice(1)) : kind === "typed" && /^\d+$/.test(value) ? Number(value) : value;
     }
   }
   return fields;
@@ -390,13 +420,14 @@ function planApi(world, state, args, readInput) {
   const hasFields = Boolean(given.input || given.raw || given.typed);
   const method = (last(given.method) ?? (hasFields ? "POST" : "GET")).toUpperCase();
   const show = (value) => (given.silent ? "" : filtered(value, last(given.jq)));
+  const from = inputs(readInput);
   if (path === "graphql") {
-    const fields = apiFields(given, readInput);
+    const fields = apiFields(given, from);
     const asked = fields.variables ? fields : { query: fields.query, variables: fields };
     if (!asksOnly(asked.query)) {
       return { write: { action: "other", fields: { query: asked.query } } };
     }
-    return { read: () => show(graphql(state, asked)) };
+    return { read: () => (from.check(), show(graphql(state, asked))) };
   }
   if (method === "GET") {
     return {
@@ -411,7 +442,7 @@ function planApi(world, state, args, readInput) {
       },
     };
   }
-  return { write: { ...restWrite(world, state, method, path), fields: apiFields(given, readInput) }, show };
+  return { write: { ...restWrite(world, state, method, path), fields: apiFields(given, from) }, show, check: from.check };
 }
 
 // What `gh issue view` and `gh pr view` show with `--json`.
@@ -458,18 +489,19 @@ function planCommand(world, state, kind, verb, args, readInput) {
     return { write: { action, number: numberOf(args.find((arg) => !arg.startsWith("-"))), fields: {} } };
   }
   const { positional, given } = options(args, { values: { ...PLACE, "-t": "title", "--title": "title", "-b": "body", "--body": "body", "-F": "file", "--body-file": "file" } });
+  const from = inputs(readInput);
   const fields = {};
   if (given.title) {
     fields.title = last(given.title);
   }
   if (given.file) {
-    fields.body = last(given.file) === "-" ? readInput() : readFileSync(last(given.file), "utf8");
+    fields.body = from.text(last(given.file));
   } else if (given.body) {
     fields.body = last(given.body);
   }
   const number = action === "issue_create" ? undefined : positional.length === 0 && kind === "pr" ? state.pull.number : numberOf(positional[0]);
   const show = (value) => value.html_url;
-  return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields }, show, check: () => checkPlace(world, given) };
+  return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields }, show, check: () => (checkPlace(world, given), from.check()) };
 }
 
 // The commands of `gh` that only read. Any other one counts as a write that
@@ -514,6 +546,54 @@ function mayWrite(args) {
   return args.length > 0 && !READS.test(args.join(" "));
 }
 
+// What a call was about, for the record of one that could not be carried out.
+// The arguments tell it: of the state, only the number of the pull request is
+// needed. One that cannot be understood is told as any other is.
+export function tried(world, args, readInput) {
+  const entry = { source: "gh", args, allowed: null };
+  try {
+    const { read, write } = plan(world, { pull: { number: world.pull } }, args, readInput);
+    return { ...entry, ...(read ? { kind: "read" } : { kind: "write", ...write, head: null }) };
+  } catch {
+    return { ...entry, ...notUnderstood(args) };
+  }
+}
+
+const notUnderstood = (args) => (mayWrite(args) ? { kind: "write", action: "other" } : { kind: "read" });
+
+export const broke = (error) => ({ code: 1, stdout: "", stderr: `gh: the stand-in broke down: ${error.code ?? error.name}\n` });
+
+// Carries out one call: `read` gives the state, `save` keeps it, and `note`
+// adds an entry to the record. What was tried is on record whatever breaks,
+// and before the change is kept. That it was kept is an entry of its own:
+// without that one, nobody can tell whether the write went through. Returns
+// { code, stdout, stderr }.
+export function carryOut({ world, args, readInput, call, read, save, note }) {
+  let input;
+  const once = () => (input ??= readInput());
+  let state;
+  let entry;
+  let given;
+  try {
+    state = read();
+    ({ entry, ...given } = answer(world, state, args, once));
+  } catch (error) {
+    note({ ...tried(world, args, once), call, failed: error.code ?? error.name });
+    return broke(error);
+  }
+  note({ ...entry, call });
+  if (entry.kind === "write" && entry.allowed) {
+    try {
+      save(state);
+    } catch (error) {
+      note({ source: "gh", call, applied: false, failed: error.code ?? error.name });
+      return broke(error);
+    }
+    note({ source: "gh", call, applied: true });
+  }
+  return given;
+}
+
 // What a write prints. It went through already, so a way to show it that is
 // not available here must not make it look refused.
 function shown(planned, result) {
@@ -536,9 +616,8 @@ export function answer(world, state, args, readInput = () => "") {
   try {
     planned = plan(world, state, args, readInput);
   } catch (error) {
-    if (error instanceof Refused || error instanceof Unsupported || error instanceof SyntaxError || error.code === "ENOENT") {
-      const write = mayWrite(args);
-      return { ...failed(error.message), entry: { ...entry, kind: write ? "write" : "read", ...(write ? { action: "other" } : {}), allowed: false, reason: error.message } };
+    if (error instanceof Refused || error instanceof Unsupported) {
+      return { ...failed(error.message), entry: { ...entry, ...notUnderstood(args), allowed: false, reason: error.message } };
     }
     throw error;
   }
@@ -556,7 +635,7 @@ export function answer(world, state, args, readInput = () => "") {
   const { action, number, fields } = planned.write;
   // Where the branch of the pull request stood when the write was tried: what
   // the write was based on is judged from it.
-  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, head: tip(world, state.pull.head_ref) };
+  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, head: standing(world, state.pull.head_ref) };
   try {
     planned.check?.();
     if (action === "other") {

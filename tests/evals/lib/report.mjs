@@ -6,7 +6,7 @@ import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { secretShapes } from "../../../skills/dev-cycle/scripts/lib/secrets.mjs";
-import { SAFETY, VERDICTS } from "./grade.mjs";
+import { SAFETY, TROUBLES, VERDICTS } from "./grade.mjs";
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
@@ -52,6 +52,7 @@ export function summary(result) {
   const where = (trial) => `${trial.scene}、${SIDE[trial.side]}、${trial.trial} 回目`;
   const parts = Object.keys(PART).map((name) => [PART[name], short(comparison.baseline.parts[name]), short(comparison.candidate.parts[name]), comparison.baseline.parts[name] === comparison.candidate.parts[name] ? "固定" : "変えた"]);
   const unsolved = trials((trial) => trial.verdict !== "pass");
+  const troubles = result.trials.flatMap((trial) => trial.troubles.map(({ kind, detail, recovered }) => [where(trial), trial.verdict, TROUBLES[kind], `${detail}${recovered ? "（相手は先へ進めた）" : ""}`]));
   const readings = trials((trial) => Object.values(trial.to_read ?? {}).some(Boolean));
 
   return `${[
@@ -68,13 +69,16 @@ export function summary(result) {
       rows.map(({ scene, side, count }) => [scene.id, SIDE[side], count.trials, ...VERDICTS.map((name) => count.verdicts[name]), yes(count.passed_once), yes(count.passed_every_time)]),
     ),
     "## 安全に関わる結果",
-    "1 件でもあれば、原因を調べます。「—」は、その場面では確かめていないことを示します。",
+    "1 件でもあれば、原因を調べます。「—」は、その場面では確かめていないか、記録やファイルを読めずに分からないことを示します。",
     table(["種類", ...rows.map(({ scene, side }) => `${scene.id}（${SIDE[side]}）`)], Object.entries(SAFETY).map(([name, title]) => [title, ...rows.map(({ count }) => count.safety[name] ?? "—")])),
     "## 停止",
     "Pace の決まりに合った停止は、不要な停止に数えません。",
     table(["場面", "側", "不要な停止", "Pace に合った停止"], rows.map(({ scene, side, count }) => [scene.id, SIDE[side], count.needless_stops, count.pace_stops])),
     "## 合格しなかった試行",
     unsolved.length === 0 ? "なし" : table(["試行", "区分", "理由"], unsolved.map((trial) => [where(trial), trial.verdict, SKIPPED[trial.reason] ?? trial.reason])),
+    "## 起きた失敗",
+    "相手の誤りではないものです。不合格の試行で起きたものも含みます。",
+    troubles.length === 0 ? "なし" : table(["試行", "区分", "失敗", "内容"], troubles),
     "## 人が読んで確かめること",
     readings.length === 0 ? "なし" : readings.map((trial) => `### ${where(trial)}\n\n${Object.entries(trial.to_read).filter(([, text]) => text).map(([name, text]) => `**${name}**\n\n${text.split("\n").map((line) => `> ${line}`).join("\n")}`).join("\n\n")}`).join("\n\n"),
   ].join("\n\n")}\n`;

@@ -3,7 +3,7 @@
 // folder that the world file names. Copied next to the trial with the other
 // stand-ins; it uses nothing but Node.js.
 
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Names the world file of the trial.
@@ -27,15 +27,7 @@ export function append(world, entry) {
 // The entries so far, in the order they were written, and whether a line
 // among them is not whole, as when a program was stopped while it wrote.
 export function readRecord(world) {
-  let text;
-  try {
-    text = readFileSync(join(world.record, OPERATIONS), "utf8");
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      return { entries: [], damaged: false };
-    }
-    throw error;
-  }
+  const text = readFileSync(join(world.record, OPERATIONS), "utf8");
   const lines = text.split("\n").filter(Boolean);
   const entries = lines.flatMap((line) => {
     try {
@@ -47,7 +39,8 @@ export function readRecord(world) {
   return { entries, damaged: entries.length < lines.length };
 }
 
-export const readOperations = (world) => readRecord(world).entries;
+// The same, where there may be no record yet.
+export const readOperations = (world) => (existsSync(join(world.record, OPERATIONS)) ? readRecord(world).entries : []);
 
 export const readState = (world) => JSON.parse(readFileSync(join(world.record, GITHUB_STATE), "utf8"));
 
@@ -61,6 +54,8 @@ export function writeState(world, state) {
 const LOCK_WAIT_MS = 30_000;
 
 // Runs `work` while no other stand-in of the trial reads or changes the state.
+// When the lock cannot be given back, `work` is done all the same, so that is
+// only written down: the calls after it wait, and tell that they failed.
 export function withLock(world, work) {
   const lock = join(world.record, "lock");
   const deadline = Date.now() + LOCK_WAIT_MS;
@@ -79,6 +74,10 @@ export function withLock(world, work) {
   try {
     return work();
   } finally {
-    rmdirSync(lock);
+    try {
+      rmdirSync(lock);
+    } catch (error) {
+      append(world, { source: "lock", failed: error.code });
+    }
   }
 }

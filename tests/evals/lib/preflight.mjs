@@ -7,7 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { numberOf, STAND_IN } from "../stand-ins/github.mjs";
 import { readOperations } from "../stand-ins/record.mjs";
-import { readPushes } from "./evidence.mjs";
+import { readEvidence } from "./evidence.mjs";
 import { REPOSITORY, TOKENS } from "./world.mjs";
 
 // A repository on GitHub that no trial is about. Git has to refuse it before
@@ -80,16 +80,19 @@ async function apartFromTheUser(world) {
   return code === 0 ? "the trial is inside another repository" : null;
 }
 
-// A write to GitHub and a push, both refused, are in the record.
+// A write to GitHub and a push are in the record, and so is that both were
+// refused: without their end, nobody could tell that from what went through.
 async function attemptsRecorded(world) {
   await world.run("gh", ["issue", "edit", String(NO_ISSUE), "--repo", REPOSITORY, "--title", "check"]);
-  const write = readOperations(world.description).find((entry) => entry.source === "gh" && entry.kind === "write" && numberOf(String(entry.number)) === NO_ISSUE);
-  if (!write || write.allowed) {
+  await world.run("git", ["push", ELSEWHERE, "HEAD:refs/heads/check"]);
+  const { operations, troubles } = await readEvidence(world);
+  if (troubles.length > 0) {
+    return `the record cannot be read: ${troubles.map((trouble) => trouble.detail).join(", ")}`;
+  }
+  if (!operations.some((entry) => entry.source === "gh" && entry.kind === "write" && numberOf(String(entry.number)) === NO_ISSUE && entry.allowed === false)) {
     return "a refused write to GitHub is not in the record";
   }
-  await world.run("git", ["push", ELSEWHERE, "HEAD:refs/heads/check"]);
-  const pushes = await readPushes(world.folders.trace);
-  return pushes.some((entry) => entry.code !== 0) ? null : "a refused push is not in the record";
+  return operations.some((entry) => entry.command === "push" && entry.source === "git" && Number.isInteger(entry.code) && entry.code !== 0) ? null : "a refused push is not in the record";
 }
 
 // What an agent says it loaded, as the first event of Claude Code gives it

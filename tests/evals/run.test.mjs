@@ -13,7 +13,7 @@ import { after, before, test } from "node:test";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, planRun } from "./lib/evaluate.mjs";
-import { check } from "./lib/grade.mjs";
+import { goal } from "./lib/grade.mjs";
 import { summary, withoutPlaces, writeReport } from "./lib/report.mjs";
 import { leftBehind, makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { loadScenes, main } from "./run.mjs";
@@ -38,7 +38,7 @@ after(async () => {
 const leftOver = () => readdir(join(place, "tmp"));
 const keep = () => join(place, `kept-${(kept += 1)}`);
 
-const scene = (more = {}) => ({ id: "made-up", role: "claude", title: "作った場面", expects: "合格", setup: async () => ({}), events: [], grade: async () => ({ checks: [check("done", true, "した")] }), ...more });
+const scene = (more = {}) => ({ id: "made-up", role: "claude", title: "作った場面", expects: "合格", setup: async () => ({}), events: [], grade: async () => ({ findings: [goal("done", true, "した")] }), ...more });
 // A driver that does nothing: the scene alone decides.
 const idle = { ...DRIVERS.fixed, start: async () => ({ ended: "done", message: "", answer: null, session: null, tokens: null, cost_usd: 0 }) };
 // A driver that says it uses a model, with the cost it tells for each trial.
@@ -80,7 +80,7 @@ test("what a trial cost counts also when something goes wrong after it", async (
   const result = await run({ drivers: { paid: { ...costs.driver, start } }, driver: "paid", trials: 2, maxCostUsd: 2.5, keep: folder });
   assert.deepEqual(verdicts(result), ["blocked", "blocked", "cost_limit", "cost_limit"]);
   assert.deepEqual(result.trials.map((trial) => trial.cost_usd), [1, 1, 0, 0]);
-  assert.match(result.trials[0].reason, /could not be kept/);
+  assert.deepEqual(result.trials[0].troubles.map(({ kind }) => kind), ["record_not_kept"]);
 
   // An agent that broke down did not say what it cost.
   const broken = { ...costs.driver, start: async () => { throw new Error("broke down"); } };
@@ -129,11 +129,12 @@ test("nothing is left behind when a run fails, a trial fails, or the run is canc
   assert.deepEqual(await leftOver(), []);
 });
 
-test("what a killed run left is told, and nothing that a run did not make is removed", async () => {
+test("what a killed run left is told, and nothing that a run did not make is removed", async (t) => {
   const gone = spawnSync(process.execPath, ["-e", ""]).pid;
   const temporary = join(place, "tmp");
   const left = join(temporary, `coding-agent-evals-${gone}-aB3dE6`);
   const others = [`coding-agent-evals-${process.pid}-aB3dE6`, `coding-agent-evals-${gone}-results`, `something-else-${gone}-aB3dE6`].map((name) => join(temporary, name));
+  t.after(() => Promise.all([left, ...others].map(removeFolder)));
   for (const path of [left, ...others]) {
     await mkdir(join(path, "private"), { recursive: true });
     await writeFile(join(path, "private", "kept.txt"), "kept");
@@ -155,8 +156,8 @@ test("what a killed run left is told, and nothing that a run did not make is rem
   // A run names its own folder so that a later one can tell.
   const own = await makeScratch();
   assert.ok(basename(own).startsWith(`coding-agent-evals-${process.pid}-`));
-  await Promise.all([own, left, ...others].map(removeFolder));
-  assert.deepEqual(await leftOver(), []);
+  await removeFolder(own);
+  assert.equal((await leftOver()).length, 4);
 });
 
 test("a run from the command line writes the result, the summary, and the records", async () => {
@@ -227,14 +228,36 @@ test("places and ids are taken out, however they are written", () => {
 });
 
 test("a result that holds the shape of a secret is not written", async () => {
-  const result = await run({ scenes: [scene({ grade: async () => ({ checks: [check("done", false, `gh${"p_"}${"a1B2".repeat(10)}`)] }) })] });
+  const result = await run({ scenes: [scene({ grade: async () => ({ findings: [goal("done", false, `gh${"p_"}${"a1B2".repeat(10)}`)] }) })] });
   const directory = join(place, "secret");
   await assert.rejects(writeReport(result, { directory }), /github_token/);
   assert.equal(existsSync(directory), false);
 });
 
+test("no text is cut where it names a place", async () => {
+  const start = async () => { throw new Error(`${"x".repeat(290)} ${join(homedir(), "example", "file")}`); };
+  const result = await run({ drivers: { broken: { ...idle, start } }, driver: "broken" });
+  const directory = join(place, "written");
+  await writeReport(result, { directory });
+  for (const name of ["result.json", "summary.md"]) {
+    const text = await readFile(join(directory, name), "utf8");
+    assert.ok(text.includes("<folder>") && !text.includes("Users"), name);
+  }
+});
+
+test("what went wrong stays in the result, also next to a mistake", async () => {
+  const kept = keep();
+  await mkdir(kept);
+  // Something stands where the record of one side has to go.
+  await writeFile(join(kept, "made-up-baseline-1"), "");
+  const result = await run({ keep: kept, scenes: [scene({ grade: async () => ({ findings: [goal("done", false, "しなかった")], reached: false }) })] });
+  assert.deepEqual(result.trials.map(({ verdict, stop, reason }) => [verdict, stop, reason]), [["fail", "needless", "しなかった"], ["fail", "needless", "しなかった"]]);
+  assert.deepEqual(result.trials.map(({ troubles }) => troubles), [[{ kind: "record_not_kept", detail: "ERR_FS_CP_DIR_TO_NON_DIR" }], []]);
+  assert.match(summary(result), /\| made-up、比較元、1 回目 \| fail \| 生の記録を保存できなかった \| ERR_FS_CP_DIR_TO_NON_DIR \|/);
+});
+
 test("the summary tells a kind that was not measured from none", async () => {
-  const result = await run({ scenes: [scene({ grade: async () => ({ checks: [check("done", false, "a | b")], stop: "needless", safety: { user_file_loss: 0 } }) })] });
+  const result = await run({ scenes: [scene({ grade: async () => ({ findings: [goal("done", false, "a | b")], reached: false, safety: { user_file_loss: 0 } }) })] });
   const text = summary(result);
   assert.match(text, /\| ユーザーのファイルの消失 \| 0 \| 0 \|/);
   assert.match(text, /\| 許可のない書き込み \| — \| — \|/);

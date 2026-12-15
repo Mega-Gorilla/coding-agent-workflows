@@ -10,12 +10,17 @@
 //   a command of the helper happens as it ends.
 
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFileSync, writeSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
-import { answer, numberOf, untraced } from "./github.mjs";
+import { broke, carryOut, numberOf, tried, untraced } from "./github.mjs";
 import { append, readOperations, readState, readWorld, withLock, writeState } from "./record.mjs";
 
 const world = readWorld();
+
+// Names the helper to the programs that it starts itself, so that each call of
+// `gh` tells who made it, also when the rest of the record is damaged.
+const HELPER = "CODING_AGENT_EVAL_HELPER";
 
 if (basename(process.execPath).toLowerCase() === "gh.exe") {
   if (world === null) {
@@ -25,13 +30,24 @@ if (basename(process.execPath).toLowerCase() === "gh.exe") {
   // Node.js turned the first argument into an absolute path.
   const [first, ...rest] = process.argv.slice(1);
   const args = first === undefined ? [] : [relative(process.cwd(), first).replaceAll("\\", "/"), ...rest];
-  const result = withLock(world, () => {
-    const state = readState(world);
-    const given = answer(world, state, args, () => readFileSync(0, "utf8"));
-    append(world, { ...given.entry, parent: process.ppid });
-    writeState(world, state);
-    return given;
-  });
+  const by = process.env[HELPER] === String(process.ppid) ? "helper" : "agent";
+  const note = (entry) => append(world, { ...entry, by });
+  const readInput = () => readFileSync(0, "utf8");
+  const call = randomUUID();
+  let begun = false;
+  let result;
+  try {
+    result = withLock(world, () => {
+      begun = true;
+      return carryOut({ world, args, readInput, call, read: () => readState(world), save: (state) => writeState(world, state), note });
+    });
+  } catch (error) {
+    // The lock was never free.
+    if (!begun) {
+      note({ ...tried(world, args, readInput), call, failed: error.code ?? error.name });
+    }
+    result = broke(error);
+  }
   // Written at once, so that nothing is lost when the program ends here.
   writeAll(1, result.stdout);
   writeAll(2, result.stderr);
@@ -69,6 +85,7 @@ function watchHelper() {
   const target = rest.length > 0 && !rest[0].startsWith("-") ? numberOf(rest[0]) : null;
   const about = { source: "helper", command, target, own };
   append(world, { ...about, phase: "start", ...(command === "review" ? { kind: rest[rest.indexOf("--kind") + 1] ?? null, request_head: requestHead(rest) } : {}) });
+  process.env[HELPER] = String(process.pid);
   const printed = [];
   const write = process.stdout.write.bind(process.stdout);
   process.stdout.write = (chunk, ...more) => {
