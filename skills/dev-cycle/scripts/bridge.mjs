@@ -30,6 +30,7 @@ import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
 import { resultWithoutProjectChat, review } from "./lib/review.mjs";
 import { makeScratch } from "./lib/scratch.mjs";
 import { readSearchChoice } from "./lib/search.mjs";
+import { readSkillVersion } from "./lib/skill.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./lib/snapshot.mjs";
 import { parseRepository, parseTarget, UsageError } from "./lib/target.mjs";
 
@@ -201,7 +202,11 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
   return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered: true, changed };
 }
 
-export async function status(gh, { target, repository }, { projectChat = readProjectChat, searchChoice = readSearchChoice } = {}) {
+// What a command returns, with the version of the Skill text on disk right
+// after its schema.
+const withSkillVersion = async ({ schema, ...result }, read = readSkillVersion) => ({ schema, skill: await read(), ...result });
+
+export async function status(gh, { target, repository }, { projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion } = {}) {
   let { owner, repo } = target;
   if (!owner) {
     ({ owner, repo } = repository ?? parseRepository(await currentRepository(gh)));
@@ -211,17 +216,18 @@ export async function status(gh, { target, repository }, { projectChat = readPro
   if (!kind.is_pull_request) {
     // An Issue: its version, the pull requests linked to it, and the
     // requests to the user on it.
-    return (await readIssue(gh, fixed)).status;
+    return withSkillVersion((await readIssue(gh, fixed)).status, skillVersion);
   }
   const name = `${owner}/${repo}`;
-  return (await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) })).status;
+  const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) });
+  return withSkillVersion(read.status, skillVersion);
 }
 
 // `launch` carries how programs are started, so that a cancelled run stops
 // them and starts no other.
 async function run(gh, parsed, launch) {
   if (parsed.command === "check") {
-    return runCheck(launch);
+    return withSkillVersion(await runCheck(launch));
   }
   if (parsed.command === "cleanup") {
     return cleanup(launch);
