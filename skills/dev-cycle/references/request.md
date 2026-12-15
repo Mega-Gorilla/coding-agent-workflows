@@ -26,6 +26,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | 直す Issue | The Issue that your proposal names, with the version it names: `target.issue_version` and `target.issue_version_without_body` from the `status` of that Issue, as you read them for the proposal (Rework in the Skill). Never a date or the ID of a comment: a version follows the title, the body, the plans, and the decisions of the user recorded on the Issue. 「なし」 when the proposal names none |
 | Claude が決めたこと | What you decided yourself since the last review, with the reason, as you wrote it into your responses or into the comment on a change the user asked for (Decisions, in the Skill). For one that bears on a dispute with the reviewer, also the finding ID, how many times your answer was refused, `changes_requested_in_a_row`, and the gist of the new evidence that each side gave in the latest round, or 「なし」: the reviewer judges from them whether you and the reviewer did not agree. A chat that did not see the dispute, such as a new one, has nothing else to go by. 「なし」 when there is nothing |
 | 変更に関わるテスト | The test files, or the single tests, that exercise what this change touches, for the reviewer to run first. Add a command only when it is known to run under the reviewer's permissions: an earlier review of this repository ran it, or the project's own records say so. Never one that you only expect to work there. Say so when you know that one of them cannot run there. 「なし」 when no test bears on the change |
+| ユーザーが確認した結果 | The results in `user_requests`, and the comments they name. One row for each thing in `verified` that the user checked, with the commit in `verified_sha`, or 「不明」 when it is `null`. Compare it with the HEAD of this request, also when the commit was never pushed: the reviewer may not have it. Then what you judged (What an answer covers, in the Skill). Name what was asked for and is not checked too. Leave the table out when the user checked nothing |
 | actual use | Facts only: where it runs, who uses it, what it is given, and your answers to the questions of earlier reviews. The reviewer needs them to tell a finding from a suggestion. Do not conclude from them yourself that a problem cannot happen |
 
 When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
@@ -109,6 +110,10 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 <レビュアーの未確認事項への回答と、見送ると決めた指摘。要点だけ>
 
+| 確かめたこと | 結果 | 確かめた版 | その後、この HEAD までの変更 | いまも使えるかと、その理由 |
+| --- | --- | --- | --- | --- |
+| <確かめた操作や条件> | <期待どおり／期待どおりでない／確かめていない> | <完全な SHA と、push したかどうか。特定できなければ「不明」> | <なし／変更の要点> | <使える／使えない（確かめ直しを頼んだ、確かめていないこととして扱う）と、その理由> |
+
 ## 進め方
 
 1. 判定の前に、末尾の案内にある差分のファイルを、案内のとおりにすべて読んでください。前に見た部分も、変更があれば読み直してください。以前のやり取りの記憶と違うときは、この依頼文と実際のコードに従ってください。
@@ -116,6 +121,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 3. 次を確かめてください。受け入れ条件を満たすか。正しさ、境界の条件、失敗したときの動き、安全性、性能、保守のしやすさ、テスト、文書との一致。仕様に書かれていない動きは、使う人が普通に期待するかどうかで判断してください。
 4. これまでの指摘は、1 つずつ、いまのコードで確かめてください。反論に根拠があれば、受け入れてください。ユーザーが見送ると決めた指摘は、解決済みにしてください。
 5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。合意したこと（受け入れ条件、範囲、互換性、過去の決定）を変えるものは、見直しの案として出すべきものです。影響が大きいもの（本番、保存されたデータ、費用、安全、多くの人に及ぶものなど）、戻しにくいもの（元に戻せないものを含む）、この依頼文にあるユーザーの決定に反するもの、ユーザーが何を優先するかで答えが変わるもの、Claude とレビュアーが合意できないまま決めたもの（見直しの案を出し直しても反対された、2 回の見直しの後も修正を求める判定が 9 回続いた、同じ指摘と反論が、新しい根拠のないまま 2 往復した）は、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。
+6. 「ユーザーが確認した結果」の表があれば、結果は「確かめた版」に対するものとして扱ってください。その後の変更がある結果を「使える」とした判断は、変更を読んで、妥当かどうかを確かめてください。確かめた版が「不明」の結果と、「確かめていない」ことを、この HEAD で確かめたことにはしないでください。受け入れ条件の判定に欠かせない確認が、この HEAD に使えないと判断した場合は、指摘にしてください。
 
 ## テストの実行
 
@@ -299,7 +305,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 ## この PR がしたこと
 
-<要点。Issue の範囲から外したことと理由。途中でユーザーが決めたことと、Claude が決めたことと理由。レビューの結果。整理で残した項目>
+<要点。Issue の範囲から外したことと理由。途中でユーザーが決めたことと、Claude が決めたことと理由。ユーザーが確かめた結果は、確かめた版と、その後の変更、いまも使えるかと理由も。レビューの結果。整理で残した項目>
 
 ## 最近マージされた PR（前回の依頼の後のものすべてと、少なくとも新しい順に 10 件）
 

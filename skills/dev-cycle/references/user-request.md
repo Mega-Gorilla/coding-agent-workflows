@@ -1,8 +1,10 @@
 # Recording a request to the user
 
-While the pull request waits for something only the user can do or decide, GitHub has to show it, so that a new session knows as well. Two comments do that: the request, and later its result. `status` reads both. Post them from a body file, and not while a review is running.
+While the pull request waits for something only the user can do or decide, GitHub has to show it, so that a new session knows as well. Two comments do that: the request, and later its result. `status` reads both.
 
-## The request
+There are two forms of the request. One that asks the user to check something, such as how a build behaves on a device, names each thing to check. Any other, for a decision or an operation, has none to name. The result has one form. Post them from a body file, and not while a review is running.
+
+## The request for a decision or an operation
 
 ````markdown
 ## ユーザーへの依頼
@@ -28,22 +30,60 @@ state: waiting
 Implementer: Claude (<モデル名。分からなければ model unknown>)
 ````
 
-## The result
+## The request for a check
 
-Post a new comment. Never edit a record: `status` does not use an edited one.
+Write this one, of version 2, whenever the user is to check something, also for a single thing.
 
 ````markdown
-## ユーザーへの依頼の結果
+## ユーザーへの確認の依頼
 
-- 結果: <判断に必要な要点>
-- 回答の出どころ: <Claude Code のチャットでのユーザーの回答、など>
+- 確かめる版: <コミットの完全な SHA。まだ push していない場合は、そのことも>
+- 理由: <何のために必要か。どの受け入れ条件や指摘に関わるか>
+- 済むまで確かめられないこと: <未検証の項目>
+- 実装側の見解: <本当に必要かどうか>
 
-<!-- coding-agent-user-request:v1
+| 番号 | 確かめること | 手順 | 期待する結果 |
+| --- | --- | --- | --- |
+| V1 | <1 つの操作や条件> | <手順> | <期待する結果> |
+
+回答は、Claude Code のチャットで受けます。確かめていない番号があれば、そのことも教えてください。
+
+<!-- coding-agent-user-request:v2
 workflow_id: <workflow_id>
 request_id: <request_id>
 head_sha: <head_sha>
 items: <items>
 required: <yes か no>
+answer_kind: verification
+checks: <V1=not_checked,V2=not_checked のような一覧>
+verified_sha: none
+state: waiting
+-->
+
+Implementer: Claude (<モデル名。分からなければ model unknown>)
+````
+
+## The result
+
+Post a new comment, in this form for both requests. Never edit a record: `status` does not use an edited one.
+
+````markdown
+## ユーザーへの依頼の結果
+
+- 結果: <判断に必要な要点。確認なら、番号ごとの結果>
+- 確かめた版: <確認なら、ユーザーが確かめたコミットの完全な SHA。まだ push していない場合は、そのことも。特定できなければ「不明」と、その理由。確認でなければ「なし」>
+- 確かめていないこと: <依頼したことのうち、回答に含まれなかったもの。なければ「なし」>
+- 回答の出どころ: <Claude Code のチャットでのユーザーの回答、など>
+
+<!-- coding-agent-user-request:v2
+workflow_id: <workflow_id>
+request_id: <request_id>
+head_sha: <head_sha>
+items: <items>
+required: <yes か no>
+answer_kind: <verification か decision か criteria_change か operation>
+checks: <V1=passed,V2=not_checked のような一覧。依頼に番号がなければ none>
+verified_sha: <確かめたコミットの完全な SHA か unknown か none>
 state: <answered か declined か withdrawn>
 -->
 
@@ -56,15 +96,25 @@ Implementer: Claude (<モデル名。分からなければ model unknown>)
 | --- | --- |
 | `workflow_id` | The workflow the step belongs to: `review.workflow_id`, or the one in `consistency.record`. `none` while nothing was reviewed. The result repeats it |
 | `request_id` | A new UUID for each request, from a command such as `[guid]::NewGuid()`. The result repeats it; that is what ties the two together |
-| `head_sha` | `target.head_sha` at the time of posting. On an Issue, `target.issue_version` |
+| `head_sha` | `target.head_sha` at the time of posting. On an Issue, `target.issue_version`. Never the commit the user checked, which has a field of its own |
 | `items` | The findings that wait for it, such as `F2,F4`, or `none`. The result repeats it |
 | `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the flow stops for a decision of the user. Only `yes` stops the flow. The result repeats it |
+| `answer_kind` | Version 2 only. `verification`: the user checked something. `decision`: the user chose among ways to go. `criteria_change`: the user changed what the Issue asks for. `operation`: the user did a step, such as a login. In a request for a check, always `verification` |
+| `checks` | Version 2 only. Each thing to check with an ID, `V1`, `V2`, and so on, counted anew in each request. In the request, each is `not_checked`. In the result, the same IDs: `passed`, `failed`, or `not_checked` when the answer does not say that the user checked it. `none` in the result of a request that names nothing to check |
+| `verified_sha` | Version 2 only. With `answered` and `verification`, the full SHA of the commit the user checked, pushed or not; `unknown` when it cannot be told, as for a build with changes that were not committed. Otherwise `none` |
 | `state` | `waiting` in the request. In the result: `answered`, the user gave what was asked, or decided, whichever way; `declined`, the user said no to the step; `withdrawn`, the user said that the requirement changed, and the body says what it is now |
 
 - Write 「なし」 on a line that has nothing, such as 選択肢 and 調べたこと when you ask for an operation.
 - Put in no secrets, and nothing from behind a login beyond the point that matters.
 - The newest result counts, so a request that was declined can still be answered.
-- A result whose `workflow_id`, `items`, or `required` differs from the request is not used, and the request keeps waiting. `diagnostics` lists it as `user_request_result_mismatch`.
+- A request has one `required`, so required and optional checks go into two requests.
+- One result speaks of one commit. When the user checked `V1` and `V2` on two commits, post a result for each, with the other one `not_checked`. `status` takes for each ID the newest result that says it was checked, and gives them in `verified`; a later `not_checked` takes nothing back.
+- While an ID is left `not_checked`, the request is `partial`, and a required one keeps the flow stopped. Ask the user for the rest. When the rest is no longer needed, the user says so, and the result is `withdrawn`.
+- `declined` and `withdrawn` repeat the IDs of the request, each `not_checked`, with `verified_sha: none`. What was recorded as checked before stays in `verified`.
+- A check that has to be made again, because the change went on (What an answer covers, in the Skill), is a new request with a new `request_id`. The old one stays answered.
+- Records of version 1 stay valid: a request of it that is still open takes a result of version 2, with `checks: none`, and an old result stays an answer. What it covers is not known: `answer_kind` is `null`, and `verified_head` is `unknown`.
+- A helper older than 0.15.4 does not see a request of version 2, so it does not stop for it. Every computer that works on the pull request needs 0.15.4 or later.
+- A result whose `workflow_id`, `items`, `required`, or the IDs in `checks` differ from the request is not used, and the request keeps waiting. `diagnostics` lists it as `user_request_result_mismatch`.
 - Work that does not depend on the answer may go on, but push nothing and post no follow-up until the result is recorded: the follow-up covers every finding of the review.
-- After `answered` or `withdrawn`, take the result into the follow-up and into 「ユーザーが確認した結果」 of the next request to Codex. The reviewer then judges the finding again.
+- After `answered` or `withdrawn`, take the result into the follow-up and into 「ユーザーが確認した結果」 of the next request to Codex, with the commit the user checked and what changed since. The reviewer then judges the finding again.
 - After `declined`, a required step stays a stop: no approval, no merge.

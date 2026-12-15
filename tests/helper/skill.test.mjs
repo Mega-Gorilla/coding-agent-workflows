@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { BASE, HEAD, MERGE_BASE, REQ, WF, cleanup, consistency, review, revisionRequest, snapshot } from "./fixtures.mjs";
+import { BASE, HEAD, MERGE_BASE, REQ, WF, checkRequest, cleanup, consistency, review, revisionRequest, snapshot, userResult } from "./fixtures.mjs";
 
 const read = async (path) => (await readFile(new URL(`../../${path}`, import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
@@ -128,14 +128,17 @@ test("what is posted names the role, the agent, and the model, in no other form"
 
 test("the records of a request to the user are ones the helper accepts, and stop the flow as the Skill says", async () => {
   const text = await read("skills/dev-cycle/references/user-request.md");
-  const [request, result, ...more] = [...text.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
+  const [request, check, result, ...more] = [...text.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   assert.deepEqual(more, []);
   const filled = (template, fields) =>
-    Object.entries({ workflow_id: WF, request_id: REQ, head_sha: HEAD, items: "F1", required: "yes", ...fields }).reduce((body, [key, value]) => body.replace(new RegExp(`^${key}: <[^>]*>$`, "m"), `${key}: ${value}`), template);
+    Object.entries({ workflow_id: WF, request_id: REQ, head_sha: HEAD, items: "F1", required: "yes", answer_kind: "operation", checks: "none", verified_sha: "none", ...fields }).reduce((body, [key, value]) => body.replace(new RegExp(`^${key}: <[^>]*>$`, "m"), `${key}: ${value}`), template);
   const asked = filled(request, {});
-  for (const body of [asked, filled(result, { state: "answered" })]) {
+  const checks = { answer_kind: "verification", checks: "V1=not_checked,V2=not_checked" };
+  const toCheck = filled(check, checks);
+  const checked = (said) => filled(result, { ...checks, checks: said, verified_sha: HEAD, state: "answered" });
+  for (const [body, version] of [[asked, 1], [toCheck, 2], [filled(result, { state: "answered" }), 2], [checked("V1=passed,V2=not_checked"), 2]]) {
     const [marker, ...others] = parseMarkers(body);
-    assert.deepEqual([marker.type, marker.valid, marker.errors, others], ["user-request", true, [], []]);
+    assert.deepEqual([marker.type, marker.version, marker.valid, marker.errors, others], ["user-request", version, true, [], []]);
     assert.match(body.trimEnd().split("\n").at(-1), /^Implementer: Claude \(<.*>\)$/);
   }
   // The request stops the flow, a refusal keeps the stop, and an answer or
@@ -152,6 +155,82 @@ test("the records of a request to the user are ones the helper accepts, and stop
   // request stops nothing.
   assert.deepEqual(reasons(asked, filled(result, { state: "answered", required: "no" })), ["user_request_waiting"]);
   assert.deepEqual(reasons(filled(request, { required: "no" })), ["findings_open"]);
+  // A check stops until everything it names is answered.
+  assert.deepEqual(reasons(toCheck), ["user_request_waiting"]);
+  assert.deepEqual(reasons(toCheck, checked("V1=passed,V2=not_checked")), ["user_request_waiting"]);
+  assert.deepEqual(reasons(toCheck, checked("V1=passed,V2=failed")), ["findings_open"]);
+});
+
+// Issue #71: whether an answer of the user still holds is judged by the
+// agent, from what `status` returns.
+test("the Skill judges whether an answer still holds, and asks again for a required check that does not", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const text = /\n### What an answer covers\n([\s\S]*?)\n### Decisions\n/.exec(section(skill, "Requests to the user"))[1];
+  // Every value it goes by is one that `status` returns.
+  const [request] = computeStatus(snapshot([review("approved"), checkRequest("V1=not_checked"), userResult("verification", { checks: "V1=passed", verified_sha: HEAD })])).user_requests;
+  for (const name of ["answer_kind", "verified", "head_moved_since_result"]) {
+    assert.ok(name in request && text.includes(`\`${name}\``), name);
+  }
+  assert.ok("verified_head" in request.verified[0] && text.includes("`verified_head`"));
+  for (const part of ["(`same`, `different`, or `unknown`)", "stops nothing", "when the user has answered, when a run starts or goes on, before each push, before each request to Codex, and when you make the final confirmation material"]) {
+    assert.ok(text.includes(part), part);
+  }
+  for (const [start, ...parts] of [
+    ["| `verification` |", "The commit the user checked", "Read what changed from that commit to the HEAD, or to the commit you are about to push", "never assume more"],
+    ["| `decision` |", "Do not ask again because the HEAD moved."],
+    ["| `criteria_change` |", "the version of the Issue"],
+    ["| `operation` |"],
+    ["| `null`, with the state `answered` |", "Do not ask again only because the record is an old one"],
+    ["| required: an acceptance criterion", "Post a new request for it, and stop, as a required step.", "To name it in the final confirmation material is not enough"],
+    ["| one that the user expressly asked for |", "Post a new request for it."],
+    ["| optional |", "Go on, and name it as not checked"],
+  ]) {
+    const row = line(text, start);
+    for (const part of parts) {
+      assert.ok(row.includes(part), `${start} ${part}`);
+    }
+  }
+  assert.ok(text.includes("because the change bears on it or because you cannot tell"));
+  assert.ok(text.includes("Write what you judged, and why, into the next comment you post, into 「ユーザーが確認した結果」 of the next request"));
+  // The five times, where they come up.
+  const pointer = "What an answer covers, under Requests to the user";
+  for (const heading of ["Loop", "Finish"]) {
+    assert.ok(section(skill, heading).includes(pointer), heading);
+  }
+  assert.ok(line(skill, "- See whether what you are about to push touches what the user checked").includes(pointer));
+  assert.ok(section(skill, "Finish").includes("a required check that does not is asked for again, and is never left to the material"));
+  // What is recorded is what the user said.
+  const said = line(skill, "- Record no more than the user said.");
+  for (const part of ["is `not_checked`, also when the user said that it all works", "not the HEAD there is when the answer comes", "`unknown` when nobody can tell"]) {
+    assert.ok(said.includes(part), part);
+  }
+});
+
+test("the requests to Codex and the final confirmation say on which version the user checked", async () => {
+  const [code, check] = await templates();
+  const heading = "| 確かめたこと | 結果 | 確かめた版 | その後、この HEAD までの変更 | いまも使えるかと、その理由 |";
+  assert.ok(code.slice(code.indexOf("## ユーザーが確認した結果"), code.indexOf("## 進め方")).includes(heading));
+  const step = line(code, "6. 「ユーザーが確認した結果」の表があれば");
+  for (const part of ["「確かめた版」に対するものとして扱ってください", "「使える」とした判断は、変更を読んで、妥当かどうかを確かめてください", "この HEAD で確かめたことにはしないでください"]) {
+    assert.ok(step.includes(part), part);
+  }
+  assert.ok(check.includes("ユーザーが確かめた結果は、確かめた版と、その後の変更、いまも使えるかと理由も。"));
+  const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
+  assert.ok(line(confirm, "| 7 | 確認点 |").includes("what the user checked on another version than this `head_sha`"));
+  assert.ok(line(confirm, "What the user checked holds for the version it was checked on.").includes("A required check that no longer holds, or that you cannot tell about, is no item for this list"));
+});
+
+test("the documents say that every computer is updated before the new form of a request is used", async () => {
+  const moving = await read("docs/migration.md");
+  const rule = line(moving, "  - **`dev-cycle`を使うすべてのPCを、先に0.15.4以降へ更新してください。**");
+  for (const part of ["0.15.3までのヘルパーには、新しい形の依頼が見えず", "必須の確認を待たずに次へ進みます", "`unknown_record`"]) {
+    assert.ok(rule.includes(part), part);
+  }
+  assert.ok((await read("skills/dev-cycle/references/user-request.md")).includes("A helper older than 0.15.4 does not see a request of version 2, so it does not stop for it."));
+  const helper = await read("docs/helper.md");
+  for (const name of ["answer_kind", "checks", "verified_sha", "verified", "verified_head", "head_moved_since_result"]) {
+    assert.ok(helper.includes(`| \`${name}\``), name);
+  }
 });
 
 test("the Skill names the reasons that need more than the next step", async () => {

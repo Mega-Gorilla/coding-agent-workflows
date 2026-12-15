@@ -12,9 +12,9 @@ export const WF = "11111111-1111-4111-8111-111111111111";
 export const WF2 = "22222222-2222-4222-8222-222222222222";
 export const REQ = "33333333-3333-4333-8333-333333333333";
 
-export function marker(type, fields) {
+export function marker(type, fields, version = 1) {
   const lines = Object.entries(fields).map(([key, value]) => `${key}: ${value}`);
-  return `<!-- coding-agent-${type}:v1\n${lines.join("\n")}\n-->`;
+  return `<!-- coding-agent-${type}:v${version}\n${lines.join("\n")}\n-->`;
 }
 
 // A code review names the whole diff its decision is for, from the merge base
@@ -44,6 +44,14 @@ export const consistency = (decision, extra = {}) =>
 
 export const userRequest = (state, extra = {}) =>
   marker("user-request", { workflow_id: WF, request_id: REQ, head_sha: HEAD, items: "none", required: "yes", state, ...extra });
+
+// Version 2 of it: a request that names what to check, and every result.
+// `checks` is a list such as "V1=passed,V2=not_checked".
+export const checkRequest = (checks, extra = {}) =>
+  marker("user-request", { workflow_id: WF, request_id: REQ, head_sha: HEAD, items: "none", required: "yes", answer_kind: "verification", checks, verified_sha: "none", state: "waiting", ...extra }, 2);
+
+export const userResult = (answer_kind, extra = {}) =>
+  marker("user-request", { workflow_id: WF, request_id: REQ, head_sha: HEAD, items: "none", required: "yes", answer_kind, checks: "none", verified_sha: "none", state: "answered", ...extra }, 2);
 
 export const revisionRequest = (extra = {}) => marker("revision-request", { head_sha: HEAD, ...extra });
 

@@ -50,7 +50,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 | `followup` | そのレビューに対する最新の対応記録（対象の版がレビューと一致するもの）と、その結果が現在の `HEAD` かどうか |
 | `cleanup` | 整理が済んだか、対象外か、判断待ちの項目 |
 | `consistency` | 整合性の確認が有効か。無効の場合は理由（記録がない、`HEAD` が変わった、base が進んだ、後に位置づけられない答えがある）。最新の記録の、指摘ごとの状態（`findings`）と、それに対する対応記録（`followup`）、その対応の結果が現在の `HEAD` かどうか（`followup_for_current_head`）。読み飛ばされた指摘（`passed_over`）。その記録の後に投稿された、位置づけられない答え（`unverified_answers`）。修正を求める確認が続いた回数（`changes_requested_in_a_row`） |
-| `user_requests` | ユーザーへの依頼と、その結果 |
+| `user_requests` | ユーザーへの依頼と、その結果。回答の種類と、確かめた版も返す（下の「ユーザーへの依頼の記録」） |
 | `later_feedback` | 最新のレビュー記録より後の、記録を持たない信頼できる投稿。内容はエージェントが読む。最終確認の資料は入らない（下の「最終確認の資料の記録」） |
 | `final_reports` | 最終確認の資料。いま資料を書くときに記録に書く 6 つの値（`basis`）、それと一致する資料（`current`）、一致しない資料（`outdated`）。下の「最終確認の資料の記録」 |
 | `unexpected_decisions` | ヘルパーが最後に答えた後に、ヘルパーの外から投稿された判定。ヘルパーがまだ一度も答えを投稿していない PR では、空になる |
@@ -83,15 +83,36 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
   - 次のどちらかなら、読み飛ばされたとはしません。後の判定が、同じ流れの記録で、その指摘の ID に触れている。または、その指摘の ID を挙げた対応記録の後に、対応した版（対応記録の `result_head_sha` か、現在の `HEAD`）への判定が投稿されている。だれが投稿した判定でも、決め方は同じです。
   - 指摘ごとに確かめます。一部の指摘だけを挙げた対応記録では、残りの指摘は解消しません。`blocked` とした指摘は、対応していないものとして扱います。
   - `HEAD` や base が進んでも、対応する前の版への判定が遅れて届いても、解消しません。`passed_over` に、元の判定（`event`）と対応記録（`followup`）の投稿の ID を返し続けます。次の依頼に入れるためです。
-- **停止** — レビュー、対応、整理のいずれかが `blocked` の場合、必須のユーザーへの依頼に結果がないか、最新の結果が `declined` の場合、完了していない流れが複数ある場合に、停止を返します。流れが複数ある場合は、片方を始めた側がその流れを終わらせるか、ユーザーがその投稿を削除すると、解消します。投稿の一覧を最後まで取得できなかった場合も、見えている記録からは判定せず、停止を返します（`events_incomplete`）。
+- **停止** — レビュー、対応、整理のいずれかが `blocked` の場合、必須のユーザーへの依頼に結果がないか、確かめていない項目が残っているか、最新の結果が `declined` の場合、完了していない流れが複数ある場合に、停止を返します。流れが複数ある場合は、片方を始めた側がその流れを終わらせるか、ユーザーがその投稿を削除すると、解消します。投稿の一覧を最後まで取得できなかった場合も、見えている記録からは判定せず、停止を返します（`events_incomplete`）。
 
 ### ユーザーへの依頼の記録
 
-ユーザーの対応を待っていることを残す記録（`coding-agent-user-request:v1`）です。依頼と結果を別のコメントに書き、`request_id` で結び付けます。書き方は、Skill の [`references/user-request.md`](../skills/dev-cycle/references/user-request.md) にあります。
+ユーザーの対応を待っていることを残す記録（`coding-agent-user-request`）です。確かめる項目がある依頼と、すべての結果は `v2`、ほかの依頼は `v1` で書きます（package 0.15.4 から）。依頼と結果を別のコメントに書き、`request_id` で結び付けます。書き方は、Skill の [`references/user-request.md`](../skills/dev-cycle/references/user-request.md) にあります。
 
 - 依頼（`state: waiting`）には、`workflow_id`、`request_id`、`head_sha`、`items`（待っている指摘の ID）、`required` を書きます。レビューがまだない PR では、`workflow_id` を `none` とします。
 - 結果の `state` は、`answered`、`declined`、`withdrawn` のどれかです。複数ある場合は、最も新しいものを使います。
-- 結果は、依頼と同じ `workflow_id`、`items`、`required` を繰り返します。違う結果（`user_request_result_mismatch`）は使わず、依頼は未回答のままにします。`head_sha` は、違っていてもかまいません。`user_requests` は、結果の `head_sha` を `result_head_sha` に返します（結果がなければ `null`）。
+- 結果は、依頼と同じ `workflow_id`、`items`、`required` を繰り返します。違う結果（`user_request_result_mismatch`）は使わず、依頼は未回答のままにします。v2 の依頼では、`checks` の番号も同じでなければ使いません。`head_sha` は、違っていてもかまいません。`user_requests` は、結果の `head_sha` を `result_head_sha` に返します（結果がなければ `null`）。
+- v2 の記録には、次の 3 つの項目が加わります。
+
+  | 項目 | 依頼 | 結果 |
+  | --- | --- | --- |
+  | `answer_kind`（回答の種類） | `verification` だけ | `verification`（確かめた結果）、`decision`（方針の選択）、`criteria_change`（受け入れ条件の変更）、`operation`（ログインなどの操作） |
+  | `checks`（確かめる項目） | `V1=not_checked,V2=not_checked` のように、1 つ以上 | 同じ番号に、`passed`、`failed`、`not_checked`。番号のない依頼への結果では `none` |
+  | `verified_sha`（確かめた版） | `none` | 確かめたコミット（push の前でもよい）か `unknown`。確かめた結果でなければ `none` |
+
+- `user_requests` は、回答が効く範囲を見直すための事実を返します。どの値も、止まる理由にはなりません。変更の影響は判定しません。
+
+  | 値 | 内容 |
+  | --- | --- |
+  | `answer_kind` | 最新の結果の、回答の種類。結果がないか、v1 の結果なら `null` |
+  | `verified` | 確かめた項目の一覧。項目ごとに、番号（`check`）、結果（`result`）、確かめた版（`verified_sha`）、今の `HEAD` との関係（`verified_head`）、もとの結果の投稿（`result_event`）。番号のない回答では、`check` と `result` が `null` の 1 件になる。方針の選択など、確かめた結果でない回答では空 |
+  | `verified_head` | `same`（今の `HEAD` と同じ）、`different`（違う）、`unknown`（確かめた版が分からない）。まだ確かめていない項目と、Issue では `null` |
+  | `head_moved_since_result` | 最新の結果を投稿した時の `HEAD` が、今の `HEAD` と違うか。結果がない場合と、Issue では `null` |
+
+  4 つの版は、`head_sha`（依頼した時）、`verified` の `verified_sha`（確かめた版）、`result_head_sha`（回答を記録した時）、`target.head_sha`（今）で区別できます。関係は、SHA が同じかどうかだけで決めます。たどれなくなったコミットも `different` になります。
+- 番号ごとに、`not_checked` でない最新の結果を使います。V1 と V2 を別の版で確かめた場合も、それぞれの版が残ります。`answered` の結果があっても、`not_checked` の番号が残る間、`state` は `partial` です。必須の依頼なら、`user_request_waiting` で止まったままになります。
+- v1 の結果は、今までどおり回答として読みます。確かめた版は分からないので、`verified_sha` は `null`、`verified_head` は `unknown` です。
+- package 0.15.3 までのヘルパーには、v2 の依頼が見えません。`diagnostics` に `unknown_record` として出るだけで、その依頼では止まりません。v1 の依頼への v2 の結果は使わず、依頼は待ちのままになります。どちらも、回答済みとは読みません。
 - Issue に投稿する依頼と結果では、`head_sha` に Issue の版（`issue_version`）を書きます。
 - 同じ `request_id` の 2 件目の依頼（`repeated_user_request`）と、依頼のない結果（`user_request_result_without_request`）も使わず、`diagnostics` に出します。
 
