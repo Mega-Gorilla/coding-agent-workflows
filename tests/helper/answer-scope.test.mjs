@@ -216,15 +216,28 @@ test("a record of the second version starts its comment, and what the text holds
 test("an answer to a part of a request of the first version keeps the stop when the rest is asked for first", () => {
   const REST = "77777777-7777-4777-8777-777777777777";
   const old = userRequest("waiting");
-  const part = userResult("verification", { verified_sha: HEAD });
-  const rest = checkRequest("V1=not_checked", { request_id: REST });
-  const steps = [approved, old, rest, part, passed(HEAD, { request_id: REST })];
-  const reasons = (count) => state(steps.slice(0, count)).state_reasons;
-  for (const count of [2, 3, 4]) {
-    assert.deepEqual(reasons(count), ["user_request_waiting"], count);
+  const fields = { request_id: REST };
+  const check = checkRequest("V1=not_checked", fields);
+  const other = userRequest("waiting", fields);
+  for (const [part, rest, answer] of [
+    // What is left is a check, a decision, or an operation.
+    [userResult("verification", { verified_sha: HEAD }), check, passed(HEAD, fields)],
+    [userResult("decision"), other, userResult("decision", fields)],
+    [userResult("verification", { verified_sha: HEAD }), other, userResult("operation", fields)],
+  ]) {
+    const steps = [approved, old, rest, part, answer];
+    for (const count of [2, 3, 4]) {
+      assert.deepEqual(state(steps.slice(0, count)).state_reasons, ["user_request_waiting"], count);
+    }
+    const done = state(steps);
+    assert.deepEqual([done.state, done.diagnostics], ["approved_waiting_cleanup", []]);
+    assert.deepEqual(done.user_requests.map((request) => [request.state, request.blocking]), [["answered", false], ["answered", false]]);
   }
-  assert.notDeepEqual(reasons(5), ["user_request_waiting"]);
-  assert.deepEqual(state(steps).user_requests.map((request) => [request.state, request.blocking]), [["answered", false], ["answered", false]]);
+  // A decision that is asked for as a check could never be answered.
+  for (const checks of ["none", "V1=not_checked", "V1=passed"]) {
+    assert.deepEqual(state([approved, check, userResult("decision", { ...fields, checks })]).state_reasons, ["user_request_waiting"]);
+  }
+  const part = userResult("verification", { verified_sha: HEAD });
   // The other way round the stop would end in between: the first version
   // names nothing that could be left.
   assert.deepEqual(only([approved, old, part]).state, "answered");

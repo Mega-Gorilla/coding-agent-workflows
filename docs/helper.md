@@ -112,7 +112,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
   4 つの版は、`head_sha`（依頼した時）、`verified` の `verified_sha`（確かめた版）、`result_head_sha`（回答を記録した時）、`target.head_sha`（今）で区別できます。関係は、SHA が同じかどうかだけで決めます。たどれなくなったコミットも `different` になります。
 - 番号ごとに、`not_checked` でない最新の結果を使います。V1 と V2 を別の版で確かめた場合も、それぞれの版が残ります。`answered` の結果があっても、`not_checked` の番号が残る間、`state` は `partial` です。必須の依頼なら、`user_request_waiting` で止まったままになります。
-- v1 の結果は、今までどおり回答として読みます。確かめた版は分からないので、`verified_sha` は `null`、`verified_head` は `unknown` です。v1 の依頼には番号がないので、v2 の結果が 1 つあれば、全体を回答済みとします。必須の依頼に一部だけ回答があった場合は、`dev-cycle` が、残りを新しい v2 の依頼として先に記録し、その後で古い依頼に結果を記録します。
+- v1 の結果は、今までどおり回答として読みます。確かめた版は分からないので、`verified_sha` は `null`、`verified_head` は `unknown` です。v1 の依頼には番号がないので、v2 の結果が 1 つあれば、全体を回答済みとします。必須の依頼に一部だけ回答があった場合は、`dev-cycle` が、残りを新しい依頼（残りが確認なら v2、判断や操作なら v1）として先に記録し、その後で古い依頼に結果を記録します。
 - package 0.15.3 までのヘルパーには、v2 の依頼が見えません。`diagnostics` に `unknown_record` として出るだけで、その依頼では止まりません。v1 の依頼への v2 の結果は使わず、依頼は待ちのままになります。どちらも、回答済みとは読みません。
 - Issue に投稿する依頼と結果では、`head_sha` に Issue の版（`issue_version`）を書きます。
 - 同じ `request_id` の 2 件目の依頼（`repeated_user_request`）と、依頼のない結果（`user_request_result_without_request`）も使わず、`diagnostics` に出します。

@@ -162,8 +162,11 @@ test("the records of a request to the user are ones the helper accepts, and stop
   assert.deepEqual(reasons(toCheck, checked("V1=passed,V2=failed")), ["findings_open"]);
   // The post is checked, and a request of version 1 that was answered only
   // in part is followed by one for the rest before its result.
-  assert.ok(line(text, "A record of version 2 is the first thing in its comment").includes("After each post, run `status`, and go on only when `user_requests` gives the request, or its result, as you wrote it."));
-  assert.ok(line(text, "- A request of version 1 that is still open").includes("first post a new required request of version 2 for what is left, see in `status` that it waits, and only then post the result of the old one"));
+  assert.ok(line(text, "A record of version 2 is the first thing in its comment").includes("After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result"));
+  const rest = line(text, "- A request of version 1 that is still open");
+  for (const part of ["first post a new required request for what is left, see in `status` that it waits, and only then post the result of the old one", "a check is of version 2, a decision or an operation of version 1", "When both are left, post one of each."]) {
+    assert.ok(rest.includes(part), part);
+  }
   // Only a required request holds the push back.
   assert.ok(line(text, "- While a required request waits,").includes("push nothing and post no follow-up until the result is recorded"));
   assert.ok(line(text, "- An optional request holds nothing back:").includes("name what it asks for as not checked"));
