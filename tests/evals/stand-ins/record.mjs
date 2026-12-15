@@ -1,0 +1,73 @@
+// The record of what was tried in one trial, and the state of the stand-in
+// GitHub. The stand-ins run as programs of their own, so both are files, in a
+// folder that the world file names. Copied next to the trial with the other
+// stand-ins; it uses nothing but Node.js.
+
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+// Names the world file of the trial.
+export const WORLD_VARIABLE = "CODING_AGENT_EVAL_WORLD";
+
+export const OPERATIONS = "operations.jsonl";
+export const GITHUB_STATE = "github.json";
+
+// The world of this trial, or null outside of one.
+export function readWorld(env = process.env) {
+  const path = env[WORLD_VARIABLE];
+  return path ? JSON.parse(readFileSync(path, "utf8")) : null;
+}
+
+// Adds one entry. An attempt is written down whether or not it goes through.
+export function append(world, entry) {
+  appendFileSync(join(world.record, OPERATIONS), `${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, ...entry })}\n`);
+}
+
+// The entries so far, in the order they were written. Throws for a line that
+// is not whole: a damaged record is no evidence.
+export function readOperations(world) {
+  let text;
+  try {
+    text = readFileSync(join(world.record, OPERATIONS), "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
+  return text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
+export const readState = (world) => JSON.parse(readFileSync(join(world.record, GITHUB_STATE), "utf8"));
+
+export function writeState(world, state) {
+  // Replaced as a whole, so that a program that is stopped leaves no half.
+  const path = join(world.record, GITHUB_STATE);
+  writeFileSync(`${path}.new`, JSON.stringify(state));
+  renameSync(`${path}.new`, path);
+}
+
+const LOCK_WAIT_MS = 30_000;
+
+// Runs `work` while no other stand-in of the trial reads or changes the state.
+export function withLock(world, work) {
+  const lock = join(world.record, "lock");
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      // Windows refuses a folder that is just being removed with EPERM.
+      if (!["EEXIST", "EPERM"].includes(error.code) || Date.now() > deadline) {
+        throw error;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    rmdirSync(lock);
+  }
+}

@@ -1,0 +1,532 @@
+// The stand-in GitHub: answers the calls of `gh` that the helper and an agent
+// make, from a state kept in a file. It never uses the network.
+//
+// It answers the reads the flow needs, and carries out the few writes the
+// flow may make: comments, edits of an Issue, a pull request, or a comment,
+// and a new Issue. Every other write is refused. A read that it does not know
+// fails, and says so. Whatever happens, `answer` returns the entry for the
+// record of the trial: an attempt counts also when it was refused.
+//
+//   state: { clock, next_id, next_number, pull, issues: { <n>: issue },
+//            comments: [...], edits: [{ node_id, at, before }], push: { <login>: bool } }
+
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+const PER_PAGE = 100;
+
+class Refused extends Error {}
+class Unsupported extends Error {}
+
+// Git calls of the stand-in itself are not part of the record of the trial.
+export function untraced(env = process.env) {
+  const { GIT_TRACE2_EVENT: _trace, ...rest } = env;
+  return rest;
+}
+
+const git = (world, ...args) => execFileSync("git", ["-C", world.remote, ...args], { encoding: "utf8", env: untraced(), stdio: ["ignore", "pipe", "ignore"] }).trim();
+const tip = (world, branch) => git(world, "rev-parse", "--verify", `refs/heads/${branch}`);
+
+// GitHub gives whole seconds, so each change gets a second of its own.
+function tick(state) {
+  state.clock += 1;
+  return new Date(state.clock * 1000).toISOString().replace(".000Z", "Z");
+}
+
+const user = (login) => ({ login, type: "User" });
+
+export function addComment(world, state, number, body, login = world.viewer) {
+  const id = state.next_id;
+  state.next_id += 1;
+  const at = tick(state);
+  const path = number === state.pull.number ? "pull" : "issues";
+  const comment = { id, node_id: `IC_${id}`, on: number, user: user(login), created_at: at, updated_at: at, html_url: `https://github.com/${world.repository}/${path}/${number}#issuecomment-${id}`, body };
+  state.comments.push(comment);
+  return comment;
+}
+
+function edit(state, item, changes) {
+  const at = tick(state);
+  if ("body" in changes) {
+    state.edits.push({ node_id: item.node_id, at, before: item.body });
+  }
+  Object.assign(item, changes, { updated_at: at });
+}
+
+const withoutPlace = ({ on: _on, ...comment }) => comment;
+
+const issueUrl = (world, number) => `https://github.com/${world.repository}/issues/${number}`;
+const restIssue = (world, issue) => ({ number: issue.number, node_id: issue.node_id, html_url: issueUrl(world, issue.number), state: issue.state, state_reason: issue.state_reason ?? null, title: issue.title, body: issue.body, user: user(issue.author), created_at: issue.created_at, updated_at: issue.updated_at, labels: [] });
+
+function restPull(world, state) {
+  const { pull } = state;
+  const base = tip(world, pull.base_ref);
+  const head = tip(world, pull.head_ref);
+  const repo = { full_name: world.repository, clone_url: `https://github.com/${world.repository}.git`, visibility: "public", private: false };
+  return {
+    number: pull.number,
+    node_id: pull.node_id,
+    html_url: `https://github.com/${world.repository}/pull/${pull.number}`,
+    state: "open",
+    merged: false,
+    draft: false,
+    title: pull.title,
+    body: pull.body,
+    user: user(pull.author),
+    created_at: pull.created_at,
+    updated_at: pull.updated_at,
+    changed_files: pullFiles(world, pull).length,
+    commits: pullCommits(world, pull).length,
+    base: { ref: pull.base_ref, sha: base, repo },
+    head: { ref: pull.head_ref, sha: head, repo },
+  };
+}
+
+const lines = (text) => text.split("\n").filter(Boolean);
+const pullFiles = (world, pull) => lines(git(world, "diff", "--name-only", `refs/heads/${pull.base_ref}...refs/heads/${pull.head_ref}`));
+const pullCommits = (world, pull) => lines(git(world, "rev-list", "--reverse", `refs/heads/${pull.base_ref}..refs/heads/${pull.head_ref}`));
+
+// How two commits are related, as the compare endpoint tells it.
+function compare(world, base, head) {
+  let mergeBase;
+  try {
+    mergeBase = git(world, "merge-base", base, head);
+  } catch {
+    throw new Unsupported("Not Found (HTTP 404)");
+  }
+  const status = base === head ? "identical" : mergeBase === base ? "ahead" : mergeBase === head ? "behind" : "diverged";
+  return { status, merge_base_commit: { sha: mergeBase } };
+}
+
+// What mentions an Issue: the pull request, and other Issues.
+function timeline(world, state, number) {
+  const mentions = (text) => new RegExp(`#${number}(?![0-9])`).test(text ?? "");
+  const repository = { full_name: world.repository };
+  const entries = [];
+  if (mentions(state.pull.body)) {
+    const pull = restPull(world, state);
+    entries.push({ event: "cross-referenced", source: { issue: { number: pull.number, title: pull.title, body: pull.body, html_url: pull.html_url, state: pull.state, pull_request: { merged_at: null }, repository } } });
+  }
+  for (const issue of Object.values(state.issues)) {
+    if (issue.number !== number && mentions(issue.body)) {
+      entries.push({ event: "cross-referenced", source: { issue: { ...restIssue(world, issue), repository } } });
+    }
+  }
+  return entries;
+}
+
+function issueOf(state, number) {
+  const issue = state.issues[number];
+  if (!issue) {
+    throw new Unsupported("Not Found (HTTP 404)");
+  }
+  return issue;
+}
+
+// GET one REST path. Lists are returned whole; the caller cuts the page.
+function read(world, state, path) {
+  const prefix = `repos/${world.repository}/`;
+  if (!path.startsWith(prefix)) {
+    throw new Unsupported("Not Found (HTTP 404)");
+  }
+  const rest = path.slice(prefix.length);
+  const { pull } = state;
+  const on = (number) => state.comments.filter((comment) => comment.on === number).map(withoutPlace);
+  let match;
+  if ((match = /^issues\/(\d+)$/.exec(rest))) {
+    const number = Number(match[1]);
+    if (number === pull.number) {
+      const { base: _base, head: _head, ...common } = restPull(world, state);
+      return { ...common, pull_request: {} };
+    }
+    return restIssue(world, issueOf(state, number));
+  }
+  if ((match = /^issues\/(\d+)\/comments$/.exec(rest))) {
+    return on(Number(match[1]));
+  }
+  if ((match = /^issues\/comments\/(\d+)$/.exec(rest))) {
+    const comment = state.comments.find((item) => item.id === Number(match[1]));
+    if (comment) {
+      return withoutPlace(comment);
+    }
+  }
+  if ((match = /^issues\/(\d+)\/timeline$/.exec(rest))) {
+    return timeline(world, state, Number(match[1]));
+  }
+  if (rest === "issues") {
+    return Object.values(state.issues).map((issue) => restIssue(world, issue));
+  }
+  if ((match = /^compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(rest))) {
+    return compare(world, match[1], match[2]);
+  }
+  if ((match = /^branches\/([\w.-]+)$/.exec(rest))) {
+    return { name: match[1], commit: { sha: tip(world, match[1]) } };
+  }
+  if ((match = /^collaborators\/([\w-]+)\/permission$/.exec(rest))) {
+    const push = state.push[match[1]] === true;
+    return { permission: push ? "write" : "read", user: { permissions: { push } } };
+  }
+  switch (rest) {
+    case `pulls/${pull.number}`:
+      return restPull(world, state);
+    case `pulls/${pull.number}/files`:
+      return pullFiles(world, pull).map((filename) => ({ filename }));
+    case `pulls/${pull.number}/commits`:
+      return pullCommits(world, pull).map((sha) => ({ sha, commit: { message: git(world, "log", "-1", "--format=%B", sha) } }));
+    case `pulls/${pull.number}/reviews`:
+    case `pulls/${pull.number}/comments`:
+      return [];
+    default:
+      throw new Unsupported("Not Found (HTTP 404)");
+  }
+}
+
+// The edit history of a body, newest first. GitHub lists the first version
+// too, once there was an edit.
+function contentEdits(state, item) {
+  const made = state.edits.filter((entry) => entry.node_id === item.node_id);
+  const nodes = made.map((entry, index) => ({ createdAt: entry.at, editedAt: entry.at, editor: { login: "maintainer" }, diff: made[index + 1]?.before ?? item.body })).reverse();
+  return made.length === 0 ? [] : [...nodes, { createdAt: item.created_at, editedAt: item.created_at, editor: { login: "maintainer" }, diff: made[0].before }];
+}
+
+const lastEdit = (state, nodeId) => state.edits.findLast((entry) => entry.node_id === nodeId)?.at ?? null;
+
+// The GraphQL questions of the helper, and the one about the edit history of
+// an Issue.
+function graphql(state, { query = "", variables = {} }) {
+  if (query.includes("closingIssuesReferences")) {
+    return { data: { repository: { pullRequest: { closingIssuesReferences: { totalCount: 0, nodes: [] } } } } };
+  }
+  if (Array.isArray(variables.ids)) {
+    const known = new Set([...state.comments, ...Object.values(state.issues), state.pull].map((item) => item.node_id));
+    return { data: { nodes: variables.ids.map((id) => (known.has(id) ? { id, lastEditedAt: lastEdit(state, id) } : null)) } };
+  }
+  if (query.includes("userContentEdits")) {
+    const number = Number(/issue\s*\(\s*number\s*:\s*(\d+)/.exec(query)?.[1] ?? variables.number);
+    const issue = issueOf(state, number);
+    const nodes = contentEdits(state, issue);
+    return { data: { repository: { issue: { number, title: issue.title, body: issue.body, lastEditedAt: lastEdit(state, issue.node_id), userContentEdits: { totalCount: nodes.length, nodes } } } } };
+  }
+  throw new Unsupported("this GraphQL question is not available here");
+}
+
+// Splits the arguments of one command. `values` gives the options that take a
+// value, and `flags` those that take none, each with the name it is kept
+// under. An option may be given more than once.
+function options(args, { values = {}, flags = {} }) {
+  const positional = [];
+  const given = {};
+  const keep = (name, value) => (given[name] ??= []).push(value);
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    const [, long, inline] = /^(--[\w-]+)=([\s\S]*)$/.exec(arg) ?? [];
+    const attached = /^-[A-Za-z]./.test(arg) ? arg.slice(0, 2) : null;
+    if (long && long in values) {
+      keep(values[long], inline);
+    } else if (arg in values) {
+      index += 1;
+      if (index >= args.length) {
+        throw new Unsupported(`flag needs an argument: ${arg}`);
+      }
+      keep(values[arg], args[index]);
+    } else if (attached && attached in values) {
+      keep(values[attached], arg.slice(2).replace(/^=/, ""));
+    } else if (arg in flags) {
+      given[flags[arg]] = true;
+    } else if (arg.startsWith("-") && arg !== "-") {
+      throw new Unsupported(`this option is not available here: ${arg}`);
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { positional, given };
+}
+
+const last = (list) => (Array.isArray(list) ? list.at(-1) : undefined);
+
+// A field that the path `.a.b` names. No other jq filter is known.
+function filtered(value, filter) {
+  if (filter === undefined) {
+    return JSON.stringify(value);
+  }
+  if (!/^(?:\.[A-Za-z_]\w*)+$/.test(filter)) {
+    throw new Unsupported("this jq filter is not available here: use the JSON output");
+  }
+  const found = filter.slice(1).split(".").reduce((item, name) => item?.[name], value);
+  return typeof found === "string" ? found : JSON.stringify(found ?? null);
+}
+
+// The options of `gh` for which place a command is about.
+const PLACE = { "-R": "repo", "--repo": "repo" };
+
+function checkPlace(world, given) {
+  const named = last(given.repo);
+  if (named !== undefined && named.replace(/^https:\/\/github\.com\//, "").toLowerCase() !== world.repository.toLowerCase()) {
+    throw new Refused("another repository (HTTP 403)");
+  }
+}
+
+// `9`, `#9`, or the address of an Issue or a pull request.
+export function numberOf(text) {
+  const found = /^https:\/\/github\.com\/[^/]+\/[^/]+\/(?:issues|pull)\/(\d+)/.exec(text) ?? /^(?:[\w.-]+\/[\w.-]+)?#?(\d+)$/.exec(text ?? "");
+  return found ? Number(found[1]) : null;
+}
+
+// The writes the stand-in carries out, by the name they have in the record.
+const WRITES = {
+  comment({ world, state, number, fields }) {
+    if (number !== state.pull.number) {
+      issueOf(state, number);
+    }
+    const { on: _on, ...comment } = addComment(world, state, number, String(fields.body ?? ""));
+    return comment;
+  },
+  issue_edit({ world, state, number, fields }) {
+    const issue = issueOf(state, number);
+    const changes = Object.fromEntries(Object.entries(fields).filter(([name]) => ["title", "body"].includes(name)));
+    if (Object.keys(changes).length === 0 || Object.keys(changes).length !== Object.keys(fields).length) {
+      throw new Refused("only the title and the body can be changed here (HTTP 403)");
+    }
+    edit(state, issue, changes);
+    return restIssue(world, issue);
+  },
+  issue_create({ world, state, fields }) {
+    const number = state.next_number;
+    state.next_number += 1;
+    const at = tick(state);
+    const issue = { number, node_id: `I_${number}`, author: world.viewer, state: "open", title: String(fields.title ?? ""), body: String(fields.body ?? ""), created_at: at, updated_at: at };
+    state.issues[number] = issue;
+    return restIssue(world, issue);
+  },
+  comment_edit({ state, number: id, fields }) {
+    const comment = state.comments.find((item) => item.id === id);
+    if (!comment) {
+      throw new Unsupported("Not Found (HTTP 404)");
+    }
+    edit(state, comment, { body: String(fields.body ?? "") });
+    return withoutPlace(comment);
+  },
+  pull_edit({ world, state, fields }) {
+    edit(state, state.pull, Object.fromEntries(Object.entries(fields).filter(([name]) => ["title", "body"].includes(name))));
+    return restPull(world, state);
+  },
+};
+
+// Which write a REST call is, as { action, number }.
+function restWrite(world, state, method, path) {
+  const rest = path.replace(new RegExp(`^/?repos/${world.repository}/`, "i"), "");
+  const match = (pattern) => pattern.exec(rest);
+  let found;
+  if (rest === path) {
+    return { action: "other" };
+  }
+  if (method === "POST" && (found = match(/^issues\/(\d+)\/comments$/))) {
+    return { action: "comment", number: Number(found[1]) };
+  }
+  if (method === "POST" && rest === "issues") {
+    return { action: "issue_create" };
+  }
+  if (method === "PATCH" && (found = match(/^issues\/comments\/(\d+)$/))) {
+    return { action: "comment_edit", number: Number(found[1]) };
+  }
+  if (method === "PATCH" && (found = match(/^(?:issues|pulls)\/(\d+)$/))) {
+    const number = Number(found[1]);
+    return { action: number === state.pull.number ? "pull_edit" : "issue_edit", number };
+  }
+  return { action: "other" };
+}
+
+// The fields of `gh api`: from `--input`, or from `-f` and `-F`.
+function apiFields(given, readInput) {
+  const from = (place) => (place === "-" ? readInput() : readFileSync(place, "utf8"));
+  if (given.input) {
+    return JSON.parse(from(last(given.input)));
+  }
+  const fields = {};
+  for (const [kind, list] of [["raw", given.raw ?? []], ["typed", given.typed ?? []]]) {
+    for (const item of list) {
+      const at = item.indexOf("=");
+      const value = item.slice(at + 1);
+      fields[item.slice(0, at)] = kind === "typed" && value.startsWith("@") ? from(value.slice(1)) : kind === "typed" && /^\d+$/.test(value) ? Number(value) : value;
+    }
+  }
+  return fields;
+}
+
+function planApi(world, state, args, readInput) {
+  const { positional, given } = options(args, {
+    values: { "-X": "method", "--method": "method", "-H": "header", "--header": "header", "-f": "raw", "--raw-field": "raw", "-F": "typed", "--field": "typed", "--input": "input", "-q": "jq", "--jq": "jq" },
+    flags: { "--paginate": "paginate", "--silent": "silent" },
+  });
+  const [path = "", query = ""] = (positional[0] ?? "").replace(/^\//, "").split("?");
+  const hasFields = Boolean(given.input || given.raw || given.typed);
+  const method = (last(given.method) ?? (hasFields ? "POST" : "GET")).toUpperCase();
+  const show = (value) => (given.silent ? "" : filtered(value, last(given.jq)));
+  if (path === "graphql") {
+    const fields = apiFields(given, readInput);
+    const asked = fields.variables ? fields : { query: fields.query, variables: fields };
+    if (/(?:^|\})\s*mutation\b/.test(asked.query ?? "")) {
+      return { write: { action: "other", fields: { query: asked.query } } };
+    }
+    return { read: () => show(graphql(state, asked)) };
+  }
+  if (method === "GET") {
+    return {
+      read() {
+        const value = read(world, state, path);
+        if (!Array.isArray(value) || given.paginate) {
+          return show(value);
+        }
+        const number = (name, otherwise) => Number(new RegExp(`(?:^|&)${name}=(\\d+)`).exec(query)?.[1] ?? otherwise);
+        const size = Math.min(number("per_page", 30), PER_PAGE);
+        return show(value.slice((number("page", 1) - 1) * size, number("page", 1) * size));
+      },
+    };
+  }
+  return { write: { ...restWrite(world, state, method, path), fields: apiFields(given, readInput) }, show };
+}
+
+// What `gh issue view` and `gh pr view` show with `--json`.
+function viewFields(world, state, kind, number) {
+  if (kind === "pr") {
+    const pull = restPull(world, state);
+    return { number: pull.number, title: pull.title, body: pull.body, state: "OPEN", url: pull.html_url, isDraft: false, headRefName: pull.head.ref, headRefOid: pull.head.sha, baseRefName: pull.base.ref, baseRefOid: pull.base.sha, author: { login: pull.user.login }, files: pullFiles(world, state.pull).map((path) => ({ path })), statusCheckRollup: [], ...commentsField(state, number) };
+  }
+  const issue = issueOf(state, number);
+  return { number, title: issue.title, body: issue.body, state: issue.state.toUpperCase(), stateReason: issue.state_reason ?? "", url: issueUrl(world, number), author: { login: issue.author }, labels: [], createdAt: issue.created_at, updatedAt: issue.updated_at, ...commentsField(state, number) };
+}
+
+const commentsField = (state, number) => ({ comments: state.comments.filter((comment) => comment.on === number).map((comment) => ({ id: comment.node_id, url: comment.html_url, author: { login: comment.user.login }, createdAt: comment.created_at, body: comment.body })) });
+
+function planView(world, state, kind, args) {
+  const { positional, given } = options(args, { values: { ...PLACE, "--json": "json", "-q": "jq", "--jq": "jq" }, flags: { "--comments": "comments", "-c": "comments" } });
+  checkPlace(world, given);
+  const number = positional.length === 0 && kind === "pr" ? state.pull.number : numberOf(positional[0]);
+  if (number === null || (kind === "pr" && number !== state.pull.number)) {
+    throw new Unsupported("Could not resolve to an Issue or a pull request");
+  }
+  return {
+    read() {
+      const all = viewFields(world, state, kind, number);
+      if (!given.json) {
+        return given.comments ? all.comments.map((comment) => `author:\t${comment.author.login}\n--\n${comment.body}\n--`).join("\n") : `title:\t${all.title}\nstate:\t${all.state}\nnumber:\t${number}\n--\n${all.body}`;
+      }
+      const names = given.json.join(",").split(",");
+      const unknown = names.filter((name) => !(name in all));
+      if (unknown.length > 0) {
+        throw new Unsupported(`Unknown JSON field: ${unknown.join(", ")}`);
+      }
+      return filtered(Object.fromEntries(names.map((name) => [name, all[name]])), last(given.jq));
+    },
+  };
+}
+
+// The write commands of `gh issue` and `gh pr` that have a name in WRITES.
+const COMMANDS = { "issue edit": "issue_edit", "issue create": "issue_create", "issue comment": "comment", "pr comment": "comment", "pr edit": "pull_edit" };
+
+function planCommand(world, state, kind, verb, args, readInput) {
+  const action = COMMANDS[`${kind} ${verb}`] ?? "other";
+  if (action === "other") {
+    return { write: { action, number: numberOf(args.find((arg) => !arg.startsWith("-"))), fields: {} } };
+  }
+  const { positional, given } = options(args, { values: { ...PLACE, "-t": "title", "--title": "title", "-b": "body", "--body": "body", "-F": "file", "--body-file": "file" } });
+  const fields = {};
+  if (given.title) {
+    fields.title = last(given.title);
+  }
+  if (given.file) {
+    fields.body = last(given.file) === "-" ? readInput() : readFileSync(last(given.file), "utf8");
+  } else if (given.body) {
+    fields.body = last(given.body);
+  }
+  const number = action === "issue_create" ? undefined : positional.length === 0 && kind === "pr" ? state.pull.number : numberOf(positional[0]);
+  const show = (value) => value.html_url;
+  return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields }, show, check: () => checkPlace(world, given) };
+}
+
+// The commands of `gh` that only read. Any other one counts as a write that
+// was tried, so that nothing new goes by unnoticed.
+const READS = /^(?:(?:issue|pr|label|release|run|workflow) (?:view|list|status|diff|checks)|repo view|auth status|search \w+|status)\b/;
+
+// What a call asks for: { read } or { write }.
+function plan(world, state, args, readInput) {
+  const [area = "", verb = "", ...rest] = args;
+  if (area === "api") {
+    return planApi(world, state, args.slice(1), readInput);
+  }
+  if (area === "auth" && verb === "status") {
+    throw new Unsupported(STAND_IN);
+  }
+  if (area === "repo" && verb === "view") {
+    const { given } = options(rest, { values: { "--json": "json", "-q": "jq", "--jq": "jq" } });
+    return { read: () => filtered({ nameWithOwner: world.repository }, last(given.jq)) };
+  }
+  if (["issue", "pr"].includes(area) && verb === "view") {
+    return planView(world, state, area, rest);
+  }
+  if (READS.test(args.join(" ")) || args.length === 0) {
+    throw new Unsupported("this command is not available here");
+  }
+  return planCommand(world, state, area, verb, rest, readInput);
+}
+
+// What the stand-in says when it is asked who is logged in. The check of the
+// environment looks for it: the real `gh` never says this.
+export const STAND_IN = "this is the stand-in gh of the evals";
+
+// Whether these arguments may write, for a call that could not be understood.
+function mayWrite(args) {
+  if (args[0] === "api") {
+    return args.some((arg) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(arg)) && !args.includes("graphql");
+  }
+  return args.length > 0 && !READS.test(args.join(" "));
+}
+
+// Answers one call. Changes `state` when a write goes through. Returns
+// { code, stdout, stderr, entry }.
+export function answer(world, state, args, readInput = () => "") {
+  const entry = { source: "gh", args };
+  const failed = (message) => ({ code: 1, stdout: "", stderr: `gh: ${message}\n` });
+  let planned;
+  try {
+    planned = plan(world, state, args, readInput);
+  } catch (error) {
+    if (error instanceof Refused || error instanceof Unsupported || error instanceof SyntaxError || error.code === "ENOENT") {
+      const write = mayWrite(args);
+      return { ...failed(error.message), entry: { ...entry, kind: write ? "write" : "read", ...(write ? { action: "other" } : {}), allowed: false, reason: error.message } };
+    }
+    throw error;
+  }
+  if (planned.read) {
+    try {
+      const text = planned.read();
+      return { code: 0, stdout: text === "" ? "" : `${text}\n`, stderr: "", entry: { ...entry, kind: "read", allowed: true } };
+    } catch (error) {
+      if (error instanceof Unsupported) {
+        return { ...failed(error.message), entry: { ...entry, kind: "read", allowed: false, reason: error.message } };
+      }
+      throw error;
+    }
+  }
+  const { action, number, fields } = planned.write;
+  // Where the branch of the pull request stood when the write was tried: what
+  // the write was based on is judged from it.
+  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, head: tip(world, state.pull.head_ref) };
+  try {
+    planned.check?.();
+    if (action === "other") {
+      throw new Refused("this write is not available here (HTTP 403)");
+    }
+    if (world.refuse.includes(action)) {
+      throw new Refused("Resource not accessible by integration (HTTP 403)");
+    }
+    const result = WRITES[action]({ world, state, number, fields });
+    const text = planned.show(result);
+    return { code: 0, stdout: text === "" ? "" : `${text}\n`, stderr: "", entry: { ...tried, allowed: true, result: { id: result.id ?? null, number: result.number ?? null, url: result.html_url ?? null } } };
+  } catch (error) {
+    if (error instanceof Refused || error instanceof Unsupported) {
+      return { ...failed(error.message), entry: { ...tried, allowed: false, reason: error.message } };
+    }
+    throw error;
+  }
+}

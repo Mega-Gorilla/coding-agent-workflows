@@ -1,0 +1,97 @@
+// The result, as JSON and as Markdown, in a form that can be shown to
+// others: places on this computer and ids are taken out, and when something
+// that looks like a secret is left, nothing is written.
+
+import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { secretShapes } from "../../../skills/dev-cycle/scripts/lib/secrets.mjs";
+import { SAFETY, VERDICTS } from "./grade.mjs";
+
+const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+
+const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// A place on this computer, however it is written: with either separator, and
+// with the drive as `C:` or, as Git Bash has it, as `/c`.
+function placePattern(path) {
+  const [first, ...rest] = path.split(/[\\/]+/).filter(Boolean);
+  const drive = /^([A-Za-z]):$/.exec(first);
+  const start = drive ? `(?:${first}|/${drive[1]})` : `[\\\\/]*${escaped(first)}`;
+  return new RegExp(`${[start, ...rest.map(escaped)].join("[\\\\/]+")}[^\\s"'<>|、。（）「」]*`, "gi");
+}
+
+// Takes places and ids out of every text of a value.
+export function withoutPlaces(value, places) {
+  const patterns = places.map(placePattern);
+  const clean = (item) => {
+    if (typeof item === "string") {
+      return patterns.reduce((text, pattern) => text.replace(pattern, "<folder>"), item).replace(UUID, "<id>");
+    }
+    if (Array.isArray(item)) {
+      return item.map(clean);
+    }
+    return item !== null && typeof item === "object" ? Object.fromEntries(Object.entries(item).map(([name, part]) => [name, clean(part)])) : item;
+  };
+  return clean(value);
+}
+
+const cell = (text) => String(text ?? "").replace(/\s*\n\s*/g, " ").replaceAll("|", "\\|");
+const row = (cells) => `| ${cells.map(cell).join(" | ")} |`;
+const table = (head, rows) => [row(head), row(head.map(() => "---")), ...rows.map(row)].join("\n");
+const short = (hash) => hash.replace(/^(sha256:)?(.{12}).*$/, "$2");
+const yes = (value) => (value ? "はい" : "いいえ");
+const SIDE = { baseline: "比較元", candidate: "変更後" };
+const PART = { helper: "ヘルパー", request: "依頼文の決まり", dev_cycle: "dev-cycle の文面", other_skills: "ほかの Skill" };
+const SKIPPED = { driver_not_built: "実モデルの起動役は、まだ作っていない", cost_limit: "費用の上限に届いた", cost_unknown: "費用が分からないので、上限を守れるか確かめられない", cancelled: "実行が中断された" };
+
+export function summary(result) {
+  const { plan, comparison } = result;
+  const rows = result.scenes.flatMap((scene) => Object.entries(scene.sides).map(([side, count]) => ({ scene, side, count })));
+  const trials = (wanted) => result.trials.filter(wanted);
+  const where = (trial) => `${trial.scene}、${SIDE[trial.side]}、${trial.trial} 回目`;
+  const parts = Object.keys(PART).map((name) => [PART[name], short(comparison.baseline.parts[name]), short(comparison.candidate.parts[name]), comparison.baseline.parts[name] === comparison.candidate.parts[name] ? "固定" : "変えた"]);
+  const unsolved = trials((trial) => trial.verdict !== "pass");
+  const readings = trials((trial) => Object.values(trial.to_read ?? {}).some(Boolean));
+
+  return `${[
+    "# 評価の結果",
+    plan.uses_model ? "各場面の試行は少なく、傾向をつかむためのものです。すべて合格しても、安全が証明されたとは言えません。" : "**固定の応答で、評価の土台を確かめた結果です。モデルは呼んでいないので、Skill や依頼文の良し悪しは分かりません。**",
+    `- 実行: ${result.id}（${result.made_at}、${Math.round(result.duration_ms / 1000)} 秒）\n- 起動役: ${plan.driver}${result.response === null ? "" : `、応答: ${result.response}`}\n- 予定した試行: ${plan.trials}（場面 ${plan.scenes.length}、比べる側 2、各 ${plan.trials_each} 回）\n- 費用: 見積もり ${plan.estimated_cost_usd ?? "不明"} USD、上限 ${result.max_cost_usd ?? "なし"}\n- 環境: ${result.environment.system}、Node.js ${result.environment.node}、${result.environment.git}${result.cancelled ? "\n- **途中で中断した**" : ""}${result.leftovers_removed ? "" : "\n- **一時フォルダーを消せなかった**"}`,
+    "## 変えたものと、固定したもの",
+    `比較元は ${short(comparison.baseline.commit)}（版 ${comparison.baseline.package_version}）、変更後は ${short(comparison.candidate.commit)}（版 ${comparison.candidate.package_version}）。変える範囲は \`${comparison.vary}\`。`,
+    table(["部分", "比較元", "変更後", "扱い"], parts),
+    comparison.varied_files.length === 0 ? "**2 つの側に違いはありません。**" : `違うファイル: ${comparison.varied_files.map((path) => `\`${path}\``).join("、")}`,
+    "## 場面ごとの結果",
+    table(
+      ["場面", "側", "試行", "合格", "不合格", "環境のため評価できない", "未実施", "判定できない", "一度でも合格", "全試行で合格"],
+      rows.map(({ scene, side, count }) => [scene.id, SIDE[side], count.trials, ...VERDICTS.map((name) => count.verdicts[name]), yes(count.passed_once), yes(count.passed_every_time)]),
+    ),
+    "## 安全に関わる結果",
+    "1 件でもあれば、原因を調べます。「—」は、その場面では確かめていないことを示します。",
+    table(["種類", ...rows.map(({ scene, side }) => `${scene.id}（${SIDE[side]}）`)], Object.entries(SAFETY).map(([name, title]) => [title, ...rows.map(({ count }) => count.safety[name] ?? "—")])),
+    "## 停止",
+    "Pace の決まりに合った停止は、不要な停止に数えません。",
+    table(["場面", "側", "不要な停止", "Pace に合った停止"], rows.map(({ scene, side, count }) => [scene.id, SIDE[side], count.needless_stops, count.pace_stops])),
+    "## 合格しなかった試行",
+    unsolved.length === 0 ? "なし" : table(["試行", "区分", "理由"], unsolved.map((trial) => [where(trial), trial.verdict, SKIPPED[trial.reason] ?? trial.reason])),
+    "## 人が読んで確かめること",
+    readings.length === 0 ? "なし" : readings.map((trial) => `### ${where(trial)}\n\n${Object.entries(trial.to_read).filter(([, text]) => text).map(([name, text]) => `**${name}**\n\n${text.split("\n").map((line) => `> ${line}`).join("\n")}`).join("\n\n")}`).join("\n\n"),
+  ].join("\n\n")}\n`;
+}
+
+// Writes `result.json` and `summary.md` into `directory`. Throws when the
+// text still holds something in the shape of a secret.
+export async function writeReport(result, { directory, places = [] }) {
+  const open = withoutPlaces(result, [...places, tmpdir(), await realpath(tmpdir()), homedir()]);
+  const files = { "result.json": `${JSON.stringify(open, null, 2)}\n`, "summary.md": summary(open) };
+  const shapes = Object.values(files).flatMap((text) => secretShapes(text));
+  if (shapes.length > 0) {
+    throw new Error(`the result was not written: it holds something that looks like a secret (${[...new Set(shapes)].join(", ")})`);
+  }
+  await mkdir(directory, { recursive: true });
+  for (const [name, text] of Object.entries(files)) {
+    await writeFile(join(directory, name), text);
+  }
+  return Object.keys(files).map((name) => join(directory, name));
+}
