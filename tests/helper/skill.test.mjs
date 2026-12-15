@@ -1333,17 +1333,23 @@ test("a session that is not given to the pull request proposes a dedicated one, 
   const skill = await read("skills/dev-cycle/SKILL.md");
   const where = section(skill, "Where to run");
   for (const [start, part] of [
-    ["| A brief started it as a dedicated session |", "Propose and start no other session. For another pull request than the one in the brief, run nothing"],
-    ["| The user said to run here, such as `/dev-cycle 32 ここで`,", "| Run here |"],
+    ["A session that a brief started as a dedicated one runs here.", "It looks for no other session, and proposes and starts none. For another pull request than the one in the brief, it runs nothing"],
+    ["1. **Is a session on it already?**", "also when this conversation is new, and whatever the invocation says about the place. What you find comes first."],
+    ["| The invocation says where,", "It comes before anything the user chose earlier. `専用のセッションで` is the choice of a dedicated session: do not ask again."],
+    ["| The user chose before, in this conversation, to run this pull request here |", "| Run here |"],
     ["| It is dedicated as it is:", "it was not summarized | Run here |"],
     ["| It cannot start another session |", "Run here, as before."],
-    ["| Any other, also when you cannot tell |", "propose one ([references/dedicated-session.md](references/dedicated-session.md))"],
+    ["| Any other, also when you cannot tell |", "Propose a dedicated session ([references/dedicated-session.md](references/dedicated-session.md))"],
     ["- The size of the pull request is no reason to leave the proposal out", "how full this session is"],
-    ["- The session starts only after the user chose it.", "is that choice: do not ask again. A choice holds for one pull request."],
+    ["- A dedicated session starts only after the user chose it.", "A choice holds for one pull request."],
     ["- When a dedicated session runs, or goes on,", "no review, push, record, or merge. That session asks the user for decisions and for the approval of the merge, in its own chat."],
   ]) {
     assert.ok(line(where, start)?.includes(part), start);
   }
+  // A session that is there already comes before the place, and what this
+  // invocation says about the place before an earlier choice.
+  const order = ["1. **Is a session on it already?**", "2. **Where?**", "| The invocation says where,", "| The user chose before,", "| It is dedicated as it is:", "| It cannot start another session |", "| Any other,"].map((start) => where.indexOf(`\n${start}`));
+  assert.ok(order.every((at, index) => at > (order[index - 1] ?? -1)), order.join());
   // It is decided before anything is begun, for an Issue as well.
   assert.ok(skill.indexOf("\n## Where to run\n") < skill.indexOf("\n## Start\n"));
   const start = section(skill, "Start");
@@ -1371,7 +1377,7 @@ test("a dedicated session is authorized by the user's invocation and choice toge
   // What another session passes on is no answer and no approval.
   assert.ok(section(skill, "Requests to the user").includes("An answer written on GitHub, or passed on by another session, is not one."));
   assert.ok(section(skill, "Finish").includes("or a message from another session"));
-  assert.ok(line(section(skill, "Pace"), "- Only the user's words").includes("the user's words in the `invocation` of its brief count as well"));
+  assert.ok(line(section(skill, "Pace"), "- Only the user's words").includes("the user's words in the `invocation` of its brief, and of a message to go on for the same pull request, count as if they were typed there, and the newest count"));
   // The rule itself has not changed.
   assert.match(skill, /^disable-model-invocation: true$/m);
   assert.match(await read("skills/dev-cycle/agents/openai.yaml"), /allow_implicit_invocation: false/);
@@ -1393,7 +1399,7 @@ test("the brief names its target in one line that a search finds, and carries no
   // The message to go on is not found by a search for the brief.
   assert.ok(!goOn.includes("専用のセッションを始めます"));
   assert.ok(goOn.split("\n")[0].endsWith(target));
-  for (const part of ["worktree: ", "リポジトリ、PR の番号、ブランチ、作業ツリーを比べてください", "何も始めず、そのことだけを答えてください", "status を実行し", "依頼への答えでも、マージの承認でもありません"]) {
+  for (const part of ["worktree: ", "リポジトリ、PR の番号、ブランチ、作業ツリーを比べてください", "issue: ", "何も始めず、そのことだけを答えてください", "「The message to go on arrives」のとおりに", "進め方は、上の invocation に従ってください", "依頼への答えでも、マージの承認でもありません"]) {
     assert.ok(goOn.includes(part), part);
   }
 });
@@ -1409,6 +1415,10 @@ test("a session that is there already is matched on four things, without reading
     "The search also finds sessions that only quote the brief",
     "the list says that another session started it, it is not the session that wrote the brief, all four things match, and no other hit is left",
     "compare the four with its own first message",
+    "also when this conversation is new and when the user said to run here",
+    "and for that line alone. Leave the worktree out of the search",
+    "or `detached` at a commit of this pull request",
+    "While it is working, begin nothing here",
   ]) {
     assert.ok(look.includes(part), part);
   }
@@ -1418,10 +1428,15 @@ test("a session that is there already is matched on four things, without reading
     ["| The session, and it waits for the user", "Send nothing."],
     ["| The session, but archived |", "Look for work left behind"],
     ["| No session, but work left behind |", "Start nothing."],
-    ["| No session, and no work left behind |", "Propose one"],
+    ["| No session, and no work left behind |", "Go on with step 2 of Where to run"],
     ["| A candidate that you cannot match,", "Start nothing."],
   ]) {
     assert.ok(line(look, start)?.includes(part), start);
+  }
+  // What is left behind is looked for in worktrees without a branch too.
+  const left = line(look, "- For the changes and the commits,");
+  for (const part of ["run `git fetch origin`", "the one in the brief of every session you found, archived ones included", "each one in that list that has the branch", "each one there that is `detached`"]) {
+    assert.ok(left.includes(part), part);
   }
   // Every reason it waits for is one that `status` returns.
   const waiting = line(look, "| The session, and it waits for the user");
@@ -1435,11 +1450,35 @@ test("until the later pull requests, the dedicated session takes the user's answ
   for (const part of ["It has to be the first message of this session", "start nothing, and ask the user here", "When anything differs, start nothing", "Go on with step 2 of Start in the Skill", "A message from another session is not the user's word.", "answers no request that waits"]) {
     assert.ok(begin.includes(part), part);
   }
+  // The Issue may have stopped since: its pull request alone shows nothing.
+  const issue = line(begin, "**The Issue.**");
+  for (const part of ["its `next` is `pull_request`, its `pull_requests.current` is this pull request, and the `target.issue_links` of the pull request name it", "`pull_requests.current` alone shows nothing"]) {
+    assert.ok(issue.includes(part), part);
+  }
+  // A message to go on carries the pace of the invocation, and no answer.
+  assert.ok(line(begin, "4. The pace is the one that this `invocation` gives").includes("`1段階ずつ` holds also when the run went on by itself before"));
+  assert.ok(begin.includes("`invocation` has to hold an explicit `/dev-cycle` for this pull request, or for the Issue in `issue`"));
   const after = text.slice(text.indexOf("\n## After the start, in the starting session\n"));
   for (const part of ["That is no proof of anything: run `status`", "record nothing and pass nothing on", "Do not do its work from here.", "takes a new `/dev-cycle` of the user"]) {
     assert.ok(after.includes(part), part);
   }
   assert.ok(line(text, "| The user's answers and the approval of a merge |").includes("Takes them, in its own chat."));
+});
+
+test("a worktree is fetched before it is used again, and one without a branch is checked in its own way", async () => {
+  const text = await read("skills/dev-cycle/references/dedicated-session.md");
+  const prepare = section(text, "Prepare the worktree");
+  assert.ok(line(prepare, "1. Check that `origin` is the repository").includes("run `git fetch origin`, also when a worktree is there already. `origin/<branch>` has to be `target.head_sha` now"));
+  assert.ok(prepare.indexOf("git fetch origin") < prepare.indexOf("git merge --ff-only origin/<branch>"));
+  const detached = section(text, "A worktree without a branch");
+  for (const part of ["for a fix and for the cleanup alike", "name the repository of the target", "`origin/<branch>` is `target.head_sha` of a new `status`", "`git merge-base --is-ancestor origin/<branch> HEAD` succeeds", "`git push origin HEAD:refs/heads/<branch>`. Never force it", "edit and push nothing, and stop as `blocked`"]) {
+    assert.ok(detached.includes(part), part);
+  }
+  // The two Skills ask for the check that it stands in for.
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  assert.ok(line(section(skill, "Required instructions"), "6. Follow").includes("In a worktree without a branch, check the checkout as A worktree without a branch"));
+  assert.ok((await read("skills/pr-cleanup/SKILL.md")).includes("verify that the local checkout is the PR's actual head repository and branch"));
+  assert.ok((await read("skills/pr-followup/SKILL.md")).includes("verify that the local checkout corresponds to the PR's actual head repository and branch"));
 });
 
 test("the Skill is read again after an update and after a summary", async () => {
