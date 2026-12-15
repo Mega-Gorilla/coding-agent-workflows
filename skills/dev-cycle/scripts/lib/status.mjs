@@ -1013,11 +1013,19 @@ function planComments(snapshot) {
     .map((event) => ({ id: event.rest_id, body: event.body }));
 }
 
+const digest = (value) => `sha256:${createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex")}`;
+
 // A version of an Issue: a digest of its title, its body, its plans, and the
 // decisions of the user that were taken, each list in the order it was posted.
 function versionOf(issue, plans, decisions) {
-  const text = JSON.stringify({ title: issue.title, body: issue.body, plans, decisions });
-  return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+  return digest({ title: issue.title, body: issue.body, plans, decisions });
+}
+
+// The same without the body. Whoever edited the body, and nothing else, finds
+// this one as it was: a rework tells by it that only its own edit changed the
+// version. It never stands in for the version.
+function versionWithoutBody(issue, plans, decisions) {
+  return digest({ title: issue.title, plans, decisions });
 }
 
 // Whether a pull request linked to an Issue can be gone on with: it can be
@@ -1072,9 +1080,11 @@ export function computeIssueStatus(snapshot) {
     .sort((a, b) => byTime(a.event, b.event));
   const taken = takenIn(requestStates);
   const plans = planComments(snapshot);
-  const versionWith = (decisions) => versionOf(snapshot.issue, plans, decisions.map(({ event }) => ({ id: event.rest_id, body: event.body })));
+  const texts = (decisions) => decisions.map(({ event }) => ({ id: event.rest_id, body: event.body }));
+  const versionWith = (decisions) => versionOf(snapshot.issue, plans, texts(decisions));
   // Later records may be missing, and so may plans and decisions.
   const version = snapshot.events_truncated ? null : versionWith(taken);
+  const withoutBody = snapshot.events_truncated ? null : versionWithoutBody(snapshot.issue, plans, texts(taken));
   // The version at a record: the decisions that the records posted before
   // it, or up to and including it, had taken, with the title, the body, and
   // the plans there are now.
@@ -1135,6 +1145,7 @@ export function computeIssueStatus(snapshot) {
       state: snapshot.issue.state,
       state_reason: snapshot.issue.state_reason,
       issue_version: version,
+      issue_version_without_body: withoutBody,
     },
     state: null,
     state_reasons: [],

@@ -89,6 +89,40 @@ test("the version follows the title, the body, the plans, and the decisions of t
   }
 });
 
+test("the version without the body follows everything but the body", () => {
+  const without = (comments, options) => state(comments, options).target.issue_version_without_body;
+  const base = without([]);
+  assert.match(base, /^sha256:[0-9a-f]{64}$/);
+  // It is another value than the version, and an edit of the body, which
+  // changes the version, leaves it as it is.
+  assert.notEqual(base, version([]));
+  assert.notEqual(version([], { body: "## 目的\n\n別の目的。" }), version([]));
+  assert.equal(without([], { body: "## 目的\n\n別の目的。" }), base);
+  // The title, a plan, and a decision of the user that was taken change it,
+  // as they change the version.
+  assert.notEqual(without([], { title: "Another title" }), base);
+  const planned = without([plan()]);
+  assert.notEqual(planned, base);
+  assert.notEqual(without([{ body: plan("編集した方針"), edited: true }]), planned);
+  const asked = userRequest("waiting", { head_sha: version([]), workflow_id: "none" });
+  const answered = userRequest("answered", { head_sha: version([]), workflow_id: "none" });
+  const decided = without([asked, answered]);
+  assert.notEqual(decided, base);
+  // Whether a plan or a decision counts goes by who can push now: with the
+  // same comments, the value changes when the author's permission does.
+  const by = (author) => (body) => ({ body, author });
+  assert.equal(without([by("outsider")(plan())]), base);
+  assert.equal(without([by("outsider")(asked), by("outsider")(answered)]), base);
+  assert.equal(without([by("maintainer")(plan())]), planned);
+  // What leaves the version as it is leaves this one too.
+  assert.equal(without([asked, userRequest("declined", { head_sha: version([]), workflow_id: "none" }), "進めてください。"]), base);
+  // No version, no version without the body: records may be missing.
+  assert.equal(state([], { events_truncated: true }).target.issue_version_without_body, null);
+  // A closed Issue has both.
+  const closed = computeIssueStatus({ ...issueSnapshot([]), issue: { ...issueSnapshot([]).issue, state: "closed", state_reason: "completed" } });
+  assert.deepEqual([closed.state, closed.target.issue_version, closed.target.issue_version_without_body], ["closed", version([]), base]);
+});
+
 test("an answer of the user is for the current version until the version changes after it", () => {
   const base = version([]);
   const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });

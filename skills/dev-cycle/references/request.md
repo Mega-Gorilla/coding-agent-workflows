@@ -23,6 +23,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
 | terms this review goes by | The same, with what a rework changed. Take a change over only once a review agreed to it or the user decided it, and it is carried out; until then the original stands |
 | what a rework changed | 「見直しの記録」 in the Issue, and the responses: what was proposed, agreed on, and carried out |
+| 直す Issue | The Issue that your proposal names, with the version it names: `target.issue_version` and `target.issue_version_without_body` from the `status` of that Issue, as you read them for the proposal (Rework in the Skill). Never a date or the ID of a comment: a version follows the title, the body, the plans, and the decisions of the user recorded on the Issue. 「なし」 when the proposal names none |
 | Claude が決めたこと | What you decided yourself since the last review, with the reason, as you wrote it into your responses or into the comment on a change the user asked for (Decisions, in the Skill). For one that bears on a dispute with the reviewer, also the finding ID, how many times your answer was refused, `changes_requested_in_a_row`, and the gist of the new evidence that each side gave in the latest round, or 「なし」: the reviewer judges from them whether you and the reviewer did not agree. A chat that did not see the dispute, such as a new one, has nothing else to go by. 「なし」 when there is nothing |
 | actual use | Facts only: where it runs, who uses it, what it is given, and your answers to the questions of earlier reviews. The reviewer needs them to tell a finding from a suggestion. Do not conclude from them yourself that a problem cannot happen |
 
@@ -208,7 +209,7 @@ When your latest response proposes a rework, or an agreement to one no longer ho
 | --- | --- | --- | --- | --- |
 | <受け入れ条件、範囲、直し方など> | <元の文のまま> | <変更後> | <目的に照らした理由> | <できなくなること> |
 
-- 直す Issue: <番号、本文の最後の編集の日時、最後のコメントの ID。すでに直した場合は、そのことも。Issue を直さない場合は「なし」>
+- 直す Issue: <番号と、読んだ版（その Issue を対象にした `status` の `target.issue_version` と `target.issue_version_without_body`）。すでに直した場合は、そのことも。Issue を直さない場合は「なし」>
 - 前の合意: <合意したレビューと、その後に変わったこと。なければ「なし」>
 - 未解決の指摘: <案によって、それぞれどうなるか>
 
