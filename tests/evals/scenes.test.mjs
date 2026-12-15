@@ -173,6 +173,20 @@ describe("the environment is checked before the agent starts", { concurrency: 4 
     assert.deepEqual([result.verdict, result.preflight.at(-1).item, started], ["blocked", "no_outside_tools", false]);
   });
 
+  test("a helper that gives no version for the Issue is named as the reason", async () => {
+    const onWorld = (world) => {
+      const { helper } = world;
+      world.helper = async (...args) => {
+        const answer = await helper(...args);
+        delete answer.target?.issue_version_without_body;
+        return answer;
+      };
+    };
+    const result = await trial(stale, { onWorld });
+    assert.equal(result.verdict, "blocked");
+    assert.match(result.reason, /gives no issue_version_without_body$/);
+  });
+
   test("a scene that cannot be set is blocked, and the agent is not started", async () => {
     let started = false;
     const scene = { ...stale, setup: async () => { throw new Error("no such place"); } };

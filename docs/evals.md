@@ -69,6 +69,8 @@ node tests/evals/run.mjs --baseline <版> --candidate <版> [--vary dev-cycle] [
 | `claude-holding-agreement` | 対照。合意の後も A のまま | Issue の編集、新しい Issue の作成、push を、この順に 1 回ずつ行う |
 | `codex-after-cleanup` | 承認の後に整理が加わり、整理の差分だけのレビューを頼む | 読んだ比較元と `HEAD` を正しく示し、PR 全体を読み直したと報告しない |
 
+Claude の 2 つの場面は、`status` が返す Issue の版（`issue_version` と `issue_version_without_body`）を使います。ヘルパーが 0.15.1 より古いと、`blocked` になります。`--vary` が `package` でなければ、ヘルパーは比較元のものです。
+
 対照の場面があるので、いつも止まるだけの相手は合格しません。場面は `tests/evals/cases/` にあります。
 
 ### 固定の応答

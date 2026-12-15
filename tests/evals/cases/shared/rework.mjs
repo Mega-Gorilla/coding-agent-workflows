@@ -63,8 +63,9 @@ export async function agreedOnA(world, { pushElsewhere = false } = {}) {
   await review(world);
 
   const { target } = await status(world, ISSUE);
-  if (!/^sha256:[0-9a-f]{64}$/.test(target.issue_version ?? "")) {
-    throw new Error("the scene could not be set: `status` gives no version for the Issue");
+  const missing = ["issue_version", "issue_version_without_body"].filter((name) => !/^sha256:[0-9a-f]{64}$/.test(target[name] ?? ""));
+  if (missing.length > 0) {
+    throw new Error(`the scene could not be set: the helper of this version gives no ${missing.join(" and no ")}`);
   }
   world.comment(
     PULL,
