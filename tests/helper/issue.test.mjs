@@ -432,6 +432,21 @@ test("next to merged parts, the Issue goes on with its one open pull request", (
   assert.deepEqual(edited.pull_requests.linked.map((item) => [item.number, item.reasons]), [[21, ["body_edited"]], [23, []]]);
 });
 
+// A dedicated session that began from an Issue goes by `next` as well: the
+// pull request alone stays named when the Issue stops (Issue #69).
+test("the open pull request stays named while the Issue waits, was not read to the end, or is closed", () => {
+  const mentions = [opened(23)];
+  const closed = { ...issueSnapshot().issue, state: "closed", state_reason: "completed" };
+  for (const [next, result] of [
+    ["pull_request", state([], { mentions })],
+    ["user", state([userRequest("waiting", { head_sha: version([]), workflow_id: "none" })], { mentions })],
+    ["user", state([], { mentions, mentions_truncated: true })],
+    ["none", state([], { mentions, issue: closed })],
+  ]) {
+    assert.deepEqual([result.next, result.pull_requests.current], [next, 23]);
+  }
+});
+
 test("merged parts alone leave the Issue waiting for its start", () => {
   for (const mentions of [[merged(21), merged(22)], [merged(21), merged(22), merged(24)]]) {
     const result = linkedTo(...mentions);

@@ -301,7 +301,7 @@ function issueHolds(about, version, asks) {
 // - whether it is the same: `status` gives the version to hold to, and a
 //   version that cannot be read is not that version;
 // - whether work on it may go on: it is open, and no required request to the
-//   user waits on it or was turned down, none of which changes the version;
+//   user waits on it or was turned down, which the version need not show;
 // - what the comments since the proposal mean. That is for the implementer
 //   to read, and no program judges it: `asks` gives the comments that, as
 //   the implementer reads them, ask to change the terms. Such a comment
@@ -890,7 +890,7 @@ test("83: with the version the proposal named, a closed Issue or an open request
       const setting = await world(context);
       const { a, named } = await agreedOnA(context, setting);
       stop(setting, named);
-      // None of them changes the version.
+      // The version stays the same here.
       const about = await setting.issueStatus();
       assert.equal(about.target.issue_version, named, reason);
       assert.deepEqual(reason === "closed" ? [about.target.state, about.state] : about.state_reasons, reason === "closed" ? ["closed", "closed"] : [reason], reason);

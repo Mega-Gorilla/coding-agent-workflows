@@ -74,6 +74,10 @@ const OPTIONAL = ["carried_findings"];
 // A file saved by a Windows editor may start with a byte order mark.
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
 
+// A header of another form is often one that an older text of the Skill asks
+// for, in a session that read it before an update.
+const READ_AGAIN = "if the Skill was updated after you read it, read SKILL.md and references/request.md again";
+
 // Reads the header of a request file. Returns its fields, with base_sha null
 // for a code review, and merge_base_sha null for a consistency check. Throws a UsageError that names what is wrong; the
 // request text is not returned, because the whole file is what Codex is
@@ -82,7 +86,7 @@ export function parseRequest(text) {
   const normalized = withoutByteOrderMark(String(text ?? "")).replace(/\r\n?/g, "\n");
   const match = HEADER.exec(normalized.replace(/^\s*\n/, ""));
   if (!match) {
-    throw new UsageError("the request file must start with a coding-agent-request:v1 header");
+    throw new UsageError(`the request file must start with a coding-agent-request:v1 header; ${READ_AGAIN}`);
   }
   const data = {};
   const problems = [];
@@ -117,7 +121,7 @@ export function parseRequest(text) {
     problems.push("a consistency check continues an approved workflow and cannot start a new one");
   }
   if (problems.length > 0) {
-    throw new UsageError(`invalid request header: ${problems.join("; ")}`);
+    throw new UsageError(`invalid request header: ${problems.join("; ")}; ${READ_AGAIN}`);
   }
   const rest = normalized.replace(/^\s*\n/, "").slice(match[0].length);
   if (rest.trim() === "") {
