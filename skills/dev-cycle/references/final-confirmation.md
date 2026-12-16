@@ -181,7 +181,7 @@ Only one comment may stand in `final_reports.current` when you ask for an approv
 
 ### A private page
 
-Make one only for what the comment cannot hold: a figure that moves or that the user works, or a part that must not be public. The figure for a decision on the way that touches production or a broad compatibility goes on such a page too (Decisions, in the Skill): what is shown for such a choice was never public, and stays so. The decision must be possible from the comment and the conversation; the page adds to them.
+Make one only for what the comment cannot hold: a figure that moves or that the user works, or a part that must not be public. A request to the user on the way uses one in the same way: only for a part that may not be made public, whatever the weight of the choice, while its figures go into the comment of the request (Decisions, in the Skill). The decision must be possible from the comment and the conversation; the page adds to them.
 
 - A page is one HTML document that needs nothing else: no file or request from another place. One for each pull request, updated in place. Never change who can see it.
 - Where no page can be published, write one HTML file outside every checkout, for example in the temporary folder of this computer, never commit it, and give the user its full path.
