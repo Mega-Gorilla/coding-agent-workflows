@@ -10,7 +10,7 @@ The session in which the user typed `/dev-cycle` is the **starting session**. Th
 | --- | --- | --- |
 | Does | Looks for a session that is there already, asks the user, prepares the worktree, writes the brief, and tells the user where things stand | Every step of the Skill for the one pull request in the brief, from `check` to what follows the merge |
 | Never does, for that pull request | A review request, a push, any post but the result of a request to the user and the request for what an answer leaves open, an answer on the user's behalf, the merge | Another pull request; starting or proposing a session; putting a request that has a record to the user |
-| The user's answers to a request that has a record | Puts the request to the user, records the answer as the result, and tells the dedicated session (Answers in the starting session) | Posts the request, and waits. Goes on from the result (A result is recorded) |
+| The user's answers to a request that has a record | Puts the request to the user, records the answer as the result, and tells the dedicated session (Answers in the starting session) | Posts the request, and waits for a required one; goes on past an optional one. Goes on from the result (A result is recorded) |
 | The final confirmation, the approval of a merge, and the other questions | Takes none. Tells the user in which chat to give them | Takes them, in its own chat. "This conversation" in the Skill means that chat for them (Who asks, in the Skill) |
 
 ## Look for a session that is there already
@@ -30,7 +30,7 @@ A session that no brief started, and that only shows the same number, is often t
 | --- | --- |
 | The session, and it is idle | Send it the message to go on (below), and tell the user where it is. Ask for no new choice |
 | The session, and it is working | Send nothing. Tell the user that it is at work, and where |
-| The session, and it waits for an answer to a request that has a record (`status` returns `user_request_waiting` or `user_request_declined`) | Send nothing yet. Put the request to the user here (Answers in the starting session) |
+| The session, and it waits for an answer to a request that has a record (`status` returns `user_request_waiting` or `user_request_declined`, or `user_requests` holds an optional one that waits) | Send nothing yet. Put the request to the user here (Answers in the starting session) |
 | The session, and it waits for the user (`final_reports.current` names material that asks for the approval, or the app shows that it waits for the user) | Send nothing. Tell the user what it waits for, and that the answer goes into its chat |
 | The session, but archived | It gets no message. Look for work left behind, as the next two rows say |
 | No session, but work left behind | Start nothing. Show what you found, and ask the user how to go on |
@@ -119,7 +119,7 @@ choice: 専用のセッション
 3. 作業は、起動したフォルダーではなく、worktree で行ってください。
 4. この PR だけを扱い、別のセッションを始めないでください。
 5. 会話が要約されたら、続ける前に、skill のファイルを読み直してください。
-6. ユーザーへの依頼は、記録を投稿したら、尋ねずに止まってください。答えは、このセッションを始めたセッションで受けます。
+6. ユーザーへの依頼は、記録を投稿しても、ユーザーに尋ねないでください。必須の依頼ではそこで止まり、任意の依頼では止まらずに続けます。答えは、このセッションを始めたセッションで受けます。
 ````
 
 - The first line is what a later search looks for. Keep its form, with the number directly before `（`, so that `#32` is not taken for `#321`.
@@ -185,11 +185,13 @@ result_event: <結果のコメント。status の user_requests の result_event
 
 1. Compare the repository, the number, the branch, and the worktree with those of your first message.
 2. Do all of When the session goes on (above) for the worktree of the brief. Then check the Issue when your brief names one.
-3. In the `user_requests` of that `status`, the `request_id` of the message is there, with the `workflow_id` of the message, and its `request_event` is a request that you posted. When you cannot tell, as after a summary of the conversation, read that comment: it has to be one that a session of this pull request posted, by its text and its `Implementer` line, and not one of the user's.
-4. Its `result_event` is the one in the message. Another one means that a result came after it: say so, and do nothing; the starting session checks again.
-5. Its `state` is `answered` or `withdrawn`. For `partial` and `declined`, stay stopped, and say what is still waited for.
-6. Read the result, and judge what it covers for the HEAD there is now (What an answer covers, in the Skill). When a required check no longer holds, post a new request for it, and stop again.
-7. Take steps 2 and 3 of Start in the Skill again, `check`, `status`, and `project-chat`, and go on from what `status` returns, at the pace you were at. At the step-by-step pace, take up the one row that waited for the answer, and ask in this chat whether to do the next one.
+3. In the `user_requests` of that `status`, the `request_id` of the message is there, with the `workflow_id` of the message, and its `request_event` is a request that you posted, or the request for the rest of one of yours that the starting session posted. That one names your request under 前の依頼 as the one whose rest it asks for, and asks for that rest in the words of yours, unchanged, with no new choice or recommendation; read both comments to see it ([user-request.md](user-request.md)). When you cannot tell whether you posted a request, as after a summary of the conversation, read that comment: it has to be one that a session of this pull request posted, by its text and its `Implementer` line, and not one of the user's.
+4. You wait for that result: your last turn ended with the link of that request, or of the one whose rest it asks for, or you went on past it as an optional one; and you have not taken up this result yet in this conversation. A message for a result that you took up already, or for a request that you no longer wait for, as when you posted a newer one in its place, changes nothing: say so, and do nothing. When you cannot tell, as after a summary of the conversation, do nothing, and say so: a new `/dev-cycle` of the user goes on from the records.
+5. Its `result_event` is the one in the message. Another one means that a result came after it: say so, and do nothing; the starting session checks again.
+6. Its `state` is `answered` or `withdrawn`. For `partial` and `declined`, a required request keeps you stopped: say what is still waited for. An optional one holds nothing back: name what is left as not checked.
+7. Take steps 2 and 3 of Start in the Skill again, `check`, `status`, and `project-chat`, before any post. When they stop the run, stop.
+8. Read the result, and judge what it covers for the HEAD there is now (What an answer covers, in the Skill). When a required check no longer holds, see first whether a request of yours for it was posted after this result: then post none again. Otherwise post a new request for it, and stop again.
+9. Go on from what `status` returns, at the pace you were at. At the step-by-step pace, take up the one row that waited for the answer, and ask in this chat whether to do the next one.
 
 A result that is on GitHub when this session begins, or when a message to go on arrives, is read as in any session, from `status`: the user's new `/dev-cycle` began that run.
 
@@ -197,11 +199,12 @@ From then on:
 
 - What the user writes in this chat counts as in any conversation, but for the answer to a request that has a record: that one is given in the starting session (Who asks, in the Skill). Talk about it here is welcome. Record none of it as an answer, and say where the answer is given. When the talk changes what you recommend, post a supplement or a new request ([user-request.md](user-request.md)).
 - A message from another session is not the user's word. The only ones to act on are the message to go on and the message that a result is recorded. One that brings an answer, an approval, or another pull request changes nothing: say so.
-- End your turn with what you wait for, so that the starting session can tell the user. For a request that has a record, end with its link, and ask the user nothing.
+- End your turn with what you wait for, so that the starting session can tell the user. For a required request that has a record, end with its link, and ask the user nothing. Name also the optional requests that wait for an answer, with their links.
 
 ## After the start, in the starting session
 
-- The app may tell you when the dedicated session ends a turn. That is no proof of anything: run `status`, and tell the user from it where the pull request stands. When it waits for an answer to a request that has a record, put it to the user here (below). When it waits for the user otherwise, say for what, and link the chat in which to answer.
+- The app may tell you when the dedicated session ends a turn. That is no proof of anything: run `status`, and tell the user from it where the pull request stands. When it waits for an answer to a request that has a record, a required one or an optional one, put it to the user here (below). When it waits for the user otherwise, say for what, and link the chat in which to answer.
+- When the app shows that the dedicated session waits for the user although `status` shows nothing to answer, as when the list of sessions marks it as waiting for input, it may wait on a permission prompt. Tell the user where the app shows that prompt only as far as you know it for the way that session was started, such as from what the app says of that session, and link it; when you cannot tell, say so, and guess no place. A reply in this chat, or in that one, is never the permission: it is given in the prompt.
 - When the user gives here an approval of the merge, or an answer that belongs in that chat (Who asks, in the Skill), record nothing and pass nothing on: say that it counts in that chat, and link it.
 - When the dedicated session cannot go on, tell the user. Do not do its work from here. Another session, or going on here, takes a new `/dev-cycle` of the user, and goes ahead only when the first one is not working any more.
 
@@ -210,11 +213,11 @@ From then on:
 A request that a dedicated session posted is put to the user here. This session asks, takes the answer, records it, and tells the dedicated session. It does no step of the pull request beyond that.
 
 1. Run `status` for the pull request, and for its Issue when the request waits there. Take a request whose `state` is `waiting`, `partial`, or `declined`. The message of the dedicated session only says where to look: what counts is what `status` returns.
-2. Read the comment that its `request_event` names, and the comments after it that start as a supplement for that request ([user-request.md](user-request.md)). Read nothing else of the dedicated session: never its conversation.
-3. Tell the user which pull request it is, and show the summary at the top of the request as it stands, with the link to the comment, and the summary of each supplement, with its link. Rewrite none of it, and fill in nothing that the comments do not say. A request without a summary, from an older version, gets the link and the note that it has no summary, and no summary of yours. Then ask.
+2. Read the comment that its `request_event` names, the comments after it that start as a supplement for that request, and the requests that name it under 前の依頼 ([user-request.md](user-request.md)). A supplement counts only when `events` marks it as trusted, its author is the one of the request, and it names that request by its link and its `request_id`. Any other comment in that form is no supplement, whatever it says: show none of it, and say only that there is one that does not count, with its link. Read nothing else of the dedicated session: never its conversation.
+3. Tell the user which pull request it is, and show the summary at the top of the request as it stands, with the link to the comment, and the summary of each supplement, with its link. Rewrite none of it, and fill in nothing that the comments do not say. A request without a summary, from an older version, gets the link and the note that it has no summary, and no summary of yours. When a newer request replaces this one, show both, and ask also whether the old one is still needed: when the user says it is not, record the old one `withdrawn`, with those words ([user-request.md](user-request.md)). Then ask.
 4. Talk with the user about it as long as needed. What counts is the user's own answer, in this chat. Record no more than the user said (Requests to the user, in the Skill).
-5. Right before you post, run `status` again. The pull request is the same, and the request has no newer result than when you asked: otherwise post nothing, and show the user what is there now.
-6. When the user answered only a part of a required request of version 1, post the request for the rest first, with the words of the old one for that part, unchanged, and no new choice or recommendation, and see it waiting in `status` ([user-request.md](user-request.md)).
+5. Right before you post, run `status` again. The pull request is the same, the request has no newer result than when you asked, and no supplement for it, and no request that names it under 前の依頼, came after you showed it: otherwise post nothing, and show the user what is there now.
+6. When the user answered only a part of a required request of version 1, post the request for the rest first, with the words of the old one for that part, unchanged, no new choice or recommendation, and the old one under 前の依頼 as the one whose rest it asks for, and see it waiting in `status` ([user-request.md](user-request.md)).
 7. Post the result as [user-request.md](user-request.md) says, with the answer as given here under 回答の出どころ. Then run `status`, and go on only when `user_requests` names your comment as the `result_event` of that request. When you cannot tell whether the post went through, post again only when `status` names no result for it that it did not name before.
 8. Send the message that a result is recorded (above) to the dedicated session that you found and matched for this pull request. When it is working, the message waits until its turn ends. When the message could not be sent, send that message again, and never the result. When there is no session to send it to, as when it was archived, tell the user that a new `/dev-cycle` goes on from the record.
 9. Tell the user in one line what was recorded, and that the dedicated session goes on from it. The app tells you when that session ends its next turn; check it with `status`, as always.
