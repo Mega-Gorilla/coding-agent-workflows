@@ -166,7 +166,7 @@ test("the records of a request to the user are ones the helper accepts, and stop
   // in part is followed by one for the rest before its result.
   assert.ok(line(text, "A record of version 2 is the first thing in its comment").includes("After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result"));
   const rest = line(text, "- A request of version 1 that is still open");
-  for (const part of ["first post a new required request for what is left, which names the old one under 前の依頼 as the one whose rest it asks for, see in `status` that it waits, and only then post the result of the old one", "a check is of version 2, a decision or an operation of version 1", "When both are left, post one of each.", "This holds on an Issue as on a pull request, and the new request goes where the old one stands.", "If it cannot be posted, or `status` does not show it waiting, post no result of the old one"]) {
+  for (const part of ["first post a new required request for what is left, which names the old one under 前の依頼 as the one whose rest it asks for, see in `status` that it waits, and only then post the result of the old one", "a check is of version 2, a decision or an operation of version 1", "When both are left, post one of each.", "This holds on an Issue as on a pull request, and the new request goes where the old one stands.", "When you post a new request for the rest, and it cannot be posted, or `status` does not show it waiting, post no result of the old one"]) {
     assert.ok(rest.includes(part), part);
   }
   // Only a required request holds the push back.
