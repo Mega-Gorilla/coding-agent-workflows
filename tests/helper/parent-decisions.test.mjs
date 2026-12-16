@@ -44,6 +44,8 @@ const has = (text, parts) => {
 const asked = `## ユーザーへの依頼\n\n### 要点\n\n- 決めること: どちらの形で保存するか\n- 勧める案と理由: A。戻せるため\n- 勧める案の困る点: 遅い\n\n${userRequest("waiting", { items: "F1" })}`;
 const found = review("changes_requested", "F1=open");
 const result = (extra = {}) => userResult("decision", { items: "F1", ...extra });
+// The steps of a dedicated session when a message that a result is recorded comes.
+const recordedSteps = () => dedicated.slice(dedicated.indexOf("\n**A result is recorded.**"), dedicated.indexOf("\nFrom then on:\n"));
 const requestOf = (status) => status.user_requests.find((request) => request.request_id === REQ);
 
 test("a dedicated session posts the request and asks nothing; the session that started it asks and records", () => {
@@ -102,7 +104,7 @@ test("the dedicated session goes on only when the result and the message match, 
   assert.ok(!message.includes("invocation"));
   const recorded = paragraph(dedicated, "**A result is recorded.**");
   has(recorded, ["The message counts as no word of the user, and as no answer.", "Go on only from the result record and the message together, once all of this holds; when one step does not, do nothing, and answer only what differs."]);
-  const steps = dedicated.slice(dedicated.indexOf("\n**A result is recorded.**"), dedicated.indexOf("\nFrom then on:\n"));
+  const steps = recordedSteps();
   has(steps, [
     "1. Compare the repository, the number, the branch, and the worktree with those of your first message.",
     "2. Do all of When the session goes on (above)",
@@ -209,7 +211,6 @@ test("the documents say where the answers are given now", () => {
 // below is one that the texts must settle, with what `status` returns for it.
 
 const REST = "44444444-4444-4444-8444-444444444444";
-const recordedSteps = () => dedicated.slice(dedicated.indexOf("\n**A result is recorded.**"), dedicated.indexOf("\nFrom then on:\n"));
 
 test("a message that comes again starts nothing", () => {
   const steps = recordedSteps();
