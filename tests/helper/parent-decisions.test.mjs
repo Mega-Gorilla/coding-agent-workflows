@@ -89,7 +89,7 @@ test("a dedicated session posts the request and asks nothing; the session that s
   assert.ok(!order.includes(-1));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   // The tables agree.
-  has(line(dedicated, "| The session, and it waits for an answer to a request that has a record"), ["`user_request_waiting` or `user_request_declined`", "Put the request to the user here"]);
+  has(line(dedicated, "| The session, and it waits for an answer to a required request that has a record"), ["`user_request_waiting` or `user_request_declined`", "Put the request to the user here"]);
   assert.ok(!line(dedicated, "| The session, and it waits for the user").includes("user_request_waiting"));
   has(line(dedicated, "- that the answers to its requests are given here"), ["the approval of the merge in that session's chat"]);
 });
@@ -108,7 +108,7 @@ test("the dedicated session goes on only when the result and the message match, 
   has(steps, [
     "1. Compare the repository, the number, the branch, and the worktree with those of your first message.",
     "2. Do all of When the session goes on (above)",
-    "the `request_id` of the message is there, with the `workflow_id` of the message, and its `request_event` is a request that you posted",
+    "the `request_id` of the message is there, with the `workflow_id` of the message, and its `request_event` is a request of yours: one that you posted",
     "4. You wait for that result:",
     "5. Its `result_event` is the one in the message.",
     "6. Its `state` is `answered` or `withdrawn`. For `partial` and `declined`, a required request keeps you stopped",
@@ -196,7 +196,7 @@ test("the documents say where the answers are given now", () => {
   assert.ok(line(plan, "| 専用のセッションで進める（PR 2 の後、package 0.17.0） |").includes("尋ねて答えを受け、結果を記録するのは親"));
   assert.ok(plan.includes("**PR 2 で決めたこと（2026-12-16 にユーザーが決定）**"));
   const flow = read("docs/plans/2026-12-09-claude-codex-bridge/flow.md");
-  assert.ok(line(flow, "| PR 1 件の専用のセッション（").includes("ユーザーには尋ねない。親が、記録の冒頭の要点を書き直さずに示して尋ね"));
+  assert.ok(line(flow, "| PR 1 件の専用のセッション（").includes("ユーザーには尋ねない。止まるのは必須の依頼だけで、任意の依頼では続ける。親が、記録の冒頭の要点を書き直さずに示して尋ね"));
   const tests = read("docs/plans/2026-12-09-claude-codex-bridge/acceptance-tests.md");
   for (const number of [124, 125]) {
     assert.ok(line(tests, `| ${number} |`), number);
@@ -235,7 +235,7 @@ test("a message that comes again starts nothing", () => {
 });
 
 test("the rest of a request, posted by the session that asks, is taken by the session that posted the first", () => {
-  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["or the request for the rest of one of yours that the starting session posted", "Follow 前の依頼 back, one request at a time, to a request of yours: each on the way names the one before it as the one whose rest it asks for", "in the words of yours, unchanged, with no new choice or recommendation", "When the chain does not lead to one of yours, do nothing."]);
+  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["Or it is the request for the rest of one of yours that the starting session posted.", "Follow 前の依頼 back, one request at a time, to a request of yours: each on the way names the one before it as the one whose rest it asks for", "in the words of yours, unchanged, with no new choice or recommendation", "When the chain does not lead to one of yours, do nothing."]);
   has(section(dedicated, "Answers in the starting session"), ["and the old one under 前の依頼 as the one whose rest it asks for"]);
   // Both forms of a request name the one before.
   const forms = [...requests.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
@@ -288,9 +288,12 @@ test("a request that replaces another leaves the old one waiting until the user 
 test("an optional request is asked in the starting session, and stops nothing", () => {
   has(line(dedicated, "6. ユーザーへの依頼は"), ["必須の依頼ではそこで止まり、任意の依頼では止まらずに続けます"]);
   has(line(dedicated, "- End your turn with what you wait for"), ["Name also the optional requests that wait for an answer, with their links."]);
-  has(line(dedicated, "| The session, and it waits for an answer to a request that has a record"), ["or `user_requests` holds an optional one that waits"]);
-  const read = computeStatus(snapshot([found, userRequest("waiting", { items: "F1", required: "no" })]));
-  assert.deepEqual([read.state_reasons, read.next, requestOf(read).state, requestOf(read).blocking], [["findings_open"], "followup", "waiting", false]);
+  has(line(dedicated, "| The session, and it waits for an answer to a required request that has a record"), ["`user_request_waiting` or `user_request_declined`"]);
+  has(dedicated, ["An optional request that waits stops nothing: go by the other rows for the session, and put that request to the user here as well (Answers in the starting session). Its answer is no condition for the session to go on."]);
+  assert.ok(read("CLAUDE.md").includes("The dedicated session posts each request to the user without asking, and stops on a required one only;"));
+  assert.ok(line(read("docs/plans/2026-12-09-claude-codex-bridge/flow.md"), "| PR 1 件の専用のセッション（").includes("止まるのは必須の依頼だけで、任意の依頼では続ける"));
+  const state = computeStatus(snapshot([found, userRequest("waiting", { items: "F1", required: "no" })]));
+  assert.deepEqual([state.state_reasons, state.next, requestOf(state).state, requestOf(state).blocking], [["findings_open"], "followup", "waiting", false]);
 });
 
 test("the edit of an Issue rests on the user's choice in the starting session, a permission prompt is shown where it is, and a middle choice has a figure", () => {
@@ -380,4 +383,17 @@ test("a rest that was answered first is used, and the result of the first reques
   // two requests that `status` gives apart: the Skill reads them together.
   const both = status(answer(REQ), answer(REST));
   assert.deepEqual([REQ, REST].map((id) => both.user_requests.find((request) => request.request_id === id).result_event), ["issue_comment:103", "issue_comment:104"]);
+});
+
+// What the first consistency check found (F2): a request that an earlier
+// session posted, and that a new dedicated session stopped on, is one that
+// it takes the result of.
+
+test("a request that an earlier session posted is taken by the dedicated session that stopped on it", () => {
+  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["one that an earlier session posted and that you stopped on, as when it waited when this session began or a message to go on came, and you ended your turn with its link"]);
+  // Such a request waits when the new session begins: `status` stops it,
+  // and its result ends the stop, whoever posted the request.
+  const before = computeStatus(snapshot([found, asked]));
+  assert.deepEqual([before.next, before.state_reasons], ["user", ["user_request_waiting"]]);
+  assert.deepEqual(computeStatus(snapshot([found, asked, result()])).state_reasons, ["findings_open"]);
 });
