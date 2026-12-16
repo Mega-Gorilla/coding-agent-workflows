@@ -108,7 +108,7 @@ test("the dedicated session goes on only when the result and the message match, 
   has(steps, [
     "1. Compare the repository, the number, the branch, and the worktree with those of your first message.",
     "2. Do all of When the session goes on (above)",
-    "the `request_id` of the message is there, with the `workflow_id` of the message, and its `request_event` is a request of yours: one that you posted",
+    "the `request_id` of the message is there, with the `workflow_id` of the message, and its `request_event` is a request that you posted",
     "4. You wait for that result:",
     "5. Its `result_event` is the one in the message.",
     "6. Its `state` is `answered` or `withdrawn`. For `partial` and `declined`, a required request keeps you stopped",
@@ -235,7 +235,7 @@ test("a message that comes again starts nothing", () => {
 });
 
 test("the rest of a request, posted by the session that asks, is taken by the session that posted the first", () => {
-  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["Or it is the request for the rest of one of yours that the starting session posted.", "Follow 前の依頼 back, one request at a time, to a request of yours: each on the way names the one before it as the one whose rest it asks for", "in the words of yours, unchanged, with no new choice or recommendation", "When the chain does not lead to one of yours, do nothing."]);
+  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["or the request for the rest of one of yours that the starting session posted", "Follow 前の依頼 back, one request at a time, to a request of yours: each on the way names the one before it as the one whose rest it asks for", "in the words of yours, unchanged, with no new choice or recommendation", "When the chain does not lead to one of yours, do nothing."]);
   has(section(dedicated, "Answers in the starting session"), ["and the old one under 前の依頼 as the one whose rest it asks for"]);
   // Both forms of a request name the one before.
   const forms = [...requests.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
@@ -385,15 +385,26 @@ test("a rest that was answered first is used, and the result of the first reques
   assert.deepEqual([REQ, REST].map((id) => both.user_requests.find((request) => request.request_id === id).result_event), ["issue_comment:103", "issue_comment:104"]);
 });
 
-// What the first consistency check found (F2): a request that an earlier
-// session posted, and that a new dedicated session stopped on, is one that
-// it takes the result of.
+// What the first consistency check and the review after it found: a request
+// that no dedicated session posted is never taken from a message. The
+// starting session asks it, and records it, before a dedicated session
+// starts or goes on, and the dedicated session reads it from `status`.
 
-test("a request that an earlier session posted is taken by the dedicated session that stopped on it", () => {
-  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["one that an earlier session posted and that you stopped on, as when it waited when this session began or a message to go on came, and you ended your turn with its link"]);
-  // Such a request waits when the new session begins: `status` stops it,
-  // and its result ends the stop, whoever posted the request.
+test("a request that an earlier session posted is answered before the dedicated session starts, and read from status", () => {
+  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["its `request_event` is a request that you posted, or the request for the rest of one of yours that the starting session posted."]);
+  const answers = section(dedicated, "Answers in the starting session");
+  has(line(answers, "- A request that no dedicated session posted"), [
+    "is never taken from a message: the dedicated session takes only its own",
+    "put it to the user and record its result before you start a dedicated session, or send one the message to go on, and start or send nothing while it waits",
+    "Such an optional request holds nothing back: put it to the user as well, record the result, and send no message for it",
+  ]);
+  has(section(dedicated, "Propose it"), ["A required request that waits and that no dedicated session posted is put to the user first, and its result recorded, before any dedicated session starts or goes on"]);
+  assert.ok(read("docs/plans/2026-12-09-claude-codex-bridge/chats-and-sessions.md").includes("前のセッション（1 つのセッションで進めた前の実行など）が投稿した依頼は、合図では受けない"));
+  // Such a request stops the flow until its result, whoever posted it; an
+  // optional one stops nothing, and its result is there in `status`.
   const before = computeStatus(snapshot([found, asked]));
   assert.deepEqual([before.next, before.state_reasons], ["user", ["user_request_waiting"]]);
   assert.deepEqual(computeStatus(snapshot([found, asked, result()])).state_reasons, ["findings_open"]);
+  const optional = computeStatus(snapshot([found, ask(REQ, { required: "no" }), answer(REQ, { required: "no" })]));
+  assert.deepEqual([optional.next, requestOf(optional).state, requestOf(optional).result_event], ["followup", "answered", "issue_comment:102"]);
 });
