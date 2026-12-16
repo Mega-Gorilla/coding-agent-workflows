@@ -295,7 +295,8 @@ test("an optional request is asked in the starting session, and stops nothing", 
 test("the edit of an Issue rests on the user's choice in the starting session, a permission prompt is shown where it is, and a middle choice has a figure", () => {
   has(section(skill, "Authorization"), [
     "What lets the dedicated session edit the Issue after a change of the terms asked for on the way, in a request that has a record, is the user's own choice to let it be edited, given in the starting session, under the invocation of the brief; the results only show that choice.",
-    "They show it when the result of that request, or of a request for its rest that names it under 前の依頼, records in the user's words both the change and that the Issue may be edited for it.",
+    "They show it when the newest results of that request and of the requests for its rest, found by following 前の依頼, together record in the user's words both the change and that the Issue may be edited for that same change.",
+    "A consent given for another change, or a refusal to edit, is none.",
     "post a request for the consent, unless one waits already, and stop before the edit.",
     "A change that the user asks for at the final confirmation, with the consent to edit the Issue, is still taken in the dedicated session's chat (Changes the user asks for), until the later pull requests of Issue #69.",
   ]);
@@ -343,7 +344,7 @@ test("a replaced request ends its stop by its own result, in either order", () =
 });
 
 test("the rest of a rest leads back to the first request, and a rest is posted once", () => {
-  has(line(section(dedicated, "Answers in the starting session"), "6. When the user answered only a part"), ["see first whether a request for that rest is posted already", "Use that one, and post none again."]);
+  has(line(section(dedicated, "Answers in the starting session"), "6. When the user answered only a part"), ["see first whether a request for that rest is posted already", "Use that one, and post none again:"]);
   has(requests, ["When a request for the same rest, in the same words, already names the old one under 前の依頼", "a second one would keep the flow stopped after both are answered"]);
   const chain = (...comments) => computeStatus(snapshot([found, asked, ask(REST), ask(THIRD), ...comments]));
   assert.deepEqual(chain(answer(REQ), answer(REST)).state_reasons, ["user_request_waiting"]);
@@ -358,4 +359,24 @@ test("a change asked for at the final confirmation is still taken in the dedicat
   const authorization = section(skill, "Authorization");
   has(authorization, ["or at the final confirmation, in the conversation that takes it (see Decisions and Changes the user asks for)"]);
   has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["the final confirmation, the changes the user asks for there, and the approval of the merge"]);
+});
+
+// What the fourth code review found (F3, F14): the change and the consent
+// to edit may stand in two results, and a rest answered first still lets the
+// result of the first request be posted.
+
+test("a rest that was answered first is used, and the result of the first request is posted all the same", () => {
+  has(line(section(dedicated, "Answers in the starting session"), "6. When the user answered only a part"), ["when it waits, go on with step 7; when it has a result already, it holds the rest, and step 7 posts the result of this request without waiting for it"]);
+  has(requests, ["When it has a result already, as when the user answered it first, it holds the rest: post the result of the old one without waiting for it, once it names the old one and asks for the same rest in the same words."]);
+  // A starting session that ended after it posted the rest: a new one asks
+  // the rest first, then the first request. Both results end the stop.
+  const rest = `## ユーザーへの依頼\n\n### 詳しく\n\n- 前の依頼: 残りを尋ねる依頼（request_id: ${REQ}）\n\n${ask(REST)}`;
+  const status = (...comments) => computeStatus(snapshot([found, asked, rest, ...comments]));
+  const restFirst = status(answer(REST));
+  assert.deepEqual([requestOf(restFirst).state, restFirst.state_reasons], ["waiting", ["user_request_waiting"]]);
+  assert.deepEqual(status(answer(REST), answer(REQ)).state_reasons, ["findings_open"]);
+  // The change and the consent, each in its own result, are two results of
+  // two requests that `status` gives apart: the Skill reads them together.
+  const both = status(answer(REQ), answer(REST));
+  assert.deepEqual([REQ, REST].map((id) => both.user_requests.find((request) => request.request_id === id).result_event), ["issue_comment:103", "issue_comment:104"]);
 });
