@@ -393,13 +393,19 @@ test("a rest that was answered first is used, and the result of the first reques
 test("a request that an earlier session posted is answered before the dedicated session starts, and read from status", () => {
   has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["its `request_event` is a request that you posted, or the request for the rest of one of yours that the starting session posted."]);
   const answers = section(dedicated, "Answers in the starting session");
-  has(line(answers, "- A request that no dedicated session posted"), [
-    "is never taken from a message: the dedicated session takes only its own",
-    "put it to the user and record its result before you start a dedicated session, or send one the message to go on, and start or send nothing while it waits",
-    "Such an optional request holds nothing back: put it to the user as well, record the result, and send no message for it",
+  has(line(answers, "- A dedicated session takes from a message only its own requests"), [
+    "follow 前の依頼 back to the first request of the chain; when that one was posted before the dedicated session began, as by an earlier run in one session or by an earlier dedicated session, the whole chain is earlier",
+    "A dedicated session that you are about to start has none of its own yet",
+    "When you cannot tell, as when you do not know when the session began, take the request for an earlier one",
   ]);
-  has(section(dedicated, "Propose it"), ["A required request that waits and that no dedicated session posted is put to the user first, and its result recorded, before any dedicated session starts or goes on"]);
-  assert.ok(read("docs/plans/2026-12-09-claude-codex-bridge/chats-and-sessions.md").includes("前のセッション（1 つのセッションで進めた前の実行など）が投稿した依頼は、合図では受けない"));
+  has(line(answers, "- An earlier request is never answered by the message that a result is recorded."), [
+    "put it to the user and record its result before you start a dedicated session, or send one the message to go on, and start or send nothing while it waits; then send the message to go on",
+    "An optional one holds nothing back: put it to the user as well, record the result, and send no message for it",
+    "A rest that leads to a request of the dedicated session is its own, and gets the message, as step 8 says.",
+  ]);
+  has(line(answers, "- Before you post anything on the pull request or its Issue while no dedicated session runs for it"), ["take steps 2 and 3 of Start in the Skill here: `check`, `status`, and `project-chat`. When they stop the run, post nothing, and tell the user why."]);
+  has(section(dedicated, "Propose it"), ["A required request that waits from before the dedicated session begins, an earlier request (Answers in the starting session), is put to the user first, and its result recorded, before that session starts."]);
+  assert.ok(read("docs/plans/2026-12-09-claude-codex-bridge/chats-and-sessions.md").includes("子の起動より前からある依頼（1 つのセッションで進めた前の実行や、前の子が投稿したもの。「前の依頼」をたどった最初の依頼で決める）は、合図では受けない"));
   // Such a request stops the flow until its result, whoever posted it; an
   // optional one stops nothing, and its result is there in `status`.
   const before = computeStatus(snapshot([found, asked]));
