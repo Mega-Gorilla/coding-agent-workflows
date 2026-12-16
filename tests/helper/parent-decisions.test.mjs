@@ -394,18 +394,27 @@ test("a request that an earlier session posted is answered before the dedicated 
   has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["its `request_event` is a request that you posted, or the request for the rest of one of yours that the starting session posted."]);
   const answers = section(dedicated, "Answers in the starting session");
   has(line(answers, "- A dedicated session takes from a message only its own requests"), [
-    "follow 前の依頼 back to the first request of the chain; when that one was posted before the dedicated session began, as by an earlier run in one session or by an earlier dedicated session, the whole chain is earlier",
-    "A dedicated session that you are about to start has none of its own yet",
-    "When you cannot tell, as when you do not know when the session began, take the request for an earlier one",
+    "Follow 前の依頼 back only where a request asks for the rest of the one it names; a request that replaces another begins a chain of its own.",
+    "the first request of its chain was posted before the dedicated session began, as by an earlier run in one session or by an earlier dedicated session",
   ]);
-  has(line(answers, "- An earlier request is never answered by the message that a result is recorded."), [
-    "put it to the user and record its result before you start a dedicated session, or send one the message to go on, and start or send nothing while it waits; then send the message to go on",
+  // Earlier requests are dealt with only under a new invocation of the user.
+  has(line(answers, "- Earlier requests are dealt with only when a new `/dev-cycle` of the user comes here"), [
+    "when you are about to start a dedicated session, which has no request of its own yet, or when you find one there already",
+    "Then a request that you cannot tell from one of its own, as when you do not know when it began, is taken for an earlier one.",
+    "put it to the user and record its result first, and start or send nothing while it waits. Then start the new session with its brief, or send the one you found the message to go on, which carries that new invocation",
     "An optional one holds nothing back: put it to the user as well, record the result, and send no message for it",
-    "A rest that leads to a request of the dedicated session is its own, and gets the message, as step 8 says.",
+    "A rest that leads to a request of the dedicated session is its own, and gets the message that a result is recorded, as step 8 says.",
   ]);
+  // With no new invocation, the starting session never sends the message to
+  // go on, and never posts a result twice.
+  has(line(answers, "- While a dedicated session runs, and no new `/dev-cycle` of the user came"), [
+    "send only the message that a result is recorded, never the message to go on",
+    "record the result all the same, and send that message. When the dedicated session does not take it up, post the result never again: tell the user that it is on GitHub, and that a new `/dev-cycle` goes on from the record.",
+  ]);
+  has(dedicated, ["Only a new `/dev-cycle` of the user in the starting session is a reason to send it."]);
   has(line(answers, "- Before you post anything on the pull request or its Issue while no dedicated session runs for it"), ["take steps 2 and 3 of Start in the Skill here: `check`, `status`, and `project-chat`. When they stop the run, post nothing, and tell the user why."]);
-  has(section(dedicated, "Propose it"), ["A required request that waits from before the dedicated session begins, an earlier request (Answers in the starting session), is put to the user first, and its result recorded, before that session starts."]);
-  assert.ok(read("docs/plans/2026-12-09-claude-codex-bridge/chats-and-sessions.md").includes("子の起動より前からある依頼（1 つのセッションで進めた前の実行や、前の子が投稿したもの。「前の依頼」をたどった最初の依頼で決める）は、合図では受けない"));
+  has(section(dedicated, "Propose it"), ["A required request that waits from before the dedicated session begins, an earlier request (Answers in the starting session), is put to the user first, and its result recorded, before that session starts with its brief."]);
+  assert.ok(read("docs/plans/2026-12-09-claude-codex-bridge/chats-and-sessions.md").includes("親がこれを扱うのは、ユーザーの新しい `/dev-cycle` が来たときだけ"));
   // Such a request stops the flow until its result, whoever posted it; an
   // optional one stops nothing, and its result is there in `status`.
   const before = computeStatus(snapshot([found, asked]));
