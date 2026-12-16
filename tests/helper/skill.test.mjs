@@ -355,7 +355,7 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("- Some changes are the user's", "production", "stored data", "cost", "safety", "cannot be undone", "what the user said in this conversation", "Stop and ask first, as a required step.");
   has("- A change of what was agreed holds until the user's final decision", "gives the original terms next to the ones the review now goes by", "the final confirmation material opens with it");
   // The other places agree with it.
-  assert.ok(section(skill, "Authorization").includes("once the reviewer agreed to a rework (see Rework), or the user chose to change what the Issue asks for and let you edit it, in the conversation that put that request to the user (Who asks, under Requests to the user), as its result records it (see Decisions): edits of the linked Issue"));
+  assert.ok(section(skill, "Authorization").includes("once the reviewer agreed to a rework (see Rework), or the user chose to change what the Issue asks for and let you edit it, in the conversation that put that request to the user (Who asks, under Requests to the user), as its results record it, or at the final confirmation, in the conversation that takes it (see Decisions and Changes the user asks for): edits of the linked Issue"));
   assert.ok(section(skill, "Authorization").includes("in the same repository"));
   assert.ok(section(skill, "Finish").includes("- first, under 概要, if there was a rework: what it changed, before and after, why, what is lost,"));
   const reference = await read("skills/dev-cycle/references/user-request.md");
@@ -1279,7 +1279,7 @@ test("a choice on the way is looked into first, and the user decides only what i
     "| Anything else | You, from what you found |",
     "A choice that is the user's is a required step. Stop before you push anything that depends on it, and post the request record. Ask only once `status` shows that request waiting (`user_request_waiting`): a new session knows of the wait from that record alone. In a dedicated session, the session that started it asks (Who asks).",
     "If the record cannot be posted, do not ask the choice yet: ask the user about what keeps it from being posted.",
-    "When the user chose to change what the Issue asks for and let you edit it, and in a dedicated session the result records both in the user's words (Authorization), edit it as Rework says, with the user's decision in place of the review that agreed: keep the original words, mark what changed, add 「見直しの記録」, and push last.",
+    "When the user chose to change what the Issue asks for and let you edit it, and in a dedicated session its results record both in the user's words (Authorization), edit it as Rework says, with the user's decision in place of the review that agreed: keep the original words, mark what changed, add 「見直しの記録」, and push last.",
     "Every request after it gives the original terms next to the new ones, with the user's decision and where it was carried out",
     "or, for a change the user asked for at the final confirmation, into the comment on it (Changes the user asks for)",
     "what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify",

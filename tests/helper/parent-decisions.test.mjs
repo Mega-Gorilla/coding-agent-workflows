@@ -211,16 +211,16 @@ test("the documents say where the answers are given now", () => {
 const REST = "44444444-4444-4444-8444-444444444444";
 const recordedSteps = () => dedicated.slice(dedicated.indexOf("\n**A result is recorded.**"), dedicated.indexOf("\nFrom then on:\n"));
 
-test("a message that comes again, or for a request that is no longer waited for, starts nothing", () => {
+test("a message that comes again starts nothing", () => {
   const steps = recordedSteps();
   has(steps, [
-    "4. You wait for that result: your last turn ended with the link of that request, or of the one whose rest it asks for, or you went on past it as an optional one; and you have not taken up this result yet in this conversation.",
-    "A message for a result that you took up already, or for a request that you no longer wait for, as when you posted a newer one in its place, changes nothing: say so, and do nothing.",
+    "4. You wait for that result: the request is a required one that keeps you stopped, also one that a newer request replaces, or the rest of one, or an optional one that you went on past; and you have not taken up this result yet in this conversation.",
+    "A message for a result that you took up already changes nothing: say so, and do nothing.",
     "When you cannot tell, as after a summary of the conversation, do nothing, and say so: a new `/dev-cycle` of the user goes on from the records.",
     "see first whether a request of yours for it was posted after this result: then post none again.",
   ]);
   // The checks of Start come before any post, also before a new request.
-  const order = ["\n4. You wait", "\n5. Its `result_event`", "\n6. Its `state`", "\n7. Take steps 2 and 3 of Start", "\n8. Read the result", "\n9. Go on from what `status` returns"].map((start) => steps.indexOf(start));
+  const order = ["\n4. You wait", "\n5. Its `result_event`", "\n6. Its `state`", "\n7. Take steps 2 and 3 of Start", "\n8. Read the result", "\n9. Go past a stop only when"].map((start) => steps.indexOf(start));
   assert.ok(!order.includes(-1));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   // After the first answer, a new request for the same check shows on
@@ -234,7 +234,7 @@ test("a message that comes again, or for a request that is no longer waited for,
 });
 
 test("the rest of a request, posted by the session that asks, is taken by the session that posted the first", () => {
-  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["or the request for the rest of one of yours that the starting session posted", "names your request under 前の依頼 as the one whose rest it asks for", "in the words of yours, unchanged, with no new choice or recommendation"]);
+  has(line(recordedSteps(), "3. In the `user_requests` of that `status`"), ["or the request for the rest of one of yours that the starting session posted", "Follow 前の依頼 back, one request at a time, to a request of yours: each on the way names the one before it as the one whose rest it asks for", "in the words of yours, unchanged, with no new choice or recommendation", "When the chain does not lead to one of yours, do nothing."]);
   has(section(dedicated, "Answers in the starting session"), ["and the old one under 前の依頼 as the one whose rest it asks for"]);
   // Both forms of a request name the one before.
   const forms = [...requests.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
@@ -294,8 +294,10 @@ test("an optional request is asked in the starting session, and stops nothing", 
 
 test("the edit of an Issue rests on the user's choice in the starting session, a permission prompt is shown where it is, and a middle choice has a figure", () => {
   has(section(skill, "Authorization"), [
-    "What lets the dedicated session edit the Issue after a change of the terms is the user's own choice to let it be edited, given in the starting session, under the invocation of the brief; the result only shows that choice.",
-    "A result that does not record it, in the user's words, lets no Issue be edited: post a request for it, and stop before the edit.",
+    "What lets the dedicated session edit the Issue after a change of the terms asked for on the way, in a request that has a record, is the user's own choice to let it be edited, given in the starting session, under the invocation of the brief; the results only show that choice.",
+    "They show it when the result of that request, or of a request for its rest that names it under 前の依頼, records in the user's words both the change and that the Issue may be edited for it.",
+    "post a request for the consent, unless one waits already, and stop before the edit.",
+    "A change that the user asks for at the final confirmation, with the consent to edit the Issue, is still taken in the dedicated session's chat (Changes the user asks for), until the later pull requests of Issue #69.",
   ]);
   has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["never by a reply in a chat; the starting session tells the user where that is, as far as it knows it"]);
   has(line(dedicated, "- When the app shows that the dedicated session waits for the user although `status` shows nothing to answer"), ["only as far as you know it for the way that session was started", "when you cannot tell, say so, and guess no place", "is never the permission: it is given in the prompt"]);
@@ -305,4 +307,55 @@ test("the edit of an Issue rests on the user's choice in the starting session, a
   for (const text of [skill, requests, read("docs/plans/2026-12-09-claude-codex-bridge/flow.md")]) {
     assert.ok(!text.includes("when it says more than text") && !text.includes("分かりやすくなるなら図") && !text.includes("文より分かりやすくなる場合は図"));
   }
+});
+
+// What the second code review found (F2, F3, F6, F11 to F13): the dedicated
+// session goes past a stop only once it took up, each from its own message,
+// the newest result of every required request it stopped on.
+
+const THIRD = "55555555-5555-4555-8555-555555555555";
+const ask = (id, extra = {}) => userRequest("waiting", { request_id: id, items: "F1", ...extra });
+const answer = (id, extra = {}) => result({ request_id: id, ...extra });
+
+test("a stop is passed only when every required request it waits for was taken up from its own message", () => {
+  const steps = recordedSteps();
+  has(line(steps, "9. Go past a stop only when"), [
+    "you have taken up, each from its own message, the newest result of every required request that you stopped on, the replaced ones and the rests included",
+    "A result that `status` shows and no message named yet is not taken up: stay stopped, and say which result waits for its message.",
+    "Optional results never let you go past a stop.",
+  ]);
+  has(line(steps, "6. Its `state` is"), ["From here on, you have taken up this result.", "A `withdrawn` result of a request that a newer one replaced only ends its stop: do nothing that the old request asked for."]);
+  // An optional request, then a required one: the result of the required
+  // one alone ends the stop in `status`, whatever message came first.
+  const optional = ask(REQ, { required: "no" });
+  const status = (...comments) => computeStatus(snapshot([found, optional, ask(REST), ...comments]));
+  assert.deepEqual(status(answer(REQ, { required: "no" })).next, "user");
+  assert.deepEqual(status(answer(REQ, { required: "no" }), answer(REST)).next, "followup");
+});
+
+test("a replaced request ends its stop by its own result, in either order", () => {
+  const status = (...comments) => computeStatus(snapshot([found, asked, ask(REST), ...comments]));
+  const withdrawn = answer(REQ, { state: "withdrawn" });
+  for (const [first, second] of [[answer(REST), withdrawn], [withdrawn, answer(REST)]]) {
+    assert.deepEqual(status(first).state_reasons, ["user_request_waiting"]);
+    assert.deepEqual(status(first, second).state_reasons, ["findings_open"]);
+  }
+});
+
+test("the rest of a rest leads back to the first request, and a rest is posted once", () => {
+  has(line(section(dedicated, "Answers in the starting session"), "6. When the user answered only a part"), ["see first whether a request for that rest is posted already", "Use that one, and post none again."]);
+  has(requests, ["When a request for the same rest, in the same words, already names the old one under 前の依頼", "a second one would keep the flow stopped after both are answered"]);
+  const chain = (...comments) => computeStatus(snapshot([found, asked, ask(REST), ask(THIRD), ...comments]));
+  assert.deepEqual(chain(answer(REQ), answer(REST)).state_reasons, ["user_request_waiting"]);
+  assert.deepEqual(chain(answer(REQ), answer(REST), answer(THIRD)).state_reasons, ["findings_open"]);
+  // A rest posted twice keeps the flow stopped after the first rest is
+  // answered: that is why the starting session looks for it first.
+  const twice = computeStatus(snapshot([found, asked, ask(REST), ask(THIRD), answer(REQ), answer(REST)]));
+  assert.equal(twice.user_requests.find((request) => request.request_id === THIRD).blocking, true);
+});
+
+test("a change asked for at the final confirmation is still taken in the dedicated session's chat", () => {
+  const authorization = section(skill, "Authorization");
+  has(authorization, ["or at the final confirmation, in the conversation that takes it (see Decisions and Changes the user asks for)"]);
+  has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["the final confirmation, the changes the user asks for there, and the approval of the merge"]);
 });
