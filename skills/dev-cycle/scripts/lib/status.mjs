@@ -135,6 +135,7 @@ function readRecords(snapshot) {
   // Answers the helper posted whose request is not the one the records before
   // them give. They are not used, but they were decisions all the same.
   const unverified = [];
+  let protectedPost = false;
   const answered = new Set();
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
@@ -152,6 +153,11 @@ function readRecords(snapshot) {
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
     const receipt = decides ? postedRequest(event.body) : null;
     const posted = receipt?.id ?? null;
+    // A failed permission lookup must not unprotect the PR. The decision
+    // itself still needs all trust and request checks below.
+    if (receipt?.guarded && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
+      protectedPost = true;
+    }
     if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
         basis.responds_to = event.id;
@@ -215,7 +221,7 @@ function readRecords(snapshot) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
         } else if (posted !== null && !guardedId && (guarded || !possibleRequestIds(snapshot, marker, before, event.body).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
-          unverified.push({ type: marker.type, data: marker.data, event, guarded });
+          unverified.push({ type: marker.type, data: marker.data, event });
         } else {
           if (posted !== null) {
             answered.add(posted);
@@ -236,7 +242,7 @@ function readRecords(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics, decisions, basis, unverified };
+  return { events, records, diagnostics, decisions, basis, unverified, protectedPost };
 }
 
 // The records the status is decided from, oldest first: one per trusted post
@@ -989,7 +995,7 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
 
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {}, guarded = false } = {}) {
   const head = snapshot.pr.head_sha;
-  const { events, records, diagnostics, decisions, basis, unverified: unplaced } = readRecords(snapshot);
+  const { events, records, diagnostics, decisions, basis, unverified: unplaced, protectedPost } = readRecords(snapshot);
   const of = (type) => records.filter((record) => record.type === type);
   // Answers that cannot be placed and came after the record in effect.
   const unverifiedAfter = (type, record) => unplaced.filter((item) => item.type === type && (!record || after(item, record)));
@@ -1031,7 +1037,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const closing = closingIssues(snapshot);
 
   // Keep the same checks if the other implementation agent takes over.
-  guarded ||= records.some((record) => record.guarded) || unplaced.some((record) => record.guarded);
+  guarded ||= protectedPost || records.some((record) => record.guarded);
   const request = requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified });
   const recheck = (type, side, latest) => {
     if (!guarded || !side) return [];
@@ -1102,22 +1108,20 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
 
   const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests });
   const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified: unverified.code, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
+  const step = state === "waiting_fix" && reason === "question_open" ? "answer" : NEXT[state];
   if (stops.length > 0) {
     result.state = "stopped";
     result.state_reasons = stops;
     result.state_without_stop = state;
     if (guarded && stops.length === 1 && stops[0] === "consistency_needs_user_decision") {
       // Only the implementer can verify an answer. Never clear the stop on a comment.
-      result.resume_after_answer = NEXT[state];
+      result.resume_after_answer = step;
     }
   } else {
     result.state = state;
     result.state_reasons = [reason];
   }
-  result.next = NEXT[result.state];
-  if (result.state === "waiting_fix" && reason === "question_open") {
-    result.next = "answer";
-  }
+  result.next = stops.length > 0 ? NEXT.stopped : step;
   if (result.state === "waiting_consistency") {
     // Everything else is in place. A small change may skip this check; that
     // choice belongs to the entry Skill, not to the helper. Once a check is on

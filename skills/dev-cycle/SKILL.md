@@ -154,7 +154,7 @@ On a pull request that this Skill drives, only the helper posts decisions: the r
 
 Run `status`, do what `next` says, and run `status` again, at the pace set above. GitHub holds the state; never go on from memory.
 
-A protected review stays protected when Claude Code takes over. When `status` returns `guarded`, either implementer must read the PR and linked Issues, stop on `handoff_blocked`, and use the current `handoff.sha` and recheck list for both requests. Check the independent run and the trusted comment against the posted result before using a resolution or approval. A missing or stale receipt requires a fresh review of that kind, including after cleanup. Never present a report based on an unverified approval. Claude Code keeps its own invocation, permissions and user channel.
+A protected review stays protected when Claude Code takes over. When `status` returns `guarded`, either implementer must read the PR and linked Issues, stop on `handoff_blocked`, and use the current `handoff.sha` and recheck list for both requests. Check the independent run and the trusted comment against the posted result before using a resolution or approval. A missing or stale receipt requires a fresh review of that kind, including after cleanup. Never present a report based on an unverified approval. Claude Code keeps its own invocation, permissions and user channel. If a protected post's author permission is unknown, stop and retry the lookup. Never rely on an older approval during the outage.
 
 | `next` | Do |
 | --- | --- |
@@ -336,7 +336,7 @@ Open that report with what the user has to decide or do and what you recommend, 
 
 For a consistency review that ended in `needs_user_decision`, verify the user's answer to this question and what it still covers. Record it once in a comment. In a dedicated session, post a required request record for that decision first, of version 1. Verify the matching result from the starting session. On restart read the recorded answer before asking or posting again. An unrelated comment never clears a stop.
 
-Run `status` again. Only after verifying the answer, while the sole stop is `consistency_needs_user_decision`, use `resume_after_answer` on a guarded PR as the Loop step for this answer. Keep `next: user` in force for any other stop or missing evidence. For `review`, request the full code review again with the current `request.code` and `handoff.sha`. Repeat this check after each step. Handle any new findings first. At `consistency` use the latest `request.consistency` and the verified decision. On an unguarded PR request the check again as usual. A review that ended in `blocked` may resume its workflow only when the user says so.
+Run `status` again. Only after verifying the answer, while the sole stop is `consistency_needs_user_decision`, use `resume_after_answer` on a guarded PR as the Loop step for this answer. Keep `next: user` in force for any other stop or missing evidence. For `review`, request the full code review again with the current `request.code` and `handoff.sha`. Repeat this check after each step. At `answer`, reply to the question in one ordinary comment without changing code. Handle any new findings first. At `consistency` use the latest `request.consistency` and the verified decision. On an unguarded PR request the check again as usual. A review that ended in `blocked` may resume its workflow only when the user says so.
 
 ## Boundaries
 

@@ -7,10 +7,11 @@ import { test } from "node:test";
 import { askPullRequestChat, askProjectChat, deletePullRequestChat, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { keepIndependent } from "../../skills/dev-cycle/scripts/lib/independence.mjs";
 import { readProjectChatId, readPullRequestChat, removeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
-import { handoffState } from "../../skills/dev-cycle/scripts/lib/handoff.mjs";
+import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { checkHandoff, handoffState } from "../../skills/dev-cycle/scripts/lib/handoff.mjs";
 import { readIssue } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { HEAD, WF2, checkRequest, finalReport, followup, marker, revisionRequest, snapshot, userRequest, userResult } from "./fixtures.mjs";
+import { BASE, HEAD, MERGE_BASE, WF, WF2, checkRequest, cleanup, consistency, review, finalReport, followup, marker, revisionRequest, snapshot, userRequest, userResult } from "./fixtures.mjs";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
@@ -796,3 +797,54 @@ test("guarded handoff keeps partial and declined request reasons", () =>
       }
     }
   }));
+
+for (const kind of ["code", "consistency"]) {
+  test(kind + " cannot restore an older approval while the protected author's permission is unknown", async () => {
+    const posts = [review("approved"), cleanup("clean"), consistency("approved"), finalReport()];
+    const id = requestId({
+      repository: "example/project", number: 7, kind, guarded: true, head_sha: HEAD, workflow_id: WF,
+      responds_to: "issue_comment:101", outside_decision: "issue_comment:102",
+      ...(kind === "code" ? { merge_base_sha: MERGE_BASE, previous_review: "issue_comment:100" }
+        : { base_sha: BASE, previous_review: "issue_comment:102" }),
+    });
+    const decision = kind === "code" ? review("changes_requested", "F1=open")
+      : consistency("changes_requested", { finding_statuses: "F1=open" });
+    const data = snapshot([...posts, { author: "stranger", body: decision + "\n\n" + requestIdLine(id, true) }]);
+    for (const guarded of [false, true]) {
+      const state = computeStatus(data, { guarded });
+      await checkHandoff({ status: state, snapshot: data });
+      assert.equal(state.next, "user");
+      assert.equal(state.handoff, null);
+      assert.ok(state.state_reasons.includes("handoff_blocked"));
+      assert.equal(state.events.at(-1).used, false);
+      assert.deepEqual(state.final_reports.current, []);
+      assert.equal(state.request.consistency, null);
+    }
+    data.permissions.stranger = false;
+    const denied = computeStatus(data);
+    assert.equal(denied.guarded, undefined);
+    assert.equal(denied.next, "final_confirmation");
+    assert.deepEqual(denied.final_reports.current, ["issue_comment:103"]);
+    data.permissions.stranger = true;
+    const restored = computeStatus(data);
+    assert.equal(restored.guarded, true);
+    assert.equal(restored.events.at(-1).used, true);
+    assert.equal(restored.next, "followup");
+  });
+}
+
+test("a question after a consistency decision still needs an answer, never a fix", async () => {
+  const posts = [review("approved"), cleanup("clean"), consistency("needs_user_decision"), "回答を記録しました。"];
+  const fields = { repository: "example/project", number: 7, kind: "code", guarded: true, head_sha: HEAD, workflow_id: WF2,
+    responds_to: "issue_comment:103", outside_decision: "issue_comment:102", merge_base_sha: MERGE_BASE, previous_review: "issue_comment:100" };
+  posts.push(review("commented", "none", { workflow_id: WF2 }) + "\n\n" + requestIdLine(requestId(fields), true));
+  for (const guarded of [false, true]) {
+    const data = snapshot(posts);
+    const status = computeStatus(data, { guarded });
+    await checkHandoff({ status, snapshot: data });
+    assert.equal(status.next, "user");
+    assert.equal(status.resume_after_answer, "answer");
+    const replied = computeStatus(snapshot([...posts, "質問への回答"]), { guarded });
+    assert.equal(replied.resume_after_answer, "review");
+  }
+});
