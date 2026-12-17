@@ -95,7 +95,7 @@ async function witnessed(home, status, record, kind) {
       const run = JSON.parse(await readFile(join(logs, entry.name, "result.json"), "utf8"));
       if (run.kind === kind && run.result === "posted" && run.decision === record.decision &&
           run.workflow_id === record.workflow_id && run.request_id === record.request_id &&
-          run.comment?.id === record.event && run.handoff_sha === handoff.sha &&
+          run.comment?.id === record.event && run.handoff_sha === handoff.sha && run.independence_verified === true &&
           run.target?.repository?.toLowerCase() === target.repository.toLowerCase() &&
           run.target.number === target.number && run.target.head_sha === target.head_sha &&
           (kind === "code" ? run.diff?.merge_base === target.merge_base_sha :

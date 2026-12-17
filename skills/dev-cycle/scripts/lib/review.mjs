@@ -409,7 +409,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // flow cannot end. So this is found before a review is made, not after.
     // A chat that is missing is no reason to stop: the consistency check
     // starts one.
-    const unusable = await whyNoProjectChat({ ...launch, repository: name, cwd: root, home });
+    // The requirement follows the PR across implementers and installations.
+    // Check again under the chat lock in case the registration changes.
+    const requireIndependent = Boolean(handoff);
+    const unusable = await whyNoProjectChat({ ...launch, requireIndependent, repository: name, cwd: root, home });
     if (unusable !== null) {
       const { result, ...why } = resultWithoutProjectChat(unusable);
       if (result !== "will_create") {
@@ -436,7 +439,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       throw error;
     }
     const environment = { GIT_CONFIG_GLOBAL: prepared.gitConfig };
-    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
+    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true, requireIndependent };
     let asked;
     let chat;
     // The diff a code review is to read: { required, from, head, files }, and
@@ -575,7 +578,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
-    const about = { ...(handoff ? { handoff_sha: handoff.sha } : {}), chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used } };
+    const about = {
+      ...(handoff ? { handoff_sha: handoff.sha, independence_verified: asked.independenceVerified === true } : {}),
+      chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used },
+    };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.logged_message ?? asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
@@ -589,10 +595,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (asked.reason === "cancelled") {
         return done("cancelled", { detail: asked.detail });
       }
-      if (kind === "consistency" && LOST_CHAT.includes(asked.reason)) {
+      if (kind === "consistency" && (LOST_CHAT.includes(asked.reason) || asked.reason === "independence_unverified")) {
         return done("no_project_chat", { reason: asked.reason });
       }
       return done("failed", { reason: asked.reason, detail: asked.detail });
+    }
+    if (requireIndependent && !about.independence_verified) {
+      return done("failed", { reason: "independence_unverified" });
     }
     const verdict = await judge(asked);
     if (verdict.diff) {

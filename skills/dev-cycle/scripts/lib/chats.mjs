@@ -283,7 +283,7 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
 // the model that answered ({ model, reasoning_effort }, or null when the
 // record does not say so for this run). `unnoted: true` is what
 // `noteAfterRun` returns.
-async function runChat({ home, scope, implementer, protectedChat, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+async function runChat({ home, scope, implementer, requireIndependent = false, protectedChat, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const notStarted = (reason, why) => ({ ok: false, chat_id: null, reason, detail: why, events: "" });
   const why = resumeId === null ? null : await whyNotToAsk(resumeId, { home });
   if (why !== null) {
@@ -292,7 +292,7 @@ async function runChat({ home, scope, implementer, protectedChat, now = () => ne
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
   const guard = { home, source, implementer, protectedChat, scope };
-  const required = resumeId === null ? Boolean(implementer) : await requiresIndependence(guard, resumeId);
+  const required = requireIndependent || (resumeId === null ? Boolean(implementer) : await requiresIndependence(guard, resumeId));
   const unverified = () => notStarted(UNVERIFIED.reason, UNVERIFIED.detail);
   let before = { turns: [] };
   let result;
@@ -386,7 +386,7 @@ async function written(change) {
 }
 
 // What a run that ended well gives back to the caller of a chat function.
-const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_message: outcome.last_message, logged_message: outcome.logged_message, mentions_chat: outcome.mentions_chat, events: outcome.events, ...(outcome.shown ? { shown: outcome.shown, used: outcome.used } : {}) });
+const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_message: outcome.last_message, logged_message: outcome.logged_message, mentions_chat: outcome.mentions_chat, events: outcome.events, ...(outcome.shown ? { shown: outcome.shown, used: outcome.used, independenceVerified: outcome.protectedChat === true } : {}) });
 
 const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...extra });
 
@@ -432,7 +432,7 @@ export function chatFolder(path, homes) {
 // when the note cannot be read. This starts no model: Codex is asked
 // in `cwd` whether it still has the chat. An answer that is not understood
 // does not say that it has.
-export async function whyNoProjectChat({ repository, cwd, implementer, home = bridgeHome(), source, platform, run }) {
+export async function whyNoProjectChat({ repository, cwd, implementer, requireIndependent = false, home = bridgeHome(), source, platform, run }) {
   const { chatId, revision, problem, protectedChat } = await readProjectChatId(repository, { home });
   if (problem) {
     return unreadableNote(problem);
@@ -441,7 +441,7 @@ export async function whyNoProjectChat({ repository, cwd, implementer, home = br
     return { ...NOT_REGISTERED, revision };
   }
   const guard = { home, source, implementer, scope: repository, protectedChat };
-  if (await requiresIndependence(guard, chatId) && !(await independentRecord(guard, chatId))) {
+  if ((requireIndependent || await requiresIndependence(guard, chatId)) && !(await independentRecord(guard, chatId))) {
     return { ...UNVERIFIED, revision };
   }
   const why = await whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run });
@@ -654,7 +654,7 @@ export async function askNotedChat({ repository, number, request, search, read =
         number,
         (current) => ({
           chat_id: droppedId ? null : outcome.chat_id,
-          ...(outcome.protectedChat || launch.implementer ? { independence_required: true } : {}),
+          ...(outcome.protectedChat || launch.implementer || launch.requireIndependent ? { independence_required: true } : {}),
           created_at: now().toISOString(),
           earlier_chat_may_remain: Boolean(droppedId || earlierChatMayRemain || isChatId(current?.chat_id) || current?.earlier_chat_may_remain),
         }),

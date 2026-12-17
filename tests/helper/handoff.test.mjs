@@ -4,9 +4,9 @@ import { fileURLToPath } from "node:url";
 import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { askPullRequestChat, askProjectChat, deletePullRequestChat, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
+import { askPullRequestChat, askProjectChat, deletePullRequestChat, keepInNote, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { keepIndependent } from "../../skills/dev-cycle/scripts/lib/independence.mjs";
-import { readProjectChatId, readPullRequestChat, removeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { readProjectChatId, readPullRequestChat, removeProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { checkHandoff, handoffState } from "../../skills/dev-cycle/scripts/lib/handoff.mjs";
 import { readIssue } from "../../skills/dev-cycle/scripts/lib/read.mjs";
@@ -887,3 +887,90 @@ for (const kind of ["code", "consistency"]) {
       }));
   }
 }
+
+async function switchHome(c) {
+  // The Codex records are shared. The second installation knows neither the
+  // previous review receipts nor the origin of its pre-existing project chat.
+  const legacy = join(c.codexHome, "sessions", "2026", "01", "01", "rollout-2026-01-01T00-00-00-" + PROJECT_CHAT + ".jsonl");
+  await appendFile(legacy, '{"type":"event_msg","payload":{"message":"implementation"}}\n');
+  const home = join(c.directory, "first-installation");
+  await c.answers();
+  const first = await c.run(await guarded(c), "code", { home, implementer: PROJECT_CHAT });
+  assert.equal(first.result, "posted", JSON.stringify(first));
+  const state = await c.status();
+  assert.equal(state.guarded, true);
+  assert.equal(state.next, "review");
+  await c.answers("approved", { workflow_id: WF2 });
+  return c.request("code", { handoff_sha: state.handoff.sha });
+}
+
+test("a guarded PR cannot use an earlier implementation chat from another installation", () =>
+  lab(async (c) => {
+    const file = await switchHome(c);
+    const first = await c.run(file);
+    assert.equal(first.result, "no_project_chat");
+    assert.equal(first.reason, "independence_unverified", JSON.stringify(first));
+    assert.equal(c.gh.posted.length, 1);
+    assert.equal((await readProjectChatId(REPOSITORY, options(c))).chatId, PROJECT_CHAT);
+    await removeProjectChat(REPOSITORY, options(c));
+    const second = await c.run(file);
+    assert.equal(second.result, "posted", JSON.stringify(second));
+    const head = c.world.head;
+    c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+    const status = await c.status();
+    assert.equal(status.next, "consistency");
+    const check = await c.request("consistency", { workflow_id: WF2, responds_to: status.request.responds_to, handoff_sha: status.handoff.sha });
+    await c.answers("approved", { workflow_id: WF2 }, "consistency-review");
+    const register = () => writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: c.home });
+    const raced = await c.run(check, "consistency", { askProject: async (opts) => {
+      await register();
+      return askProjectChat(opts);
+    } });
+    assert.equal(raced.result, "no_project_chat");
+    assert.equal(raced.reason, "independence_unverified", JSON.stringify(raced));
+    const stopped = await c.run(check, "consistency");
+    assert.equal(stopped.reason, "independence_unverified");
+    assert.equal((await readProjectChatId(REPOSITORY, options(c))).chatId, PROJECT_CHAT);
+    assert.equal(c.gh.posted.length, 2);
+    assert.equal((await c.status()).next, "consistency");
+    assert.equal((await c.calls()).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+    await removeProjectChat(REPOSITORY, options(c));
+    const { implementer: _, ...claude } = options(c);
+    assert.equal((await askProjectChat({ ...claude, create: true })).registered, true);
+    const valid = await c.run(check, "consistency");
+    assert.equal(valid.result, "posted", JSON.stringify(valid));
+    assert.equal((await c.status()).next, "final_confirmation");
+    const resumed = (await c.calls()).filter(({ args }) => args.includes("resume"));
+    assert.equal(resumed.length, 1);
+    assert.ok(!resumed[0].args.includes(PROJECT_CHAT));
+    const receipt = join(valid.log, "result.json");
+    const saved = JSON.parse(await readFile(receipt, "utf8"));
+    assert.equal(saved.independence_verified, true);
+    delete saved.independence_verified;
+    await writeFile(receipt, JSON.stringify(saved));
+    assert.equal((await c.status()).next, "consistency");
+  }));
+
+test("a guarded PR replaces a legacy code chat without resuming or deleting it", () =>
+  lab(async (c) => {
+    const file = await switchHome(c);
+    await removeProjectChat(REPOSITORY, options(c));
+    assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: PROJECT_CHAT }), options(c)));
+    const result = await c.run(file);
+    assert.equal(result.result, "posted", JSON.stringify(result));
+    assert.equal(result.chat, "replaced");
+    assert.equal(result.diff.required, "full");
+    assert.equal((await c.calls()).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+    assert.equal((await readPullRequestChat(REPOSITORY, 7, options(c))).entry.independence_required, true);
+  }));
+
+test("a guarded PR never approves a fresh Claude-initiated review without a chat record", () =>
+  lab(async (c) => {
+    const file = await switchHome(c);
+    await removeProjectChat(REPOSITORY, options(c));
+    await c.setState({ behavior: { shown: "none" } });
+    const result = await c.run(file);
+    assert.equal(result.reason, "independence_changed", JSON.stringify(result));
+    assert.equal(c.gh.posted.length, 1);
+    assert.equal((await c.status()).next, "review");
+  }));
