@@ -1,8 +1,17 @@
 # 橋渡しヘルパー
 
-実装担当と審査側の Codex をつなぐ小さなヘルパーです。0.17.2 では Claude Code が実装を担当します。設計は[計画](plans/2026-12-09-claude-codex-bridge/README.md)にあります。
+実装担当と審査側の Codex をつなぐ小さなヘルパーです。0.18.0 では Claude Code と Codex から実装担当を選べます。設計は[計画](plans/2026-12-09-claude-codex-bridge/README.md)にあります。
 
 いま使えるコマンドは、`status`、`check`、`project-chat`、`review`、`close`、`cleanup` です。Node.js だけで動き、外部のライブラリは使いません。動作の対象は、ネイティブ Windows だけです（計画の決定事項 15）。コードは Skill [`dev-cycle`](../skills/dev-cycle/SKILL.md) のフォルダー（`skills/dev-cycle/scripts/`）にあり、インストーラーが Skill と一緒に配ります。試験は `tests/helper/` にあり、配りません。下の例は、このリポジトリの中で実行する場合の書き方です。
+
+## Codex が実装するとき
+
+既存 PR の実装用チャットでは、`project-chat`、`review`、`close` に毎回 `--codex-implementer` を付けます。例は `node bridge.mjs project-chat --repo owner/name --codex-implementer` です。この指定で、実行環境の `CODEX_THREAD_ID` がないか形式が違えば停止します。CLI を直接実行してこの変数があるときも同じ保護が働きます。ID の入力や公開は不要です。`status` はこれまでどおり状態を読み取るだけです。
+
+- ヘルパーが新規に始めた審査ごとに、実装用と異なる ID、会話の由来、増えたターンを照合します。ヘルパーの保存先にある `review-chats/` には、リポジトリ単位と PR 単位で別々に、ID と会話記録から計算した SHA-256 だけを残します。会話本文や判断は保存しません。照合は手元の信頼できる記録を前提とし、別 PC の同時操作やローカル記録の偽造までは防げません。
+- `independence_unverified` は同一チャット、記録がない旧版、記録の変更などです。PR の一時チャットはそのまま残し、新しいチャットに差分全体を依頼します。`close` でも確認できないものは削除しません。プロジェクトの登録では止まります。ユーザーが同意したときだけ `project-chat --unregister --revision <確認した版> --codex-implementer` で登録だけを外し、次の整合性確認で新しく作ります。手動の ID 登録は受け付けません。
+- `independence_changed` は実行後の会話が照合できないため判定を使えない状態です。原因を確認するまで再試行しません。
+- `review` は PR と正式な関連 Issue の必須依頼も読みます。保留・拒否や不明な結び付きがあれば `stale / handoff_blocked`、審査中に Issue の版や依頼が変われば `stale / handoff_changed` で投稿を止めます。依頼作成前の変更と、コメントの意味や過去の承認の根拠は実装担当が再確認します。`next` だけで判断できません。
 
 ## `status`
 

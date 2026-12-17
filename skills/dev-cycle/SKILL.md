@@ -176,7 +176,7 @@ End every comment you post with `Implementer: <agent> (<model>)`. Write your own
 | `result` | Do |
 | --- | --- |
 | `posted`, `duplicate` | Read the comment it names, then go on |
-| `stale` | Something changed, so do not act on the answer, even if it was posted. For the reason `outside_decision`, see One poster. Otherwise run `status` and write a new request. Stop after three in a row |
+| `stale` | Something changed, so do not act on the answer, even if it was posted. For the reason `outside_decision`, see One poster. For `handoff_blocked` or `handoff_changed`, stop and repeat Handoff on both the PR and its linked Issues. Resolve any wait or incomplete record before retrying. Otherwise run `status` and write a new request. Stop after three in a row |
 | `invalid_output` | Send the same request once more. If it fails again, stop |
 | `unsafe_output` | Stop. Tell the user the `shapes`, and quote neither the answer nor the log. `chat_id` means that the answer names the chat that wrote it |
 | `timeout`, `cancelled` | Stop and report. Ask again only if the user wants it. What was used in that chat is not known, so the helper does not resume it. After a code review, the next one starts a new chat. After a consistency check that resumed the registered project chat, every kind of review returns `no_project_chat`. A project chat that the check created is not registered, and the next check goes by the registration as it is then |

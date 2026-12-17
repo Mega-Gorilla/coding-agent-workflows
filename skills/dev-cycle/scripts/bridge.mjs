@@ -43,6 +43,7 @@ const USAGE = [
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
   "       node bridge.mjs cleanup",
+  "       For Codex implementation append --codex-implementer to project-chat, review and close.",
 ].join("\n");
 
 const COMMANDS = ["status", "check", "project-chat", "review", "close", "cleanup"];

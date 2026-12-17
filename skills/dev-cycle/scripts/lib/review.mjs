@@ -42,22 +42,24 @@ export function reviewerLine(used) {
   return `Reviewer: Codex (${used.model}${effort})`;
 }
 
-// Why a chat that is noted cannot be asked any more: it is gone or put away,
-// or the helper must not ask it again.
 // Re-read the linked Issues before dispatch and before posting. The agent
 // still reads the actual discussion and decides what each answer covers.
 export async function handoffState(status, issueStatus) {
-  if (status.diagnostics.some((item) => item.record === "issue-link") ||
-      status.user_requests.some((request) => request.blocking)) return null;
+  const incomplete = ({ problem }) => ["events_truncated", "not_an_issue_version", "repeated_user_request",
+    "user_request_result_without_request", "user_request_result_mismatch"].includes(problem);
+  const blocked = (value) => value.diagnostics.some(incomplete) || value.user_requests.some((request) => request.blocking);
+  if (blocked(status) || status.diagnostics.some((item) => item.record === "issue-link" || item.problem === "repeated_issue_link")) return null;
   const versions = [];
   for (const { issue, scope } of status.target.issue_links) {
     const linked = await issueStatus(issue);
-    if (linked.next === "user" || linked.user_requests.some((request) => request.blocking)) return null;
+    if (linked.next === "user" || !linked.target.issue_version || blocked(linked)) return null;
     versions.push([issue, scope, linked.target.issue_version, linked.target.state, linked.user_requests]);
   }
   return JSON.stringify([versions, status.user_requests]);
 }
 
+// Why a chat that is noted cannot be asked any more: it is gone or put away,
+// or the helper must not ask it again.
 const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "chat_unsettled"];
 // Why there is no project chat to ask, when the next consistency check starts
 // one: none is registered, or Codex no longer has the registered one.
