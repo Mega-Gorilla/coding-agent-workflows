@@ -9,7 +9,8 @@ import { keepIndependent } from "../../skills/dev-cycle/scripts/lib/independence
 import { readProjectChatId, readPullRequestChat, removeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { handoffState } from "../../skills/dev-cycle/scripts/lib/handoff.mjs";
 import { readIssue } from "../../skills/dev-cycle/scripts/lib/read.mjs";
-import { marker, userResult, userRequest } from "./fixtures.mjs";
+import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { HEAD, WF2, checkRequest, finalReport, followup, marker, revisionRequest, snapshot, userRequest, userResult } from "./fixtures.mjs";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
@@ -315,6 +316,13 @@ test("an explicit, trusted PR can proceed past only its own edited-body selectio
   pull.reasons.push("author_permission_unverified");
   assert.equal(await read(), null);
   pull.reasons.pop();
+  pull.reasons = [];
+  linked.pull_requests.linked.push({ number: 6, state: "merged", scope: "plan", reasons: [] });
+  linked.state_reasons = ["multiple_pull_requests"];
+  assert.ok(await read());
+  linked.state_reasons.push("events_incomplete");
+  assert.equal(await read(), null);
+  linked.state_reasons.pop();
   linked.user_requests = [{ blocking: true }];
   assert.equal(await read(), null);
 });
@@ -428,3 +436,70 @@ test("both implementers can hand off a verified project chat, but neither can re
       assert.equal((await askProjectChat(opts)).reason, "independence_unverified");
     }
   }));
+
+test("a corrected answer stays accepted when a later answer covers a different check", async () => {
+  const answer = (checks) => userResult("verification", { checks, verified_sha: HEAD });
+  const first = answer("V1=passed,V2=not_checked");
+  const data = snapshot([checkRequest("V1=not_checked,V2=not_checked"), "\n" + first, first, answer("V1=not_checked,V2=passed")]);
+  const status = computeStatus(data);
+  assert.equal(status.user_requests[0].state, "answered");
+  assert.deepEqual(status.user_requests[0].verified.map((item) => item.result), ["passed", "passed"]);
+  assert.ok(await handoffState({ status, snapshot: data }));
+});
+
+test("the handoff includes earlier ordinary PR feedback and holds an unverified revision", async () => {
+  const read = (posts) => {
+    const data = snapshot(posts);
+    return handoffState({ status: computeStatus(data), snapshot: data });
+  };
+  const before = await read(["terms", "reply"]);
+  assert.notEqual((await read([{ body: "terms", edited: true }, "reply"])).sha, before.sha);
+  assert.notEqual((await read(["different", "reply"])).sha, before.sha);
+  assert.equal(await read(["terms", "reply", { author: "stranger", body: revisionRequest() }]), null);
+  assert.equal((await read(["terms", "reply", { author: "outsider", body: revisionRequest() }])).sha, before.sha);
+  assert.equal((await read(["terms", "reply", finalReport()])).sha, before.sha);
+});
+
+for (const kind of ["code", "consistency"]) {
+  test(kind + " restores findings and replies after a stale approval, refusing omissions on restart", () =>
+    lab(async (c) => {
+      await removeProjectChat(REPOSITORY, options(c));
+      const first = c.world.comment("Accepted terms");
+      const head = c.world.head;
+      const type = kind === "code" ? "review" : "consistency-review";
+      const decision = (value, findings) => c.world.comment(c.scope() + marker(type, {
+        workflow_id: WORKFLOW, head_sha: head, decision: value, finding_statuses: findings,
+        ...(kind === "code" ? { origin_event_id: "none" } : { base_sha: c.world.base }),
+      }));
+      if (kind === "consistency") {
+        c.world.comment(c.scope() + marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: head, finding_statuses: "none" }));
+        c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+      }
+      const open = decision("changes_requested", "F1=open");
+      const reply = c.world.comment(followup("applied", "F1=applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
+      const input = { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id };
+      await c.answers("approved", { finding_statuses: "F1=resolved" }, type);
+      c.world.beforePost = () => c.world.edited.add(first.node_id);
+      const late = await c.run(await guarded(c, kind, input), kind, { implementer });
+      assert.equal(late.stage, "after_post", JSON.stringify(late));
+      assert.equal(late.reason, "handoff_changed");
+      c.world.beforePost = null;
+      const status = await c.status({ implementer });
+      const next = status.request[kind];
+      const side = kind === "code" ? status.review : status.consistency;
+      assert.equal(side.recheck[0].followup, input.responds_to);
+      assert.deepEqual(next.carried, [{ workflow_id: WORKFLOW, id: "F1", event: "issue_comment:" + open.id }]);
+      const retry = (fields) => guarded(c, kind, { ...input, workflow_id: next.workflow_id, ...fields });
+      const missing = await c.run(await retry({}), kind, { implementer });
+      assert.equal(missing.reason, "carried_findings_changed");
+      const file = await retry({ carried_findings: "F1=issue_comment:" + open.id + "/F1" });
+      const workflow_id = next.workflow_id === "new" ? WF2 : next.workflow_id;
+      await c.answers("approved", { workflow_id, finding_statuses: "none" }, type);
+      assert.equal((await c.run(file, kind, { implementer })).reason, "open_finding_not_named");
+      assert.equal(c.gh.posted.length, 1);
+      await c.answers("approved", { workflow_id, finding_statuses: "F1=resolved" }, type);
+      const verified = await c.run(file, kind, { implementer });
+      assert.equal(verified.result, "posted", JSON.stringify(verified));
+      assert.equal(c.gh.posted.length, 2);
+    }));
+}

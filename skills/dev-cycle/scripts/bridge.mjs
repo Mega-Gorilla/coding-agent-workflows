@@ -224,7 +224,7 @@ export async function status(gh, { target, repository }, { implementer, projectC
     return withSkillVersion((await readIssue(gh, fixed)).status, skillVersion);
   }
   const name = `${owner}/${repo}`;
-  const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) });
+  const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name), guarded: Boolean(implementer) });
   if (implementer) {
     read.status.handoff = await handoffState(read, (number) => readIssue(gh, { ...fixed, number }));
   }

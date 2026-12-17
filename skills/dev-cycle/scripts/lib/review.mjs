@@ -358,7 +358,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
   const readLinkedIssue = (number) => readIssue(gh, { ...fixed, number });
   const steps = async () => {
     const choice = await readSearchChoice(name, { home });
-    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice });
+    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice, guarded: Boolean(launch.implementer) });
     const { snapshot, status } = await read();
     const early = mismatch({ snapshot, status }, "before_review");
     if (early && early[0] !== "duplicate") return answer(...early);

@@ -124,7 +124,7 @@ test("what is posted names the role, the agent, and the model, in no other form"
   assert.ok(auth.includes("In review or delegated contexts stop"));
   assert.ok(auth.includes("--codex-implementer"));
   const handoff = await read("skills/dev-cycle/references/codex-implementation.md");
-  for (const requirement of ["target.issue_links", "handoff.sha", "handoff_sha", "result: posted", "ordinary full code review", "required wait or refusal", "before editing", "each commit, push or GitHub write", "untracked files and unpushed commits", "Resolve competing posters", "Even unanimous Codex agreement", "never inherited even in a fork", "Codex App", "Codex CLI"]) {
+  for (const requirement of ["target.issue_links", "review.recheck", "consistency.recheck", "handoff.sha", "handoff_sha", "result: posted", "ordinary full code review", "required wait or refusal", "before editing", "each commit, push or GitHub write", "untracked files and unpushed commits", "Resolve competing posters", "Even unanimous Codex agreement", "never inherited even in a fork", "Codex App", "Codex CLI"]) {
     assert.ok(handoff.includes(requirement), requirement);
   }
   assert.equal((await read("skills/dev-cycle/references/request.md")).match(/dev-cycle を起動したりしない/g)?.length, 2);
@@ -701,9 +701,11 @@ test("the final report is guarded by a last status, and by every next step it ma
 });
 
 test("the Skill names only fields that status returns", async () => {
-  const files = ["SKILL.md", "references/request.md", "references/user-request.md", "references/final-confirmation.md", "references/issue-link.md", "references/dedicated-session.md"];
+  const files = ["SKILL.md", "references/request.md", "references/user-request.md", "references/final-confirmation.md", "references/issue-link.md", "references/dedicated-session.md", "references/codex-implementation.md"];
   const text = (await Promise.all(files.map((file) => read(`skills/dev-cycle/${file}`)))).join("\n");
-  const result = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]));
+  const data = snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]);
+  const result = computeStatus(data);
+  const guarded = computeStatus(data, { guarded: true });
   const { events, permissions, edit_source } = snapshot();
   const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source });
   const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust|pull_requests|final_reports)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
@@ -725,7 +727,7 @@ test("the Skill names only fields that status returns", async () => {
     return true;
   };
   for (const path of named) {
-    assert.ok(has(result, path) || has(issue, path), path);
+    assert.ok(has(result, path) || has(guarded, path) || has(issue, path), path);
   }
 });
 

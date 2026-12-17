@@ -15,29 +15,32 @@ function corrected(status, index, bodies) {
   const markers = parseMarkers(bodies.get(status.events[index].id)?.trimStart());
   const [old] = markers;
   if (markers.length !== 1 || !old.valid || old.type !== "user-request") return false;
-  const request = status.user_requests.find((item) => item.request_id === old.data.request_id);
-  const id = old.data.state === "waiting" ? request?.request_event : request?.result_event;
-  if (!status.events.slice(index + 1).some((item) => item.id === id && item.trusted && item.used)) return false;
-  const [next] = parseMarkers(bodies.get(id));
-  return next?.valid && next.type === old.type && next.version === old.version && isDeepStrictEqual(next.data, old.data);
+  // The latest answer can cover a different check. Look through the
+  // accepted history, including partial results superseded since then.
+  return status.events.slice(index + 1).some((item) => {
+    if (!item.trusted || !item.used || !item.records.includes("user-request")) return false;
+    const [next] = parseMarkers(bodies.get(item.id));
+    return next?.valid && next.type === old.type && next.version === old.version && isDeepStrictEqual(next.data, old.data);
+  });
 }
 
 function blocked({ status, snapshot }) {
   if (status.diagnostics.some(incomplete) || status.user_requests.some((item) => item.blocking)) return true;
   const bodies = new Map(snapshot.events.map(({ id, body }) => [id, body]));
-  return status.events.some((event, index) => event.records.includes("user-request") &&
-    (event.reasons.includes("permission_unverified") ||
-      (event.trusted && !event.used && !corrected(status, index, bodies))));
+  return status.events.some((event, index) =>
+    (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) ||
+    (event.records.includes("user-request") && event.trusted && !event.used && !corrected(status, index, bodies)));
 }
 
-// Issue-to-PR auto-selection distrusts an edited body. Here the caller
-// already named the PR. No other stop or trust failure is waived.
+// A direct PR invocation settles selection only. A merged plan beside
+// the implementation is one reason the Issue cannot auto-select a PR.
 function explicitPull(status, linked, scope) {
   if (linked.next !== "user") return true;
-  return status.pr_trust.trusted && linked.state_reasons.length === 1 &&
-    linked.state_reasons[0] === "untrusted_open_pull_request" &&
+  const selection = ["untrusted_open_pull_request", "multiple_pull_requests"];
+  return status.pr_trust.trusted && linked.state_reasons.length > 0 &&
+    linked.state_reasons.every((reason) => selection.includes(reason)) &&
     linked.pull_requests.linked.some((pull) => pull.number === status.target.number && pull.scope === scope &&
-      pull.state === "open" && pull.reasons.length === 1 && pull.reasons[0] === "body_edited");
+      pull.state === "open" && pull.reasons.every((reason) => reason === "body_edited"));
 }
 
 export async function handoffState(read, readIssue) {
@@ -47,7 +50,14 @@ export async function handoffState(read, readIssue) {
   const { repository, number, base_ref, head_ref } = status.target;
   const { title, body } = snapshot.pr;
   const digest = createHash("sha256");
-  digest.update(JSON.stringify([repository, number, base_ref, head_ref, title, body, status.user_requests]));
+  // A later reply can hide a change to an earlier premise from responds_to.
+  // Reviews, cleanups and final reports must not invalidate themselves.
+  const posts = new Map(snapshot.events.map((item) => [item.id, item]));
+  const feedback = status.events.filter((item) => item.trusted && (item.records.length === 0 ||
+    item.records.some((type) => ["revision-request", "user-request"].includes(type)) ||
+    (!item.used && item.records.every((type) => type === "final-report"))))
+    .map(({ id, author, review_state, commit_id }) => [id, author, review_state, commit_id, posts.get(id)?.body]);
+  digest.update(JSON.stringify([repository, number, base_ref, head_ref, title, body, status.user_requests, feedback]));
   const issues = [];
   for (const { issue, scope } of status.target.issue_links) {
     const linked = await readIssue(issue);

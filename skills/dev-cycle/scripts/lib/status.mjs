@@ -442,12 +442,12 @@ function unexpectedDecisions(decisions) {
 // approval must not hide it. That the head or the base branch moved since
 // does not show it either. `current` is the decision in effect; its own
 // findings are handled as usual.
-function passedOver(decisions, followups, current, head) {
+function passedOver(decisions, followups, current, head, { includeLast = false } = {}) {
   const found = [];
   for (const record of decisions) {
     const { workflow_id, head_sha } = record.data;
     const later = decisions.filter((other) => after(other, record));
-    if (record === current || later.length === 0) {
+    if (record === current || (!includeLast && later.length === 0)) {
       continue;
     }
     const named = new Set(later.filter((other) => other.data.workflow_id === workflow_id).flatMap((other) => parseStatusList(other.data.finding_statuses)).map((item) => item.id));
@@ -918,7 +918,7 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
   return ["waiting_consistency", consistency.reason];
 }
 
-export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {
+export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {}, guarded = false } = {}) {
   const head = snapshot.pr.head_sha;
   const { events, records, diagnostics, decisions, basis, unverified: unplaced } = readRecords(snapshot);
   const of = (type) => records.filter((record) => record.type === type);
@@ -961,6 +961,23 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const lastDecided = of("user-request").filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
   const closing = closingIssues(snapshot);
 
+  const request = requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified });
+  // A post can resolve findings and only then turn out to be stale. GitHub
+  // alone cannot tell whether the implementer could verify that approval.
+  // When requesting the same kind of review AGAIN, require an answer to
+  // every finding open before the trailing approvals, even after a restart.
+  // This changes neither the recorded verdict nor whether to ask again.
+  const recheck = (type, side) => {
+    if (!guarded || !side || of(type).at(-1)?.data.decision !== "approved") return [];
+    const decisions = of(type);
+    const earlier = decisions.slice(0, decisions.findLastIndex((item) => item.data.decision !== "approved") + 1);
+    const restored = passedOver(earlier, of("followup"), null, head, { includeLast: true });
+    side.carried = carriedFrom(null, side.workflow_id, [], [...restored, ...side.carried], unverifiedAfter(type, earlier.at(-1)));
+    return restored;
+  };
+  const codeRecheck = recheck("review", request.code);
+  const consistencyRecheck = recheck("consistency-review", request.consistency);
+
   const result = {
     schema: SCHEMA,
     target: {
@@ -984,7 +1001,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     state_reasons: [],
     next: null,
     project_chat: projectChat,
-    request: requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified }),
+    request,
     // Whether a review of this pull request may use web search. `review`
     // starts Codex with exactly this setting.
     web_search: decideSearch({ kind: "code", trusted: pullRequestTrust(snapshot).trusted, visibility: snapshot.pr.visibility ?? null, choice: search.choice ?? null, problem: search.problem ?? null }),
@@ -995,12 +1012,13 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       merge_base_sha: reviewedFrom,
       findings: findingStates(selection),
       passed_over: skipped,
+      ...(guarded ? { recheck: codeRecheck } : {}),
       unverified_answers: unverified.code.map((record) => record.event.id),
       changes_requested_in_a_row: changesRequestedInARow(of("review"), lastDecided),
     },
     followup: { latest: reference(answer), for_current_head: answerIsCurrent },
     cleanup,
-    consistency: { ...consistency, changes_requested_in_a_row: changesRequestedInARow(consistencyReviews, lastDecided) },
+    consistency: { ...consistency, ...(guarded ? { recheck: consistencyRecheck } : {}), changes_requested_in_a_row: changesRequestedInARow(consistencyReviews, lastDecided) },
     user_requests: userRequests,
     later_feedback: later.map(({ event }) => event.id),
     final_reports: finalReports(snapshot, of(REPORT), { latestReview, consistencyRecord, boundary }),

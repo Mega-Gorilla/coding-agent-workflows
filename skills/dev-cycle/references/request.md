@@ -42,6 +42,7 @@ The reviewer judges only what the request names. So put every finding that is st
 | code review | the `open` ones in `review.findings`, all in `review.passed_over`, and the `open` ones in the posts of `review.unverified_answers` | `review.latest` and `followup.latest` |
 | consistency check | the `open` ones in `consistency.findings`, all in `consistency.passed_over`, and the `open` ones in the posts of `consistency.unverified_answers` | `consistency.record` and `consistency.followup` |
 
+- For Codex implementation, when an approval has to be requested again, include the findings and responses in `review.recheck` or `consistency.recheck`. These were open before the trailing approvals. Use the guarded `carried` list in the header even when a stale approval marked them resolved.
 - An entry of `passed_over` names its own posts instead: `event` holds the finding, `followup` your answer. When `followup` is null, answer it before you ask (Findings in the Skill).
 - `unverified_answers` names answers the helper posted after the latest record, for a request that the records no longer give, because a post before them was deleted or edited, or a newer one overtook them. `status` does not use their decisions, and an approval before them does not hold until a new review: what they raised is not known.
 - Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.

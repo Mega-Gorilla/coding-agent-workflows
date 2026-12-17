@@ -16,7 +16,7 @@ A small helper reads the state from GitHub, starts Codex with fixed permissions,
 
 ## Authorization
 
-**Codex only**: before applying any permission below, read [references/codex-implementation.md](references/codex-implementation.md). Only a direct user `$dev-cycle <PR番号>` in the current implementation chat on native Windows can authorize one existing PR. In review or delegated contexts stop. Use the stricter handoff, decision and approval rules there throughout. Always go step by step. Append `--codex-implementer` to status, project-chat, review and close. Before drafting either review bind it to `handoff.sha`. Check the posted run against that value again before accepting its approval.
+**Codex only**: before applying any permission below, read [references/codex-implementation.md](references/codex-implementation.md). Only a direct user `$dev-cycle <PR番号>` in the current implementation chat on native Windows can authorize one existing PR. In review or delegated contexts stop. Use the stricter handoff, decision and approval rules there throughout. Always go step by step. Append `--codex-implementer` to status, project-chat, review and close. Before drafting either review bind it to `handoff.sha`. Check the posted run against that value again before accepting its approval. On retry include `recheck` findings and replies from before the approval.
 
 An explicit `/dev-cycle <target>` or `$dev-cycle <target>` invocation authorizes, for that one pull request during this run, or, when the target is an Issue, for the one pull request that `status` gives for it (see An Issue as the target):
 
