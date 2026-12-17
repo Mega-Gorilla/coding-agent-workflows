@@ -232,7 +232,7 @@ export async function lab(test) {
     const run = (requestFile, kind = "code", { through = gh, ...extra } = {}) =>
       review(through, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });
     // What `status` says, with the notes and the settings of this bridge home.
-    const status = (overrides = {}, through = gh) => readStatus(through, { target: { number: 7 }, repository: null }, { ...overrides, projectChat: (name) => readProjectChat(name, { home }), searchChoice: (name) => readSearchChoice(name, { home }) });
+    const status = (overrides = {}, through = gh) => readStatus(through, { target: { number: 7 }, repository: null }, { home, ...overrides, projectChat: (name) => readProjectChat(name, { home }), searchChoice: (name) => readSearchChoice(name, { home }) });
     // The lines with which a review posted by hand names the whole diff its
     // decision is for, as one through the helper does: without them, an
     // approval does not count.

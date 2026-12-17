@@ -1550,3 +1550,23 @@ test("no document says that the version of an Issue never changes with a request
   assert.ok(line(flow, "| 版が同じでも止まる場合 |").includes("版が変わらないことがある"));
   assert.ok(line(await read("docs/helper.md"), "- **見直しでの使い方**").includes("版が変わらないことがあるので"));
 });
+
+test("both Codex clients preserve the search boundary and use the authorized restart command", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const guide = await read("skills/dev-cycle/references/codex-implementation.md");
+  const research = line(guide, "| Research |").split("|").slice(2, 4);
+  assert.equal(research.length, 2);
+  for (const client of research) assert.match(client, /Web search.*Verify isolation/);
+  assert.doesNotMatch(guide, /Use the available web tool directly|Use available search/);
+  assert.match(guide, /never search directly.*no inherited context, credentials or write access.*ask the user for evidence and stop/);
+  const web = line(section(skill, "Boundaries"), "- **Web search.");
+  assert.match(web, /only the question.*no inherited conversation, write access or credentials.*claims, URLs, and short quotes/);
+  const stop = section(skill, "Stop");
+  assert.ok(line(stop, "- Claude Code resumes").includes("/dev-cycle <target>"));
+  const codex = line(stop, "- Codex resumes");
+  assert.ok(codex.includes("$dev-cycle <PR番号>"));
+  assert.match(codex, /current implementation chat.*Repeat Handoff.*ownership.*PR and linked Issue/);
+  assert.ok(!codex.includes("/dev-cycle"));
+  assert.match(section(skill, "Loop"), /Claude Code takes over.*handoff_blocked.*handoff.sha.*both requests/);
+  assert.match(await read("skills/dev-cycle/references/request.md"), /Claude Code uses the same digest.*guarded/);
+});

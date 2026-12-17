@@ -69,7 +69,7 @@ function reference(record) {
   if (!record) {
     return null;
   }
-  return { event: record.event.id, created_at: record.event.created_at, ...(record.request_id ? { request_id: record.request_id } : {}), ...record.data };
+  return { event: record.event.id, created_at: record.event.created_at, ...(record.request_id ? { request_id: record.request_id } : {}), ...(record.guarded ? { guarded: true } : {}), ...record.data };
 }
 
 // The records that answer a request made through the helper.
@@ -104,7 +104,7 @@ function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body) {
+function possibleRequestIds(snapshot, marker, before, body, guarded = false) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
@@ -118,11 +118,11 @@ function possibleRequestIds(snapshot, marker, before, body) {
       workflow_id: workflow,
       responds_to: before.responds_to,
     };
-    const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
+    const ids = guarded ? [] : [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
     if (kind === "consistency") {
-      return [requestId({ ...fields, outside_decision: before.outside_decision, previous_review: before.previous_check }), ...ids];
+      return [requestId({ ...fields, guarded, outside_decision: before.outside_decision, previous_review: before.previous_check }), ...ids];
     }
-    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
+    return mergeBase === null ? ids : [requestId({ ...fields, guarded, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
   });
 }
 
@@ -206,9 +206,10 @@ function readRecords(snapshot) {
         // before the answer, the answer was written without it and must not
         // become the latest decision: it is not used, and the post stays
         // unanswered.
+        const guarded = posted !== null && possibleRequestIds(snapshot, marker, before, event.body, true).includes(posted);
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) {
+        } else if (posted !== null && !guarded && !possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
           unverified.push({ type: marker.type, data: marker.data, event });
         } else {
@@ -216,7 +217,7 @@ function readRecords(snapshot) {
             answered.add(posted);
           }
           summary.used = true;
-          records.push({ type: marker.type, data: marker.data, event, request_id: posted });
+          records.push({ type: marker.type, data: marker.data, event, request_id: posted, guarded });
         }
       }
     }
@@ -1025,6 +1026,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const lastDecided = of("user-request").filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
   const closing = closingIssues(snapshot);
 
+  // Keep the same checks if the other implementation agent takes over.
+  guarded ||= records.some((record) => record.guarded);
   const request = requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified });
   const recheck = (type, side, latest) => {
     if (!guarded || !side) return [];
@@ -1055,6 +1058,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       closing_issues: closing?.here ?? null,
       closing_issues_elsewhere: closing?.elsewhere ?? null,
     },
+    ...(guarded ? { guarded: true } : {}),
     pr_trust: pullRequestTrust(snapshot),
     state: null,
     state_reasons: [],

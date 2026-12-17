@@ -24,7 +24,7 @@ import { cleanup } from "./lib/cleanup.mjs";
 import { close } from "./lib/close.mjs";
 import { createStopper, runProcess } from "./lib/codex.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
-import { handoffState } from "./lib/handoff.mjs";
+import { checkHandoff } from "./lib/handoff.mjs";
 import { readIssue, readPullRequest } from "./lib/read.mjs";
 import { bridgeHome, isChatId, isRevision, readProjectChat, RegistryError, removeProjectChat, writeProjectChat } from "./lib/registry.mjs";
 import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
@@ -211,7 +211,7 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
 // after its schema.
 const withSkillVersion = async ({ schema, ...result }, read = readSkillVersion) => ({ schema, skill: await read(), ...result });
 
-export async function status(gh, { target, repository }, { implementer, projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion } = {}) {
+export async function status(gh, { target, repository }, { implementer, home = bridgeHome(), projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion } = {}) {
   let { owner, repo } = target;
   if (!owner) {
     ({ owner, repo } = repository ?? parseRepository(await currentRepository(gh)));
@@ -225,9 +225,7 @@ export async function status(gh, { target, repository }, { implementer, projectC
   }
   const name = `${owner}/${repo}`;
   const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name), guarded: Boolean(implementer) });
-  if (implementer) {
-    read.status.handoff = await handoffState(read, (number) => readIssue(gh, { ...fixed, number }));
-  }
+  await checkHandoff(read, (number) => readIssue(gh, { ...fixed, number }), home);
   return withSkillVersion(read.status, skillVersion);
 }
 

@@ -50,7 +50,9 @@ Show current material and full HEAD SHA here. Require fresh user approval in thi
 | Start and identify | In a dedicated chat check the selected checkout and explicit invocation. Check visible sessions for overlap. | Start in the intended checkout. Check this terminal and known jobs. Confirm unseen owners with the user. |
 | Worktree | Follow the host's git worktree and attachment rules. | Use git worktree add outside existing checkouts. |
 | Review | Wait for the command or its terminal session to finish. | Wait for the foreground command and its JSON. |
-| Research | Use the available web tool directly when needed. | Use available search or ask for missing evidence. |
+| Research | Follow Web search in Boundaries. Verify isolation before using a research subagent. | Follow the same Web search rule. Verify isolation before using a research subagent. |
 | Refusal or limit | Report the blocked action in this chat. Resume after permission or quota returns and repeat Handoff. | Preserve terminal output privately. On denial, exit or quota exhaustion repeat Handoff before retrying. |
+
+In both App and CLI, never search directly from the implementation chat. The research subagent may receive only the public question, with no inherited context, credentials or write access. Check its actual permissions. Only claims, URLs and short quotes may return. If isolation cannot be verified, ask the user for evidence and stop if a required check is still missing. This delegates no implementation or decision and starts no child implementation session.
 
 Both use the common file-based GitHub posting methods. Go one Loop row at a time and ask before the next. Never assume a prompt will arrive. If a required check cannot be made, stop.

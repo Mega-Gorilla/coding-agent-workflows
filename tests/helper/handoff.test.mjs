@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { appendFile, readdir } from "node:fs/promises";
+import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { askPullRequestChat, askProjectChat, deletePullRequestChat, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
@@ -408,7 +408,7 @@ test("changing implementers never unprotects a changed PR chat or its deletion",
     c.world.head = c.origin.head;
     const reply = c.world.comment("修正しました。");
     await c.answers("approved", { finding_statuses: "F1=resolved" });
-    const result = await c.run(await c.request("code", { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id }));
+    const result = await c.run(await guarded(c, "code", { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id }));
     assert.equal(result.result, "posted", JSON.stringify(result));
     assert.equal(result.chat, "replaced");
     assert.equal(result.diff.required, "full");
@@ -624,4 +624,98 @@ for (const kind of ["code", "consistency"]) {
       assert.equal(final.result, "posted", JSON.stringify(final));
       assert.deepEqual((await c.status({ implementer })).request[kind].carried, [{ event: accepted.comment.id, id: "F2", workflow_id: WF2 }]);
     }));
+}
+
+for (const kind of ["code", "consistency"]) {
+  for (const race of ["waiting", "changed", "unreadable", "none"]) {
+    test(kind + " checks protected approval after switching to Claude: " + race, () =>
+      lab(async (c) => {
+        await removeProjectChat(REPOSITORY, options(c));
+        const head = c.world.head;
+        const base = c.world.base;
+        const comments = [];
+        let terms = "terms", unavailable = false;
+        const through = async (args, opts) => {
+          const path = args.at(-1).split("?")[0];
+          const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+          if (path.endsWith("/issues/81")) {
+            if (unavailable) return { code: 1, stdout: "", stderr: "HTTP 502" };
+            return ok({ state: "open", title: "Issue", body: terms });
+          }
+          if (path.endsWith("/issues/81/comments")) return ok(comments);
+          if (path.endsWith("/issues/81/timeline")) return ok([]);
+          const response = await c.gh(args, opts);
+          if (!path.endsWith("/pulls/7")) return response;
+          return ok({ ...JSON.parse(response.stdout), body: marker("issue-link", { issue: 81, scope: "partial" }) });
+        };
+        const read = (options = {}) => c.status({ home: c.home, ...options }, through);
+        const clean = () => c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+        if (kind === "consistency") {
+          c.world.comment(c.scope() + marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: head, finding_statuses: "none" }));
+          clean();
+        }
+        const draft = await read({ implementer });
+        const request = (s) => c.request(kind, { responds_to: s.request.responds_to, handoff_sha: s.handoff.sha });
+        const file = await request(draft);
+        c.world.beforePost = () => {
+          if (race === "waiting") {
+            c.world.comment(userRequest("waiting", { workflow_id: "none", head_sha: draft.handoff.issues[0].issue_version }));
+            comments.push(c.world.comments.pop());
+          }
+          if (race === "changed") terms = "new terms";
+          if (race === "unreadable") unavailable = true;
+        };
+        const type = kind === "code" ? "review" : "consistency-review";
+        await c.answers("approved", {}, type);
+        const result = await c.run(file, kind, { implementer, through });
+        c.world.beforePost = null;
+        unavailable = false;
+        assert.equal(result.result, race === "none" ? "posted" : race === "unreadable" ? "failed" : "stale", JSON.stringify(result));
+        assert.equal(result.reason, race === "none" ? undefined : race === "unreadable" ? "post_not_verified" : "handoff_changed");
+        const posted = "issue_comment:" + c.gh.posted[0].id;
+        const initial = await read();
+        const good = kind === "code" ? "cleanup" : "final_confirmation";
+        const retry = kind === "code" ? "review" : "consistency";
+        assert.equal(initial.next, race === "none" ? good : race === "waiting" ? "user" : retry);
+        if (kind === "code") clean();
+        const event = kind === "code" ? posted : draft.review.latest.event;
+        const report = c.world.comment(finalReport({ head_sha: head, base_sha: base, review_event: event, consistency_event: kind === "code" ? "none" : posted }));
+        if (race === "none") {
+          assert.deepEqual((await read()).final_reports.current, ["issue_comment:" + report.id]);
+          const file = join(result.log, "result.json");
+          const saved = JSON.parse(await readFile(file, "utf8"));
+          await writeFile(file, JSON.stringify({ ...saved, comment: { id: "issue_comment:7" } }));
+          assert.equal((await read()).next, retry);
+          await writeFile(file, "incomplete");
+          assert.equal((await read()).next, retry);
+          assert.equal((await read({ home: join(c.home, "missing") })).next, retry);
+          await writeFile(file, JSON.stringify(saved));
+          assert.equal((await read()).next, kind === "code" ? "consistency" : good);
+          terms = "new terms";
+        }
+        for (const role of [{}, { implementer }]) {
+          const state = await read(role);
+          assert.deepEqual(state.final_reports.current, []);
+          assert.ok(!Object.values(state.final_reports.basis).includes(posted));
+          assert.equal(state.consistency.valid, false);
+          assert.equal(state.next, race === "waiting" ? "user" : retry);
+          if (kind === "code") assert.equal(state.request.consistency, null);
+          else assert.equal(state.ready_if_consistency_is_skipped, false);
+        }
+        if (race === "waiting") {
+          const blocked = await c.run(await c.request("consistency", { responds_to: (await read()).request.responds_to }), "consistency", { through });
+          assert.equal(blocked.reason, "handoff_blocked");
+          comments.length = 0;
+        }
+        terms = "terms";
+        if (race !== "none") {
+          const again = await read();
+          assert.equal(again.next, retry);
+          await c.answers("approved", { workflow_id: kind === "code" ? WF2 : WORKFLOW }, type);
+          const fresh = await c.run(await request(again), kind, { through });
+          assert.equal(fresh.result, "posted", JSON.stringify(fresh));
+          assert.equal((await read()).next, kind === "code" ? "consistency" : good);
+        }
+      }));
+  }
 }

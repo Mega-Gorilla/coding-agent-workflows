@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
-import { handoffState } from "./handoff.mjs";
+import { checkHandoff, handoffState } from "./handoff.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { CARRIED_LINE, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
 import { readIssue, readPullRequest } from "./read.mjs";
@@ -357,12 +357,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const choice = await readSearchChoice(name, { home });
     const read = () => readPullRequest(gh, fixed, { projectChat, search: choice, guarded: Boolean(launch.implementer) });
     const { snapshot, status } = await read();
+    await checkHandoff({ snapshot, status }, readLinkedIssue, home);
+    const handoff = status.handoff;
+    if (handoff === null) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
     const early = mismatch({ snapshot, status }, "before_review");
     if (early && early[0] !== "duplicate") return answer(...early);
-    let handoff = null;
-    if (launch.implementer) {
-      handoff = await handoffState({ status, snapshot }, readLinkedIssue);
-      if (!handoff) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
+    if (handoff) {
       if (request.handoff_sha !== handoff.sha) return answer("stale", { reason: "handoff_changed", stage: "before_review" });
     } else if (request.handoff_sha) {
       throw new UsageError("a request with handoff_sha requires --codex-implementer");
@@ -610,8 +610,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         refreshed.set(issue, await readLinkedIssue(issue));
       }
       const current = await read();
+      await checkHandoff(current, (issue) => refreshed.get(issue), home);
       late = mismatch(current, "after_review");
-      if (!late && handoff && (await handoffState(current, (issue) => refreshed.get(issue)))?.sha !== handoff.sha) {
+      if (!late && current.status.handoff?.sha !== handoff?.sha) {
         late = ["stale", { reason: "handoff_changed", stage: "after_review" }];
       }
     } catch (error) {

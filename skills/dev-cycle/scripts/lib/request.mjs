@@ -151,10 +151,12 @@ export function parseRequest(text) {
 // one answered before. With the newest review of the same kind before it, so
 // is one needed after the base branch went back: the review about the other
 // base came in between.
-export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside }) {
+export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside, handoff_sha, guarded = Boolean(handoff_sha) }) {
   const parts = [kind, `${repository.toLowerCase()}#${number}`, workflow, head, base ?? "-", respondsTo];
   const third = mergeBase !== null || previousReview !== null;
-  parts.unshift(`coding-agent-request:${third ? "v3" : outside === undefined ? "v1" : "v2"}`);
+  // V4 distinguishes a protected request without publishing the digest.
+  // GitHub alone still identifies the request if a log is lost.
+  parts.unshift(`coding-agent-request:${guarded ? "v4" : third ? "v3" : outside === undefined ? "v1" : "v2"}`);
   if (outside !== undefined) {
     parts.push(outside);
   }
