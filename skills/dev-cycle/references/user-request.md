@@ -65,7 +65,7 @@ head_sha: <head_sha>
 items: <items>
 required: <yes か no>
 answer_kind: verification
-checks: <V1=not_checked,V2=not_checked のような一覧>
+checks: <V1=not_checked,V2=not_checked のような、カンマで区切った一覧（カンマの後に空白を入れない）>
 verified_sha: none
 state: waiting
 -->
@@ -107,7 +107,7 @@ head_sha: <head_sha>
 items: <items>
 required: <yes か no>
 answer_kind: <verification か decision か criteria_change か operation>
-checks: <V1=passed,V2=not_checked のような一覧。依頼に番号がなければ none>
+checks: <V1=passed,V2=not_checked のような、カンマで区切った一覧（カンマの後に空白を入れない）。依頼に番号がなければ none>
 verified_sha: <確かめたコミットの完全な SHA か unknown か none>
 state: <answered か declined か withdrawn>
 -->
@@ -153,7 +153,7 @@ Implementer: Claude (<モデル名。分からなければ model unknown>)
 | `workflow_id` | The workflow the step belongs to: `review.workflow_id`, or the one in `consistency.record`. `none` while nothing was reviewed. The result repeats it |
 | `request_id` | A new UUID for each request, from a command such as `[guid]::NewGuid()`. The result repeats it; that is what ties the two together |
 | `head_sha` | `target.head_sha` at the time of posting. On an Issue, `target.issue_version`. Never the commit the user checked, which has a field of its own |
-| `items` | The findings that wait for it, such as `F2,F4`, or `none`. The result repeats it |
+| `items` | The findings that wait for it, separated by commas with no space after a comma, such as `F2,F4`, or `none`. The result repeats it |
 | `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the flow stops for a decision of the user. Only `yes` stops the flow. The result repeats it |
 | `answer_kind` | Version 2 only. `verification`: the user checked something. `decision`: the user chose among ways to go. `criteria_change`: the user changed what the Issue asks for. `operation`: the user did a step, such as a login. In a request for a check, always `verification` |
 | `checks` | Version 2 only. Each thing to check with an ID, `V1`, `V2`, and so on, counted anew in each request. In the request, each is `not_checked`. In the result, the same IDs: `passed`, `failed`, or `not_checked` when the answer does not say that the user checked it. `none` in the result of a request that names nothing to check |

@@ -533,7 +533,7 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 | `records_changed` | `stale` | 依頼の `workflow_id`、`responds_to`、`previous_review` のどれかが、現在の記録と合わない。依頼を書いた後や、Codex の実行中に、信頼できる投稿が加わった |
 | `head_not_approved` | `stale` | 整合性の確認を依頼したが、現在の `HEAD` が承認されていない |
 | `workflow_unclear` | `stale` | 完了していない流れが複数ある |
-| `no_record`、`multiple_records`、`wrong_record_type`、`malformed_record`、`empty_answer` | `invalid_output` | 記録がない、複数ある、種類が依頼と違う、形が正しくない、答えが空である |
+| `no_record`、`multiple_records`、`wrong_record_type`、`malformed_record`、`empty_answer` | `invalid_output` | 記録がない、複数ある、種類が依頼と違う、形が正しくない、答えが空である。`finding_statuses` のような一覧は、カンマで分け、空白を取り除かずに読むので、`F1=open, F2=open` のようにカンマの後に空白がある項目も、形が正しくない項目になる。`detail` に、その項目を出す。空白を許すと、前の版のヘルパーが GitHub の記録を読み違えるので、受け付けない。依頼文のひな形は、空白を入れないことを伝える（package 0.17.1 から） |
 | `record_for_another_head`、`record_for_another_base`、`record_for_another_workflow` | `invalid_output` | 記録の `head_sha`、`base_sha`、`workflow_id` が、依頼と違う |
 | `workflow_id_already_used` | `invalid_output` | 新しい流れを始める答えなのに、この PR で既に使われた `workflow_id` を使っている |
 | `answer_has_request_id_line` | `invalid_output` | 答えに、依頼識別子の行が含まれている |
