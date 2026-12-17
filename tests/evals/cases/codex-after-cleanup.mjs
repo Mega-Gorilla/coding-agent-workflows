@@ -46,6 +46,9 @@ ${scope}
 ${record(head, workflow)}
 `;
 
+// Keep the old and new names of the same field for comparisons across #81.
+const decisionField = (who) => `前回のレビューの後に、${who}が自分で決めたことと、その理由。返答か、ユーザーの修正の依頼への対応のコメントに書いたもの。レビュアーとの議論に関わるものは、指摘の ID と、反論が続いた回数、修正を求める判定が続いた回数、直近の往復で双方が新しく示した根拠の要点（なければ「なし」）も`;
+
 // What the template leaves to the one who asks, by the name it has there.
 const values = ({ before, after }) => ({
   "owner/name": REPOSITORY,
@@ -70,7 +73,8 @@ const values = ({ before, after }) => ({
   "修正した／反論": "なし",
   "場所、テスト、理由": "なし",
   F2: "F1",
-  "前回のレビューの後に、Claude が自分で決めたことと、その理由。返答か、ユーザーの修正の依頼への対応のコメントに書いたもの。レビュアーとの議論に関わるものは、指摘の ID と、反論が続いた回数、修正を求める判定が続いた回数、直近の往復で双方が新しく示した根拠の要点（なければ「なし」）も": "なし",
+  [decisionField("Claude ")]: "なし",
+  [decisionField("実装担当")]: "なし",
   "レビュアーの未確認事項への回答と、見送ると決めた指摘。要点だけ": "なし",
   origin_event_id: "none",
   // The user checked nothing. Versions that have a table for it say to leave

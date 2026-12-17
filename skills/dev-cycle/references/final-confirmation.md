@@ -82,7 +82,7 @@ revision_event: <revision_event>
 <details>
 <summary>すべての指摘と経過</summary>
 
-<レビューと整合性の確認の 1 回ごとの範囲、モデル、結果。指摘ごとの対応。Claude が決めたことと理由、ユーザーが決めたこと>
+<レビューと整合性の確認の 1 回ごとの範囲、モデル、結果。指摘ごとの対応。実装担当が決めたことと理由、ユーザーが決めたこと>
 
 </details>
 
@@ -90,7 +90,7 @@ revision_event: <revision_event>
 
 <ユーザーに見てほしい点。なければ「なし」>
 
-Implementer: Claude (<model>)
+Implementer: <agent> (<model>)
 ```
 
 - Start the comment with the record, before the title: GitHub does not show it, and `status` takes it for material only there (The record). Keep the line under the title as it is: an approval comes only from the user's words in the conversation.
@@ -108,7 +108,7 @@ Choose the form by what it has to tell, and use a figure where it says more than
 | To show | Use |
 | --- | --- |
 | A flow, states, what depends on what | A Mermaid flowchart or state diagram |
-| What Claude, Codex, and the user did in turn | A Mermaid sequence diagram |
+| What the implementer, the reviewer, and the user did in turn | A Mermaid sequence diagram |
 | A course over the rounds, or shares | A Mermaid chart |
 | Values to compare or to look up | A table |
 
@@ -202,7 +202,7 @@ When the user asks for changes at the final confirmation, post one comment on th
 head_sha: <the full head_sha in the material the user saw>
 -->
 
-Implementer: Claude (<model>)
+Implementer: <agent> (<model>)
 ```
 
 - `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`.
@@ -223,7 +223,7 @@ Post one comment on the pull request. The material stays where it is, so the rec
 
 <資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
 
-Implementer: Claude (<model>)
+Implementer: <agent> (<model>)
 ```
 
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.

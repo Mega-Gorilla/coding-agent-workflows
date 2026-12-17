@@ -105,7 +105,7 @@ test("what is posted names the role, the agent, and the model, in no other form"
   // agent that runs it.
   const roles = {
     Reviewer: ["skills/pr-review/SKILL.md", "legacy/claude-commands/pr_review.md", "legacy/claude-commands/pr_re_review.md", "legacy/claude-commands/review.md"],
-    Implementer: ["skills/pr-followup/SKILL.md", "skills/pr-cleanup/SKILL.md", "skills/pr-merge/SKILL.md", "legacy/claude-commands/pr_merge.md", "legacy/claude-commands/review_followup.md"],
+    Implementer: ["skills/dev-cycle/SKILL.md", "skills/pr-followup/SKILL.md", "skills/pr-cleanup/SKILL.md", "skills/pr-merge/SKILL.md", "legacy/claude-commands/pr_merge.md", "legacy/claude-commands/review_followup.md"],
   };
   for (const [role, paths] of Object.entries(roles)) {
     const other = role === "Reviewer" ? "Implementer" : "Reviewer";
@@ -117,8 +117,16 @@ test("what is posted names the role, the agent, and the model, in no other form"
       assert.ok(!text.includes(`${other}:`), path);
     }
   }
-  // Only Claude runs `dev-cycle`.
-  assert.ok((await read("skills/dev-cycle/SKILL.md")).includes("`Implementer: Claude (<model>)`"));
+  // The role in a template must not authorize another agent to run the Skill.
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  assert.ok(section(skill, "Authorization").includes("if you are Codex, stop"));
+  const user = await read("skills/dev-cycle/references/user-request.md");
+  const final = await read("skills/dev-cycle/references/final-confirmation.md");
+  for (const [ref, count] of [[user, 4], [final, 3]]) {
+    assert.deepEqual(ref.match(/^Implementer:.*$/gm), Array(count).fill("Implementer: <agent> (<model>)"));
+  }
+  assert.equal(user.match(/^回答は、この依頼をお伝えしたチャットで受けます。/gm)?.length, 2);
+  assert.ok(final.includes("実装担当が決めたことと理由、ユーザーが決めたこと"));
   // What an agent may copy names no agent and no model.
   for (const [role, path] of [["Reviewer", "skills/pr-review"], ["Implementer", "skills/pr-followup"], ["Implementer", "skills/pr-cleanup"]]) {
     const lines = (await read(`${path}/references/examples.md`)).match(/^(?:Reviewer|Implementer):.*$/gm);
@@ -142,7 +150,7 @@ test("the records of a request to the user are ones the helper accepts, and stop
     const [marker, ...others] = parseMarkers(body);
     assert.deepEqual([marker.type, marker.version, marker.valid, marker.errors, others], ["user-request", version, true, [], []]);
     assert.equal(body.startsWith("<!-- coding-agent-user-request:v2\n"), version === 2);
-    assert.match(body.trimEnd().split("\n").at(-1), /^Implementer: Claude \(<.*>\)$/);
+    assert.equal(body.trimEnd().split("\n").at(-1), "Implementer: <agent> (<model>)");
   }
   // The request stops the flow, a refusal keeps the stop, and an answer or
   // a change of the requirement ends it.
@@ -1002,7 +1010,7 @@ test("the material is a comment with the seven headings, read at three depths, t
   assert.equal(template.match(/<details>/g).length, 1);
   assert.ok(line(template.slice(template.indexOf("### 概要")), "<見直しがあれば、先頭にその説明。").includes("結論、できるようになること、決めること、検証の要約"));
   assert.ok(line(template.slice(template.indexOf("### 検証")), "<実行したコマンドと結果。").includes("数値には、確かめた人、対象の版、元の記録へのリンクを添える"));
-  assert.match(template.trimEnd().split("\n").at(-1), /^Implementer: Claude \(<model>\)$/);
+  assert.equal(template.trimEnd().split("\n").at(-1), "Implementer: <agent> (<model>)");
   // The three depths, and what may not be folded.
   const depths = section(reference, "Three depths");
   for (const start of ["| 10 seconds |", "| 1 to 2 minutes |", "| When needed |"]) {
@@ -1286,7 +1294,7 @@ test("a choice on the way is looked into first, and the user decides only what i
     "How much the record explains follows the weight of the choice",
     "Whatever the weight, what may not be made public stays out of the comment",
     "Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.",
-    "The next code review request lists it under 「Claude が決めたこと」",
+    "The next code review request lists it under 「実装担当が決めたこと」",
     "the final confirmation material lists it under 経過",
   ]) {
     assert.ok(decisions.includes(part), part);
@@ -1299,22 +1307,22 @@ test("a choice on the way is looked into first, and the user decides only what i
   assert.ok(required.includes("If the record itself cannot be posted, ask without it, but only for an operation or a check. A choice of the user's is never asked without its record: follow Decisions |"));
   assert.ok(section(skill, "Before every push").includes("Decisions, under Requests to the user, says which choices are not yours"));
   assert.ok(section(skill, "Finish").includes("- what you decided yourself on the way, and why, and what the user decided on the way;"));
-  // A change the user asks for leaves what Claude decided on GitHub too.
+  // A change the user asks for leaves what the implementer decided on GitHub too.
   assert.ok(section(skill, "Changes the user asks for").includes("Post instead one comment without a marker, after the push, or when nothing is pushed, before the review request: what you changed for the request, and what you decided yourself and why."));
-  // The reviewer reads what Claude decided, and says whether it was Claude's
+  // The reviewer reads what the implementer decided, and says whether it was the implementer's
   // to decide; the material shows it to the user.
   const [code, check] = await templates();
-  assert.ok(/## Claude が決めたこと\n\n<[^>]*Claude が自分で決めたこと[^>]*>\n\n## ユーザーが確認した結果/.test(code));
-  assert.ok(code.includes("5. 「Claude が決めたこと」は、1 つずつ、Claude が決めてよかったかを確かめてください。"));
+  assert.ok(/## 実装担当が決めたこと\n\n<[^>]*実装担当が自分で決めたこと[^>]*>\n\n## ユーザーが確認した結果/.test(code));
+  assert.ok(code.includes("5. 「実装担当が決めたこと」は、1 つずつ、実装担当が決めてよかったかを確かめてください。"));
   assert.ok(code.includes("影響が大きいもの（本番、保存されたデータ、費用、安全、多くの人に及ぶものなど）、戻しにくいもの（元に戻せないものを含む）"));
-  assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるもの、Claude とレビュアーが合意できないまま決めたもの（見直しの案を出し直しても反対された、2 回の見直しの後も修正を求める判定が 9 回続いた、同じ指摘と反論が、新しい根拠のないまま 2 往復した）は、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。"));
+  assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるもの、実装担当とレビュアーが合意できないまま決めたもの（見直しの案を出し直しても反対された、2 回の見直しの後も修正を求める判定が 9 回続いた、同じ指摘と反論が、新しい根拠のないまま 2 往復した）は、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。"));
   // The request gives what a decision in a dispute rests on.
   // A chat that did not see the dispute tells from the request whether the
   // latest round brought new evidence.
   assert.ok(code.includes("レビュアーとの議論に関わるものは、指摘の ID と、反論が続いた回数、修正を求める判定が続いた回数、直近の往復で双方が新しく示した根拠の要点（なければ「なし」）も>"));
   // A misjudged decision is a finding by the table the reviewer sorts with too.
-  assert.ok(line(code, "| 指摘（直すまで承認しない） |").includes("「Claude が決めたこと」が、見直しの案にすべきものか、ユーザーが決めるものに当たる（進め方の 5）"));
-  assert.ok(check.includes("途中でユーザーが決めたことと、Claude が決めたことと理由"));
+  assert.ok(line(code, "| 指摘（直すまで承認しない） |").includes("「実装担当が決めたこと」が、見直しの案にすべきものか、ユーザーが決めるものに当たる（進め方の 5）"));
+  assert.ok(check.includes("途中でユーザーが決めたことと、実装担当が決めたことと理由"));
   const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
   assert.ok(line(confirm, "| 6 | 経過 |").includes("What you decided yourself on the way, with the reason, and what the user decided on the way"));
   assert.ok(confirm.includes("Name the comment of each review, response, and cleanup, and of each change the user asked for."));
@@ -1363,8 +1371,6 @@ test("a session that is not given to the pull request proposes a dedicated one, 
   const notes = skill.slice(skill.indexOf("\n## Per-agent notes\n"));
   assert.ok(line(notes, "| Propose and start a dedicated session |").includes("with a fresh context"));
   assert.ok(line(notes, "| Propose and start a dedicated session |").includes("this session cannot start another"));
-  // Codex still does not run this Skill.
-  assert.ok(section(skill, "Authorization").includes("if you are Codex, stop"));
 });
 
 test("a dedicated session is authorized by the user's invocation and choice together, and by nothing else", async () => {
