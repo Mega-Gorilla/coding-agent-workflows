@@ -53,9 +53,9 @@ export async function handoffState(read, readIssue) {
   // A later reply can hide a change to an earlier premise from responds_to.
   // Reviews, cleanups and final reports must not invalidate themselves.
   const posts = new Map(snapshot.events.map((item) => [item.id, item]));
-  const feedback = status.events.filter((item) => item.trusted && (item.records.length === 0 ||
-    item.records.some((type) => ["revision-request", "user-request"].includes(type)) ||
-    (!item.used && item.records.every((type) => type === "final-report"))))
+  const separate = ["review", "consistency-review", "cleanup", "final-report"];
+  const feedback = status.events.filter((item) => item.trusted &&
+    !(item.used && item.records.length === 1 && separate.includes(item.records[0])))
     .map(({ id, author, review_state, commit_id }) => [id, author, review_state, commit_id, posts.get(id)?.body]);
   digest.update(JSON.stringify([repository, number, base_ref, head_ref, title, body, status.user_requests, feedback]));
   const issues = [];
@@ -67,7 +67,12 @@ export async function handoffState(read, readIssue) {
     issues.push(entry);
     const bodies = new Map(linked.snapshot.events.map(({ id, body }) => [id, body]));
     const comments = linked.status.events.filter((item) => item.trusted).map(({ id, author }) => [id, author, bodies.get(id)]);
-    digest.update(JSON.stringify([entry, state, linked.status.user_requests, comments]));
+    // An explicit PR settles only the selection the implementer saw. A
+    // competing PR or a change in its scope/head needs a new assessment.
+    const pulls = new Map(linked.snapshot.mentions?.map((item) => [item.number, item.pull]));
+    const links = linked.status.pull_requests?.linked.map((link) =>
+      [link, link.number === number ? null : pulls.get(link.number)]);
+    digest.update(JSON.stringify([entry, state, linked.status.user_requests, comments, links]));
   }
   return { sha: digest.digest("hex"), issues };
 }

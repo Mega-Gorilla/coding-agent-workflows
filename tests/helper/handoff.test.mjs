@@ -455,51 +455,80 @@ test("the handoff includes earlier ordinary PR feedback and holds an unverified 
   const before = await read(["terms", "reply"]);
   assert.notEqual((await read([{ body: "terms", edited: true }, "reply"])).sha, before.sha);
   assert.notEqual((await read(["different", "reply"])).sha, before.sha);
+  const applied = followup("applied", "F1=applied");
+  const answered = await read([applied, "tests"]);
+  assert.notEqual(answered.sha, (await read([{ body: applied, edited: true }, "tests"])).sha);
+  assert.notEqual(answered.sha, (await read(["other evidence\n" + applied, "tests"])).sha);
   assert.equal(await read(["terms", "reply", { author: "stranger", body: revisionRequest() }]), null);
   assert.equal((await read(["terms", "reply", { author: "outsider", body: revisionRequest() }])).sha, before.sha);
   assert.equal((await read(["terms", "reply", finalReport()])).sha, before.sha);
 });
 
+test("a competing PR changes the assessed selection even when an explicit PR can proceed", async () => {
+  const data = snapshot();
+  data.pr.body = marker("issue-link", { issue: 81, scope: "full" });
+  const pr = { status: computeStatus(data), snapshot: data };
+  const chosen = { number: 7, scope: "full", reasons: [], state: "open" };
+  const other = { number: 8, scope: "full", reasons: [], state: "open" };
+  const pull = { head_sha: HEAD, body: "rival" };
+  const read = (linked) => handoffState(pr, () => ({
+    snapshot: { events: [], mentions: [{ number: 8, pull }] },
+    status: { user_requests: [], events: [], diagnostics: [], target: { issue_version: "v1", state: "open" },
+      next: linked.length > 1 ? "user" : "pr", state_reasons: ["multiple_pull_requests"], pull_requests: { linked } },
+  }));
+  const first = await read([chosen]);
+  const competing = await read([chosen, other]);
+  assert.notEqual(first.sha, competing.sha);
+  assert.equal((await read([chosen, other])).sha, competing.sha);
+  pull.head_sha = "b".repeat(40);
+  assert.notEqual((await read([chosen, other])).sha, competing.sha);
+  other.scope = "partial";
+  assert.notEqual((await read([chosen, other])).sha, competing.sha);
+});
+
 for (const kind of ["code", "consistency"]) {
-  test(kind + " restores findings and replies after a stale approval, refusing omissions on restart", () =>
-    lab(async (c) => {
-      await removeProjectChat(REPOSITORY, options(c));
-      const first = c.world.comment("Accepted terms");
-      const head = c.world.head;
-      const type = kind === "code" ? "review" : "consistency-review";
-      const decision = (value, findings) => c.world.comment(c.scope() + marker(type, {
-        workflow_id: WORKFLOW, head_sha: head, decision: value, finding_statuses: findings,
-        ...(kind === "code" ? { origin_event_id: "none" } : { base_sha: c.world.base }),
+  for (const verdict of ["approved", "changes_requested"]) {
+    test(kind + " restores findings after a stale " + verdict + " and refuses omissions on restart", () =>
+      lab(async (c) => {
+        await removeProjectChat(REPOSITORY, options(c));
+        const first = c.world.comment("Accepted terms");
+        const head = c.world.head;
+        const type = kind === "code" ? "review" : "consistency-review";
+        const decision = (value, findings) => c.world.comment(c.scope() + marker(type, {
+          workflow_id: WORKFLOW, head_sha: head, decision: value, finding_statuses: findings,
+          ...(kind === "code" ? { origin_event_id: "none" } : { base_sha: c.world.base }),
+        }));
+        if (kind === "consistency") {
+          c.world.comment(c.scope() + marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: head, finding_statuses: "none" }));
+          c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+        }
+        const open = decision("changes_requested", "F1=open");
+        const reply = c.world.comment(followup("applied", "F1=applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
+        const input = { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id };
+        const mixed = verdict === "changes_requested";
+        await c.answers(verdict, { finding_statuses: mixed ? "F1=resolved,F2=open" : "F1=resolved" }, type);
+        c.world.beforePost = () => c.world.edited.add(first.node_id);
+        const late = await c.run(await guarded(c, kind, input), kind, { implementer });
+        assert.equal(late.stage, "after_post", JSON.stringify(late));
+        assert.equal(late.reason, "handoff_changed");
+        c.world.beforePost = null;
+        const status = await c.status({ implementer });
+        const next = status.request[kind];
+        const side = kind === "code" ? status.review : status.consistency;
+        assert.equal(side.recheck[0].followup, input.responds_to);
+        assert.deepEqual(next.carried, [{ workflow_id: WORKFLOW, id: "F1", event: "issue_comment:" + open.id }]);
+        const retry = (fields) => guarded(c, kind, { ...input, workflow_id: next.workflow_id, ...fields });
+        const missing = await c.run(await retry({}), kind, { implementer });
+        assert.equal(missing.reason, "carried_findings_changed");
+        const file = await retry({ carried_findings: "F1=issue_comment:" + open.id + "/F1" });
+        const workflow_id = next.workflow_id === "new" ? WF2 : next.workflow_id;
+        await c.answers("approved", { workflow_id, finding_statuses: mixed ? "F2=resolved" : "none" }, type);
+        assert.equal((await c.run(file, kind, { implementer })).reason, "open_finding_not_named");
+        assert.equal(c.gh.posted.length, 1);
+        await c.answers("approved", { workflow_id, finding_statuses: mixed ? "F1=resolved,F2=resolved" : "F1=resolved" }, type);
+        const verified = await c.run(file, kind, { implementer });
+        assert.equal(verified.result, "posted", JSON.stringify(verified));
+        assert.equal(c.gh.posted.length, 2);
       }));
-      if (kind === "consistency") {
-        c.world.comment(c.scope() + marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: head, finding_statuses: "none" }));
-        c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
-      }
-      const open = decision("changes_requested", "F1=open");
-      const reply = c.world.comment(followup("applied", "F1=applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
-      const input = { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id };
-      await c.answers("approved", { finding_statuses: "F1=resolved" }, type);
-      c.world.beforePost = () => c.world.edited.add(first.node_id);
-      const late = await c.run(await guarded(c, kind, input), kind, { implementer });
-      assert.equal(late.stage, "after_post", JSON.stringify(late));
-      assert.equal(late.reason, "handoff_changed");
-      c.world.beforePost = null;
-      const status = await c.status({ implementer });
-      const next = status.request[kind];
-      const side = kind === "code" ? status.review : status.consistency;
-      assert.equal(side.recheck[0].followup, input.responds_to);
-      assert.deepEqual(next.carried, [{ workflow_id: WORKFLOW, id: "F1", event: "issue_comment:" + open.id }]);
-      const retry = (fields) => guarded(c, kind, { ...input, workflow_id: next.workflow_id, ...fields });
-      const missing = await c.run(await retry({}), kind, { implementer });
-      assert.equal(missing.reason, "carried_findings_changed");
-      const file = await retry({ carried_findings: "F1=issue_comment:" + open.id + "/F1" });
-      const workflow_id = next.workflow_id === "new" ? WF2 : next.workflow_id;
-      await c.answers("approved", { workflow_id, finding_statuses: "none" }, type);
-      assert.equal((await c.run(file, kind, { implementer })).reason, "open_finding_not_named");
-      assert.equal(c.gh.posted.length, 1);
-      await c.answers("approved", { workflow_id, finding_statuses: "F1=resolved" }, type);
-      const verified = await c.run(file, kind, { implementer });
-      assert.equal(verified.result, "posted", JSON.stringify(verified));
-      assert.equal(c.gh.posted.length, 2);
-    }));
+  }
 }
