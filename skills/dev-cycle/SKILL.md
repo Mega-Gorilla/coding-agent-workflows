@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Dev Cycle
 
-Skill version: 0.17.0
+Skill version: 0.17.1
 
 **Keep to the text that is installed now.** Each `status` and `check` returns the version of this file on disk, as `skill.version`. When it is not the one in the line above, the Skill was updated after you read it. When this conversation was summarized since you read it, most of this text is gone from it, even if the line above is still there. In both cases read this file and the references you use again, from disk, before the next step. Tell the user in one line, and go on with the same run. `null` says that the version on disk could not be read, and stops nothing.
 

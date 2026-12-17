@@ -46,7 +46,7 @@ The reviewer judges only what the request names. So put every finding that is st
 - `unverified_answers` names answers the helper posted after the latest record, for a request that the records no longer give, because a post before them was deleted or edited, or a newer one overtook them. `status` does not use their decisions, and an approval before them does not hold until a new review: what they raised is not known.
 - Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.
 - The ID of a finding from another workflow than the one in the header means nothing in this one. Give it the next free ID, and name the post it came from in 「根拠」.
-- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, those in `passed_over`, and those still open in `unverified_answers`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), and one that breaks these ID rules is `stale` too (`carried_id_conflict`). No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2) before Codex starts. An answer that does not name each of their IDs is not posted.
+- `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, those in `passed_over`, and those still open in `unverified_answers`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas with no space after a comma, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), and one that breaks these ID rules is `stale` too (`carried_id_conflict`). No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2) before Codex starts. An answer that does not name each of their IDs is not posted.
 
 ## Code review
 
@@ -192,7 +192,7 @@ workflow_id: <ID。新しい流れでは「新しく作った UUID」>
 origin_event_id: <origin_event_id>
 decision: <判定>
 head_sha: <完全な SHA>
-finding_statuses: <F1=open,F2=resolved のような一覧。指摘が一度もなければ none>
+finding_statuses: <F1=open,F2=resolved のような、カンマで区切った一覧（カンマの後に空白を入れない）。指摘が一度もなければ none>
 -->
 ````
 
@@ -353,7 +353,7 @@ workflow_id: <workflow_id>
 decision: <判定>
 head_sha: <完全な SHA>
 base_sha: <完全な SHA>
-finding_statuses: <F3=open のような一覧。なければ none>
+finding_statuses: <F3=open,F4=resolved のような、カンマで区切った一覧（カンマの後に空白を入れない）。なければ none>
 -->
 ````
 

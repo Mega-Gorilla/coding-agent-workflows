@@ -204,7 +204,9 @@ test("the documents say where the answers are given now", () => {
   assert.ok(read("README.md").includes("途中の判断や確認の依頼は、元のセッションで尋ねます。"));
   assert.ok(read("docs/migration.md").includes("- package 0.17.0から、専用のセッションで進める場合、途中の判断や確認の依頼は、元のセッション"));
   assert.ok(read("CLAUDE.md").includes("Until the later pull requests of Issue #69, the dedicated session takes the final confirmation and the approval of the merge in its own chat."));
-  assert.equal(read("VERSION").trim(), "0.17.0");
+  // Package 0.17.0 brought this change; a later version keeps it.
+  const [major, minor] = read("VERSION").trim().split(".").map(Number);
+  assert.ok(major > 0 || minor >= 17);
 });
 
 // What the first code review of this change found (F1 to F10): each case

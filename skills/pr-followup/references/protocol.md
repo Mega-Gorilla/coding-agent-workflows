@@ -151,7 +151,7 @@ finding_statuses: F1=open,F2=open
 - `origin_event_id`: `none`, `issue_comment:<decimal-id>`, `pull_review:<decimal-id>`, or `review_comment:<decimal-id>`.
 - `decision`: `approved`, `changes_requested`, `commented`, or `blocked`.
 - `head_sha`: exactly 40 hexadecimal characters and equal to the reviewed PR HEAD.
-- `finding_statuses`: `none` or comma-separated `Fx=open|resolved` entries with no duplicate IDs.
+- `finding_statuses`: `none` or comma-separated `Fx=open|resolved` entries with no space after a comma and no duplicate IDs.
 - `approved` must not contain an open finding.
 - `changes_requested` must contain at least one open finding.
 - `commented` must not contain an open finding and is reserved for an unanswered question that could change the decision. Optional suggestions alone use `approved`.
@@ -173,7 +173,7 @@ finding_statuses: F1=applied,F2=not_applied
 - `reviewed_head_sha`: the complete SHA to which the handled feedback applied.
 - `result_head_sha`: the complete remote PR HEAD after the response. When no code was pushed, it normally equals the current remote HEAD.
 - Finding values: `applied`, `partially_applied`, `not_applied`, `already_resolved`, or `blocked`.
-- `finding_statuses`: `none` only when the source feedback had no structured finding IDs.
+- `finding_statuses`: comma-separated `Fx=<finding value>` entries with no space after a comma and no duplicate IDs, or `none` only when the source feedback had no structured finding IDs.
 - Derive the overall `status` from all consolidated checklist items, including unstructured items without Finding IDs: any `blocked` -> `blocked`; at least one item and all `already_resolved` -> `already_resolved`; at least one item and all `applied` or `already_resolved` -> `applied`; no `applied` or `partially_applied` -> `not_applied`; otherwise -> `partially_applied`.
 - `finding_statuses: none` means the source items had no stable Finding IDs, not that there were zero checklist items. If there are zero checklist items, do not emit a follow-up marker.
 
