@@ -152,6 +152,8 @@ package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを
 - package 0.17.1から、記録の一覧（`finding_statuses`、`cleanup_items`、`checks`、`items`、依頼の`carried_findings`）のひな形と決まりに、カンマの後に空白を入れないことを書き、例を2件以上にしました。以前は、Codexが`F1=open, F2=open`のように空白を入れると、ヘルパーが答えを受け付けず（`invalid_output`、`malformed_record`）、レビューが止まりました。ヘルパーと記録の形は、変わりません。空白のある一覧は、今までどおり受け付けません。
   - 導入済みの`request.md`を手で直していた場合、インストーラーは、そのSkillを変更されたものとして飛ばします。同じ決まりがこの版に入っているので、`-Force`（`--force`）で更新してください。
 
+- package 0.17.2で、`dev-cycle`の依頼文と報告の「Claudeが決めたこと」を「実装担当が決めたこと」に変えました。コメントには実際の担当名を書きます。過去のコメントや登録の移行は不要です。実装を開始できるのは引き続きClaude Codeだけです。
+
 watch／loopの4つのSkillは、`dev-cycle`が試験版でなくなるときに削除する予定です。それまでは、これまでどおり使えます。
 
 ## 公式資料

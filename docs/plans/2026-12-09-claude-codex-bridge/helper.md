@@ -375,7 +375,7 @@ Issue から始める流れ（[5.1](flow.md#51-進め方の選び方)）のた�
 
 ## 6. Codex への依頼の組み立て
 
-依頼文は、チャットの記憶に頼らずに読めるように書く。Claude が GitHub の記録から必要な情報を組み立てて渡す。チャットは前のやり取りを覚えているが、失われることがある。依頼文だけで続行できるようにしておけば、チャットを作り直しても同じ流れを続けられる。
+依頼文は、チャットの記憶に頼らずに読めるように書く。実装担当が GitHub の記録から必要な情報を組み立てて渡す。チャットは前のやり取りを覚えているが、失われることがある。依頼文だけで続行できるようにしておけば、チャットを作り直しても同じ流れを続けられる。
 
 ```mermaid
 flowchart LR
@@ -384,7 +384,7 @@ flowchart LR
         S2["対象 PR と最新の HEAD"]
         S3["未解決の指摘と対応の履歴"]
     end
-    C["Claude<br/>Skill に従って依頼文を書く"]
+    C["実装担当<br/>Skill に従って依頼文を書く"]
     F["依頼文のファイル"]
     H["ヘルパー<br/>中身を変えずに渡す"]
     X["Codex<br/>指定のチャット"]
@@ -485,14 +485,16 @@ Skill は「ファイルを読む」「レビューを依頼する」のよう�
 
 `coding-agent-review:v1`（レビュー側）と `coding-agent-followup:v1`（実装側）を変えずに使う。定義は `skills/pr-review/references/protocol.md` にある。
 
-初版では Claude と Codex が同じ GitHub アカウントで投稿する。レビュー側と実装側は、記録の種類（`review` か `followup` か）で区別する。投稿者の権限と編集状態の確認は、既存の手順のままとする。
+実装担当と審査側が同じ GitHub アカウントで投稿する。レビュー側と実装側は、記録の種類（`review` か `followup` か）で区別する。投稿者の権限と編集状態の確認は、既存の手順のままとする。
 
 コメントの末尾には、役割、担当エージェント、モデルを示す 1 行を書く（[12 章](README.md#12-決定事項) の 17）。同じアカウントで投稿するので、この行がないと、どちらが、どのモデルで書いたコメントなのかが分からないためである。以前の署名（`by.Spock`／`by.Scotty`）は、これに置き換える。過去のコメントは書き換えない。
 
 ```text
 Reviewer: Codex (<model>, reasoning effort: <level>)
-Implementer: Claude (<model>)
+Implementer: <agent> (<model>)
 ```
+
+実装担当が Claude Code なら `Implementer: Claude`、[10.6](chats-and-sessions.md#106-codex-による実装) の Codex なら `Implementer: Codex` にモデルの情報を添える。署名は表示用であり、審査の独立性や投稿の信頼性を証明しない。
 
 | 決まり | 内容 |
 | --- | --- |
