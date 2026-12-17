@@ -859,7 +859,10 @@ for (const kind of ["code", "consistency"]) {
           c.world.comment(c.scope() + review("approved", "none", { workflow_id: WORKFLOW, head_sha: head }, { mergeBase: null }));
           c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
         }
-        // When permission is known to be absent, this post cannot require a guard.
+        // The outsider cannot change the review state. Use a verified
+        // project chat so that its independent protection allows a run.
+        await removeProjectChat(REPOSITORY, options(c));
+        assert.equal((await askProjectChat({ ...options(c), create: true })).registered, true);
         c.world.comment(review("changes_requested", "F1=open", { workflow_id: WF2 }) + "\n\n" + requestIdLine("a".repeat(32), true),
           { user: { login: "outsider", type: "User" } });
         const initial = await c.status();
@@ -1043,4 +1046,51 @@ test("close starts neither step if the PR discussion cannot be read", () =>
       ? { code: 1, stdout: "", stderr: "gh: Server Error (HTTP 502)" } : c.gh(args, options);
     await assert.rejects(finish(broken), { code: "github" });
     assert.equal((await c.calls()).length, 0);
+  }));
+
+// The writer could push when the review was posted, but cannot push now.
+// A different maintainer owns the PR and takes over from another home.
+async function revokeReviewer(c) {
+  await switchHome(c);
+  c.gh.posted[0].user = { login: "outsider", type: "User" };
+  const status = await c.status();
+  assert.equal(status.guarded, undefined);
+  assert.equal(status.events[0].used, false);
+  assert.ok(status.events[0].reasons.includes("no_push_permission"));
+  assert.equal(status.next, "review");
+}
+
+for (const role of ["project", "temporary"]) {
+  test("close after permission loss keeps the legacy " + role + " chat on every retry", () =>
+    lab(async (c) => {
+      await revokeReviewer(c);
+      if (role === "temporary") {
+        await removeProjectChat(REPOSITORY, options(c));
+        assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: PROJECT_CHAT }), options(c)));
+      }
+      const read = () => role === "project" ? readProjectChatId(REPOSITORY, options(c)) : readPullRequestChat(REPOSITORY, 7, options(c));
+      const before = await read();
+      const finish = await afterMerge(c);
+      for (let i = 0; i < 2; i++) {
+        const outcome = await finish();
+        const step = role === "project" ? outcome.report : outcome.temporary_chat;
+        assert.equal(step.reason, "independence_unverified", JSON.stringify(outcome));
+        assert.equal(outcome.result, "partial");
+        assert.deepEqual(await read(), before);
+      }
+      assert.equal((await c.calls()).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+    }));
+}
+
+test("review after permission loss protects the old chat without trusting the decision", () =>
+  lab(async (c) => {
+    await revokeReviewer(c);
+    const file = await c.request("code", { previous_review: "none" });
+    const first = await c.run(file);
+    assert.equal(first.reason, "independence_unverified", JSON.stringify(first));
+    assert.equal((await c.calls()).some(({ args }) => args.includes("resume")), false);
+    await removeProjectChat(REPOSITORY, options(c));
+    const fresh = await c.run(file);
+    assert.equal(fresh.result, "posted", JSON.stringify(fresh));
+    assert.equal((await c.status()).review.latest.workflow_id, WF2);
   }));

@@ -136,6 +136,7 @@ function readRecords(snapshot) {
   // them give. They are not used, but they were decisions all the same.
   const unverified = [];
   let protectedPost = false;
+  let protectChats = false;
   const answered = new Set();
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
@@ -153,6 +154,12 @@ function readRecords(snapshot) {
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
     const receipt = decides ? postedRequest(event.body) : null;
     const posted = receipt?.id ?? null;
+    // A former reviewer can lose push access. A protected receipt can
+    // only restrict chat use, never make the decision trusted. Also
+    // recognize a pilot ID without a flag while it still matches.
+    const guardedId = posted !== null && markers.length === 1 && markers[0].valid &&
+      possibleRequestIds(snapshot, markers[0], before, event.body, true).includes(posted);
+    if (receipt?.guarded || guardedId) protectChats = true;
     // A failed permission lookup must not unprotect the PR. The decision
     // itself still needs all trust and request checks below.
     if (receipt?.guarded && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
@@ -215,7 +222,6 @@ function readRecords(snapshot) {
         // unanswered.
         // The flag survives a change of basis. An unmarked pilot footer
         // can prove protection only by a matching ID.
-        const guardedId = posted !== null && possibleRequestIds(snapshot, marker, before, event.body, true).includes(posted);
         const guarded = guardedId || receipt?.guarded === true;
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
@@ -242,13 +248,13 @@ function readRecords(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics, decisions, basis, unverified, guarded: protectedPost || records.some((record) => record.guarded) };
+  return { events, records, diagnostics, decisions, basis, unverified, protectChats, guarded: protectedPost || records.some((record) => record.guarded) };
 }
 
 // A missing page could hide the protected review. In that case only
 // chats with independent evidence can be used or deleted.
 export function requiresIndependentChats(discussion) {
-  return discussion.events_truncated || readRecords(discussion).guarded;
+  return discussion.events_truncated || readRecords(discussion).protectChats;
 }
 
 // The records the status is decided from, oldest first: one per trusted post

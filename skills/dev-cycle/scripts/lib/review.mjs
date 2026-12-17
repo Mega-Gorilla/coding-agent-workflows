@@ -24,7 +24,7 @@ import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, hasPostedCodeReview, idsInWorkflow, knownWorkflowIds, usedRecords } from "./status.mjs";
+import { answerTo, hasPostedCodeReview, idsInWorkflow, knownWorkflowIds, requiresIndependentChats, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -411,7 +411,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // starts one.
     // The requirement follows the PR across implementers and installations.
     // Check again under the chat lock in case the registration changes.
-    const requireIndependent = Boolean(handoff);
+    const requireIndependent = Boolean(handoff) || requiresIndependentChats(snapshot);
     const unusable = await whyNoProjectChat({ ...launch, requireIndependent, repository: name, cwd: root, home });
     if (unusable !== null) {
       const { result, ...why } = resultWithoutProjectChat(unusable);
@@ -579,7 +579,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
     const about = {
-      ...(handoff ? { handoff_sha: handoff.sha, independence_verified: asked.independenceVerified === true } : {}),
+      ...(handoff ? { handoff_sha: handoff.sha } : {}),
+      ...(requireIndependent ? { independence_verified: asked.independenceVerified === true } : {}),
       chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used },
     };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.logged_message ?? asked.last_message, result });
