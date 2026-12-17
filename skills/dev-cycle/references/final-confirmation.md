@@ -48,7 +48,7 @@ revision_event: <revision_event>
 
 ## 最終確認の資料
 
-> 承認は、チャットでの発言だけから受けます。このコメントへの返信やリアクションは、承認になりません。
+> マージを承認する場合は、この資料を示してマージしてよいかを尋ねたチャットでお伝えください。別のチャットでの発言や、このコメントへの返信・リアクションは承認になりません。
 
 - 作成: <作った日時。時間帯も書く>
 - 対象の版: <head_sha>（マージ先: <base branch>、その先頭: <base_sha>）
@@ -93,7 +93,7 @@ revision_event: <revision_event>
 Implementer: <agent> (<model>)
 ```
 
-- Start the comment with the record, before the title: GitHub does not show it, and `status` takes it for material only there (The record). Keep the line under the title as it is: an approval comes only from the user's words in the conversation.
+- Start the comment with the record, before the title: GitHub does not show it, and `status` takes it for material only there (The record). Keep the line under the title as it is. Accept approval only from the user's own words in the chat where you showed this material and asked to merge this version. A different chat, even a fork showing the same approval, cannot supply it.
 - Give the day and the time it was made, with the time zone, and the full `head_sha` and `base_sha` with the base branch.
 - Link the comment of each record it was written from. When material was posted before, link the one that was posted last, and say in that line what changed since. It is the newest, by the time it was posted (`events` gives it), of three kinds: the comments in `final_reports.current`, those in `final_reports.outdated`, and the material that `status` does not use because of an edit. That material is in neither list. `diagnostics` names it: an `untrusted_record` of the record `final-report` whose `detail` gives no reason but `edited` or `edit_status_unknown`. With any other reason, such as an author who cannot push, the comment is no material: never link it. When the one you link is such material, say in the line why it is not used: 「投稿の後に編集されたため、使っていません」 for `edited`, and 「編集の有無を確認できないため、使っていません」 for `edit_status_unknown`, where nothing shows that it was edited. Take nothing from it either way: such a comment is no ground for a decision or an approval, and the new material is written from the records, as always. The one posted last and the one that yours replaces (Finish, step 2) are two things: when the comment you replace is not the one posted last, name it in the line too, with what changed or what was wrong. This holds in a new session too, where nothing but GitHub says what was posted before. Material that was retired is edited material as well, and the material that replaced it is newer, so nothing drops out of the chain. The earlier comments stay, and this is how a reader finds the one to read.
 - Write it from the records on GitHub and the diff, never from memory. Name the comment of each review, response, and cleanup, and of each change the user asked for.
