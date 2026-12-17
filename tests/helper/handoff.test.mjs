@@ -848,3 +848,42 @@ test("a question after a consistency decision still needs an answer, never a fix
     assert.equal(replied.resume_after_answer, "review");
   }
 });
+
+for (const kind of ["code", "consistency"]) {
+  for (const stage of ["after_review", "after_post"]) {
+    test(kind + " detects a permission outage that introduces a guard " + stage, () =>
+      lab(async (c) => {
+        const head = c.world.head;
+        if (kind === "consistency") {
+          c.world.comment(c.scope() + review("approved", "none", { workflow_id: WORKFLOW, head_sha: head }, { mergeBase: null }));
+          c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+        }
+        // When permission is known to be absent, this post cannot require a guard.
+        c.world.comment(review("changes_requested", "F1=open", { workflow_id: WF2 }) + "\n\n" + requestIdLine("a".repeat(32), true),
+          { user: { login: "outsider", type: "User" } });
+        const initial = await c.status();
+        assert.equal(initial.guarded, undefined);
+        assert.equal(initial.next, kind === "code" ? "review" : "consistency");
+        const file = await c.request(kind, { responds_to: initial.request.responds_to });
+        await c.answers("approved", {}, kind === "code" ? "review" : "consistency-review");
+        let outage = false;
+        const through = (args, opts) => outage && args.at(-1).endsWith("/collaborators/outsider/permission")
+          ? { code: 1, stdout: "{}", stderr: "gh: Service Unavailable (HTTP 503)" } : c.gh(args, opts);
+        if (stage === "after_post") c.world.beforePost = () => { outage = true; };
+        const result = await c.run(file, kind, {
+          through,
+          run: async (command, args, opts) => {
+            const answer = await runProcess(command, args, opts);
+            if (stage === "after_review" && args.includes("exec")) outage = true;
+            return answer;
+          },
+        });
+        assert.equal(result.result, "stale", JSON.stringify(result));
+        assert.equal(result.stage, stage);
+        assert.equal(c.gh.posted.length, stage === "after_review" ? 0 : 1);
+        const stopped = await c.status({}, through);
+        assert.equal(stopped.next, "user");
+        assert.equal(stopped.handoff, null);
+      }));
+  }
+}

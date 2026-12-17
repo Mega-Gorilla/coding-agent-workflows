@@ -254,6 +254,13 @@ function described(record) {
   };
 }
 
+// An unguarded request has no handoff. A blocked one has a null handoff.
+// Neither may stand in for the other, even though both lack a digest.
+function sameHandoff(initial, current) {
+  if (current.handoff === null || Boolean(initial) !== Boolean(current.guarded)) return false;
+  return !initial || current.handoff?.sha === initial.sha;
+}
+
 // Returns the result of the request. Throws only when GitHub cannot be read
 // before Codex is started, or for a usage error.
 export async function review(gh, { target, repository, kind, requestFile }, options = {}) {
@@ -612,7 +619,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       const current = await read();
       await checkHandoff(current, (issue) => refreshed.get(issue), home);
       late = mismatch(current, "after_review");
-      if (!late && current.status.handoff?.sha !== handoff?.sha) {
+      if (!late && !sameHandoff(handoff, current.status)) {
         late = ["stale", { reason: "handoff_changed", stage: "after_review" }];
       }
     } catch (error) {
@@ -651,7 +658,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let outside;
     try {
       const again = await read();
-      handoffChanged = handoff && (await handoffState(again, readLinkedIssue))?.sha !== handoff.sha;
+      // Compare the guard even when we started without one. Our own
+      // receipt is not on disk yet, so only re-read the handoff inputs.
+      if (handoff && again.status.guarded) again.status.handoff = await handoffState(again, readLinkedIssue);
+      handoffChanged = !sameHandoff(handoff, again.status);
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
