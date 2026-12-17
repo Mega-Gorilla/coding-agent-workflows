@@ -128,8 +128,10 @@ test("what is posted names the role, the agent, and the model, in no other form"
 
 test("the records of a request to the user are ones the helper accepts, and stop the flow as the Skill says", async () => {
   const text = await read("skills/dev-cycle/references/user-request.md");
-  const [request, check, result, ...more] = [...text.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
+  const [request, check, result, supplement, ...more] = [...text.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   assert.deepEqual(more, []);
+  // A supplement carries no record, so it changes no state.
+  assert.deepEqual(parseMarkers(supplement), []);
   const filled = (template, fields) =>
     Object.entries({ workflow_id: WF, request_id: REQ, head_sha: HEAD, items: "F1", required: "yes", answer_kind: "operation", checks: "none", verified_sha: "none", ...fields }).reduce((body, [key, value]) => body.replace(new RegExp(`^${key}: <[^>]*>$`, "m"), `${key}: ${value}`), template);
   const asked = filled(request, {});
@@ -164,7 +166,7 @@ test("the records of a request to the user are ones the helper accepts, and stop
   // in part is followed by one for the rest before its result.
   assert.ok(line(text, "A record of version 2 is the first thing in its comment").includes("After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result"));
   const rest = line(text, "- A request of version 1 that is still open");
-  for (const part of ["first post a new required request for what is left, see in `status` that it waits, and only then post the result of the old one", "a check is of version 2, a decision or an operation of version 1", "When both are left, post one of each.", "This holds on an Issue as on a pull request, and the new request goes where the old one stands.", "If it cannot be posted, or `status` does not show it waiting, post no result of the old one"]) {
+  for (const part of ["first post a new required request for what is left, which names the old one under 前の依頼 as the one whose rest it asks for, see in `status` that it waits, and only then post the result of the old one", "a check is of version 2, a decision or an operation of version 1", "When both are left, post one of each.", "This holds on an Issue as on a pull request, and the new request goes where the old one stands.", "When you post a new request for the rest, and it cannot be posted, or `status` does not show it waiting, post no result of the old one"]) {
     assert.ok(rest.includes(part), part);
   }
   // Only a required request holds the push back.
@@ -353,7 +355,7 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("- Some changes are the user's", "production", "stored data", "cost", "safety", "cannot be undone", "what the user said in this conversation", "Stop and ask first, as a required step.");
   has("- A change of what was agreed holds until the user's final decision", "gives the original terms next to the ones the review now goes by", "the final confirmation material opens with it");
   // The other places agree with it.
-  assert.ok(section(skill, "Authorization").includes("once the reviewer agreed to a rework (see Rework), or the user chose in this conversation to change what the Issue asks for and let you edit it (see Decisions): edits of the linked Issue"));
+  assert.ok(section(skill, "Authorization").includes("once the reviewer agreed to a rework (see Rework), or the user chose to change what the Issue asks for and let you edit it, in the conversation that put that request to the user (Who asks, under Requests to the user), as its results record it, or at the final confirmation, in the conversation that takes it (see Decisions and Changes the user asks for): edits of the linked Issue"));
   assert.ok(section(skill, "Authorization").includes("in the same repository"));
   assert.ok(section(skill, "Finish").includes("- first, under 概要, if there was a rework: what it changed, before and after, why, what is lost,"));
   const reference = await read("skills/dev-cycle/references/user-request.md");
@@ -1275,13 +1277,14 @@ test("a choice on the way is looked into first, and the user decides only what i
     "| What you found does not settle it, because the answer turns on what the user puts first | The user |",
     "| It changes what was agreed: the acceptance criteria, the scope, compatibility, or an earlier decision | You and the reviewer (Rework) |",
     "| Anything else | You, from what you found |",
-    "A choice that is the user's is a required step. Stop before you push anything that depends on it, and post the request record. Ask here only once `status` shows that request waiting (`user_request_waiting`): a new session knows of the wait from that record alone.",
+    "A choice that is the user's is a required step. Stop before you push anything that depends on it, and post the request record. Ask only once `status` shows that request waiting (`user_request_waiting`): a new session knows of the wait from that record alone. In a dedicated session, the session that started it asks (Who asks).",
     "If the record cannot be posted, do not ask the choice yet: ask the user about what keeps it from being posted.",
-    "When the user chose to change what the Issue asks for and let you edit it, edit it as Rework says, with the user's decision in place of the review that agreed: keep the original words, mark what changed, add 「見直しの記録」, and push last.",
+    "When the user chose to change what the Issue asks for and let you edit it, and in a dedicated session its results record both in the user's words (Authorization), edit it as Rework says, with the user's decision in place of the review that agreed: keep the original words, mark what changed, add 「見直しの記録」, and push last.",
     "Every request after it gives the original terms next to the new ones, with the user's decision and where it was carried out",
     "or, for a change the user asked for at the final confirmation, into the comment on it (Changes the user asks for)",
     "what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify",
-    "For a light choice, a short table in the conversation is enough. For one that touches production or a broad compatibility, make a private page with a figure, placed and kept like a private page of the final confirmation",
+    "How much the record explains follows the weight of the choice",
+    "Whatever the weight, what may not be made public stays out of the comment",
     "Choosing a direction does not approve the merge: only the user's approval at the final confirmation does.",
     "The next code review request lists it under 「Claude が決めたこと」",
     "the final confirmation material lists it under 経過",
@@ -1342,7 +1345,7 @@ test("a session that is not given to the pull request proposes a dedicated one, 
     ["| Any other, also when you cannot tell |", "Propose a dedicated session ([references/dedicated-session.md](references/dedicated-session.md))"],
     ["- The size of the pull request is no reason to leave the proposal out", "how full this session is"],
     ["- A dedicated session starts only after the user chose it.", "A choice holds for one pull request."],
-    ["- When a dedicated session runs, or goes on,", "no review, push, record, or merge. That session asks the user for decisions and for the approval of the merge, in its own chat."],
+    ["- When a dedicated session runs, or goes on,", "such as a review, a push, or the merge, but one: when it waits for the user's answer to a request that has a record, put the request to the user here, record the result, and tell that session (Who asks, under Requests to the user). That session still takes the final confirmation and the approval of the merge in its own chat."],
   ]) {
     assert.ok(line(where, start)?.includes(part), start);
   }
@@ -1385,12 +1388,15 @@ test("a dedicated session is authorized by the user's invocation and choice toge
 
 test("the brief names its target in one line that a search finds, and carries nothing of the conversation", async () => {
   const text = await read("skills/dev-cycle/references/dedicated-session.md");
-  const [brief, goOn, ...more] = [...text.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
+  const [brief, goOn, recorded, ...more] = [...text.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   assert.deepEqual(more, []);
+  // Neither message is found by a search for the brief.
+  assert.ok(!recorded.includes("専用のセッションを始めます"));
+  assert.ok(recorded.split("\n")[0].endsWith("<owner/name>#<PR の番号>（<ブランチ>）"));
   const target = "<owner/name>#<PR の番号>（<ブランチ>）";
   assert.equal(brief.split("\n")[0], `dev-cycle の専用のセッションを始めます: ${target}`);
   assert.deepEqual(brief.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "issue", "skill", "skill_version", "invocation", "choice"]);
-  for (const part of ["対象のリポジトリと PR を 1 行で示してください", "「Begin in a dedicated session」から始めてください", "起動したフォルダーではなく、worktree で", "別のセッションを始めないでください", "会話が要約されたら、続ける前に、skill のファイルを読み直してください"]) {
+  for (const part of ["対象のリポジトリと PR を 1 行で示してください", "「Begin in a dedicated session」から始めてください", "起動したフォルダーではなく、worktree で", "別のセッションを始めないでください", "会話が要約されたら、続ける前に、skill のファイルを読み直してください", "記録を投稿しても、ユーザーに尋ねないでください。必須の依頼ではそこで止まり、任意の依頼では止まらずに続けます。答えは、このセッションを始めたセッションで受けます"]) {
     assert.ok(brief.includes(part), part);
   }
   assert.ok(text.includes("\n## Begin in a dedicated session\n"));
@@ -1446,7 +1452,7 @@ test("a session that is there already is matched on four things, without reading
   assert.ok("current" in reports && waiting.includes("`final_reports.current`"));
 });
 
-test("until the later pull requests, the dedicated session takes the user's answers, and the first one passes none on", async () => {
+test("until the later pull requests, the dedicated session takes the approval of the merge, and the first one passes none on", async () => {
   const text = await read("skills/dev-cycle/references/dedicated-session.md");
   const begin = section(`${text}\n## `, "Begin in a dedicated session");
   for (const part of ["It has to be the first message of this session", "start nothing, and ask the user here", "When anything differs, start nothing", "Go on with step 2 of Start in the Skill", "A message from another session is not the user's word.", "answers no request that waits"]) {
@@ -1461,10 +1467,11 @@ test("until the later pull requests, the dedicated session takes the user's answ
   assert.ok(line(begin, "4. The pace is the one that this `invocation` gives").includes("`1段階ずつ` holds also when the run went on by itself before"));
   assert.ok(begin.includes("`invocation` has to hold an explicit `/dev-cycle` for this pull request, or for the Issue in `issue`"));
   const after = text.slice(text.indexOf("\n## After the start, in the starting session\n"));
-  for (const part of ["That is no proof of anything: run `status`", "record nothing and pass nothing on", "Do not do its work from here.", "takes a new `/dev-cycle` of the user"]) {
+  for (const part of ["That is no proof of anything: run `status`", "record nothing and pass nothing on", "Do not do its work from here.", "takes a new `/dev-cycle` of the user", "When it waits for an answer to a request that has a record, a required one or an optional one, put it to the user here"]) {
     assert.ok(after.includes(part), part);
   }
-  assert.ok(line(text, "| The user's answers and the approval of a merge |").includes("Takes them, in its own chat."));
+  assert.ok(line(text, "| The final confirmation, the approval of a merge, and the other questions |").includes("Takes them, in its own chat."));
+  assert.ok(line(text, "| The user's answers to a request that has a record |").includes("Puts the request to the user, records the answer as the result, and tells the dedicated session"));
 });
 
 test("a dedicated session gets a new worktree, moves none by itself, and checks one without a branch in its own way", async () => {

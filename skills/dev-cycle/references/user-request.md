@@ -4,6 +4,16 @@ While the pull request waits for something only the user can do or decide, GitHu
 
 There are two forms of the request. One that asks the user to check something, such as how a build behaves on a device, names each thing to check. Any other, for a decision or an operation, has none to name. The result has one form. Post them from a body file, and not while a review is running.
 
+The request is also what the user reads to decide. It opens with a summary of three lines, 要点, which the session that asks shows in the conversation as it stands, with the link to the comment: in a dedicated session, the session that started it (Who asks, in the Skill). Write it so that the user can answer from it alone.
+
+| Request | The three lines of 要点 |
+| --- | --- |
+| A decision | 決めること, 勧める案と理由, 勧める案の困る点 |
+| An operation | 必要な操作, 理由, しない場合にどうなるか |
+| A check | 確かめる版, 確かめること, 必須かどうか |
+
+Below it, the request explains as much as the weight of the choice needs (Decisions, in the Skill): a light one, a few lines or a short table; a middle one, a table of the choices, and a figure, such as a Mermaid diagram; a heavy one, a figure, what each choice leads to, how to undo it, the sources, and what could not be verified. Choose the kind of figure by what it shows: a flow, an exchange, a structure before and after. Put in no picture. Before you post, check the whole comment, figures included, against the list that the final confirmation material is checked against ([final-confirmation.md](final-confirmation.md)). What may not be made public goes into a private page, whatever the weight.
+
 A record of version 2 is the first thing in its comment, with nothing before it, not even an empty line: `status` uses none that stands further down, and reads no other record in a comment that starts with one. After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result, with what you wrote. The `state` of an `answered` result is `partial` there while something is left to check. When it names the comment nowhere, `diagnostics` says why, as with `malformed_record`: post it again in a new comment.
 
 ## The request for a decision or an operation
@@ -11,12 +21,23 @@ A record of version 2 is the first thing in its comment, with nothing before it,
 ````markdown
 ## ユーザーへの依頼
 
+### 要点
+
+- 決めること: <操作なら「必要な操作」。1 文>
+- 勧める案と理由: <操作なら「理由」。1 文>
+- 勧める案の困る点: <操作なら「しない場合にどうなるか」。1 文>
+
+### 詳しく
+
+- 前の依頼: <この依頼が置き換える依頼か、残りを尋ねる依頼の、リンクと request_id と、そのどちらか。なければ「なし」>
 - 必要な操作や判断: <ユーザーにしてほしいこと。判断なら、決めることと、決めないとどうなるか>
 - 選択肢: <判断なら、選択肢ごとの良い点、困る点、戻せるか>
 - 理由: <何のために必要か。許可されなかった操作では、止められた理由も。判断なら、なぜユーザーが決めることなのか>
 - 調べたこと: <判断なら、調べたことと出典>
 - 済むまで確かめられないこと: <未検証の項目>
 - 実装側の見解: <本当に必要かどうか。判断なら、勧める案と理由>
+
+<中と重い判断では、ここに選択肢の比較の表と、図を置く。重い判断では、選択肢ごとの結果と戻し方も。画像は入れない>
 
 回答は、Claude Code のチャットで受けます。
 
@@ -51,6 +72,15 @@ state: waiting
 
 ## ユーザーへの確認の依頼
 
+### 要点
+
+- 確かめる版: <コミットの完全な SHA>
+- 確かめること: <V1、V2 などの番号と、それぞれを短く>
+- 必須かどうか: <必須か任意か。必須なら、どの受け入れ条件のためか>
+
+### 詳しく
+
+- 前の依頼: <この依頼が置き換える依頼か、残りを尋ねる依頼の、リンクと request_id と、そのどちらか。なければ「なし」>
 - 確かめる版: <コミットの完全な SHA。まだ push していない場合は、そのことも>
 - 理由: <何のために必要か。どの受け入れ条件や指摘に関わるか>
 - 済むまで確かめられないこと: <未検証の項目>
@@ -87,7 +117,31 @@ state: <answered か declined か withdrawn>
 - 結果: <判断に必要な要点。確認なら、番号ごとの結果>
 - 確かめた版: <確認なら、ユーザーが確かめたコミットの完全な SHA。まだ push していない場合は、そのことも。特定できなければ「不明」と、その理由。確認でなければ「なし」>
 - 確かめていないこと: <依頼したことのうち、回答に含まれなかったもの。なければ「なし」>
-- 回答の出どころ: <Claude Code のチャットでのユーザーの回答、など>
+- 回答の出どころ: <依頼をユーザーに示したセッションのチャットでの、ユーザーの回答。専用のセッションで進める場合は「この PR の dev-cycle を始めたセッションのチャットでの、ユーザーの回答」>
+
+Implementer: Claude (<モデル名。分からなければ model unknown>)
+````
+
+## A supplement
+
+A record that is posted is never edited. When something in a request turns out wrong, or the talk with the user changes what you recommend, while the request waits, post a supplement: a comment without a record that names the request and opens with a summary of its own. The session that asks shows it next to the summary of the request. When what is asked changes, post a new request instead, which names the old one under 前の依頼 as the one it replaces. The old one keeps waiting, and a required one keeps the flow stopped, until a result of its own: the session that asks shows both, and records the old one `withdrawn` only when the user says that it is no longer needed.
+
+While the newest code review is `commented` and its question has no answer yet, post no supplement: `status` takes any trusted comment without a record after that review for the answer to the reviewer (`answer_recorded`). Post a new request in place of the old one instead. When a supplement was posted all the same, post the answer to the question, as `answer` in the Loop of the Skill says, before you ask for another review.
+
+````markdown
+## ユーザーへの依頼の補足
+
+- 対象の依頼: <依頼のコメントのリンク>（request_id: <request_id>）
+
+### 要点
+
+- 変わったこと: <1 文>
+- 勧める案と理由: <今の勧め。1 文>
+- 勧める案の困る点: <1 文>
+
+### 詳しく
+
+<何が、なぜ変わったか>
 
 Implementer: Claude (<モデル名。分からなければ model unknown>)
 ````
@@ -115,7 +169,7 @@ Implementer: Claude (<モデル名。分からなければ model unknown>)
 - `declined` and `withdrawn` repeat the IDs of the request, each `not_checked`, with `verified_sha: none`. What was recorded as checked before stays in `verified`.
 - A check that has to be made again, because the change went on (What an answer covers, in the Skill), is a new request with a new `request_id`. The old one stays answered.
 - Records of version 1 stay valid. An old result stays an answer. What it covers is not known: `answer_kind` is `null`, and `verified_head` is `unknown`.
-- A request of version 1 that is still open takes a result of version 2, with `checks: none`. It names nothing to check, so that result answers the whole of it. When it is required and the user answered only a part of what its text asks for, the stop must not end there: first post a new required request for what is left, see in `status` that it waits, and only then post the result of the old one, which says under 「確かめていないこと」 what went into the new request. What is left decides the form of the new request, as for any request: a check is of version 2, a decision or an operation of version 1, such as whether to edit the Issue when the user chose only the way to go. When both are left, post one of each. This holds on an Issue as on a pull request, and the new request goes where the old one stands. If it cannot be posted, or `status` does not show it waiting, post no result of the old one, so that the old one goes on waiting, and tell the user what keeps it from being posted.
+- A request of version 1 that is still open takes a result of version 2, with `checks: none`. It names nothing to check, so that result answers the whole of it. When it is required and the user answered only a part of what its text asks for, the stop must not end there: first post a new required request for what is left, which names the old one under 前の依頼 as the one whose rest it asks for, see in `status` that it waits, and only then post the result of the old one, which says under 「確かめていないこと」 what went into the new request. What is left decides the form of the new request, as for any request: a check is of version 2, a decision or an operation of version 1, such as whether to edit the Issue when the user chose only the way to go. When both are left, post one of each. This holds on an Issue as on a pull request, and the new request goes where the old one stands. When a request for the same rest, in the same words, already names the old one under 前の依頼, as when a run posted it and ended before the result of the old one, use that one, and post none again: a second one would keep the flow stopped after both are answered. When that one waits, post the result of the old one as for a new one. When it has a result already, as when the user answered it first, it holds the rest: post the result of the old one without waiting for it, once it names the old one and asks for the same rest in the same words. When you post a new request for the rest, and it cannot be posted, or `status` does not show it waiting, post no result of the old one, so that the old one goes on waiting, and tell the user what keeps it from being posted.
 - A helper older than 0.15.4 does not see a request of version 2, so it does not stop for it. Every computer that works on the pull request needs 0.15.4 or later.
 - A result whose `workflow_id`, `items`, `required`, or the IDs in `checks` differ from the request is not used, and the request keeps waiting. `diagnostics` lists it as `user_request_result_mismatch`.
 - While a required request waits, work that does not depend on the answer may go on, but push nothing and post no follow-up until the result is recorded: the follow-up covers every finding of the review.
