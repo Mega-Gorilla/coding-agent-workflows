@@ -240,6 +240,18 @@ export function usedRecords(snapshot) {
   return readRecords(snapshot).records;
 }
 
+// The finding IDs that the records of one workflow use: its reviews, its
+// consistency checks, and the answers to them. Nothing for a new workflow.
+export function idsInWorkflow(records, workflowId) {
+  const ids = new Set();
+  for (const record of records) {
+    if (workflowId !== "new" && record.data.workflow_id === workflowId && typeof record.data.finding_statuses === "string") {
+      parseStatusList(record.data.finding_statuses).forEach(({ id }) => ids.add(id));
+    }
+  }
+  return ids;
+}
+
 // The answer that was posted for a request, or null. When a request was
 // answered more than once, this is the first answer.
 export function answerTo(snapshot, requestId) {
@@ -478,22 +490,27 @@ function passedOver(decisions, followups, current, head) {
 // When retrying, recover each previously open ID once per workflow, along
 // with the answer to its last open occurrence. Current opens already have
 // mandatory handling. This does not reopen findings or trigger a review.
-function previousFindings(decisions, followups, latest) {
+function previousFindings(decisions, records, latest) {
+  const followups = records.filter((record) => record.type === "followup");
   const pending = new Map();
   const transferred = new Set();
   const sources = new Map();
-  const used = new Set();
   for (const record of decisions) {
     const { workflow_id, head_sha, finding_statuses } = record.data;
     const findings = parseStatusList(finding_statuses);
     // Only a placed helper response can establish an alias. Require the
     // exact earlier source, a fresh destination and a verdict for that ID.
     const line = record.request_id && statedValue(record.event.body, CARRIED_LINE);
-    for (const { id, event, from } of (line && carriedFindings(line)) || []) {
+    const mappings = (line && carriedFindings(line)) || [];
+    // Match request admission. An overtaken verdict can contribute an
+    // unresolved finding, but only accepted records reserve destination
+    // IDs. Include both kinds of review and their follow-ups up to this point.
+    const used = mappings.length ? idsInWorkflow(records.filter((other) => after(record, other)), workflow_id) : null;
+    for (const { id, event, from } of mappings) {
       const origin = sources.get(event + "/" + from);
       const target = workflow_id + "/" + id;
       const old = pending.get(origin);
-      if (!old || old.event !== event || old.workflow_id === workflow_id || used.has(target) ||
+      if (!old || old.event !== event || old.workflow_id === workflow_id || used.has(id) ||
           !findings.some((finding) => finding.id === id)) continue;
       transferred.add(origin);
       pending.delete(origin);
@@ -504,7 +521,6 @@ function previousFindings(decisions, followups, latest) {
     }
     for (const { id, status } of findings) {
       const identity = workflow_id + "/" + id;
-      used.add(identity);
       sources.set(record.event.id + "/" + id, identity);
       if (status !== "open") continue;
       transferred.delete(identity);
@@ -1013,7 +1029,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const recheck = (type, side, latest) => {
     if (!guarded || !side) return [];
     const history = [...of(type), ...unplaced.filter((item) => item.type === type)].sort((a, b) => byTime(a.event, b.event));
-    const { restored, transferred } = previousFindings(history, of("followup"), latest);
+    const { restored, transferred } = previousFindings(history, records, latest);
     const remaining = side.carried.filter((entry) => !transferred.has(entry.workflow_id + "/" + entry.id));
     side.carried = carriedFrom(null, side.workflow_id, [], [...remaining, ...restored]);
     return restored;

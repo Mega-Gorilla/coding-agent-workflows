@@ -24,7 +24,7 @@ import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, hasPostedCodeReview, knownWorkflowIds, usedRecords } from "./status.mjs";
+import { answerTo, hasPostedCodeReview, idsInWorkflow, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -139,17 +139,7 @@ function findingsToName(status, kind, request) {
 // The findings the request carries, as "<event>/<id>", in one order.
 const carriedKeys = (list) => list.map(({ event, id }) => `${event}/${id}`).sort();
 
-// The finding IDs that the records of one workflow use: its reviews, its
-// consistency checks, and the answers to them. Nothing for a new workflow.
-export function idsInWorkflow(records, workflowId) {
-  const ids = new Set();
-  for (const record of records) {
-    if (workflowId !== "new" && record.data.workflow_id === workflowId && typeof record.data.finding_statuses === "string") {
-      parseStatusList(record.data.finding_statuses).forEach(({ id }) => ids.add(id));
-    }
-  }
-  return ids;
-}
+export { idsInWorkflow };
 
 // The IDs a request gives to the findings it carries, against the rule that
 // keeps one finding from standing in for another. A finding of the request's

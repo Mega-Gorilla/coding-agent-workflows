@@ -540,23 +540,33 @@ async function showMapping(c, mapping) {
 }
 
 for (const kind of ["code", "consistency"]) {
+  async function startTransfer(c, existing) {
+    await removeProjectChat(REPOSITORY, options(c));
+    const head = c.world.head;
+    const type = kind === "code" ? "review" : "consistency-review";
+    const post = (decision, finding_statuses) => c.world.comment(c.scope() + marker(type, {
+      workflow_id: WORKFLOW, head_sha: head, decision, finding_statuses,
+      ...(kind === "code" ? { origin_event_id: "none" } : { base_sha: c.world.base }),
+    }));
+    const reply = (workflow_id, id) => c.world.comment(followup("applied", id + "=applied", { workflow_id, reviewed_head_sha: head, result_head_sha: head }));
+    const source = post("changes_requested", "F1=open");
+    reply(WORKFLOW, "F1");
+    post("approved", "F1=resolved");
+    if (kind === "consistency" || existing) {
+      c.world.comment(c.scope() + marker("review", {
+        workflow_id: WF2, origin_event_id: "none", head_sha: head, decision: kind === "code" ? "commented" : "approved",
+        finding_statuses: existing ? "F1=resolved" : "none",
+      }));
+    }
+    if (kind === "consistency") {
+      c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+    }
+    return { source, type, reply };
+  }
+
   test(kind + " carries A/F1 into B once, keeps B's ID on the next review and rejects an incorrect mapping", () =>
     lab(async (c) => {
-      await removeProjectChat(REPOSITORY, options(c));
-      const head = c.world.head;
-      const type = kind === "code" ? "review" : "consistency-review";
-      const post = (decision, finding_statuses) => c.world.comment(c.scope() + marker(type, {
-        workflow_id: WORKFLOW, head_sha: head, decision, finding_statuses,
-        ...(kind === "code" ? { origin_event_id: "none" } : { base_sha: c.world.base }),
-      }));
-      const reply = (workflow_id, id) => c.world.comment(followup("applied", id + "=applied", { workflow_id, reviewed_head_sha: head, result_head_sha: head }));
-      const source = post("changes_requested", "F1=open");
-      reply(WORKFLOW, "F1");
-      post("approved", "F1=resolved");
-      if (kind === "consistency") {
-        c.world.comment(c.scope() + marker("review", { workflow_id: WF2, origin_event_id: "none", decision: "approved", head_sha: head, finding_statuses: "none" }));
-        c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
-      }
+      const { source, type, reply } = await startTransfer(c, false);
       const first = (await c.status({ implementer })).request;
       const id = kind === "code" ? "F1" : "F3";
       const mapping = id + "=issue_comment:" + source.id + "/F1";
@@ -582,5 +592,36 @@ for (const kind of ["code", "consistency"]) {
       assert.equal((await c.run(retry, kind, { implementer })).result, "posted");
       assert.deepEqual((await c.status({ implementer })).request[kind].carried, [{ event: sent.comment.id, id, workflow_id: WF2 }]);
       assert.equal(c.gh.posted.length, 2);
+    }));
+
+  test(kind + " retains a transfer retried with the same ID after an overtaken resolution", () =>
+    lab(async (c) => {
+      const { source, type, reply } = await startTransfer(c, true);
+      const mapping = "F2=issue_comment:" + source.id + "/F1";
+      const request = async (carried_findings) => guarded(c, kind, {
+        workflow_id: WF2, responds_to: (await c.status({ implementer })).request.responds_to, carried_findings,
+      });
+      const review = async (decision, finding_statuses) => {
+        await c.answers(decision, { workflow_id: WF2, finding_statuses }, type);
+        await showMapping(c, mapping);
+        return c.run(await request(mapping), kind, { implementer });
+      };
+      c.world.beforePost = () => c.world.comment("New information before publication");
+      const late = await review("approved", "F2=resolved");
+      c.world.beforePost = null;
+      assert.equal(late.stage, "after_post", JSON.stringify(late));
+      const seen = await c.status({ implementer });
+      assert.ok(seen.diagnostics.some((item) => item.event === late.comment.id && item.problem === "outdated_request"));
+      assert.deepEqual(seen.request[kind].carried, [{ event: "issue_comment:" + source.id, id: "F1", workflow_id: WORKFLOW }]);
+      // F1 was used by an accepted code review, including for a consistency request.
+      assert.equal((await c.run(await request(mapping.replace("F2", "F1")), kind, { implementer })).reason, "carried_id_conflict");
+      const accepted = await review("changes_requested", "F2=open");
+      assert.equal(accepted.result, "posted", JSON.stringify(accepted));
+      reply(WF2, "F2");
+      assert.deepEqual((await c.status({ implementer })).request[kind].carried, []);
+      await c.answers("approved", { workflow_id: WF2, finding_statuses: "F2=resolved" }, type);
+      const final = await c.run(await request("none"), kind, { implementer });
+      assert.equal(final.result, "posted", JSON.stringify(final));
+      assert.deepEqual((await c.status({ implementer })).request[kind].carried, [{ event: accepted.comment.id, id: "F2", workflow_id: WF2 }]);
     }));
 }
