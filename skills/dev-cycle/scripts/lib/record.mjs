@@ -68,7 +68,7 @@ function outputTexts(output) {
 // `record_ambiguous` (more than one file carries the id) or
 // `record_unreadable`. A turn is { id, model }, and its `model` is
 // { model, reasoning_effort }. What the record does not say is null.
-export async function readChatRecord(chatId, { home = codexHome() } = {}) {
+export async function readChatRecord(chatId, { home = codexHome(), evidence = false } = {}) {
   if (!isChatId(chatId)) {
     throw new TypeError("a chat record is read only by the id of the chat");
   }
@@ -97,6 +97,7 @@ export async function readChatRecord(chatId, { home = codexHome() } = {}) {
   const texts = [];
   const turns = [];
   let parsed = 0;
+  let meta = null;
   for (const line of text.split(/\r?\n/)) {
     if (line.trim() === "") {
       continue;
@@ -105,10 +106,15 @@ export async function readChatRecord(chatId, { home = codexHome() } = {}) {
     try {
       entry = JSON.parse(line);
     } catch {
+      if (evidence) return { problem: "record_unreadable" };
       continue;
     }
     parsed += 1;
     const payload = entry?.payload;
+    if (evidence && entry?.type === "session_meta") {
+      if (meta || !payload) return { problem: "record_ambiguous" };
+      meta = payload;
+    }
     if (entry?.type === "response_item" && typeof payload?.type === "string" && payload.type.endsWith("_output")) {
       texts.push(...outputTexts(payload.output));
     }
@@ -117,5 +123,5 @@ export async function readChatRecord(chatId, { home = codexHome() } = {}) {
       turns.push({ id: named(payload?.turn_id), model: model === null ? null : { model, reasoning_effort: named(payload.effort) } });
     }
   }
-  return parsed === 0 ? { problem: "record_unreadable" } : { texts, turns };
+  return parsed === 0 ? { problem: "record_unreadable" } : { texts, turns, ...(evidence ? { raw: text, meta } : {}) };
 }

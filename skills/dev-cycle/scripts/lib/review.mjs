@@ -15,7 +15,7 @@ import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
-import { readPullRequest } from "./read.mjs";
+import { readIssue, readPullRequest } from "./read.mjs";
 import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
 import { makeScratch } from "./scratch.mjs";
@@ -44,6 +44,20 @@ export function reviewerLine(used) {
 
 // Why a chat that is noted cannot be asked any more: it is gone or put away,
 // or the helper must not ask it again.
+// Re-read the linked Issues before dispatch and before posting. The agent
+// still reads the actual discussion and decides what each answer covers.
+export async function handoffState(status, issueStatus) {
+  if (status.diagnostics.some((item) => item.record === "issue-link") ||
+      status.user_requests.some((request) => request.blocking)) return null;
+  const versions = [];
+  for (const { issue, scope } of status.target.issue_links) {
+    const linked = await issueStatus(issue);
+    if (linked.next === "user" || linked.user_requests.some((request) => request.blocking)) return null;
+    versions.push([issue, scope, linked.target.issue_version, linked.target.state, linked.user_requests]);
+  }
+  return JSON.stringify([versions, status.user_requests]);
+}
+
 const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "chat_unsettled"];
 // Why there is no project chat to ask, when the next consistency check starts
 // one: none is registered, or Codex no longer has the registered one.
@@ -61,7 +75,7 @@ export function resultWithoutProjectChat({ reason, detail }) {
   if (STARTED_WHEN_ASKED.includes(reason)) {
     return { result: "will_create", reason };
   }
-  if (LOST_CHAT.includes(reason)) {
+  if (LOST_CHAT.includes(reason) || reason === "independence_unverified") {
     return { result: "no_project_chat", reason };
   }
   return { result: reason === "cancelled" ? "cancelled" : "failed", reason, detail };
@@ -353,6 +367,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return null;
   };
 
+  let handoff;
+  const readHandoff = (status) => handoffState(status, async (number) => (await readIssue(gh, { ...fixed, number })).status);
   const steps = async () => {
     const choice = await readSearchChoice(name, { home });
     const read = () => readPullRequest(gh, fixed, { projectChat, search: choice });
@@ -360,6 +376,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const early = mismatch({ snapshot, status }, "before_review");
     if (early) {
       return answer(...early);
+    }
+    if (launch.implementer) {
+      handoff = await readHandoff(status);
+      if (handoff === null) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
     }
     const search = status.web_search;
     const source = fetchFrom ?? snapshot.pr.clone_url;
@@ -534,7 +554,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // note was lost, and the chat of that review may still exist.
       asked = await ask(noted, { earlierChatMayRemain: !noted && hasPostedCodeReview(snapshot) });
       chat = asked.mode;
-      if (asked.result === "failed" && asked.mode === "resumed" && LOST_CHAT.includes(asked.reason)) {
+      if (asked.result === "failed" && asked.mode === "resumed" && (LOST_CHAT.includes(asked.reason) || asked.reason === "independence_unverified")) {
         // The temporary chat is gone, or must not be asked again. A request
         // is written so that it can be read without the memory of the chat,
         // so a new chat takes it over.
@@ -594,7 +614,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // without having seen it.
     let late;
     try {
-      late = mismatch(await read(), "after_review");
+      const current = await read();
+      late = mismatch(current, "after_review");
+      if (!late && launch.implementer && (await readHandoff(current.status)) !== handoff) {
+        late = ["stale", { reason: "handoff_changed", stage: "after_review" }];
+      }
     } catch (error) {
       if (error instanceof GhError && error.code === "cancelled") {
         return done("cancelled", { detail: error.message });

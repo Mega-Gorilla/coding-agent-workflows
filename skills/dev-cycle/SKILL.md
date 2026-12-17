@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Dev Cycle
 
-Skill version: 0.17.2
+Skill version: 0.18.0
 
 **Keep to the text that is installed now.** Each `status` and `check` returns the version of this file on disk, as `skill.version`. When it is not the one in the line above, the Skill was updated after you read it. When this conversation was summarized since you read it, most of this text is gone from it, even if the line above is still there. In both cases read this file and the references you use again, from disk, before the next step. Tell the user in one line, and go on with the same run. `null` says that the version on disk could not be read, and stops nothing.
 
@@ -15,6 +15,8 @@ You implement and Codex reviews. Take one pull request through review, fixes, re
 A small helper reads the state from GitHub, starts Codex with fixed permissions, and posts its answer once. The helper makes no decisions. You make none on the reviewer's behalf: never edit, soften, or post a review yourself.
 
 ## Authorization
+
+**Codex only**: before applying any permission below, read [references/codex-implementation.md](references/codex-implementation.md). Only a direct user `$dev-cycle <PR番号>` in the current implementation chat on native Windows can authorize one existing PR. In review or delegated contexts stop. Use the stricter handoff, decision and approval rules there throughout. Always go step by step. Append `--codex-implementer` to project-chat, review and close.
 
 An explicit `/dev-cycle <target>` or `$dev-cycle <target>` invocation authorizes, for that one pull request during this run, or, when the target is an Issue, for the one pull request that `status` gives for it (see An Issue as the target):
 
@@ -37,7 +39,7 @@ While a dedicated session runs, the invocation in the session that started it co
 
 It does not authorize any other merge, closing a pull request or Issue other than as `pr-merge` says, force-push, history rewriting, branch deletion, unrelated changes, changes to the reviewer's permissions, or any write to another repository.
 
-Do not run this Skill from implicit model selection. Codex is the reviewer here, so if you are Codex, stop and say that the implementing agent runs this Skill.
+Do not run this Skill from implicit model selection.
 
 ## Pace
 
@@ -78,6 +80,8 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 - It works on native Windows only.
 
 ## Where to run
+
+Codex stays in the current implementation chat and performs Handoff in the Codex reference instead of the session selection below. Claude Code follows the selection below and must also recheck ownership before resuming writes after an interruption or handoff.
 
 A run belongs in a session with a fresh context that holds nothing but its pull request. Decide once for each invocation, when the target is known to be one pull request: run `status` for it first. When its `next` is `none`, or it is not trusted, stay here, and report as Start and Loop say.
 
@@ -136,6 +140,8 @@ Whatever `next` is, a stop included: for each merged pull request in `pull_reque
 When GitHub cannot be read, `status` exits 1; never take that for an Issue without pull requests. A pull request can take a short while to appear on its Issue after it is opened.
 
 ## One poster
+
+For Codex implementation, verify independence first as in the Codex reference. Resolve any competing poster before continuing.
 
 On a pull request that this Skill drives, only the helper posts decisions: the records of reviews and consistency checks. When two sides post them, they contradict each other and findings get lost.
 
@@ -213,6 +219,8 @@ Before each push, of a fix and of a cleanup alike, compare everything it changes
 - Decide the rest yourself and go on, unless another rule here stops you: Decisions, under Requests to the user, says which choices are not yours. Write what you decided and why into the response, so that the reviewer can check it.
 
 ### Rework
+
+Codex must first obtain the explicit user decisions required in the Codex reference, even for an agreed or inherited rework.
 
 A rework changes the approach, or what was agreed, instead of fixing one more finding. It does not stop the flow: you propose it, the reviewer judges it, and you carry it out once you both agree.
 

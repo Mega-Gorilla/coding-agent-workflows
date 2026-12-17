@@ -119,7 +119,15 @@ test("what is posted names the role, the agent, and the model, in no other form"
   }
   // The role in a template must not authorize another agent to run the Skill.
   const skill = await read("skills/dev-cycle/SKILL.md");
-  assert.ok(section(skill, "Authorization").includes("if you are Codex, stop"));
+  const auth = section(skill, "Authorization");
+  assert.ok(auth.includes("Only a direct user `$dev-cycle <PR番号>`"));
+  assert.ok(auth.includes("In review or delegated contexts stop"));
+  assert.ok(auth.includes("--codex-implementer"));
+  const handoff = await read("skills/dev-cycle/references/codex-implementation.md");
+  for (const requirement of ["target.issue_links", "required wait or refusal", "before editing", "each commit, push or GitHub write", "untracked files and unpushed commits", "Resolve competing posters", "Even unanimous Codex agreement", "never inherited even in a fork", "Codex App", "Codex CLI"]) {
+    assert.ok(handoff.includes(requirement), requirement);
+  }
+  assert.equal((await read("skills/dev-cycle/references/request.md")).match(/dev-cycle を起動したりしない/g)?.length, 2);
   const user = await read("skills/dev-cycle/references/user-request.md");
   const final = await read("skills/dev-cycle/references/final-confirmation.md");
   for (const [ref, count] of [[user, 4], [final, 3]]) {
