@@ -164,7 +164,7 @@ A protected review stays protected when Claude Code takes over. When `status` re
 | `cleanup` | Clean up once (below) |
 | `consistency` | Run `project-chat`, then write a consistency request and run `review --kind consistency`. Every such request carries what a new chat needs ([references/request.md](references/request.md)): the helper may create one in place of a chat that is gone. For size 小 you may go to Finish instead, if `ready_if_consistency_is_skipped` is true. It is false once a check is on record: a check that was made is made again for every new pair |
 | `final_confirmation` | Go to Finish |
-| `user` | Stop and report `state_reasons`. For `user_request_waiting` and `user_request_declined`, see Requests to the user |
+| `user` | Stop and report `state_reasons`. For `user_request_waiting` and `user_request_declined`, see Requests to the user. For `consistency_needs_user_decision` follow Stop, including the steps after a verified answer |
 | `none` | Report the state and stop |
 
 When a run starts on a pull request that was reviewed before, read the newest review and response first. A stop comes first: when `next` is `user` or `none`, or a rule here says to stop, carry out no rework. Otherwise a rework that was agreed on and is not carried out yet comes before what `next` says, as long as the agreement holds (see Rework). See also whether the answers the user gave still hold (What an answer covers, under Requests to the user).
@@ -334,7 +334,9 @@ Stop on any of the conditions above, when a decision belongs to the user, or aft
 
 Open that report with what the user has to decide or do and what you recommend, and close it with one short question. Do not explain the choices twice, and do not ask the user for anything you can check yourself. In a dedicated session, when the stop waits for a request that has a record, ask nothing: close with the link to the request, which the session that started it puts to the user (Who asks).
 
-When the user answers a consistency review that ended in `needs_user_decision`, post the decision as a comment, then request the check again. In a dedicated session, post a required request record for that decision first, of version 1; the result that the session that started it records is that comment. A review that ended in `blocked` may resume its workflow only when the user says so.
+For a consistency review that ended in `needs_user_decision`, verify the user's answer to this question and what it still covers. Record it once in a comment. In a dedicated session, post a required request record for that decision first, of version 1. Verify the matching result from the starting session. On restart read the recorded answer before asking or posting again. An unrelated comment never clears a stop.
+
+Run `status` again. Only after verifying the answer, while the sole stop is `consistency_needs_user_decision`, use `resume_after_answer` on a guarded PR as the Loop step for this answer. Keep `next: user` in force for any other stop or missing evidence. For `review`, request the full code review again with the current `request.code` and `handoff.sha`. Repeat this check after each step. Handle any new findings first. At `consistency` use the latest `request.consistency` and the verified decision. On an unguarded PR request the check again as usual. A review that ended in `blocked` may resume its workflow only when the user says so.
 
 ## Boundaries
 

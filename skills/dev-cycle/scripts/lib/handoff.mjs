@@ -131,10 +131,16 @@ export async function checkHandoff(read, readIssue, home) {
     status.consistency.reason = "handoff_unverified";
   }
   if (!status.handoff) {
-    if (status.state !== "stopped") status.state_without_stop = status.state;
+    if (status.state !== "stopped") {
+      status.state_without_stop = status.state;
+      status.state_reasons = [];
+    }
+    delete status.resume_after_answer;
     status.state = "stopped";
-    status.state_reasons = ["handoff_blocked"];
+    status.state_reasons.push("handoff_blocked");
     status.next = "user";
+  } else if (!code && ["cleanup", "consistency"].includes(status.resume_after_answer)) {
+    status.resume_after_answer = "review";
   } else if (!code && ["cleanup", "consistency", "final_confirmation"].includes(status.next)) {
     status.state = "waiting_review";
     status.state_reasons = ["handoff_unverified"];

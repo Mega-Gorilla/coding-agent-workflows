@@ -412,6 +412,10 @@ test("changing implementers never unprotects a changed PR chat or its deletion",
     assert.equal(result.result, "posted", JSON.stringify(result));
     assert.equal(result.chat, "replaced");
     assert.equal(result.diff.required, "full");
+    const prompts = (await c.calls()).filter((call) => call.args.includes("exec"));
+    assert.match(prompts[0].input, /実装担当は Codex です/);
+    assert.match(prompts.at(-1).input, /実装担当は Claude Code です/);
+    assert.doesNotMatch(prompts.at(-1).input, /実装担当は Codex です/);
     assert.equal((await c.calls()).some(({ args }) => args.includes("delete") || args.includes("resume")), false);
     assert.notEqual((await readPullRequestChat(REPOSITORY, 7, claude)).entry.chat_id, entry.chat_id);
   }));
@@ -627,13 +631,15 @@ for (const kind of ["code", "consistency"]) {
 }
 
 for (const kind of ["code", "consistency"]) {
-  for (const race of ["waiting", "changed", "unreadable", "none"]) {
+  for (const race of ["overtaken", "edited", "waiting", "changed", "unreadable", "none"]) {
     test(kind + " checks protected approval after switching to Claude: " + race, () =>
       lab(async (c) => {
         await removeProjectChat(REPOSITORY, options(c));
         const head = c.world.head;
         const base = c.world.base;
         const comments = [];
+        const displaced = race === "overtaken" || race === "edited";
+        const waiting = race === "waiting" || displaced;
         let terms = "terms", unavailable = false;
         const through = async (args, opts) => {
           const path = args.at(-1).split("?")[0];
@@ -654,11 +660,14 @@ for (const kind of ["code", "consistency"]) {
           c.world.comment(c.scope() + marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: head, finding_statuses: "none" }));
           clean();
         }
+        const earlier = race === "edited" ? c.world.comment("条件の確認") : null;
         const draft = await read({ implementer });
         const request = (s) => c.request(kind, { responds_to: s.request.responds_to, handoff_sha: s.handoff.sha });
         const file = await request(draft);
         c.world.beforePost = () => {
-          if (race === "waiting") {
+          if (race === "overtaken") c.world.comment("追記");
+          if (earlier) c.world.edited.add(earlier.node_id);
+          if (waiting) {
             c.world.comment(userRequest("waiting", { workflow_id: "none", head_sha: draft.handoff.issues[0].issue_version }));
             comments.push(c.world.comments.pop());
           }
@@ -674,9 +683,13 @@ for (const kind of ["code", "consistency"]) {
         assert.equal(result.reason, race === "none" ? undefined : race === "unreadable" ? "post_not_verified" : "handoff_changed");
         const posted = "issue_comment:" + c.gh.posted[0].id;
         const initial = await read();
+        if (displaced) {
+          assert.ok(initial.diagnostics.some((entry) => entry.event === posted && entry.problem === "outdated_request"));
+          assert.equal(initial.guarded, true);
+        }
         const good = kind === "code" ? "cleanup" : "final_confirmation";
         const retry = kind === "code" ? "review" : "consistency";
-        assert.equal(initial.next, race === "none" ? good : race === "waiting" ? "user" : retry);
+        assert.equal(initial.next, race === "none" ? good : waiting ? "user" : retry);
         if (kind === "code") clean();
         const event = kind === "code" ? posted : draft.review.latest.event;
         const report = c.world.comment(finalReport({ head_sha: head, base_sha: base, review_event: event, consistency_event: kind === "code" ? "none" : posted }));
@@ -698,11 +711,11 @@ for (const kind of ["code", "consistency"]) {
           assert.deepEqual(state.final_reports.current, []);
           assert.ok(!Object.values(state.final_reports.basis).includes(posted));
           assert.equal(state.consistency.valid, false);
-          assert.equal(state.next, race === "waiting" ? "user" : retry);
+          assert.equal(state.next, waiting ? "user" : retry);
           if (kind === "code") assert.equal(state.request.consistency, null);
           else assert.equal(state.ready_if_consistency_is_skipped, false);
         }
-        if (race === "waiting") {
+        if (waiting) {
           const blocked = await c.run(await c.request("consistency", { responds_to: (await read()).request.responds_to }), "consistency", { through });
           assert.equal(blocked.reason, "handoff_blocked");
           comments.length = 0;
@@ -719,3 +732,67 @@ for (const kind of ["code", "consistency"]) {
       }));
   }
 }
+
+for (const required of [false, true]) {
+  test("guarded consistency decision returns via code review after " + (required ? "a required answer" : "a comment"), () =>
+    lab(async (c) => {
+      await removeProjectChat(REPOSITORY, options(c));
+      const head = c.world.head;
+      const fields = { workflow_id: WORKFLOW, head_sha: head };
+      const ask = async (kind, role, decision, workflow_id) => {
+        const { request, handoff } = await c.status(role);
+        const file = await c.request(kind, { workflow_id: request[kind].workflow_id, responds_to: request.responds_to, handoff_sha: handoff.sha });
+        await c.answers(decision, { workflow_id }, kind === "code" ? "review" : "consistency-review");
+        const reply = await c.run(file, kind, role);
+        assert.equal(reply.result, "posted", JSON.stringify(reply));
+      };
+      await ask("code", { implementer }, "approved", WORKFLOW);
+      c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+      await ask("consistency", { implementer }, "needs_user_decision", WORKFLOW);
+      if (required) {
+        c.world.comment(userRequest("waiting", fields));
+        for (const role of [{}, { implementer }]) {
+          const blocked = await c.status(role);
+          assert.deepEqual(blocked.state_reasons, ["consistency_needs_user_decision", "user_request_waiting", "handoff_blocked"]);
+          assert.equal(blocked.resume_after_answer, undefined);
+        }
+        c.world.comment(userRequest("answered", fields));
+      } else {
+        c.world.comment("回答とは無関係のコメント");
+        assert.equal((await c.status()).next, "user");
+        c.world.comment("判断を記録しました。");
+      }
+      for (const role of [{}, { implementer }]) {
+        const before = await c.status(role);
+        assert.equal(before.next, "user");
+        assert.equal(before.request.consistency, null);
+        assert.equal(before.resume_after_answer, "review");
+      }
+      const role = required ? {} : { implementer };
+      await ask("code", role, "approved", WF2);
+      const reviewed = await c.status(role);
+      assert.equal(reviewed.next, "user");
+      assert.equal(reviewed.resume_after_answer, "consistency");
+      await ask("consistency", role, "approved", WF2);
+      assert.equal((await c.status(role)).next, "final_confirmation");
+    }));
+}
+
+test("guarded handoff keeps partial and declined request reasons", () =>
+  lab(async (c) => {
+    await removeProjectChat(REPOSITORY, options(c));
+    await c.answers();
+    assert.equal((await c.run(await guarded(c), "code", { implementer })).result, "posted");
+    const fields = { workflow_id: WORKFLOW, head_sha: c.world.head };
+    const checks = "V1=not_checked,V2=not_checked";
+    c.world.comment(checkRequest(checks, fields));
+    c.world.comment(userResult("verification", { ...fields, checks: "V1=passed,V2=not_checked", verified_sha: c.world.head }));
+    for (const reason of ["user_request_waiting", "user_request_declined"]) {
+      if (reason === "user_request_declined") c.world.comment(userResult("verification", { ...fields, checks, state: "declined" }));
+      for (const role of [{}, { implementer }]) {
+        const state = await c.status(role);
+        assert.deepEqual(state.state_reasons, [reason, "handoff_blocked"]);
+        assert.equal(state.next, "user");
+      }
+    }
+  }));

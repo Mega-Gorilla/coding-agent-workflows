@@ -1567,6 +1567,8 @@ test("both Codex clients preserve the search boundary and use the authorized res
   assert.ok(codex.includes("$dev-cycle <PR番号>"));
   assert.match(codex, /current implementation chat.*Repeat Handoff.*ownership.*PR and linked Issue/);
   assert.ok(!codex.includes("/dev-cycle"));
+  assert.match(stop, /verify the user's answer.*matching result.*unrelated comment never clears a stop/);
+  assert.match(stop, /sole stop.*consistency_needs_user_decision.*resume_after_answer.*full code review.*request.code.*handoff.sha.*request.consistency/);
   assert.match(section(skill, "Loop"), /Claude Code takes over.*handoff_blocked.*handoff.sha.*both requests/);
   assert.match(await read("skills/dev-cycle/references/request.md"), /Claude Code uses the same digest.*guarded/);
 });

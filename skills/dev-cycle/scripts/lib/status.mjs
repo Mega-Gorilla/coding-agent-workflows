@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { CARRIED_LINE, isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase, statedValue } from "./markers.mjs";
-import { carriedFindings, KINDS, postedRequestId, requestId } from "./request.mjs";
+import { carriedFindings, KINDS, postedRequest, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
@@ -150,7 +150,8 @@ function readRecords(snapshot) {
     const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
     const before = { ...basis };
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
-    const posted = decides ? postedRequestId(event.body) : null;
+    const receipt = decides ? postedRequest(event.body) : null;
+    const posted = receipt?.id ?? null;
     if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
         basis.responds_to = event.id;
@@ -206,12 +207,15 @@ function readRecords(snapshot) {
         // before the answer, the answer was written without it and must not
         // become the latest decision: it is not used, and the post stays
         // unanswered.
-        const guarded = posted !== null && possibleRequestIds(snapshot, marker, before, event.body, true).includes(posted);
+        // v2 marks a protected request even when the basis changed. A v1
+        // footer from the pilot can prove protection only by a matching ID.
+        const guardedId = posted !== null && possibleRequestIds(snapshot, marker, before, event.body, true).includes(posted);
+        const guarded = guardedId || receipt?.guarded === true;
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !guarded && !possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) {
+        } else if (posted !== null && !guardedId && (guarded || !possibleRequestIds(snapshot, marker, before, event.body).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
-          unverified.push({ type: marker.type, data: marker.data, event });
+          unverified.push({ type: marker.type, data: marker.data, event, guarded });
         } else {
           if (posted !== null) {
             answered.add(posted);
@@ -1027,7 +1031,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const closing = closingIssues(snapshot);
 
   // Keep the same checks if the other implementation agent takes over.
-  guarded ||= records.some((record) => record.guarded);
+  guarded ||= records.some((record) => record.guarded) || unplaced.some((record) => record.guarded);
   const request = requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified });
   const recheck = (type, side, latest) => {
     if (!guarded || !side) return [];
@@ -1102,6 +1106,10 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     result.state = "stopped";
     result.state_reasons = stops;
     result.state_without_stop = state;
+    if (guarded && stops.length === 1 && stops[0] === "consistency_needs_user_decision") {
+      // Only the implementer can verify an answer. Never clear the stop on a comment.
+      result.resume_after_answer = NEXT[state];
+    }
   } else {
     result.state = state;
     result.state_reasons = [reason];

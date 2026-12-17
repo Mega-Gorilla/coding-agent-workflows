@@ -82,7 +82,7 @@ export function showCommand(path) {
 // `earlier` is the head reviewed last, and `earlierBase` the merge base that
 // review names.
 const WHY_FULL = {
-  codex_handoff: () => "。実装担当は Codex です。前の承認や整理の有無にかかわらず、PR 全体の差分を審査してください",
+  protected_request: ({ implementer }) => `。保護付きの依頼です。実装担当は ${implementer ? "Codex" : "Claude Code"} です。前の承認や整理の有無にかかわらず、PR 全体の差分を審査してください`,
   no_earlier_review: () => "",
   earlier_scope_unknown: () => "。前回のレビューの答えに、判定がどの PR 差分に対するものか（共通祖先）が書かれていないので、全体の差分を読みます",
   merge_base_changed: ({ earlierBase, mergeBase }) => `。前回のレビューの後に、PR 全体の差分の起点（共通祖先）が ${earlierBase} から ${mergeBase} に変わり、前回の判定が見ていない差分があるかもしれないので、全体の差分を読みます`,
@@ -93,7 +93,7 @@ const WHY_FULL = {
   earlier_head_unverified: ({ earlier }) => `。前回レビューした版（${earlier}）が、この HEAD の履歴にあるかどうかを確かめられなかったので、前回からの差分は作っていません`,
 };
 
-function locationNote({ kind, prepared, headSha, scope = null, earlier = {} }) {
+function locationNote({ kind, prepared, headSha, scope = null, earlier = {}, implementer = false }) {
   const lines = [
     "（ヘルパーからの補足）このレビューのために、次の場所を用意しました。どれも読み取り専用です。書き込めるのは、現在の作業フォルダーだけです。",
     "",
@@ -111,7 +111,7 @@ function locationNote({ kind, prepared, headSha, scope = null, earlier = {} }) {
     lines.push(`- 前回レビューした版からの差分（${prepared.previousSha} から ${headSha} まで）: ${range(prepared.since)}`);
   }
   const name = scope.required === "since" ? "前回レビューした版からの差分" : "コードの差分";
-  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason]({ ...earlier, mergeBase: prepared.mergeBase }) : ""}。`);
+  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason]({ ...earlier, implementer, mergeBase: prepared.mergeBase }) : ""}。`);
   lines.push(
     `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[scope.required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
@@ -453,7 +453,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         head: headSha,
         merge_base: prepared.mergeBase,
         files: prepared[required].length,
-        ...(required === "full" ? { full_reason: handoff ? "codex_handoff" : fullReason } : {}),
+        ...(required === "full" ? { full_reason: handoff ? "protected_request" : fullReason } : {}),
       };
     };
 
@@ -528,7 +528,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           ...started,
           repository: name,
           number: target.number,
-          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, earlier: { earlier: lastReviewed, earlierBase } })}`,
+          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, implementer: Boolean(launch.implementer), earlier: { earlier: lastReviewed, earlierBase } })}`,
           search: search.setting,
           read: [prepared.input],
           cwd: prepared.work,
@@ -628,7 +628,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return done(...late);
     }
 
-    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${requestIdLine(id)}\n`;
+    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${requestIdLine(id, Boolean(handoff))}\n`;
     let posted;
     try {
       posted = await postComment(gh, name, target.number, body);

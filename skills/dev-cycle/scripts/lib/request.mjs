@@ -172,17 +172,20 @@ export function requestId({ repository, number, kind, head_sha: head, base_sha: 
 // The line the helper adds below the answer it posts. It is one line on
 // purpose: the multi-line records of the protocol are not affected by it, and
 // a comment still holds exactly one record.
-export const requestIdLine = (id) => `<!-- coding-agent-request-id:v1 ${id} -->`;
+export const requestIdLine = (id, guarded = false) => `<!-- coding-agent-request-id:v${guarded ? 2 : 1} ${id} -->`;
 
-const ID_LINE = /^<!-- coding-agent-request-id:v1 ([0-9a-f]{32}) -->$/;
+const ID_LINE = /^<!-- coding-agent-request-id:v([12]) ([0-9a-f]{32}) -->$/;
 const ANY_ID_LINE = /<!--\s*coding-agent-request-id\b/i;
 
 // The request identifier of a posted comment: the one on its last line, or
 // null. Only the last line counts, because that is where the helper puts it.
-export function postedRequestId(body) {
+export function postedRequest(body) {
   const lines = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd().split("\n");
-  return ID_LINE.exec(lines.at(-1) ?? "")?.[1] ?? null;
+  const match = ID_LINE.exec(lines.at(-1) ?? "");
+  return match ? { id: match[2], guarded: match[1] === "2" } : null;
 }
+
+export const postedRequestId = (body) => postedRequest(body)?.id ?? null;
 
 // Whether a text mentions a request identifier line anywhere. An answer from
 // Codex must not: the line is added by the helper alone.
