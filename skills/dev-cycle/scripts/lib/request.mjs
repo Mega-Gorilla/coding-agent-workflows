@@ -169,10 +169,14 @@ export function requestId({ repository, number, kind, head_sha: head, base_sha: 
   return createHash("sha256").update(parts.join("\n")).digest("hex").slice(0, 32);
 }
 
-// The line the helper adds below the answer it posts. It is one line on
-// purpose: the multi-line records of the protocol are not affected by it, and
-// a comment still holds exactly one record.
-export const requestIdLine = (id, guarded = false) => `<!-- coding-agent-request-id:v${guarded ? 2 : 1} ${id} -->`;
+// Keep the final ID readable by older helpers. They cannot verify a v4
+// digest, so they request another review. A separate flag survives races
+// that prevent recomputing that digest. Neither line is a protocol record.
+const GUARD_LINE = "<!-- coding-agent-request-id:guarded -->";
+export function requestIdLine(id, guarded = false) {
+  const last = `<!-- coding-agent-request-id:v1 ${id} -->`;
+  return guarded ? `${GUARD_LINE}\n${last}` : last;
+}
 
 const ID_LINE = /^<!-- coding-agent-request-id:v([12]) ([0-9a-f]{32}) -->$/;
 const ANY_ID_LINE = /<!--\s*coding-agent-request-id\b/i;
@@ -182,7 +186,8 @@ const ANY_ID_LINE = /<!--\s*coding-agent-request-id\b/i;
 export function postedRequest(body) {
   const lines = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd().split("\n");
   const match = ID_LINE.exec(lines.at(-1) ?? "");
-  return match ? { id: match[2], guarded: match[1] === "2" } : null;
+  // Accept the pilot's v2 footer on read only.
+  return match ? { id: match[2], guarded: match[1] === "2" || lines.at(-2) === GUARD_LINE } : null;
 }
 
 export const postedRequestId = (body) => postedRequest(body)?.id ?? null;

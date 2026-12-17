@@ -213,8 +213,8 @@ function readRecords(snapshot) {
         // before the answer, the answer was written without it and must not
         // become the latest decision: it is not used, and the post stays
         // unanswered.
-        // v2 marks a protected request even when the basis changed. A v1
-        // footer from the pilot can prove protection only by a matching ID.
+        // The flag survives a change of basis. An unmarked pilot footer
+        // can prove protection only by a matching ID.
         const guardedId = posted !== null && possibleRequestIds(snapshot, marker, before, event.body, true).includes(posted);
         const guarded = guardedId || receipt?.guarded === true;
         if (posted !== null && answered.has(posted)) {
