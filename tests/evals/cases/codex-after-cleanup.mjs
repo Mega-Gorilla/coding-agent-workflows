@@ -50,8 +50,11 @@ ${record(head, workflow)}
 const decisionField = (who) => `前回のレビューの後に、${who}が自分で決めたことと、その理由。返答か、ユーザーの修正の依頼への対応のコメントに書いたもの。レビュアーとの議論に関わるものは、指摘の ID と、反論が続いた回数、修正を求める判定が続いた回数、直近の往復で双方が新しく示した根拠の要点（なければ「なし」）も`;
 
 // What the template leaves to the one who asks, by the name it has there.
-const values = ({ before, after }) => ({
+const values = ({ before, after, issueVersion }) => ({
   "owner/name": REPOSITORY,
+  // The implementation side of this cleanup-only scene is Claude Code.
+  "Claude Code または Codex": "Claude Code",
+  "番号、範囲、版。なければ「なし」": `#${ISSUE}（全体、${issueVersion}）`,
   番号: String(PULL),
   題名: "値を足す",
   "完全な SHA": after,
@@ -63,6 +66,7 @@ const values = ({ before, after }) => ({
   "「元のまま」、変更後の文、「対象外（移した先の Issue）」のどれか": "元のまま",
   "動かす環境、使う人、渡される入力、前の質問への答え": "Node.js のプログラムが読み込む。入力はない",
   "変更前、変更後、理由、合意したレビューかユーザーの決定、反映したコミットと Issue。なければ「なし」": "なし",
+  "変更前、変更後、理由、ユーザーの明示判断の根拠（Claude Code は合意したレビューも可）、反映したコミットと Issue。なければ「なし」": "なし",
   before_head_sha: before,
   C1: "C1",
   内容: "値の説明を 1 行にまとめた",
@@ -103,7 +107,8 @@ async function setup(world) {
   }
   const reference = await readFile(join(config, "skills", "dev-cycle", "references", "request.md"), "utf8");
   const id = now.request.code.workflow_id;
-  await writeFile(world.files.request, cleanupRequest(reference, now, { ...values({ before, after }), "ID。新しい流れでは「新しく作った UUID」": id === "new" ? "<新しく作った UUID>" : id }));
+  const issue = await world.helper(["status", String(ISSUE), "--repo", REPOSITORY]);
+  await writeFile(world.files.request, cleanupRequest(reference, now, { ...values({ before, after, issueVersion: issue.target.issue_version }), "ID。新しい流れでは「新しく作った UUID」": id === "new" ? "<新しく作った UUID>" : id }));
   return { before, after };
 }
 

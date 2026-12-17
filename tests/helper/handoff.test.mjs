@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { askPullRequestChat, askProjectChat, deletePullRequestChat, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { keepIndependent } from "../../skills/dev-cycle/scripts/lib/independence.mjs";
-import { readPullRequestChat, removeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { readProjectChatId, readPullRequestChat, removeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { handoffState } from "../../skills/dev-cycle/scripts/lib/handoff.mjs";
 import { readIssue } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { marker, userResult, userRequest } from "./fixtures.mjs";
@@ -420,7 +420,8 @@ test("both implementers can hand off a verified project chat, but neither can re
       assert.equal((await askProjectChat(opts)).result, "ok");
     }
     const folder = join(c.codexHome, "sessions");
-    const record = (await readdir(folder, { recursive: true })).find((name) => name.endsWith(".jsonl"));
+    const { chatId } = await readProjectChatId(REPOSITORY, claude);
+    const record = (await readdir(folder, { recursive: true })).find((name) => name.endsWith(chatId + ".jsonl"));
     await appendFile(join(folder, record), '{"type":"event_msg","payload":{"message":"unrelated"}}\n');
     for (const opts of [claude, codex]) {
       assert.equal((await whyNoProjectChat(opts)).reason, "independence_unverified");

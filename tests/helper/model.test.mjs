@@ -334,8 +334,10 @@ test("only the turn of this run says which model answered, not an earlier one of
       await choose(context, { codex: choice });
       await context.setState({ behavior: { shown: "none" } });
       const unknown = await context.run(file);
-      // A code review also needs what the model was shown in this run.
-      assert.deepEqual([unknown.reason, unknown.chat, unknown.model], ["diff_not_delivered", "resumed", { requested: choice, used: null }]);
+      // A protected chat without a new turn fails before checking diff delivery.
+      // The prior turn still cannot identify the model or justify publication.
+      assert.deepEqual([unknown.result, unknown.reason, unknown.chat, unknown.model], ["failed", "independence_changed", "resumed", { requested: choice, used: null }]);
+      assert.equal(context.gh.posted.length, 0);
     }
     await context.setState({ behavior: {} });
     const result = await context.run(file);
