@@ -11,7 +11,7 @@ Judgment stays in the Skills and the agents. PR resolution, polling, deadlines, 
 Deterministic code is allowed in two places only:
 
 - The installers, for file backup, migration, hashing, manifests, and restoration safety.
-- The bridge helper in `skills/dev-cycle/scripts/`, for the workflow between the implementer (currently Claude Code) and independent Codex reviewers planned in `docs/plans/2026-12-09-claude-codex-bridge/` (Issue #16). It exists because re-reading GitHub records, checking trust, edits, and SHAs, starting Codex with fixed permissions, and posting exactly once must behave the same way every time.
+- The bridge helper in `skills/dev-cycle/scripts/`, for the workflow between the implementer (Claude Code or explicitly invoked Codex) and independent Codex reviewers planned in `docs/plans/2026-12-09-claude-codex-bridge/` (Issue #16). It exists because re-reading GitHub records, checking trust, edits, and SHAs, starting Codex with fixed permissions, and posting exactly once must behave the same way every time.
 
 The helper is kept small by these rules. Changing them needs a plan update first.
 

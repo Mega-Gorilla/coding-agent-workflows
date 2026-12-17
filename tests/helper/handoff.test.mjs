@@ -80,42 +80,51 @@ test("guarded project chats are reusable only for this project and outside the i
     assert.equal((await askProjectChat(opts)).result, "ok");
   }));
 
-test("reject inherited conversation metadata and extra turns on new and resumed runs", async () => {
+test("reject inherited conversation metadata and extra turns on new and resumed runs", () => lab(async ({ home }) => {
+  const guard = { home, implementer, scope: REPOSITORY };
   const id = PROJECT_CHAT;
   for (const turns of [[], [{ id: "prior" }]]) {
     const before = { turns, raw: "prior" };
     const after = { turns: [...turns, { id: "current" }], raw: "prior+current" };
-    for (const meta of [{ forked_from_id: "indirect" }, { attachedToThreadId: "side" }, { attached_to_thread_id: "side" }, { parent_thread_id: "parent" }, { source: { subagent: {} } }]) {
-      assert.equal(await keepIndependent({ implementer }, id, before, { ...after, meta: { id, ...meta } }), false);
+    const candidate = (meta) => ({ ...after, meta: { id, source: "exec", ...meta } });
+    // A valid record must be writable in the same environment as the rejection cases.
+    assert.equal(await keepIndependent(guard, id, before, candidate({})), true);
+    for (const meta of [{ source: undefined }, { source: "cli" }, { forked_from_id: "indirect" }, { attachedToThreadId: "side" }, { attached_to_thread_id: "side" }, { parent_thread_id: "parent" }, { source: { subagent: {} } }]) {
+      assert.equal(await keepIndependent(guard, id, before, candidate(meta)), false);
     }
-    assert.equal(await keepIndependent({ implementer }, id, before, { ...after, meta: { id }, turns: [...after.turns, { id: "another" }] }), false);
+    assert.equal(await keepIndependent(guard, id, before, { ...candidate({}), turns: [...after.turns, { id: "another" }] }), false);
   }
-});
+}));
 
 test("linked Issue waits and refusals take precedence over PR followup, and changed terms invalidate the read", async () => {
-  const pr = { next: "followup", target: { issue_links: [{ issue: 81, scope: "partial" }] }, user_requests: [], diagnostics: [] };
-  const issue = { diagnostics: [], target: { issue_version: "v1", state: "open" }, user_requests: [] };
+  const pr = { next: "followup", target: { issue_links: [{ issue: 81, scope: "partial" }] }, user_requests: [], events: [], diagnostics: [] };
+  const issue = { events: [], diagnostics: [], target: { issue_version: "v1", state: "open" }, user_requests: [] };
   for (const state of ["waiting", "declined"]) {
     assert.equal(await handoffState(pr, async () => ({ ...issue, next: "user", user_requests: [{ state, blocking: true }] })), null);
   }
+  assert.equal(await handoffState(pr, async () => undefined), null);
+  const bad = { records: ["user-request"], used: false, trusted: false };
+  assert.notEqual(await handoffState(pr, async () => ({ ...issue, events: [bad] })), null);
+  assert.equal(await handoffState(pr, async () => ({ ...issue, events: [{ ...bad, trusted: true }] })), null);
   const first = await handoffState(pr, async () => issue);
   assert.notEqual(first, null);
   issue.target.issue_version = "v2";
   assert.notEqual(await handoffState(pr, async () => issue), first);
 });
 
-// Drive the normal GitHub reader twice. Only the linked Issue changes.
-// The PR, its HEAD, its own requests and the reviewer answer stay valid.
-test("an Issue-only wait blocks launch, and a new Issue decision during review prevents publication", () =>
+// Exercise the normal GitHub reader with a change on each side of the link.
+test("an Issue-only wait blocks launch, and a new decision or push during the final reads prevents publication", () =>
   lab(async (c) => {
     await removeProjectChat(REPOSITORY, options(c));
     await c.answers();
     const file = await c.request();
     const link = marker("issue-link", { issue: 81, scope: "partial" });
     let wait = false;
+    let push = false;
     const through = async (args, options) => {
       const path = args.at(-1).split("?")[0];
       const ok = (response) => ({ code: 0, stdout: JSON.stringify(response), stderr: "" });
+      if (push && path.endsWith("/issues/81")) c.world.head = c.origin.previous;
       if (path.endsWith("/issues/81")) return ok({ state: "open", title: "Implement", body: "Agreed scope" });
       if (path.endsWith("/issues/81/comments")) return ok(wait ? [pending] : []);
       if (path.endsWith("/issues/81/timeline")) return ok([]);
@@ -129,6 +138,8 @@ test("an Issue-only wait blocks launch, and a new Issue decision during review p
     wait = true;
     // A trusted request with a PR SHA instead of an Issue version must
     // not disappear silently. Then repeat with the right version.
+    assert.equal((await c.run(file, "code", { implementer, through })).reason, "handoff_blocked");
+    pending.body = userRequest("waiting", { workflow_id: "none", head_sha: issue.status.target.issue_version, required: "unknown" });
     assert.equal((await c.run(file, "code", { implementer, through })).reason, "handoff_blocked");
     pending.body = userRequest("waiting", { workflow_id: "none", head_sha: issue.status.target.issue_version });
     assert.equal((await readIssue(through, { owner: "example", repo: "project", number: 81 })).status.next, "user");
@@ -145,6 +156,20 @@ test("an Issue-only wait blocks launch, and a new Issue decision during review p
       },
     });
     assert.equal(changed.reason, "handoff_changed", JSON.stringify(changed));
+    assert.equal(c.gh.posted.length, 0);
+
+    // A new push can land during the final Issue read, after the model exits.
+    wait = false;
+    const moved = await c.run(file, "code", {
+      implementer, through,
+      run: async (command, args, options) => {
+        const result = await runProcess(command, args, options);
+        if (args.includes("exec")) push = true;
+        return result;
+      },
+    });
+    assert.equal(moved.reason, "head_changed", JSON.stringify(moved));
+    assert.equal(moved.stage, "after_review");
     assert.equal(c.gh.posted.length, 0);
   }));
 

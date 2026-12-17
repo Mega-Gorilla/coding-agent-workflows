@@ -12,6 +12,14 @@ const hash = (value) => createHash("sha256").update(value).digest("hex");
 const note = (home, scope) => join(home, "review-chats", hash(scope.toLowerCase()));
 const digest = (id, text) => hash(id.toLowerCase()) + "\n" + hash(text);
 
+// Local rollout metadata on the supported CLI identifies a plain exec.
+// Absence of a parent alone cannot distinguish it from an interactive chat.
+function fromExec(meta, id) {
+  return meta?.id === id && meta.source === "exec" &&
+    !meta.forked_from_id && !meta.parent_thread_id && !meta.attached_to_thread_id &&
+    !meta.forkedFromId && !meta.parentThreadId && !meta.attachedToThreadId;
+}
+
 // Never open the implementation conversation. A missing note (including
 // pre-upgrade registrations) cannot establish a review-only history.
 export async function independentRecord({ home, source, implementer, scope }, id) {
@@ -20,7 +28,7 @@ export async function independentRecord({ home, source, implementer, scope }, id
     const saved = await readFile(note(home, scope), "utf8");
     if (!saved.startsWith(hash(id.toLowerCase()) + "\n")) return null;
     const record = await readChatRecord(id, { home: codexHome(source ?? process.env), evidence: true });
-    return record.raw && saved === digest(id, record.raw) ? record : null;
+    return record.raw && fromExec(record.meta, id) && saved === digest(id, record.raw) ? record : null;
   } catch {
     return null;
   }
@@ -28,10 +36,7 @@ export async function independentRecord({ home, source, implementer, scope }, id
 
 export async function keepIndependent({ home, scope, implementer }, id, before, after) {
   if (!isChatId(implementer) || id.toLowerCase() === implementer.toLowerCase() || !after.raw ||
-      !after.raw.startsWith(before.raw ?? "") || after.meta?.id !== id ||
-      after.meta.forked_from_id || after.meta.parent_thread_id || after.meta.attached_to_thread_id ||
-      after.meta.forkedFromId || after.meta.parentThreadId || after.meta.attachedToThreadId ||
-      after.meta.source?.subagent) return false;
+      !after.raw.startsWith(before.raw ?? "") || !fromExec(after.meta, id)) return false;
   const turns = new Set(after.turns.map((turn) => turn.id));
   const previous = new Set(before.turns.map((turn) => turn.id));
   if (turns.has(null) || turns.size !== previous.size + 1 || previous.has(after.turns.at(-1).id)) return false;

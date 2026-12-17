@@ -47,12 +47,14 @@ export function reviewerLine(used) {
 export async function handoffState(status, issueStatus) {
   const incomplete = ({ problem }) => ["events_truncated", "not_an_issue_version", "repeated_user_request",
     "user_request_result_without_request", "user_request_result_mismatch"].includes(problem);
-  const blocked = (value) => value.diagnostics.some(incomplete) || value.user_requests.some((request) => request.blocking);
-  if (blocked(status) || status.diagnostics.some((item) => item.record === "issue-link" || item.problem === "repeated_issue_link")) return null;
+  const blocked = (value) => value.diagnostics.some(incomplete) ||
+    value.user_requests.some((request) => request.blocking) ||
+    value.events.some((event) => event.trusted && !event.used && event.records.includes("user-request"));
+  if (blocked(status) || status.diagnostics.some((item) => (!item.event && item.record === "issue-link") || item.problem === "repeated_issue_link")) return null;
   const versions = [];
   for (const { issue, scope } of status.target.issue_links) {
     const linked = await issueStatus(issue);
-    if (linked.next === "user" || !linked.target.issue_version || blocked(linked)) return null;
+    if (!linked || linked.next === "user" || !linked.target.issue_version || blocked(linked)) return null;
     versions.push([issue, scope, linked.target.issue_version, linked.target.state, linked.user_requests]);
   }
   return JSON.stringify([versions, status.user_requests]);
@@ -369,8 +371,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return null;
   };
 
-  let handoff;
-  const readHandoff = (status) => handoffState(status, async (number) => (await readIssue(gh, { ...fixed, number })).status);
+  const readLinkedIssue = async (number) => (await readIssue(gh, { ...fixed, number })).status;
   const steps = async () => {
     const choice = await readSearchChoice(name, { home });
     const read = () => readPullRequest(gh, fixed, { projectChat, search: choice });
@@ -379,9 +380,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (early) {
       return answer(...early);
     }
+    let handoff = null;
     if (launch.implementer) {
-      handoff = await readHandoff(status);
-      if (handoff === null) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
+      const version = await handoffState(status, readLinkedIssue);
+      if (version === null) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
+      handoff = { version, links: status.target.issue_links };
     }
     const search = status.web_search;
     const source = fetchFrom ?? snapshot.pr.clone_url;
@@ -400,14 +403,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
+      finished = await run({ snapshot, handoff, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, model, source, root, read, mustName }) => {
+  const run = async ({ snapshot, handoff, search, model, source, root, read, mustName }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -616,9 +619,16 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // without having seen it.
     let late;
     try {
+      // Read the original links first. A push or PR decision during those
+      // requests must be caught by the final PR read, before posting. A
+      // newly linked Issue has no entry here and invalidates this request.
+      const refreshed = new Map();
+      for (const { issue } of handoff?.links ?? []) {
+        refreshed.set(issue, await readLinkedIssue(issue));
+      }
       const current = await read();
       late = mismatch(current, "after_review");
-      if (!late && launch.implementer && (await readHandoff(current.status)) !== handoff) {
+      if (!late && handoff && (await handoffState(current.status, (issue) => refreshed.get(issue))) !== handoff.version) {
         late = ["stale", { reason: "handoff_changed", stage: "after_review" }];
       }
     } catch (error) {
