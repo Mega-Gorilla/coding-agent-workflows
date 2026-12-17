@@ -5,6 +5,7 @@ import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { askPullRequestChat, askProjectChat, deletePullRequestChat, keepInNote, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
+import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { keepIndependent } from "../../skills/dev-cycle/scripts/lib/independence.mjs";
 import { readProjectChatId, readPullRequestChat, removeProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
@@ -973,4 +974,73 @@ test("a guarded PR never approves a fresh Claude-initiated review without a chat
     assert.equal(result.reason, "independence_changed", JSON.stringify(result));
     assert.equal(c.gh.posted.length, 1);
     assert.equal((await c.status()).next, "review");
+  }));
+
+async function afterMerge(c) {
+  c.world.state = "closed";
+  c.world.merged = true;
+  const reportFile = join(c.directory, "report.md");
+  await writeFile(reportFile, "merged 7\n");
+  const { home, source, tmpRoot } = c;
+  return (gh = c.gh) => close(gh, { target: { number: 7 }, reportFile }, { home, source, tmpRoot });
+}
+
+test("close refuses a legacy project chat after a guarded PR changes installations", () =>
+  lab(async (c) => {
+    await switchHome(c);
+    const finish = await afterMerge(c);
+    const old = await readProjectChatId(REPOSITORY, options(c));
+    const first = await finish();
+    assert.equal(first.report.reason, "independence_unverified", JSON.stringify(first));
+    assert.equal(first.result, "partial");
+    assert.deepEqual(await readProjectChatId(REPOSITORY, options(c)), old);
+
+    assert.equal((await c.calls()).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+  }));
+
+test("close refuses to delete the implementation chat recorded in a legacy PR note", () =>
+  lab(async (c) => {
+    // The guarded answer is on the second page of the discussion.
+    for (let i = 0; i < 100; i++) c.world.comment("update " + i, { user: { login: "outsider", type: "User" } });
+    await switchHome(c);
+    const finish = await afterMerge(c);
+    await removeProjectChat(REPOSITORY, options(c));
+    assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: PROJECT_CHAT }), options(c)));
+    const before = await readPullRequestChat(REPOSITORY, 7, options(c));
+    const result = await finish();
+    assert.equal(result.report.result, "skipped");
+    assert.equal(result.temporary_chat.reason, "independence_unverified", JSON.stringify(result));
+    assert.equal(result.result, "partial");
+    assert.deepEqual(await readPullRequestChat(REPOSITORY, 7, options(c)), before);
+    assert.equal((await c.calls()).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+  }));
+
+test("close checks each protected chat separately and retries only the missing step", () =>
+  lab(async (c) => {
+    await switchHome(c);
+    const { implementer: _, ...claude } = options(c);
+    assert.equal((await askPullRequestChat(claude)).result, "ok");
+    const finish = await afterMerge(c);
+    const first = await finish();
+    assert.equal(first.report.reason, "independence_unverified", JSON.stringify(first));
+    assert.equal(first.temporary_chat.result, "deleted");
+    await removeProjectChat(REPOSITORY, options(c));
+    assert.equal((await askProjectChat({ ...claude, create: true })).registered, true);
+    const second = await finish();
+    assert.equal(second.report.result, "sent", JSON.stringify(second));
+    assert.equal(second.temporary_chat.result, "already_deleted");
+    assert.equal(second.result, "done");
+    assert.equal((await finish()).report.result, "already_sent");
+    const calls = (await c.calls()).filter(({ args }) => args.includes("resume") || args.includes("delete"));
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every(({ args }) => !args.includes(PROJECT_CHAT)));
+  }));
+
+test("close starts neither step if the PR discussion cannot be read", () =>
+  lab(async (c) => {
+    const finish = await afterMerge(c);
+    const broken = (args, options) => args.at(-1).includes("issues/7/comments")
+      ? { code: 1, stdout: "", stderr: "gh: Server Error (HTTP 502)" } : c.gh(args, options);
+    await assert.rejects(finish(broken), { code: "github" });
+    assert.equal((await c.calls()).length, 0);
   }));

@@ -242,7 +242,13 @@ function readRecords(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics, decisions, basis, unverified, protectedPost };
+  return { events, records, diagnostics, decisions, basis, unverified, guarded: protectedPost || records.some((record) => record.guarded) };
+}
+
+// A missing page could hide the protected review. In that case only
+// chats with independent evidence can be used or deleted.
+export function requiresIndependentChats(discussion) {
+  return discussion.events_truncated || readRecords(discussion).guarded;
 }
 
 // The records the status is decided from, oldest first: one per trusted post
@@ -995,7 +1001,7 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
 
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {}, guarded = false } = {}) {
   const head = snapshot.pr.head_sha;
-  const { events, records, diagnostics, decisions, basis, unverified: unplaced, protectedPost } = readRecords(snapshot);
+  const { events, records, diagnostics, decisions, basis, unverified: unplaced, guarded: protectedPR } = readRecords(snapshot);
   const of = (type) => records.filter((record) => record.type === type);
   // Answers that cannot be placed and came after the record in effect.
   const unverifiedAfter = (type, record) => unplaced.filter((item) => item.type === type && (!record || after(item, record)));
@@ -1037,7 +1043,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const closing = closingIssues(snapshot);
 
   // Keep the same checks if the other implementation agent takes over.
-  guarded ||= protectedPost || records.some((record) => record.guarded);
+  guarded ||= protectedPR;
   const request = requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified });
   const recheck = (type, side, latest) => {
     if (!guarded || !side) return [];

@@ -62,7 +62,10 @@ function gh(pulls) {
     if (args[0] === "repo") {
       return { code: 0, stdout: `${REPOSITORY}\n`, stderr: "" };
     }
-    const value = pulls[args.at(-1)];
+    const path = args.at(-1);
+    const empty = ["issues/7/comments", "pulls/7/reviews", "pulls/7/comments"]
+      .some((endpoint) => path === `repos/${REPOSITORY}/${endpoint}?per_page=100&page=1`);
+    const value = pulls[path] ?? (empty ? [] : undefined);
     return value === undefined ? { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" } : { code: 0, stdout: JSON.stringify(value), stderr: "" };
   };
   fake.calls = calls;

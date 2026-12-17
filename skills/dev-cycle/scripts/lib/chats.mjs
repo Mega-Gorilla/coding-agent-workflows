@@ -686,7 +686,7 @@ export async function deletePullRequestChat({ repository, number, home = bridgeH
 }
 
 // The same, for a caller that already holds the lock of the pull request.
-export async function deleteNotedChat({ repository, number, implementer, home = bridgeHome(), now = () => new Date(), source, platform, run, timeoutMs = DELETE_TIMEOUT_MS }) {
+export async function deleteNotedChat({ repository, number, implementer, requireIndependent = false, home = bridgeHome(), now = () => new Date(), source, platform, run, timeoutMs = DELETE_TIMEOUT_MS }) {
   const { entry, problem } = await readPullRequestChat(repository, number, { home });
   const remains = earlierChat(entry);
   if (entry?.deleted_at) {
@@ -706,7 +706,7 @@ export async function deleteNotedChat({ repository, number, implementer, home = 
     return { result: "not_deleted", reason: project.registered ? "is_project_chat" : project.problem, earlier_chat_may_remain: remains };
   }
   const guard = { home, source, implementer, scope: repository + "#" + number, protectedChat: entry.independence_required };
-  if (await requiresIndependence(guard, entry.chat_id) && !(await independentRecord(guard, entry.chat_id))) {
+  if ((requireIndependent || await requiresIndependence(guard, entry.chat_id)) && !(await independentRecord(guard, entry.chat_id))) {
     return { result: "not_deleted", ...UNVERIFIED, earlier_chat_may_remain: remains };
   }
   let result;

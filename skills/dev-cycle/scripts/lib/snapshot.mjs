@@ -269,6 +269,28 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
   const mergeBase = baseSha ? await collectMergeBase(gh, repository, baseSha, pr.head_sha) : null;
 
   const files = await apiList(gh, `repos/${repository}/pulls/${number}/files`);
+  const discussion = await collectDiscussion(gh, repository, number, pr.author);
+  const closing = await collectClosing(gh, { owner, repo, number }, pull);
+
+  return {
+    pr,
+    base_sha: baseSha,
+    merge_base_sha: mergeBase,
+    files: {
+      paths: files.items.flatMap((item) => [item.filename, item.previous_filename].filter(Boolean)),
+      // GitHub lists at most 3,000 files of a pull request, so reaching the
+      // last page does not prove that the list is whole. It is complete only
+      // when it has as many entries as the pull request says it changed.
+      complete: !files.truncated && Number.isInteger(pull.changed_files) && files.items.length === pull.changed_files,
+    },
+    ...discussion,
+    closing,
+  };
+}
+
+// Also used after a merge, when the base branch and the diff no longer
+// matter. All three kinds of posts can affect a review's request ID.
+export async function collectDiscussion(gh, repository, number, author) {
   const comments = await apiList(gh, `repos/${repository}/issues/${number}/comments`);
   const reviews = await apiList(gh, `repos/${repository}/pulls/${number}/reviews`);
   const inline = await apiList(gh, `repos/${repository}/pulls/${number}/comments`);
@@ -285,34 +307,21 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
 
   const permissions = {};
   const logins = new Set(events.map((item) => item.author).filter(Boolean));
-  if (pr.author) {
-    logins.add(pr.author);
+  if (author) {
+    logins.add(author);
   }
   for (const name of logins) {
     permissions[name] = await pushPermission(gh, repository, name);
   }
 
   const editSource = await markEdits(gh, events);
-  const closing = await collectClosing(gh, { owner, repo, number }, pull);
-
   return {
     repository,
     number,
-    pr,
-    base_sha: baseSha,
-    merge_base_sha: mergeBase,
-    files: {
-      paths: files.items.flatMap((item) => [item.filename, item.previous_filename].filter(Boolean)),
-      // GitHub lists at most 3,000 files of a pull request, so reaching the
-      // last page does not prove that the list is whole. It is complete only
-      // when it has as many entries as the pull request says it changed.
-      complete: !files.truncated && Number.isInteger(pull.changed_files) && files.items.length === pull.changed_files,
-    },
     events,
     events_truncated: comments.truncated || reviews.truncated || inline.truncated,
     permissions,
     edit_source: editSource,
-    closing,
   };
 }
 
