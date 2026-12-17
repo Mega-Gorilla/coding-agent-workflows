@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { askAppServer, whyNotEnded } from "./appserver.mjs";
 import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
-import { independentRecord, keepIndependent, UNVERIFIED } from "./independence.mjs";
+import { independentRecord, keepIndependent, requiresIndependence, UNVERIFIED } from "./independence.mjs";
 import { withLock } from "./lock.mjs";
 import { outsideTools } from "./outside.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
@@ -283,7 +283,7 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
 // the model that answered ({ model, reasoning_effort }, or null when the
 // record does not say so for this run). `unnoted: true` is what
 // `noteAfterRun` returns.
-async function runChat({ home, scope, implementer, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+async function runChat({ home, scope, implementer, protectedChat, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const notStarted = (reason, why) => ({ ok: false, chat_id: null, reason, detail: why, events: "" });
   const why = resumeId === null ? null : await whyNotToAsk(resumeId, { home });
   if (why !== null) {
@@ -291,7 +291,8 @@ async function runChat({ home, scope, implementer, now = () => new Date(), reque
   }
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
-  const guard = { home, source, implementer, scope };
+  const guard = { home, source, implementer, protectedChat, scope };
+  const required = resumeId === null ? Boolean(implementer) : await requiresIndependence(guard, resumeId);
   const unverified = () => notStarted(UNVERIFIED.reason, UNVERIFIED.detail);
   let before = { turns: [] };
   let result;
@@ -300,7 +301,7 @@ async function runChat({ home, scope, implementer, now = () => new Date(), reque
     if (refusal !== null) {
       return notStarted(refusal.reason, refusal.detail);
     }
-    if (resumeId !== null && implementer) {
+    if (resumeId !== null && required) {
       before = await independentRecord(guard, resumeId);
       if (!before) return unverified();
     } else if (resumeId !== null && record) {
@@ -355,11 +356,17 @@ async function runChat({ home, scope, implementer, now = () => new Date(), reque
   }
   const loggedMessage = hideChatId(lastMessage, chatId);
   const outcome = { ok: true, chat_id: chatId, last_message: lastMessage, logged_message: loggedMessage, mentions_chat: loggedMessage !== lastMessage, events };
-  if (record || implementer) {
-    const kept = await chatRecord(chatId, source, Boolean(implementer));
-    if (implementer && !(await keepIndependent(guard, chatId, before, kept))) {
+  // A fresh Claude-initiated exec can establish the same evidence. Never
+  // bootstrap it from a legacy resume, whose previous turns are unknown.
+  const track = required || resumeId === null;
+  const kept = track || record ? await chatRecord(chatId, source, track) : null;
+  if (track) {
+    outcome.protectedChat = await keepIndependent(guard, chatId, before, kept);
+    if (required && !outcome.protectedChat) {
       return notStarted("independence_changed", "cannot verify one independent turn in the chat record");
     }
+  }
+  if (record || implementer) {
     const ranWith = modelOfRun(before, kept);
     outcome.shown = kept.problem ? { problem: kept.problem } : { texts: kept.texts };
     const moved = movedTo(result.stdout);
@@ -426,14 +433,15 @@ export function chatFolder(path, homes) {
 // in `cwd` whether it still has the chat. An answer that is not understood
 // does not say that it has.
 export async function whyNoProjectChat({ repository, cwd, implementer, home = bridgeHome(), source, platform, run }) {
-  const { chatId, revision, problem } = await readProjectChatId(repository, { home });
+  const { chatId, revision, problem, protectedChat } = await readProjectChatId(repository, { home });
   if (problem) {
     return unreadableNote(problem);
   }
   if (chatId === null) {
     return { ...NOT_REGISTERED, revision };
   }
-  if (implementer && !(await independentRecord({ home, source, implementer, scope: repository }, chatId))) {
+  const guard = { home, source, implementer, scope: repository, protectedChat };
+  if (await requiresIndependence(guard, chatId) && !(await independentRecord(guard, chatId))) {
     return { ...UNVERIFIED, revision };
   }
   const why = await whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run });
@@ -563,13 +571,13 @@ export async function askProjectChat({ repository, request, search, read = [], h
         return failed(outcome, { project_chat: outcome.chat_id === null ? "none" : mode, registered: false });
       }
       const value = answered(outcome, { project_chat: mode });
-      const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing, revision })));
+      const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing, revision, protectedChat: outcome.protectedChat })));
       return { ...value, registered };
     };
     if (current.chatId === null) {
       return start(current, "new");
     }
-    const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId }), waiting);
+    const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId, protectedChat: current.protectedChat }), waiting);
     if (resumed.busy) {
       return PROJECT_CHAT_BUSY;
     }
@@ -626,7 +634,7 @@ export async function askNotedChat({ repository, number, request, search, read =
     }
     const noted = entry && isChatId(entry.chat_id) ? entry.chat_id : null;
     if (noted !== null && !replace) {
-      const outcome = await runChat({ ...launch, scope: repository + '#' + number, home, now, request, read, cwd, search, resumeId: noted });
+      const outcome = await runChat({ ...launch, scope: repository + '#' + number, home, now, request, read, cwd, search, resumeId: noted, protectedChat: entry.independence_required });
       if (outcome.reason === "unexpected_chat") {
         // Codex started another chat instead. It is not used, and the note
         // says that a chat the helper does not track may remain.
@@ -646,6 +654,7 @@ export async function askNotedChat({ repository, number, request, search, read =
         number,
         (current) => ({
           chat_id: droppedId ? null : outcome.chat_id,
+          ...(outcome.protectedChat || launch.implementer ? { independence_required: true } : {}),
           created_at: now().toISOString(),
           earlier_chat_may_remain: Boolean(droppedId || earlierChatMayRemain || isChatId(current?.chat_id) || current?.earlier_chat_may_remain),
         }),
@@ -696,7 +705,8 @@ export async function deleteNotedChat({ repository, number, implementer, home = 
   if (project.registered || project.problem) {
     return { result: "not_deleted", reason: project.registered ? "is_project_chat" : project.problem, earlier_chat_may_remain: remains };
   }
-  if (implementer && !(await independentRecord({ home, source, implementer, scope: repository + "#" + number }, entry.chat_id))) {
+  const guard = { home, source, implementer, scope: repository + "#" + number, protectedChat: entry.independence_required };
+  if (await requiresIndependence(guard, entry.chat_id) && !(await independentRecord(guard, entry.chat_id))) {
     return { result: "not_deleted", ...UNVERIFIED, earlier_chat_may_remain: remains };
   }
   let result;

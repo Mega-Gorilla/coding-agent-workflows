@@ -46,6 +46,7 @@ function carriedFindings(value) {
 }
 
 const FIELDS = {
+  handoff_sha: (value) => (/^[0-9a-f]{64}$/.test(value) ? null : "must be a lowercase SHA-256 digest"),
   kind: (value) => (value in KINDS ? null : `must be one of ${Object.keys(KINDS).join(", ")}`),
   head_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
   base_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
@@ -69,7 +70,7 @@ const REQUIRED = {
   consistency: ["kind", "head_sha", "base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
 };
 // Fields a request may leave out. Without `carried_findings`, it carries none.
-const OPTIONAL = ["carried_findings"];
+const OPTIONAL = ["carried_findings", "handoff_sha"];
 
 // A file saved by a Windows editor may start with a byte order mark.
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -129,6 +130,7 @@ export function parseRequest(text) {
   }
   return {
     kind: data.kind,
+    ...(data.handoff_sha ? { handoff_sha: data.handoff_sha } : {}),
     head_sha: data.head_sha,
     base_sha: data.base_sha ?? null,
     merge_base_sha: data.merge_base_sha ?? null,

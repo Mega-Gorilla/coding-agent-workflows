@@ -220,7 +220,8 @@ async function projectChatEntry(repository, home) {
   }
   const { repositories, revision } = marked.value;
   const entry = whenUnderstood(() => registeredId(repositories, repository), { revision });
-  return entry.failed ?? { chatId: entry.value, revision };
+  const guarded = repositories[repository.toLowerCase()]?.independence_required;
+  return entry.failed ?? { chatId: entry.value, revision, ...(guarded ? { protectedChat: true } : {}) };
 }
 
 // Returns { registered, revision } or { registered: false, problem } (with
@@ -272,7 +273,7 @@ export async function isProjectChat(chatId, { home = bridgeHome() } = {}) {
 // `replacing` (an id, or null for none) and has not been changed since the
 // mark `revision` that was read with it, so that what the user registered or
 // removed meanwhile is kept. It never settles a chat: only the user does that.
-export async function writeProjectChat(repository, chatId, { home = bridgeHome(), now = () => new Date(), replacing, revision } = {}) {
+export async function writeProjectChat(repository, chatId, { home = bridgeHome(), now = () => new Date(), replacing, revision, protectedChat = false } = {}) {
   if (!isChatId(chatId)) {
     throw new RegistryError("invalid_chat_id", "the chat id must be a UUID, as Codex prints it");
   }
@@ -310,7 +311,7 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
     if (Object.values(temporary?.pull_requests ?? {}).some((entry) => typeof entry?.chat_id === "string" && entry.chat_id.toLowerCase() === normalized)) {
       throw new RegistryError("chat_is_temporary", "this chat is noted as the temporary chat of a pull request and cannot be the project chat");
     }
-    const next = changed(note, repositories, repository, { chat_id: normalized, registered_at: now().toISOString(), ...(replacing === undefined ? {} : { started_by_helper: true }) });
+    const next = changed(note, repositories, repository, { chat_id: normalized, registered_at: now().toISOString(), ...(replacing === undefined ? {} : { started_by_helper: true }), ...(protectedChat ? { independence_required: true } : {}) });
     await settled();
     await writeNote(home, PROJECT_NOTE, next);
     return { changed: true };

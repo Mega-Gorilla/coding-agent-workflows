@@ -18,10 +18,10 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.previous_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
 | header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.previous_review`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
-| 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. When `state_reasons` has `merge_base_changed`: the whole diff again, because a change of the base branch changed what the pull request holds; name the merge base the last review named and the one now. With `review_scope_unknown`: the whole diff again, because the last review does not say which diff its decision was for. Which diff the reviewer reads is the helper's to say, in its note |
+| 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. Claude Code only. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. For a Codex implementer always request the full PR diff, including after cleanup. When `state_reasons` has `merge_base_changed`: the whole diff again, because a change of the base branch changed what the pull request holds; name the merge base the last review named and the one now. With `review_scope_unknown`: the whole diff again, because the last review does not say which diff its decision was for. Which diff the reviewer reads is the helper's to say, in its note |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
 | original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
-| terms this review goes by | The same, with what a rework changed. Take a change over only once a review agreed to it or the user decided it, and it is carried out; until then the original stands |
+| terms this review goes by | For a Codex implementer require explicit user authorization for changes to the terms and evidence of implementation. For Claude Code take a change over only once a review agreed to it or the user decided it, and it is carried out. Until then the original stands |
 | what a rework changed | 「見直しの記録」 in the Issue, and the responses: what was proposed, agreed on, and carried out |
 | 直す Issue | The Issue that your proposal names, with the version it names: `target.issue_version` and `target.issue_version_without_body` from the `status` of that Issue, as you read them for the proposal (Rework in the Skill). Never a date or the ID of a comment: a version follows the title, the body, the plans, and the decisions of the user recorded on the Issue. 「なし」 when the proposal names none |
 | 実装担当が決めたこと | What you decided yourself since the last review, with the reason, as you wrote it into your responses or into the comment on a change the user asked for (Decisions, in the Skill). For one that bears on a dispute with the reviewer, also the finding ID, how many times your answer was refused, `changes_requested_in_a_row`, and the gist of the new evidence that each side gave in the latest round, or 「なし」: the reviewer judges from them whether you and the reviewer did not agree. A chat that did not see the dispute, such as a new one, has nothing else to go by. 「なし」 when there is nothing |
@@ -48,6 +48,10 @@ The reviewer judges only what the request names. So put every finding that is st
 - The ID of a finding from another workflow than the one in the header means nothing in this one. Give it the next free ID, and name the post it came from in 「根拠」.
 - `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, those in `passed_over`, and those still open in `unverified_answers`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas with no space after a comma, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), and one that breaks these ID rules is `stale` too (`carried_id_conflict`). No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2) before Codex starts. An answer that does not name each of their IDs is not posted.
 
+## Implementation role and version
+
+Name the actual implementation agent in both templates. When Codex implements, before drafting take `status <PR> --codex-implementer` and follow [Handoff](codex-implementation.md). In both headers add `handoff_sha: <handoff.sha>` before the closing line. List each `handoff.issues` number, scope and issue_version in the request. Rebuild a changed request from the current records. Claude Code omits this header field.
+
 ## Code review
 
 Use this for the first review and for every re-review.
@@ -71,6 +75,8 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 ## 対象
 
 - <owner/name> の PR #<番号>: <題名>
+- 実装担当: <Claude Code または Codex>
+- 関連 Issue: <番号、範囲、版。なければ「なし」>
 - HEAD: <完全な SHA>、base: <ブランチ名>
 - 回: <最初のレビュー／再レビュー（前回の版は SHA）／承認後の整理の確認>
 - 依頼する範囲: <この回に確かめてほしい範囲>
@@ -83,10 +89,10 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 | --- | --- |
 | <元の文のまま> | <「元のまま」、変更後の文、「対象外（移した先の Issue）」のどれか> |
 
-判定には、右の列の条件を使ってください。元の条件と違うものは、見直しで変えた条件です。対象外にした条件は、満たしていなくても指摘にしないでください。ただし、合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。チェックアウトの内容と合わない変更も同じです。
+判定には、右の列の条件を使ってください。元の条件と違うものは、見直しで変えた条件です。対象外にした条件は、満たしていなくても指摘にしないでください。実装担当が Codex の場合、ユーザーの明示判断の根拠と反映した場所が両方そろわなければ、元の条件で判定してください。Claude Code の場合は、合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。チェックアウトの内容と合わない変更も同じです。
 
 - 実際の使い方: <動かす環境、使う人、渡される入力、前の質問への答え>
-- 見直しで変えたこと: <変更前、変更後、理由、合意したレビューかユーザーの決定、反映したコミットと Issue。なければ「なし」>
+- 見直しで変えたこと: <変更前、変更後、理由、ユーザーの明示判断の根拠（Claude Code は合意したレビューも可）、反映したコミットと Issue。なければ「なし」>
 
 ## この変更
 
@@ -213,6 +219,8 @@ The section 「テストの実行」 tells the reviewer to check the change with
 
 ### After a cleanup
 
+For Codex implementation keep the ordinary full review and check behavior preservation as well. Only Claude Code applies the following narrowing.
+
 When `cleanup.record` is the only change since the approval (its `before_head_sha` is the approved SHA and its `after_head_sha` is the current HEAD), and the approval was for the merge base there is now (`review.merge_base_sha` is `target.merge_base_sha`, and not null), narrow the review. Replace 「この変更」 and step 3 of 進め方:
 
 ```markdown
@@ -285,6 +293,8 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 ## 対象
 
 - <owner/name> の PR #<番号>: <題名>
+- 実装担当: <Claude Code または Codex>
+- 関連 Issue: <番号、範囲、版。なければ「なし」>
 - HEAD: <完全な SHA>
 - base: <ブランチ名> の <完全な SHA>
 
@@ -301,9 +311,9 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 | --- | --- |
 | <元の文のまま> | <「元のまま」、変更後の文、「対象外（移した先の Issue）」のどれか> |
 
-判定には、右の列の条件を使ってください。元の条件と違うものは、見直しで変えた条件です。対象外にした条件は、満たしていなくても指摘にしないでください。ただし、合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。チェックアウトの内容と合わない変更も同じです。
+判定には、右の列の条件を使ってください。元の条件と違うものは、見直しで変えた条件です。対象外にした条件は、満たしていなくても指摘にしないでください。実装担当が Codex の場合、ユーザーの明示判断の根拠と反映した場所が両方そろわなければ、元の条件で判定してください。Claude Code の場合は、合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。チェックアウトの内容と合わない変更も同じです。
 
-- 見直しで変えたこと: <変更前、変更後、理由、合意したレビューかユーザーの決定、反映したコミットと Issue。なければ「なし」>
+- 見直しで変えたこと: <変更前、変更後、理由、ユーザーの明示判断の根拠（Claude Code は合意したレビューも可）、反映したコミットと Issue。なければ「なし」>
 
 ## この PR がしたこと
 

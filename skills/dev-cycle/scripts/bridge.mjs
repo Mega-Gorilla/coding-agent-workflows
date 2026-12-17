@@ -24,6 +24,7 @@ import { cleanup } from "./lib/cleanup.mjs";
 import { close } from "./lib/close.mjs";
 import { createStopper, runProcess } from "./lib/codex.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
+import { handoffState } from "./lib/handoff.mjs";
 import { readIssue, readPullRequest } from "./lib/read.mjs";
 import { bridgeHome, isChatId, isRevision, readProjectChat, RegistryError, removeProjectChat, writeProjectChat } from "./lib/registry.mjs";
 import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
@@ -43,7 +44,7 @@ const USAGE = [
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
   "       node bridge.mjs cleanup",
-  "       For Codex implementation append --codex-implementer to project-chat, review and close.",
+  "       For Codex implementation append --codex-implementer to status, project-chat, review and close.",
 ].join("\n");
 
 const COMMANDS = ["status", "check", "project-chat", "review", "close", "cleanup"];
@@ -210,7 +211,7 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
 // after its schema.
 const withSkillVersion = async ({ schema, ...result }, read = readSkillVersion) => ({ schema, skill: await read(), ...result });
 
-export async function status(gh, { target, repository }, { projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion } = {}) {
+export async function status(gh, { target, repository }, { implementer, projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion } = {}) {
   let { owner, repo } = target;
   if (!owner) {
     ({ owner, repo } = repository ?? parseRepository(await currentRepository(gh)));
@@ -224,6 +225,9 @@ export async function status(gh, { target, repository }, { projectChat = readPro
   }
   const name = `${owner}/${repo}`;
   const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) });
+  if (implementer) {
+    read.status.handoff = await handoffState(read, (number) => readIssue(gh, { ...fixed, number }));
+  }
   return withSkillVersion(read.status, skillVersion);
 }
 
@@ -245,7 +249,7 @@ async function run(gh, parsed, launch) {
   if (parsed.command === "review") {
     return review(gh, parsed, launch);
   }
-  return status(gh, parsed);
+  return status(gh, parsed, { implementer: launch.implementer });
 }
 
 // What tells a run on Windows to stop: Ctrl+C, Ctrl+Break, and the console
@@ -290,7 +294,7 @@ export async function main(argv, { stopper = createStopper(), gh = createGh({ st
     const guarded = argv.includes("--codex-implementer");
     const parsed = parseArguments(guarded ? argv.toSpliced(argv.indexOf("--codex-implementer"), 1) : argv);
     const usesChats = ["review", "project-chat", "close"].includes(parsed.command);
-    if (guarded && !usesChats) throw new UsageError("only review, project-chat and close take --codex-implementer");
+    if (guarded && !usesChats && parsed.command !== "status") throw new UsageError("only status, review, project-chat and close take --codex-implementer");
     if (guarded || (usesChats && process.env.CODEX_THREAD_ID && startedDirectly())) {
       if (!isChatId(process.env.CODEX_THREAD_ID)) throw new UsageError("Codex implementation needs CODEX_THREAD_ID");
       launch.implementer = process.env.CODEX_THREAD_ID;

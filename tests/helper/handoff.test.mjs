@@ -7,14 +7,19 @@ import { test } from "node:test";
 import { askPullRequestChat, askProjectChat, deletePullRequestChat, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { keepIndependent } from "../../skills/dev-cycle/scripts/lib/independence.mjs";
 import { readPullRequestChat, removeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
-import { handoffState } from "../../skills/dev-cycle/scripts/lib/review.mjs";
+import { handoffState } from "../../skills/dev-cycle/scripts/lib/handoff.mjs";
 import { readIssue } from "../../skills/dev-cycle/scripts/lib/read.mjs";
-import { marker, userRequest } from "./fixtures.mjs";
+import { marker, userResult, userRequest } from "./fixtures.mjs";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
 const implementer = "aaaaaaaa-aaaa-4bbb-8ccc-dddddddddddd";
 const options = ({ home, source, tmpRoot }) => ({ repository: REPOSITORY, number: 7, home, source, tmpRoot, cwd: tmpRoot, implementer, request: "check", search: "disabled" });
+
+async function guarded(c, kind = "code", fields = {}, through = c.gh) {
+  const { handoff } = await c.status({ implementer }, through);
+  return c.request(kind, { handoff_sha: handoff.sha, ...fields });
+}
 
 test("Codex handoff keeps an unknown project registration and refuses even a code review", () =>
   lab(async (c) => {
@@ -23,7 +28,7 @@ test("Codex handoff keeps an unknown project registration and refuses even a cod
       assert.equal((await whyNoProjectChat({ ...opts, implementer: id })).reason, "independence_unverified");
       assert.equal((await askProjectChat({ ...opts, implementer: id, create: true })).reason, "independence_unverified");
     }
-    const result = await c.run(await c.request(), "code", { implementer });
+    const result = await c.run(await guarded(c), "code", { implementer });
     assert.equal(result.reason, "independence_unverified");
     assert.equal(c.world.comments.length, 0);
     assert.equal((await c.calls()).filter((call) => call.args.includes("exec")).length, 0);
@@ -34,7 +39,7 @@ test("guarded review posts only once and refuses a chat that changed between run
     const opts = options(c);
     await removeProjectChat(REPOSITORY, opts);
     await c.answers();
-    const file = await c.request();
+    const file = await guarded(c);
     const first = await c.run(file, "code", { implementer });
     assert.equal(first.result, "posted", JSON.stringify(first));
     assert.equal((await c.run(file, "code", { implementer })).result, "duplicate");
@@ -59,7 +64,7 @@ test("an unverified temporary chat is replaced with a full independent review, n
     await c.answers();
     await askPullRequestChat({ ...opts, implementer: undefined });
     const old = (await readPullRequestChat(REPOSITORY, 7, opts)).entry.chat_id;
-    const result = await c.run(await c.request(), "code", { implementer: old });
+    const result = await c.run(await guarded(c), "code", { implementer: old });
     assert.equal(result.result, "posted", JSON.stringify(result));
     assert.equal(result.chat, "replaced");
     assert.equal(result.diff.required, "full");
@@ -97,19 +102,21 @@ test("reject inherited conversation metadata and extra turns on new and resumed 
 }));
 
 test("linked Issue waits and refusals take precedence over PR followup, and changed terms invalidate the read", async () => {
-  const pr = { next: "followup", target: { issue_links: [{ issue: 81, scope: "partial" }] }, user_requests: [], events: [], diagnostics: [] };
+  const pr = { pr_trust: { trusted: true }, next: "followup", target: { issue_links: [{ issue: 81, scope: "partial" }] }, user_requests: [], events: [], diagnostics: [] };
   const issue = { events: [], diagnostics: [], target: { issue_version: "v1", state: "open" }, user_requests: [] };
+  const snapshot = { events: [], pr: {} };
+  const assess = (status) => handoffState({ status: pr, snapshot }, () => status && { status, snapshot });
   for (const state of ["waiting", "declined"]) {
-    assert.equal(await handoffState(pr, async () => ({ ...issue, next: "user", user_requests: [{ state, blocking: true }] })), null);
+    assert.equal(await assess(({ ...issue, next: "user", user_requests: [{ state, blocking: true }] })), null);
   }
-  assert.equal(await handoffState(pr, async () => undefined), null);
-  const bad = { records: ["user-request"], used: false, trusted: false };
-  assert.notEqual(await handoffState(pr, async () => ({ ...issue, events: [bad] })), null);
-  assert.equal(await handoffState(pr, async () => ({ ...issue, events: [{ ...bad, trusted: true }] })), null);
-  const first = await handoffState(pr, async () => issue);
+  assert.equal(await assess(undefined), null);
+  const bad = { reasons: [], records: ["user-request"], used: false, trusted: false };
+  assert.notEqual(await assess(({ ...issue, events: [bad] })), null);
+  assert.equal(await assess(({ ...issue, events: [{ ...bad, trusted: true }] })), null);
+  const first = await assess(issue);
   assert.notEqual(first, null);
   issue.target.issue_version = "v2";
-  assert.notEqual(await handoffState(pr, async () => issue), first);
+  assert.notEqual((await assess(issue)).sha, first.sha);
 });
 
 // Exercise the normal GitHub reader with a change on each side of the link.
@@ -117,7 +124,6 @@ test("an Issue-only wait blocks launch, and a new decision or push during the fi
   lab(async (c) => {
     await removeProjectChat(REPOSITORY, options(c));
     await c.answers();
-    const file = await c.request();
     const link = marker("issue-link", { issue: 81, scope: "partial" });
     let wait = false;
     let push = false;
@@ -133,6 +139,7 @@ test("an Issue-only wait blocks launch, and a new decision or push during the fi
       return response;
     };
     const issue = await readIssue(through, { owner: "example", repo: "project", number: 81 });
+    const file = await guarded(c, "code", {}, through);
     const pending = c.world.comment(userRequest("waiting", { workflow_id: "none" }));
     c.world.comments.pop();
     wait = true;
@@ -178,11 +185,11 @@ test("Codex can resume after a pushed fix and re-review the same workflow under 
     await removeProjectChat(REPOSITORY, options(c));
     c.world.head = c.origin.previous;
     await c.answers("changes_requested");
-    const first = await c.run(await c.request(), "code", { implementer });
+    const first = await c.run(await guarded(c), "code", { implementer });
     assert.equal(first.result, "posted");
     c.world.head = c.origin.head;
     const reply = c.world.comment("修正しました。\n\nImplementer: Codex (model unknown)\n");
-    const file = await c.request("code", { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id });
+    const file = await guarded(c, "code", { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id });
     await c.answers("approved", { finding_statuses: "F1=resolved" });
     const second = await c.run(file, "code", { implementer });
     assert.equal(second.result, "posted", JSON.stringify(second));
@@ -206,7 +213,7 @@ test("an outside approval need not be used: the helper can obtain a fresh review
     assert.equal(status.next, "cleanup");
     assert.notEqual(status.request.outside_decision, "none");
     await c.answers("changes_requested");
-    const file = await c.request("code", { responds_to: status.request.responds_to });
+    const file = await guarded(c, "code", { responds_to: status.request.responds_to });
     const result = await c.run(file, "code", { implementer });
     assert.equal(result.result, "posted", JSON.stringify(result));
     assert.equal(result.decision, "changes_requested");
@@ -232,4 +239,191 @@ test("CLI rejects a missing implementation ID and guards the active chat even wi
       assert.equal(result.changed, false);
     }
     assert.equal((await c.calls()).length, 0);
+  }));
+
+test("resuming chat A after an outside approval B reads the full PR through C", () =>
+  lab(async (c) => {
+    await removeProjectChat(REPOSITORY, options(c));
+    c.world.head = c.origin.previous;
+    await c.answers();
+    assert.equal((await c.run(await guarded(c), "code", { implementer })).result, "posted");
+    c.world.head = c.origin.head;
+    c.world.comment(c.scope() + marker("review", {
+      workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: c.world.head, finding_statuses: "none",
+    }));
+    c.world.head = await c.origin.commit("feature", "cleanup.js", "// tidy\n");
+    const request = (await c.status()).request;
+    assert.notEqual(request.outside_decision, "none");
+    const next = request.code.workflow_id === "new" ? "33333333-3333-4333-8333-333333333333" : request.code.workflow_id;
+    await c.answers("approved", { workflow_id: next });
+    const file = await guarded(c, "code", { workflow_id: request.code.workflow_id, responds_to: request.responds_to });
+    const result = await c.run(file, "code", { implementer });
+    assert.equal(result.result, "posted", JSON.stringify(result));
+    assert.equal(result.chat, "resumed");
+    assert.equal(result.diff.required, "full");
+    assert.equal(result.diff.from, c.origin.base);
+  }));
+
+test("a decision from a verified outsider is ignored, a permission outage holds publication", () =>
+  lab(async (c) => {
+    await removeProjectChat(REPOSITORY, options(c));
+    await c.answers();
+    const file = await guarded(c);
+    const through = (args, options) => args.at(-1).endsWith("/collaborators/outsider/permission")
+      ? { code: 1, stdout: "{}", stderr: "gh: Service Unavailable (HTTP 503)" } : c.gh(args, options);
+    const result = await c.run(file, "code", {
+      implementer, through,
+      run: async (command, args, options) => {
+        const result = await runProcess(command, args, options);
+        if (args.includes("exec")) c.world.comment(userRequest("waiting"), { user: { login: "outsider", type: "User" } });
+        return result;
+      },
+    });
+    assert.equal(result.reason, "handoff_changed", JSON.stringify(result));
+    assert.equal(c.gh.posted.length, 0);
+    assert.equal((await c.status({ implementer }, through)).handoff, null);
+    assert.ok((await c.status({ implementer })).handoff);
+  }));
+
+test("a matching accepted repost clears only the corresponding malformed decision", () =>
+  lab(async (c) => {
+    const read = () => c.status({ implementer });
+    c.world.comment(userRequest("waiting"));
+    c.world.comment("\n" + userResult("decision"));
+    assert.equal((await read()).handoff, null);
+    c.world.comment(userResult("operation"));
+    assert.equal((await read()).handoff, null);
+    c.world.comment(userResult("decision"));
+    const fixed = await read();
+    assert.equal(fixed.user_requests[0].state, "answered");
+    assert.ok(fixed.handoff);
+    c.world.comment("\n" + userResult("decision", { required: "no" }));
+    assert.equal((await read()).handoff, null);
+  }));
+
+test("an explicit, trusted PR can proceed past only its own edited-body selection stop", async () => {
+  const pull = { number: 7, state: "open", scope: "partial", reasons: ["body_edited"] };
+  const common = { events: [], diagnostics: [], user_requests: [] };
+  const snapshot = { pr: {}, events: [] };
+  const status = { ...common, pr_trust: { trusted: true }, target: { number: 7, issue_links: [{ issue: 81, scope: "partial" }] } };
+  const linked = { ...common, next: "user", target: { issue_version: "v1" }, state_reasons: ["untrusted_open_pull_request"], pull_requests: { linked: [pull] } };
+  const read = () => handoffState({ status, snapshot }, () => ({ status: linked, snapshot }));
+  assert.ok(await read());
+  pull.number = 8;
+  assert.equal(await read(), null);
+  pull.number = 7;
+  pull.reasons.push("author_permission_unverified");
+  assert.equal(await read(), null);
+  pull.reasons.pop();
+  linked.user_requests = [{ blocking: true }];
+  assert.equal(await read(), null);
+});
+
+test("the draft binds linked Issue versions, PR terms and ordinary trusted Issue comments through post verification", () =>
+  lab(async (c) => {
+    await removeProjectChat(REPOSITORY, options(c));
+    await c.answers();
+    const link = marker("issue-link", { issue: 81, scope: "partial" });
+    let base = "main", body = link, terms = "terms";
+    const comments = [];
+    const through = async (args, options) => {
+      const path = args.at(-1).split("?")[0];
+      const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+      if (path.endsWith("/issues/81")) return ok({ state: "open", title: "Issue", body: terms });
+      if (path.endsWith("/issues/81/comments")) return ok(comments);
+      if (path.endsWith("/issues/81/timeline")) return ok([]);
+      if (path.endsWith("/branches/trunk")) return ok({ commit: { sha: c.world.base } });
+      const response = await c.gh(args, options);
+      if (!path.endsWith("/pulls/7")) return response;
+      const pr = JSON.parse(response.stdout);
+      return ok({ ...pr, body, base: { ...pr.base, ref: base } });
+    };
+    const read = () => c.status({ implementer }, through);
+    const draft = (await read()).handoff;
+    const issue = draft.issues[0];
+    assert.equal(issue.issue, 81);
+    assert.equal(issue.scope, "partial");
+    const file = await guarded(c, "code", {}, through);
+    for (const request of [await c.request(), file]) {
+      if (request === file) terms = "new";
+      const stale = await c.run(request, "code", { implementer, through });
+      assert.equal(stale.reason, "handoff_changed");
+      assert.equal(stale.stage, "before_review");
+    }
+    assert.equal((await c.calls()).length, 0);
+    terms = "terms";
+    const add = (text) => {
+      c.world.comment(text);
+      comments.push(c.world.comments.pop());
+    };
+    for (const change of [() => { base = "trunk"; }, () => { body += "\nChanged"; }, () => add("判断を撤回します")]) {
+      const result = await c.run(file, "code", {
+        implementer, through,
+        run: async (command, args, options) => {
+          const result = await runProcess(command, args, options);
+          if (args.includes("exec")) change();
+          return result;
+        },
+      });
+      assert.equal(result.reason, "handoff_changed", JSON.stringify(result));
+      assert.equal(result.stage, "after_review");
+      base = "main";
+      body = link;
+      comments.length = 0;
+    }
+    assert.equal(c.gh.posted.length, 0);
+    c.world.beforePost = () => add(userRequest("waiting", { workflow_id: "none", head_sha: issue.issue_version }));
+    const late = await c.run(file, "code", { implementer, through });
+    assert.equal(late.stage, "after_post", JSON.stringify(late));
+    assert.equal(late.reason, "handoff_changed");
+    assert.equal(late.result, "stale");
+    assert.equal(late.handoff_sha, draft.sha);
+    assert.equal(c.gh.posted.length, 1);
+    assert.equal((await read()).handoff, null);
+    assert.equal((await c.run(file, "code", { implementer, through })).reason, "handoff_blocked");
+  }));
+
+test("changing implementers never unprotects a changed PR chat or its deletion", () =>
+  lab(async (c) => {
+    await removeProjectChat(REPOSITORY, options(c));
+    c.world.head = c.origin.previous;
+    await c.answers("changes_requested");
+    const first = await c.run(await guarded(c), "code", { implementer });
+    assert.equal(first.result, "posted");
+    const { implementer: _, ...claude } = options(c);
+    const { entry } = await readPullRequestChat(REPOSITORY, 7, claude);
+    assert.equal(entry.independence_required, true);
+    const folder = join(c.codexHome, "sessions");
+    const record = (await readdir(folder, { recursive: true })).find((file) => file.endsWith(entry.chat_id + ".jsonl"));
+    await appendFile(join(folder, record), '{"type":"event_msg","payload":{"message":"unrelated session"}}\n');
+    assert.equal((await deletePullRequestChat(claude)).result, "not_deleted");
+    c.world.head = c.origin.head;
+    const reply = c.world.comment("修正しました。");
+    await c.answers("approved", { finding_statuses: "F1=resolved" });
+    const result = await c.run(await c.request("code", { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id }));
+    assert.equal(result.result, "posted", JSON.stringify(result));
+    assert.equal(result.chat, "replaced");
+    assert.equal(result.diff.required, "full");
+    assert.equal((await c.calls()).some(({ args }) => args.includes("delete") || args.includes("resume")), false);
+    assert.notEqual((await readPullRequestChat(REPOSITORY, 7, claude)).entry.chat_id, entry.chat_id);
+  }));
+
+test("both implementers can hand off a verified project chat, but neither can resume it after a change", () =>
+  lab(async (c) => {
+    const codex = options(c);
+    const { implementer: _, ...claude } = codex;
+    await removeProjectChat(REPOSITORY, codex);
+    await c.answers();
+    assert.equal((await askProjectChat({ ...claude, create: true })).registered, true);
+    for (const opts of [codex, claude, codex]) {
+      assert.equal(await whyNoProjectChat(opts), null);
+      assert.equal((await askProjectChat(opts)).result, "ok");
+    }
+    const folder = join(c.codexHome, "sessions");
+    const record = (await readdir(folder, { recursive: true })).find((name) => name.endsWith(".jsonl"));
+    await appendFile(join(folder, record), '{"type":"event_msg","payload":{"message":"unrelated"}}\n');
+    for (const opts of [claude, codex]) {
+      assert.equal((await whyNoProjectChat(opts)).reason, "independence_unverified");
+      assert.equal((await askProjectChat(opts)).reason, "independence_unverified");
+    }
   }));

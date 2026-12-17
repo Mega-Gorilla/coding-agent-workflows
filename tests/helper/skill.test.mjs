@@ -124,7 +124,7 @@ test("what is posted names the role, the agent, and the model, in no other form"
   assert.ok(auth.includes("In review or delegated contexts stop"));
   assert.ok(auth.includes("--codex-implementer"));
   const handoff = await read("skills/dev-cycle/references/codex-implementation.md");
-  for (const requirement of ["target.issue_links", "required wait or refusal", "before editing", "each commit, push or GitHub write", "untracked files and unpushed commits", "Resolve competing posters", "Even unanimous Codex agreement", "never inherited even in a fork", "Codex App", "Codex CLI"]) {
+  for (const requirement of ["target.issue_links", "handoff.sha", "handoff_sha", "result: posted", "ordinary full code review", "required wait or refusal", "before editing", "each commit, push or GitHub write", "untracked files and unpushed commits", "Resolve competing posters", "Even unanimous Codex agreement", "never inherited even in a fork", "Codex App", "Codex CLI"]) {
     assert.ok(handoff.includes(requirement), requirement);
   }
   assert.equal((await read("skills/dev-cycle/references/request.md")).match(/dev-cycle を起動したりしない/g)?.length, 2);
@@ -438,14 +438,18 @@ test("a request shows a rework for what it is, next to the original terms", asyn
   const [code, consistency] = await templates();
   for (const template of [code, consistency]) {
     assert.ok(template.includes("\n## 進め方\n"));
-    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、合意したレビューかユーザーの決定、反映したコミットと Issue。[^>]*>\n/);
+    assert.ok(template.includes("- 実装担当: <Claude Code または Codex>"));
+    assert.ok(template.includes("- 関連 Issue: <番号、範囲、版。"));
+    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、ユーザーの明示判断の根拠（Claude Code は合意したレビューも可）、反映したコミットと Issue。[^>]*>\n/);
     // Which terms count: the changed ones, once agreed on and carried out.
     assert.match(template, /\n\| 元の条件 \| 今回の判定に使う条件 \|\n\| --- \| --- \|\n\| <元の文のまま> \| <「元のまま」、変更後の文、「対象外（移した先の Issue）」のどれか> \|\n/);
     const judge = line(template, "判定には、右の列の条件を使ってください。");
-    for (const part of ["対象外にした条件は、満たしていなくても指摘にしないでください。", "合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。", "チェックアウトの内容と合わない変更も同じです。"]) {
+    for (const part of ["対象外にした条件は、満たしていなくても指摘にしないでください。", "実装担当が Codex の場合、ユーザーの明示判断の根拠と反映した場所が両方そろわなければ、元の条件で判定してください。", "Claude Code の場合は、合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。", "チェックアウトの内容と合わない変更も同じです。"]) {
       assert.ok(judge.includes(part), part);
     }
   }
+  assert.ok(text.includes("`handoff_sha: <handoff.sha>`"));
+  assert.ok(text.includes("For Codex implementation keep the ordinary full review"));
   const terms = line(text, "| terms this review goes by |");
   assert.ok(terms.includes("only once a review agreed to it or the user decided it, and it is carried out"));
   assert.ok(consistency.includes("見直しで変えたことも、同じように確かめてください。"));
@@ -508,7 +512,8 @@ test("a review says what it was asked to check, what it checked, and what it cou
     assert.ok(narrowed.includes(part), part);
   }
   const skill = await read("skills/dev-cycle/SKILL.md");
-  assert.ok(skill.includes("Write the request as a review after cleanup, unless the merge base changed or is not known"));
+  assert.ok(skill.includes("Codex implementers always request an ordinary full review, including after cleanup"));
+  assert.ok(skill.includes("Claude Code writes the request as a review after cleanup, unless the merge base changed or is not known"));
   // The answer names the range the helper gave, under the label the helper
   // writes it with, on the one line the helper looks for, and the helper
   // posts no answer without it.

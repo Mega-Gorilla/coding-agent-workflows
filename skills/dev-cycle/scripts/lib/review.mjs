@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
+import { handoffState } from "./handoff.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
 import { readIssue, readPullRequest } from "./read.mjs";
@@ -40,24 +41,6 @@ export function reviewerLine(used) {
   }
   const effort = used.reasoning_effort === null ? "" : `, reasoning effort: ${used.reasoning_effort}`;
   return `Reviewer: Codex (${used.model}${effort})`;
-}
-
-// Re-read the linked Issues before dispatch and before posting. The agent
-// still reads the actual discussion and decides what each answer covers.
-export async function handoffState(status, issueStatus) {
-  const incomplete = ({ problem }) => ["events_truncated", "not_an_issue_version", "repeated_user_request",
-    "user_request_result_without_request", "user_request_result_mismatch"].includes(problem);
-  const blocked = (value) => value.diagnostics.some(incomplete) ||
-    value.user_requests.some((request) => request.blocking) ||
-    value.events.some((event) => event.trusted && !event.used && event.records.includes("user-request"));
-  if (blocked(status) || status.diagnostics.some((item) => (!item.event && item.record === "issue-link") || item.problem === "repeated_issue_link")) return null;
-  const versions = [];
-  for (const { issue, scope } of status.target.issue_links) {
-    const linked = await issueStatus(issue);
-    if (!linked || linked.next === "user" || !linked.target.issue_version || blocked(linked)) return null;
-    versions.push([issue, scope, linked.target.issue_version, linked.target.state, linked.user_requests]);
-  }
-  return JSON.stringify([versions, status.user_requests]);
 }
 
 // Why a chat that is noted cannot be asked any more: it is gone or put away,
@@ -99,6 +82,7 @@ export function showCommand(path) {
 // `earlier` is the head reviewed last, and `earlierBase` the merge base that
 // review names.
 const WHY_FULL = {
+  codex_handoff: () => "。実装担当は Codex です。前の承認や整理の有無にかかわらず、PR 全体の差分を審査してください",
   no_earlier_review: () => "",
   earlier_scope_unknown: () => "。前回のレビューの答えに、判定がどの PR 差分に対するものか（共通祖先）が書かれていないので、全体の差分を読みます",
   merge_base_changed: ({ earlierBase, mergeBase }) => `。前回のレビューの後に、PR 全体の差分の起点（共通祖先）が ${earlierBase} から ${mergeBase} に変わり、前回の判定が見ていない差分があるかもしれないので、全体の差分を読みます`,
@@ -371,21 +355,22 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return null;
   };
 
-  const readLinkedIssue = async (number) => (await readIssue(gh, { ...fixed, number })).status;
+  const readLinkedIssue = (number) => readIssue(gh, { ...fixed, number });
   const steps = async () => {
     const choice = await readSearchChoice(name, { home });
     const read = () => readPullRequest(gh, fixed, { projectChat, search: choice });
     const { snapshot, status } = await read();
     const early = mismatch({ snapshot, status }, "before_review");
-    if (early) {
-      return answer(...early);
-    }
+    if (early && early[0] !== "duplicate") return answer(...early);
     let handoff = null;
     if (launch.implementer) {
-      const version = await handoffState(status, readLinkedIssue);
-      if (version === null) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
-      handoff = { version, links: status.target.issue_links };
+      handoff = await handoffState({ status, snapshot }, readLinkedIssue);
+      if (!handoff) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
+      if (request.handoff_sha !== handoff.sha) return answer("stale", { reason: "handoff_changed", stage: "before_review" });
+    } else if (request.handoff_sha) {
+      throw new UsageError("a request with handoff_sha requires --codex-implementer");
     }
+    if (early) return answer(...early);
     const search = status.web_search;
     const source = fetchFrom ?? snapshot.pr.clone_url;
     if (typeof source !== "string" || (fetchFrom === null && !source.startsWith("https://"))) {
@@ -435,7 +420,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const lastReview = usedRecords(snapshot).findLast((record) => record.type === "review") ?? null;
     const lastReviewed = lastReview?.data.head_sha ?? null;
     const earlierBase = lastReview ? statedMergeBase(lastReview.event.body, lastReviewed) : null;
-    const previousSha = kind === "code" && lastReviewed !== headSha ? lastReviewed : null;
+    // Chat continuity alone does not prove which review the chat posted.
+    const previousSha = kind === "code" && !handoff && lastReviewed !== headSha ? lastReviewed : null;
     let prepared;
     try {
       prepared = await prepare({ root, source, headSha, baseSha, mergeBase: kind === "code" ? request.merge_base_sha : null, previousSha, previousMergeBase: earlierBase, withDiff: kind === "code", run: launch.run });
@@ -470,7 +456,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         head: headSha,
         merge_base: prepared.mergeBase,
         files: prepared[required].length,
-        ...(required === "full" ? { full_reason: fullReason } : {}),
+        ...(required === "full" ? { full_reason: handoff ? "codex_handoff" : fullReason } : {}),
       };
     };
 
@@ -585,7 +571,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
-    const about = { chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used } };
+    const about = { ...(handoff ? { handoff_sha: handoff.sha } : {}), chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used } };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.logged_message ?? asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
@@ -623,12 +609,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // requests must be caught by the final PR read, before posting. A
       // newly linked Issue has no entry here and invalidates this request.
       const refreshed = new Map();
-      for (const { issue } of handoff?.links ?? []) {
+      for (const { issue } of handoff?.issues ?? []) {
         refreshed.set(issue, await readLinkedIssue(issue));
       }
       const current = await read();
       late = mismatch(current, "after_review");
-      if (!late && handoff && (await handoffState(current.status, (issue) => refreshed.get(issue))) !== handoff.version) {
+      if (!late && handoff && (await handoffState(current, (issue) => refreshed.get(issue)))?.sha !== handoff.sha) {
         late = ["stale", { reason: "handoff_changed", stage: "after_review" }];
       }
     } catch (error) {
@@ -662,10 +648,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let first;
     let stored;
     let latest;
+    let handoffChanged;
     let overtaken;
     let outside;
     try {
       const again = await read();
+      handoffChanged = handoff && (await handoffState(again, readLinkedIssue))?.sha !== handoff.sha;
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
@@ -694,6 +682,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const outcome = { ...described({ event: { id: mine.id }, data: checked.record }), comment: mine };
     if (outside) {
       return done("stale", { reason: "outside_decision", stage: "after_post", current: latest, ...outcome });
+    }
+    if (handoffChanged) {
+      return done("stale", { reason: "handoff_changed", stage: "after_post", ...outcome });
     }
     if (overtaken) {
       return done("stale", { reason: "records_changed", stage: "after_post", current: latest, ...outcome });
