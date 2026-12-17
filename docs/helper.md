@@ -1,6 +1,6 @@
 # 橋渡しヘルパー
 
-Claude Code が実装し、Codex がレビューする流れのための小さなヘルパーです。設計は[計画](plans/2026-12-09-claude-codex-bridge/README.md)にあります。
+実装担当と審査側の Codex をつなぐ小さなヘルパーです。0.17.2 では Claude Code が実装を担当します。設計は[計画](plans/2026-12-09-claude-codex-bridge/README.md)にあります。
 
 いま使えるコマンドは、`status`、`check`、`project-chat`、`review`、`close`、`cleanup` です。Node.js だけで動き、外部のライブラリは使いません。動作の対象は、ネイティブ Windows だけです（計画の決定事項 15）。コードは Skill [`dev-cycle`](../skills/dev-cycle/SKILL.md) のフォルダー（`skills/dev-cycle/scripts/`）にあり、インストーラーが Skill と一緒に配ります。試験は `tests/helper/` にあり、配りません。下の例は、このリポジトリの中で実行する場合の書き方です。
 

@@ -48,7 +48,7 @@ revision_event: <revision_event>
 
 ## 最終確認の資料
 
-> 承認は、チャットでの発言だけから受けます。このコメントへの返信やリアクションは、承認になりません。
+> マージを承認する場合は、この資料を示してマージしてよいかを尋ねたチャットでお伝えください。別のチャットでの発言や、このコメントへの返信・リアクションは承認になりません。
 
 - 作成: <作った日時。時間帯も書く>
 - 対象の版: <head_sha>（マージ先: <base branch>、その先頭: <base_sha>）
@@ -82,7 +82,7 @@ revision_event: <revision_event>
 <details>
 <summary>すべての指摘と経過</summary>
 
-<レビューと整合性の確認の 1 回ごとの範囲、モデル、結果。指摘ごとの対応。Claude が決めたことと理由、ユーザーが決めたこと>
+<レビューと整合性の確認の 1 回ごとの範囲、モデル、結果。指摘ごとの対応。実装担当が決めたことと理由、ユーザーが決めたこと>
 
 </details>
 
@@ -90,10 +90,10 @@ revision_event: <revision_event>
 
 <ユーザーに見てほしい点。なければ「なし」>
 
-Implementer: Claude (<model>)
+Implementer: <agent> (<model>)
 ```
 
-- Start the comment with the record, before the title: GitHub does not show it, and `status` takes it for material only there (The record). Keep the line under the title as it is: an approval comes only from the user's words in the conversation.
+- Start the comment with the record, before the title: GitHub does not show it, and `status` takes it for material only there (The record). Keep the line under the title as it is. Accept approval only from the user's own words in the chat where you showed this material and asked to merge this version. A different chat, even a fork showing the same approval, cannot supply it.
 - Give the day and the time it was made, with the time zone, and the full `head_sha` and `base_sha` with the base branch.
 - Link the comment of each record it was written from. When material was posted before, link the one that was posted last, and say in that line what changed since. It is the newest, by the time it was posted (`events` gives it), of three kinds: the comments in `final_reports.current`, those in `final_reports.outdated`, and the material that `status` does not use because of an edit. That material is in neither list. `diagnostics` names it: an `untrusted_record` of the record `final-report` whose `detail` gives no reason but `edited` or `edit_status_unknown`. With any other reason, such as an author who cannot push, the comment is no material: never link it. When the one you link is such material, say in the line why it is not used: 「投稿の後に編集されたため、使っていません」 for `edited`, and 「編集の有無を確認できないため、使っていません」 for `edit_status_unknown`, where nothing shows that it was edited. Take nothing from it either way: such a comment is no ground for a decision or an approval, and the new material is written from the records, as always. The one posted last and the one that yours replaces (Finish, step 2) are two things: when the comment you replace is not the one posted last, name it in the line too, with what changed or what was wrong. This holds in a new session too, where nothing but GitHub says what was posted before. Material that was retired is edited material as well, and the material that replaced it is newer, so nothing drops out of the chain. The earlier comments stay, and this is how a reader finds the one to read.
 - Write it from the records on GitHub and the diff, never from memory. Name the comment of each review, response, and cleanup, and of each change the user asked for.
@@ -108,7 +108,7 @@ Choose the form by what it has to tell, and use a figure where it says more than
 | To show | Use |
 | --- | --- |
 | A flow, states, what depends on what | A Mermaid flowchart or state diagram |
-| What Claude, Codex, and the user did in turn | A Mermaid sequence diagram |
+| What the implementer, the reviewer, and the user did in turn | A Mermaid sequence diagram |
 | A course over the rounds, or shares | A Mermaid chart |
 | Values to compare or to look up | A table |
 
@@ -202,7 +202,7 @@ When the user asks for changes at the final confirmation, post one comment on th
 head_sha: <the full head_sha in the material the user saw>
 -->
 
-Implementer: Claude (<model>)
+Implementer: <agent> (<model>)
 ```
 
 - `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`.
@@ -223,7 +223,7 @@ Post one comment on the pull request. The material stays where it is, so the rec
 
 <資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
 
-Implementer: Claude (<model>)
+Implementer: <agent> (<model>)
 ```
 
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.

@@ -39,7 +39,7 @@ A record of version 2 is the first thing in its comment, with nothing before it,
 
 <中と重い判断では、ここに選択肢の比較の表と、図を置く。重い判断では、選択肢ごとの結果と戻し方も。画像は入れない>
 
-回答は、Claude Code のチャットで受けます。
+回答は、この依頼をお伝えしたチャットで受けます。
 
 <!-- coding-agent-user-request:v1
 workflow_id: <workflow_id>
@@ -50,7 +50,7 @@ required: <yes か no>
 state: waiting
 -->
 
-Implementer: Claude (<モデル名。分からなければ model unknown>)
+Implementer: <agent> (<model>)
 ````
 
 ## The request for a check
@@ -90,9 +90,9 @@ state: waiting
 | --- | --- | --- | --- |
 | V1 | <1 つの操作や条件> | <手順> | <期待する結果> |
 
-回答は、Claude Code のチャットで受けます。確かめていない番号があれば、そのことも教えてください。
+回答は、この依頼をお伝えしたチャットで受けます。確かめていない番号があれば、そのことも教えてください。
 
-Implementer: Claude (<モデル名。分からなければ model unknown>)
+Implementer: <agent> (<model>)
 ````
 
 ## The result
@@ -119,7 +119,7 @@ state: <answered か declined か withdrawn>
 - 確かめていないこと: <依頼したことのうち、回答に含まれなかったもの。なければ「なし」>
 - 回答の出どころ: <依頼をユーザーに示したセッションのチャットでの、ユーザーの回答。専用のセッションで進める場合は「この PR の dev-cycle を始めたセッションのチャットでの、ユーザーの回答」>
 
-Implementer: Claude (<モデル名。分からなければ model unknown>)
+Implementer: <agent> (<model>)
 ````
 
 ## A supplement
@@ -143,7 +143,7 @@ While the newest code review is `commented` and its question has no answer yet, 
 
 <何が、なぜ変わったか>
 
-Implementer: Claude (<モデル名。分からなければ model unknown>)
+Implementer: <agent> (<model>)
 ````
 
 ## Fields
