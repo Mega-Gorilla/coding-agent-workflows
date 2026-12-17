@@ -32,7 +32,7 @@ const CARRIED = /^(F[1-9][0-9]*)=((?:issue_comment|pull_review|review_comment):[
 // "F7=issue_comment:123/F2", which gives the finding F2 of that post the ID F7
 // in this request. Returns [{ id, event, from }], or null when the value is
 // not such a list, or names an ID or a finding twice.
-function carriedFindings(value) {
+export function carriedFindings(value) {
   if (value === "none") {
     return [];
   }

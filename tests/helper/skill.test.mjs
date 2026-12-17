@@ -439,6 +439,7 @@ test("a request shows a rework for what it is, next to the original terms", asyn
   for (const template of [code, consistency]) {
     assert.ok(template.includes("\n## 進め方\n"));
     assert.ok(template.includes("- 実装担当: <Claude Code または Codex>"));
+    assert.ok(template.includes("「- 指摘の引き継ぎ: 」に続けて、その値を順序も含めてそのまま 1 行"));
     assert.ok(template.includes("- 関連 Issue: <番号、範囲、版。"));
     assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、ユーザーの明示判断の根拠（Claude Code は合意したレビューも可）、反映したコミットと Issue。[^>]*>\n/);
     // Which terms count: the changed ones, once agreed on and carried out.

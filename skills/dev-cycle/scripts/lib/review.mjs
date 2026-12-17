@@ -15,7 +15,7 @@ import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { handoffState } from "./handoff.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
+import { CARRIED_LINE, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
 import { readIssue, readPullRequest } from "./read.mjs";
 import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
@@ -216,6 +216,13 @@ function checkAnswer({ text, kind, request, headSha, baseSha, known, mustName = 
   if (kind === "consistency" && marker.data.decision === "approved" && named.some((item) => item.status === "open")) {
     // A code review record says the same by its form.
     problems.push("approved_with_open_finding");
+  }
+  // Keep the verified source -> ID mapping in the review itself. An
+  // unguarded client using the older template may still omit the line.
+  const mapping = statedValue(text, CARRIED_LINE);
+  const expected = request.carried.map(({ id, event, from }) => id + "=" + event + "/" + from).join(",");
+  if ((mapping !== null || (request.handoff_sha && expected)) && mapping !== expected) {
+    problems.push("carried_mapping_mismatch");
   }
   const lines = shownLines(text);
   const missing = REQUIRED_SECTIONS.filter((heading) => !lines.includes(heading));

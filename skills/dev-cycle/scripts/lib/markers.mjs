@@ -466,6 +466,7 @@ export function statedValue(text, label) {
 // last. "PR 全体の差分" is the whole diff of the pull request its decision is
 // for, from the merge base to the head, also when only the part since last
 // time was read.
+export const CARRIED_LINE = "指摘の引き継ぎ";
 export const READ_RANGE = "読んだ差分";
 export const PULL_REQUEST_RANGE = "PR 全体の差分";
 

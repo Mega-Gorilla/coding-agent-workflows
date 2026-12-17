@@ -526,9 +526,61 @@ for (const kind of ["code", "consistency"]) {
         assert.equal((await c.run(file, kind, { implementer })).reason, "open_finding_not_named");
         assert.equal(c.gh.posted.length, 1);
         await c.answers("approved", { workflow_id, finding_statuses: mixed ? "F1=resolved,F2=resolved" : "F1=resolved" }, type);
+        await showMapping(c, "F1=issue_comment:" + open.id + "/F1");
         const verified = await c.run(file, kind, { implementer });
         assert.equal(verified.result, "posted", JSON.stringify(verified));
         assert.equal(c.gh.posted.length, 2);
       }));
   }
+}
+
+async function showMapping(c, mapping) {
+  const { answer } = await c.state();
+  await c.setState({ answer: answer.replace("### 確認した範囲\n", "### 確認した範囲\n\n- 指摘の引き継ぎ: " + mapping + "\n") });
+}
+
+for (const kind of ["code", "consistency"]) {
+  test(kind + " carries A/F1 into B once, keeps B's ID on the next review and rejects an incorrect mapping", () =>
+    lab(async (c) => {
+      await removeProjectChat(REPOSITORY, options(c));
+      const head = c.world.head;
+      const type = kind === "code" ? "review" : "consistency-review";
+      const post = (decision, finding_statuses) => c.world.comment(c.scope() + marker(type, {
+        workflow_id: WORKFLOW, head_sha: head, decision, finding_statuses,
+        ...(kind === "code" ? { origin_event_id: "none" } : { base_sha: c.world.base }),
+      }));
+      const reply = (workflow_id, id) => c.world.comment(followup("applied", id + "=applied", { workflow_id, reviewed_head_sha: head, result_head_sha: head }));
+      const source = post("changes_requested", "F1=open");
+      reply(WORKFLOW, "F1");
+      post("approved", "F1=resolved");
+      if (kind === "consistency") {
+        c.world.comment(c.scope() + marker("review", { workflow_id: WF2, origin_event_id: "none", decision: "approved", head_sha: head, finding_statuses: "none" }));
+        c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+      }
+      const first = (await c.status({ implementer })).request;
+      const id = kind === "code" ? "F1" : "F3";
+      const mapping = id + "=issue_comment:" + source.id + "/F1";
+      const file = await guarded(c, kind, { workflow_id: first[kind].workflow_id, responds_to: first.responds_to, carried_findings: mapping });
+      const answer = () => c.answers("changes_requested", { workflow_id: WF2, finding_statuses: id + "=open" }, type);
+      await answer();
+      assert.equal((await c.run(file, kind, { implementer })).reason, "carried_mapping_mismatch");
+      await showMapping(c, mapping.replace("/F1", "/F9"));
+      assert.equal((await c.run(file, kind, { implementer })).reason, "carried_mapping_mismatch");
+      assert.equal(c.gh.posted.length, 0);
+      await answer();
+      await showMapping(c, mapping);
+      const sent = await c.run(file, kind, { implementer });
+      assert.equal(sent.result, "posted", JSON.stringify(sent));
+      reply(WF2, id);
+      const next = await c.status({ implementer });
+      assert.equal(next.request[kind].workflow_id, WF2);
+      assert.deepEqual(next.request[kind].carried, []);
+      const retry = await guarded(c, kind, { workflow_id: WF2, responds_to: next.request.responds_to });
+      await c.answers("approved", { workflow_id: WF2, finding_statuses: "none" }, type);
+      assert.equal((await c.run(retry, kind, { implementer })).reason, "open_finding_not_named");
+      await c.answers("approved", { workflow_id: WF2, finding_statuses: id + "=resolved" }, type);
+      assert.equal((await c.run(retry, kind, { implementer })).result, "posted");
+      assert.deepEqual((await c.status({ implementer })).request[kind].carried, [{ event: sent.comment.id, id, workflow_id: WF2 }]);
+      assert.equal(c.gh.posted.length, 2);
+    }));
 }

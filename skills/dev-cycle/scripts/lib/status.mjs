@@ -3,8 +3,8 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
-import { KINDS, postedRequestId, requestId } from "./request.mjs";
+import { CARRIED_LINE, isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase, statedValue } from "./markers.mjs";
+import { carriedFindings, KINDS, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
@@ -480,22 +480,45 @@ function passedOver(decisions, followups, current, head) {
 // mandatory handling. This does not reopen findings or trigger a review.
 function previousFindings(decisions, followups, latest) {
   const pending = new Map();
+  const transferred = new Set();
+  const sources = new Map();
+  const used = new Set();
   for (const record of decisions) {
     const { workflow_id, head_sha, finding_statuses } = record.data;
-    for (const { id, status } of parseStatusList(finding_statuses)) {
+    const findings = parseStatusList(finding_statuses);
+    // Only a placed helper response can establish an alias. Require the
+    // exact earlier source, a fresh destination and a verdict for that ID.
+    const line = record.request_id && statedValue(record.event.body, CARRIED_LINE);
+    for (const { id, event, from } of (line && carriedFindings(line)) || []) {
+      const origin = sources.get(event + "/" + from);
+      const target = workflow_id + "/" + id;
+      const old = pending.get(origin);
+      if (!old || old.event !== event || old.workflow_id === workflow_id || used.has(target) ||
+          !findings.some((finding) => finding.id === id)) continue;
+      transferred.add(origin);
+      pending.delete(origin);
+      // Keep the destination even when the very first decision about
+      // the transferred finding marked it resolved and may be stale.
+      pending.set(target, { id, event: record.event.id, workflow_id, head_sha, followup: old.followup,
+        source: { event, id: from, workflow_id: old.workflow_id } });
+    }
+    for (const { id, status } of findings) {
+      const identity = workflow_id + "/" + id;
+      used.add(identity);
+      sources.set(record.event.id + "/" + id, identity);
       if (status !== "open") continue;
-      const key = workflow_id + "/" + id;
+      transferred.delete(identity);
       if (record === latest) {
-        pending.delete(key);
+        pending.delete(identity);
         continue;
       }
       const reply = followups.findLast((other) => after(other, record) && other.data.workflow_id === workflow_id &&
         other.data.reviewed_head_sha === head_sha &&
         parseStatusList(other.data.finding_statuses).some((item) => item.id === id && item.status !== "blocked"));
-      pending.set(key, { id, event: record.event.id, workflow_id, head_sha, followup: reply?.event.id ?? null });
+      pending.set(identity, { id, event: record.event.id, workflow_id, head_sha, followup: reply?.event.id ?? null });
     }
   }
-  return [...pending.values()];
+  return { restored: [...pending.values()], transferred };
 }
 
 // Picks the review workflow to continue, its latest review, and the follow-up
@@ -990,8 +1013,9 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const recheck = (type, side, latest) => {
     if (!guarded || !side) return [];
     const history = [...of(type), ...unplaced.filter((item) => item.type === type)].sort((a, b) => byTime(a.event, b.event));
-    const restored = previousFindings(history, of("followup"), latest);
-    side.carried = carriedFrom(null, side.workflow_id, [], [...side.carried, ...restored]);
+    const { restored, transferred } = previousFindings(history, of("followup"), latest);
+    const remaining = side.carried.filter((entry) => !transferred.has(entry.workflow_id + "/" + entry.id));
+    side.carried = carriedFrom(null, side.workflow_id, [], [...remaining, ...restored]);
     return restored;
   };
   const codeRecheck = recheck("review", request.code, latestReview);

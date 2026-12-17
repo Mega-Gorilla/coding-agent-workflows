@@ -42,7 +42,7 @@ The reviewer judges only what the request names. So put every finding that is st
 | code review | the `open` ones in `review.findings`, all in `review.passed_over`, and the `open` ones in the posts of `review.unverified_answers` | `review.latest` and `followup.latest` |
 | consistency check | the `open` ones in `consistency.findings`, all in `consistency.passed_over`, and the `open` ones in the posts of `consistency.unverified_answers` | `consistency.record` and `consistency.followup` |
 
-- For Codex implementation, include the findings and responses in `review.recheck` or `consistency.recheck` in every re-review. These were open in an earlier round. An invalid decision of any kind could have closed them. Give their last resolution and evidence where known. Use the guarded `carried` list in the header. Ask the reviewer to name each ID again. This alone never requires another fix.
+- For Codex implementation, include the findings and responses in `review.recheck` or `consistency.recheck` in every re-review. These were open in an earlier round. An invalid decision of any kind could have closed them. Give their last resolution and evidence where known. Use the guarded `carried` list in the header. Ask the reviewer to name each ID again. This alone never requires another fix. A verified transfer keeps the destination ID. If `source` is present, read that original finding and its reply as well. Do not assign a second ID to it. Never infer a transfer from identical numbers. A missing or different mapping in the answer gives `carried_mapping_mismatch`.
 - An entry of `passed_over` names its own posts instead: `event` holds the finding, `followup` your answer. When `followup` is null, answer it before you ask (Findings in the Skill).
 - `unverified_answers` names answers the helper posted after the latest record, for a request that the records no longer give, because a post before them was deleted or edited, or a newer one overtook them. `status` does not use their decisions, and an approval before them does not hold until a new review: what they raised is not known.
 - Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.
@@ -124,6 +124,8 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 ## 進め方
 
 あなたは独立した審査担当です。実装を引き継いだり、dev-cycle を起動したりしないでください。実装担当も Codex の場合、両者が合意しても、条件の緩和・削除、範囲の縮小、先送り、必須試験の省略、互換性の変更にはユーザーの明示判断が必要です。
+
+依頼冒頭の `carried_findings` が `none` 以外なら、回答の「### 確認した範囲」の下に「- 指摘の引き継ぎ: 」に続けて、その値を順序も含めてそのまま 1 行で書いてください。値はバッククォートで囲みません。`none` か欄がない場合はこの行を省きます。
 
 1. 判定の前に、末尾の案内にある差分のファイルを、案内のとおりにすべて読んでください。前に見た部分も、変更があれば読み直してください。以前のやり取りの記憶と違うときは、この依頼文と実際のコードに従ってください。
 2. 変更の周りのコードも、チェックアウトで読んでください。日本語を含むファイルは、差分と同じ方法で表示してください。動作テストは、作業フォルダーで実行できます。実行の仕方は、下の「テストの実行」に従ってください。
@@ -339,6 +341,8 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 ## 進め方
 
 あなたは独立した審査担当です。実装を引き継いだり、dev-cycle を起動したりしないでください。実装担当も Codex の場合、両者が合意しても、条件の緩和・削除、範囲の縮小、先送り、必須試験の省略、互換性の変更にはユーザーの明示判断が必要です。
+
+依頼冒頭の `carried_findings` が `none` 以外なら、回答の「### 確認した範囲」の下に「- 指摘の引き継ぎ: 」に続けて、その値を順序も含めてそのまま 1 行で書いてください。値はバッククォートで囲みません。`none` か欄がない場合はこの行を省きます。
 
 1. Issue の意図とずれていないか、ほかの Issue や PR と競合しないか、過去の決定や計画の文書と矛盾しないかを確かめてください。見直しで変えたことも、同じように確かめてください。コードの細かい点は見ません。
 2. 末尾の案内にあるチェックアウトで、計画の文書や関わるファイルを読めます。覚えていることと違うときは、この依頼文とチェックアウトに従ってください。
