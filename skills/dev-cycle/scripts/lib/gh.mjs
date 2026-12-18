@@ -84,7 +84,7 @@ export async function postComment(gh, repository, number, body) {
   return parse(result.stdout, `POST ${path}`);
 }
 
-const PER_PAGE = 100;
+export const PER_PAGE = 100;
 const MAX_PAGES = 100;
 
 // GET every page of a REST list. `truncated` is true when the page cap was hit.

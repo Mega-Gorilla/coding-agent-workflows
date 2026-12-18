@@ -173,6 +173,8 @@ Before each step, read the posts in `later_feedback`. They are trusted but carry
 
 End every comment you post with `Implementer: <agent> (<model>)`. Write your own name and `model unknown` when you cannot tell your model. If you are Codex and are sure of both your model and your reasoning effort, write both: `Implementer: Codex (<model>, reasoning effort: <level>)`. Otherwise leave out the effort. The helper adds the reviewer's line.
 
+When `changed_while_reading` reports an unstable PR discussion, leave the chats and registrations intact. Read the records again before retrying the interrupted step. A change in the need to verify chat independence can also give `handoff_changed`, even if the decision itself is untrusted.
+
 ### Review results
 
 | `result` | Do |

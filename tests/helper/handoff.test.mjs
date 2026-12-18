@@ -1094,3 +1094,103 @@ test("review after permission loss protects the old chat without trusting the de
     assert.equal(fresh.result, "posted", JSON.stringify(fresh));
     assert.equal((await c.status()).review.latest.workflow_id, WF2);
   }));
+
+// A deletion from page one moves the guarded answer from 101 to 100.
+// Even a replacement that keeps the count unchanged must be detected.
+const outside = { user: { login: "outsider", type: "User" } };
+const fillPage = (c) => {
+  for (let i = 0; i < 100; i++) c.world.comment("note " + i, outside);
+};
+function betweenPages(c, update) {
+  let pages = 0;
+  return async (args, opts) => {
+    const reply = await c.gh(args, opts);
+    if (args.at(-1).endsWith("/issues/7/comments?per_page=100&page=1")) update(++pages);
+    return reply;
+  };
+}
+const moveGuard = (c, replace) => betweenPages(c, (pass) => {
+  if (pass !== 1) return;
+  c.world.comments.shift();
+  if (replace) c.world.comment("another note", outside);
+});
+
+for (const role of ["project", "temporary"]) {
+  for (const replace of [false, true]) {
+    test("page boundary protects the " + role + " chat even on retry, replacement=" + replace, () =>
+      lab(async (c) => {
+        fillPage(c);
+        await switchHome(c);
+        if (role === "temporary") {
+          await removeProjectChat(REPOSITORY, options(c));
+          assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: PROJECT_CHAT }), options(c)));
+        }
+        const read = () => role === "project" ? readProjectChatId(REPOSITORY, options(c)) : readPullRequestChat(REPOSITORY, 7, options(c));
+        const before = await read();
+        const finish = await afterMerge(c);
+        const through = moveGuard(c, replace);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const result = await finish(through);
+          const step = role === "project" ? result.report : result.temporary_chat;
+          assert.equal(step.reason, "independence_unverified", JSON.stringify(result));
+          assert.deepEqual(await read(), before);
+        }
+        assert.equal((await c.calls()).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+      }));
+  }
+}
+
+test("page boundary protects a legacy PR chat after permission loss", () =>
+  lab(async (c) => {
+    fillPage(c);
+    await switchHome(c);
+    c.gh.posted[0].user = outside.user;
+    await removeProjectChat(REPOSITORY, options(c));
+    assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: PROJECT_CHAT }), options(c)));
+    const result = await c.run(await c.request(), "code", { through: moveGuard(c, true) });
+    assert.equal(result.result, "posted", JSON.stringify(result));
+    assert.equal(result.chat, "replaced");
+    assert.equal(result.independence_verified, true);
+    assert.equal(result.diff.required, "full");
+    assert.equal((await c.calls()).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+  }));
+
+test("page boundary edits that do not settle leave both steps pending", () =>
+  lab(async (c) => {
+    fillPage(c);
+    const through = betweenPages(c, (pass) => {
+      c.world.comments[0].updated_at = `2026-01-02T00:00:0${pass}Z`;
+    });
+    const finish = await afterMerge(c);
+    await assert.rejects(finish(through), { code: "changed_while_reading" });
+    assert.equal((await c.calls()).length, 0);
+    assert.equal((await finish()).report.result, "sent");
+    assert.equal((await finish()).report.result, "already_sent");
+    assert.equal((await c.calls()).filter(({ args }) => args.includes("resume")).length, 1);
+  }));
+
+for (const kind of ["code", "consistency"]) {
+  test(kind + " rechecks chat protection before posting even if the new decision is untrusted", () =>
+    lab(async (c) => {
+      const head = c.world.head;
+      if (kind === "consistency") {
+        c.world.comment(c.scope() + review("approved", "none", { workflow_id: WORKFLOW, head_sha: head }, { mergeBase: null }));
+        c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+      }
+      const initial = await c.status();
+      const file = await c.request(kind, { responds_to: initial.request.responds_to });
+      await c.answers("approved", {}, kind === "code" ? "review" : "consistency-review");
+      const result = await c.run(file, kind, {
+        run: async (command, args, opts) => {
+          const answer = await runProcess(command, args, opts);
+          if (args.includes("exec")) c.world.comment(review("approved", "none", { workflow_id: WF2 }) + "\n\n" + requestIdLine("a".repeat(32), true), outside);
+          return answer;
+        },
+      });
+      assert.equal(result.result, "stale", JSON.stringify(result));
+      assert.equal(result.reason, "handoff_changed");
+      assert.equal(result.stage, "after_review");
+      assert.equal(c.gh.posted.length, 0);
+      assert.equal((await c.status()).next, initial.next);
+    }));
+}

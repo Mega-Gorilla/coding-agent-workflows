@@ -1,7 +1,8 @@
 // Reads everything `status` needs from GitHub into one plain object. Nothing
 // is cached on disk: every call reads the current records again.
 
-import { api, apiList, closingIssueReferences, editInfo, GhError } from "./gh.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { api, apiList, closingIssueReferences, editInfo, GhError, PER_PAGE } from "./gh.mjs";
 import { parseMarkers } from "./markers.mjs";
 
 function login(user) {
@@ -174,8 +175,7 @@ export async function collectIssueSnapshot(gh, { owner, repo, number }) {
   };
 }
 
-// Raised when the head or the base tip kept moving while the records were
-// being read, so no answer could be tied to one pair of versions.
+// Raised when repeated reads cannot establish a stable version.
 export class ChangedWhileReadingError extends Error {
   constructor(message) {
     super(message);
@@ -288,22 +288,35 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
   };
 }
 
+// A deletion can move a post onto a page we already read. A simultaneous
+// addition can hide even the change in count. Compare the ordered events,
+// including bodies (edits need not change the timestamp). A short first
+// page is a single response. Exactly one full page still needs a second GET.
+async function discussionList(gh, path, describe) {
+  let previous;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { items, truncated } = await apiList(gh, path);
+    const current = { events: items.map(describe), truncated };
+    if (!previous && items.length < PER_PAGE) return current;
+    if (isDeepStrictEqual(previous, current) && new Set(items.map((item) => item.id)).size === items.length) return current;
+    previous = current;
+  }
+  throw new ChangedWhileReadingError("the pull request discussion changed between pages; run the command again");
+}
+
 // Also used after a merge, when the base branch and the diff no longer
 // matter. All three kinds of posts can affect a review's request ID.
 export async function collectDiscussion(gh, repository, number, author) {
-  const comments = await apiList(gh, `repos/${repository}/issues/${number}/comments`);
-  const reviews = await apiList(gh, `repos/${repository}/pulls/${number}/reviews`);
-  const inline = await apiList(gh, `repos/${repository}/pulls/${number}/comments`);
-
-  const events = [
-    ...comments.items.map((item) => event("issue_comment", item, item.created_at)),
-    ...reviews.items.map((item) => ({
-      ...event("pull_review", item, item.submitted_at),
-      review_state: item.state ?? null,
-      commit_id: item.commit_id ?? null,
-    })),
-    ...inline.items.map((item) => event("review_comment", item, item.created_at)),
-  ];
+  const comments = await discussionList(gh, `repos/${repository}/issues/${number}/comments`, (item) =>
+    event("issue_comment", item, item.created_at));
+  const reviews = await discussionList(gh, `repos/${repository}/pulls/${number}/reviews`, (item) => ({
+    ...event("pull_review", item, item.submitted_at),
+    review_state: item.state ?? null,
+    commit_id: item.commit_id ?? null,
+  }));
+  const inline = await discussionList(gh, `repos/${repository}/pulls/${number}/comments`, (item) =>
+    event("review_comment", item, item.created_at));
+  const events = [...comments.events, ...reviews.events, ...inline.events];
 
   const permissions = {};
   const logins = new Set(events.map((item) => item.author).filter(Boolean));

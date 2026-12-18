@@ -256,9 +256,12 @@ function described(record) {
 
 // An unguarded request has no handoff. A blocked one has a null handoff.
 // Neither may stand in for the other, even though both lack a digest.
-function sameHandoff(initial, current) {
+function sameHandoff(initial, requireIndependent, { status: current, snapshot }) {
   if (current.handoff === null || Boolean(initial) !== Boolean(current.guarded)) return false;
-  return !initial || current.handoff?.sha === initial.sha;
+  // An untrusted receipt can change the chat requirement without
+  // changing the handoff, the accepted decision or its request ID.
+  if (!initial) return requireIndependent === requiresIndependentChats(snapshot);
+  return current.handoff?.sha === initial.sha;
 }
 
 // Returns the result of the request. Throws only when GitHub cannot be read
@@ -629,7 +632,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       const current = await read();
       await checkHandoff(current, (issue) => refreshed.get(issue), home);
       late = mismatch(current, "after_review");
-      if (!late && !sameHandoff(handoff, current.status)) {
+      if (!late && !sameHandoff(handoff, requireIndependent, current)) {
         late = ["stale", { reason: "handoff_changed", stage: "after_review" }];
       }
     } catch (error) {
@@ -671,7 +674,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // Compare the guard even when we started without one. Our own
       // receipt is not on disk yet, so only re-read the handoff inputs.
       if (handoff && again.status.guarded) again.status.handoff = await handoffState(again, readLinkedIssue);
-      handoffChanged = !sameHandoff(handoff, again.status);
+      handoffChanged = !sameHandoff(handoff, requireIndependent, again);
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
