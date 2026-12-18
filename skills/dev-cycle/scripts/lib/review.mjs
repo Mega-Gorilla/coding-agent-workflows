@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
-import { checkHandoff, handoffState } from "./handoff.mjs";
+import { chatEvidence, checkHandoff, handoffState } from "./handoff.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { CARRIED_LINE, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
 import { readIssue, readPullRequest } from "./read.mjs";
@@ -24,7 +24,7 @@ import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, hasPostedCodeReview, idsInWorkflow, knownWorkflowIds, requiresIndependentChats, usedRecords } from "./status.mjs";
+import { answerTo, hasPostedCodeReview, idsInWorkflow, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -256,11 +256,11 @@ function described(record) {
 
 // An unguarded request has no handoff. A blocked one has a null handoff.
 // Neither may stand in for the other, even though both lack a digest.
-function sameHandoff(initial, requireIndependent, { status: current, snapshot }) {
+function sameHandoff(initial, requireIndependent, { status: current, evidence }) {
   if (current.handoff === null || Boolean(initial) !== Boolean(current.guarded)) return false;
   // An untrusted receipt can change the chat requirement without
   // changing the handoff, the accepted decision or its request ID.
-  if (!initial) return requireIndependent === requiresIndependentChats(snapshot);
+  if (!initial) return requireIndependent === evidence.protectChats;
   return current.handoff?.sha === initial.sha;
 }
 
@@ -307,7 +307,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
 
   // A replay is not another way to accept an approval that status
   // rejected. Only the currently verified answer can authorize progress.
-  const duplicate = (existing, { status }, stage) => {
+  const duplicate = (existing, { status, evidence }, stage) => {
+    if (evidence.races.has(existing.event.id)) return ["stale", { reason: "handoff_changed", stage }];
     if (existing.data.decision === "approved") {
       const verified = kind === "code"
         ? status.request.consistency && status.review.latest?.event
@@ -322,7 +323,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
   // still fits, or the result to give instead. It is asked twice, before
   // Codex is started and again before its answer is posted, because a push
   // or a trusted post can arrive while Codex is working.
-  const mismatch = ({ snapshot, status }, stage) => {
+  const mismatch = ({ snapshot, status, evidence }, stage) => {
     const current = { head_sha: snapshot.pr.head_sha, base_sha: snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: snapshot.merge_base_sha ?? null } : {}) };
     if (snapshot.pr.state !== "open") {
       return ["failed", { reason: "pull_request_not_open", current }];
@@ -347,7 +348,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
-    if (existing) return duplicate(existing, { status }, stage);
+    if (existing) return duplicate(existing, { status, evidence }, stage);
     // The header must say what GitHub says now. Otherwise the request was
     // written before something changed: a review arrived, or a trusted post.
     const expected = status.request[kind];
@@ -376,11 +377,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
   const steps = async () => {
     const choice = await readSearchChoice(name, { home });
     const read = () => readPullRequest(gh, fixed, { projectChat, search: choice, guarded: Boolean(launch.implementer) });
-    const { snapshot, status } = await read();
-    await checkHandoff({ snapshot, status }, readLinkedIssue, home);
+    const initial = await read();
+    await checkHandoff(initial, readLinkedIssue, home);
+    const { snapshot, status, evidence } = initial;
     const handoff = status.handoff;
     if (handoff === null) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
-    const early = mismatch({ snapshot, status }, "before_review");
+    const early = mismatch(initial, "before_review");
     if (early && early[0] !== "duplicate") return answer(...early);
     if (handoff) {
       if (request.handoff_sha !== handoff.sha) return answer("stale", { reason: "handoff_changed", stage: "before_review" });
@@ -405,14 +407,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, handoff, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
+      finished = await run({ snapshot, handoff, evidence, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, handoff, search, model, source, root, read, mustName }) => {
+  const run = async ({ snapshot, handoff, evidence, search, model, source, root, read, mustName }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -424,7 +426,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // starts one.
     // The requirement follows the PR across implementers and installations.
     // Check again under the chat lock in case the registration changes.
-    const requireIndependent = Boolean(handoff) || requiresIndependentChats(snapshot);
+    const requireIndependent = Boolean(handoff) || evidence.protectChats;
     const unusable = await whyNoProjectChat({ ...launch, requireIndependent, repository: name, cwd: root, home });
     if (unusable !== null) {
       const { result, ...why } = resultWithoutProjectChat(unusable);
@@ -691,6 +693,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // Compare the guard even when we started without one. Our own
       // receipt is not on disk yet, so only re-read the handoff inputs.
       if (handoff && again.status.guarded) again.status.handoff = await handoffState(again, readLinkedIssue);
+      if (!handoff) again.evidence = await chatEvidence(again.snapshot, home);
       handoffChanged = !sameHandoff(handoff, requireIndependent, again);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };

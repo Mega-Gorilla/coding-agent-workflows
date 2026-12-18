@@ -251,10 +251,21 @@ function readRecords(snapshot) {
   return { events, records, diagnostics, decisions, basis, unverified, protectChats, guarded: protectedPost || records.some((record) => record.guarded) };
 }
 
-// A missing page could hide the protected review. In that case only
-// chats with independent evidence can be used or deleted.
-export function requiresIndependentChats(discussion) {
-  return discussion.events_truncated || readRecords(discussion).protectChats;
+// Include untrusted receipts for restricting chat use only. Decisions
+// still come exclusively from readRecords' accepted records.
+export function chatInputs(discussion) {
+  const { events, protectChats } = readRecords(discussion);
+  const receipts = new Map();
+  for (const { event, markers } of events) {
+    const [marker] = markers;
+    if (markers.length !== 1 || !marker.valid || !REVIEW_SIDE.includes(marker.type)) continue;
+    const id = postedRequestId(event.body);
+    if (!id) continue;
+    const kind = KIND_OF_RECORD[marker.type];
+    const mergeBase = kind === "code" ? statedMergeBase(event.body, marker.data.head_sha) : null;
+    receipts.set(event.id, { id, kind, data: marker.data, mergeBase });
+  }
+  return { receipts, protectChats: discussion.events_truncated || protectChats };
 }
 
 // The records the status is decided from, oldest first: one per trusted post

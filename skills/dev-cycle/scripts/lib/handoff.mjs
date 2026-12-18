@@ -6,7 +6,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseMarkers } from "./markers.mjs";
-import { requiresIndependentChats, restoreFindings } from "./status.mjs";
+import { chatInputs, restoreFindings } from "./status.mjs";
 
 const incomplete = ({ problem }) => ["events_truncated", "not_an_issue_version", "repeated_user_request",
   "user_request_result_without_request", "user_request_result_mismatch"].includes(problem);
@@ -80,38 +80,45 @@ export async function handoffState(read, readIssue) {
   return { sha: digest.digest("hex"), issues };
 }
 
-// An interrupted post can look like an approval on GitHub. Its request ID
-// identifies it even after an implementer switch. A log can only corroborate
-// a trusted decision, never supply one. Protected approvals require proof.
-async function witnessed(home, status, record, kind, protectChats) {
-  if (!record?.request_id || record.decision !== "approved") return true;
-  const { target, handoff } = status;
-  const required = record.guarded || protectChats;
+// Read only results for requests present on this PR. A stale result can
+// restrict chats even after the copied marker disappears, the author loses
+// access or another review takes over. It can never authorize a decision.
+export async function chatEvidence(snapshot, home) {
+  const { protectChats, receipts } = chatInputs(snapshot);
+  const races = new Set();
+  const verified = new Map();
+  if (!home || !receipts.size) return { protectChats, races, verified };
   const logs = join(home, "logs");
-  const suffix = "-" + kind + "-" + target.number + "-" + record.request_id.slice(0, 8) + "-";
   const entries = await readdir(logs, { withFileTypes: true }).catch(() => []);
-  let confirmed = false;
+  const suffixes = new Set([...receipts.values()].map(({ kind, id }) => kind + "-" + snapshot.number + "-" + id.slice(0, 8)));
   for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.includes(suffix)) continue;
+    if (!entry.isDirectory() || !suffixes.has(entry.name.split("-").slice(1, 4).join("-"))) continue;
     try {
       const run = JSON.parse(await readFile(join(logs, entry.name, "result.json"), "utf8"));
-      if (run.kind !== kind || run.decision !== record.decision || run.workflow_id !== record.workflow_id ||
-          run.request_id !== record.request_id || run.comment?.id !== record.event ||
-          run.target?.repository?.toLowerCase() !== target.repository.toLowerCase() ||
-          run.target.number !== target.number || run.target.head_sha !== record.head_sha ||
-          (kind === "code" ? run.diff?.merge_base !== status.review.merge_base_sha : run.target.base_sha !== record.base_sha)) continue;
-      // The post that introduced protection may have been edited or removed
-      // since. A known race for this exact answer still rules it out.
-      if (run.result === "stale" && run.stage === "after_post" && run.reason === "handoff_changed") return false;
-      if (run.result === "posted" && run.independence_verified === true &&
-          (!record.guarded || (handoff && run.handoff_sha === handoff.sha)) &&
-          record.head_sha === target.head_sha && (kind === "code" ? run.diff?.merge_base === target.merge_base_sha :
-            record.base_sha === target.base_sha)) confirmed = true;
+      const event = run.comment?.id;
+      const receipt = receipts.get(event);
+      if (!receipt || run.kind !== receipt.kind || run.request_id !== receipt.id ||
+          run.decision !== receipt.data.decision || run.workflow_id !== receipt.data.workflow_id ||
+          run.target?.repository?.toLowerCase() !== snapshot.repository.toLowerCase() ||
+          run.target.number !== snapshot.number || run.target.head_sha !== receipt.data.head_sha ||
+          (run.kind === "code" ? run.diff?.merge_base !== receipt.mergeBase : run.target.base_sha !== receipt.data.base_sha)) continue;
+      if (run.result === "stale" && run.stage === "after_post" && run.reason === "handoff_changed") races.add(event);
+      if (run.result === "posted" && run.independence_verified === true) verified.set(event, run.handoff_sha ?? null);
     } catch {
       // A partial or unreadable result proves nothing.
     }
   }
-  return !required || confirmed;
+  return { protectChats: protectChats || races.size > 0, races, verified };
+}
+
+function witnessed({ status, evidence }, record, kind) {
+  if (!record?.request_id) return true;
+  if (evidence.races.has(record.event)) return false;
+  if (record.decision !== "approved" || !(record.guarded || evidence.protectChats)) return true;
+  const { target, handoff } = status;
+  return evidence.verified.has(record.event) && record.head_sha === target.head_sha &&
+    (!record.guarded || (handoff && evidence.verified.get(record.event) === handoff.sha)) &&
+    (kind === "code" ? status.review.merge_base_sha === target.merge_base_sha : record.base_sha === target.base_sha);
 }
 
 // Apply to both CLI status and review admission. Do not use this to verify
@@ -119,11 +126,11 @@ async function witnessed(home, status, record, kind, protectChats) {
 export async function checkHandoff(read, readIssue, home) {
   const { status } = read;
   if (status.target.state !== "open") return;
-  const protectChats = requiresIndependentChats(read.snapshot);
+  read.evidence = await chatEvidence(read.snapshot, home);
   if (status.guarded) status.handoff = await handoffState(read, readIssue);
   const handoffBlocked = status.handoff === null;
-  const code = await witnessed(home, status, status.review.latest, "code", protectChats);
-  const check = await witnessed(home, status, status.consistency.record, "consistency", protectChats);
+  const code = witnessed(read, status.review.latest, "code");
+  const check = witnessed(read, status.consistency.record, "consistency");
   if (!handoffBlocked && code && check) return;
   if (!status.guarded && !code) restoreFindings(read, "code");
   if (!status.guarded && !check) restoreFindings(read, "consistency");

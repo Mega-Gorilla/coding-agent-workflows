@@ -15,7 +15,7 @@ import { askProjectChat, deleteNotedChat, keepInNote, withPullRequestLock } from
 import { api, currentRepository } from "./gh.mjs";
 import { bridgeHome, readPullRequestChat } from "./registry.mjs";
 import { collectDiscussion } from "./snapshot.mjs";
-import { requiresIndependentChats } from "./status.mjs";
+import { chatEvidence } from "./handoff.mjs";
 import { readModelChoice } from "./settings.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
@@ -81,7 +81,8 @@ export async function close(gh, { target, repository, reportFile }, { home = bri
   const steps = async () => {
     // Another installation may have only pre-handoff registrations. Read
     // the PR under its lock before either step, including on a retry.
-    const requireIndependent = Boolean(launch.implementer) || requiresIndependentChats(await collectDiscussion(gh, name, target.number));
+    const discussion = launch.implementer ? null : await collectDiscussion(gh, name, target.number);
+    const requireIndependent = !discussion || (await chatEvidence(discussion, home)).protectChats;
     const guardedLaunch = { ...launch, requireIndependent };
     // A failed report does not stop the deletion: the next request to the
     // project chat carries the merged pull requests anyway.
