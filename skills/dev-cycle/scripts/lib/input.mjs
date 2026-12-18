@@ -106,9 +106,9 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   if (!mergeBases.includes(mergeBase)) {
     throw new InputError("merge_base_mismatch", `GitHub starts the diff at ${mergeBase}, which Git does not find to be a merge base of the base branch and the head`);
   }
-  // A PR can set -diff on source files. Ask for the actual lines, then
+  // Override -diff and submodule ignore settings from the PR itself, then
   // reject data we cannot deliver as text before decoding loses any bytes.
-  const bytes = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "-M", mergeBase, headSha], { rawStdout: true });
+  const bytes = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--text", "--ignore-submodules=none", "--no-color", "--no-ext-diff", "--no-textconv", "-M", mergeBase, headSha], { rawStdout: true });
   if (!Buffer.isBuffer(bytes) || bytes.includes(0) || !isUtf8(bytes)) {
     throw new InputError("diff_failed", "the full diff must be UTF-8 text without NUL bytes");
   }

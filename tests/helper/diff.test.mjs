@@ -194,6 +194,35 @@ test("a -diff attribute added by the PR cannot hide UTF-8 code from the full dif
   });
 });
 
+test("a submodule pinned to a new commit is reviewed even with ignore = all", async () => {
+  await scratch(async (directory, repo) => {
+    // Stage gitlinks directly. No submodule repository is created or fetched.
+    const pin = (id) => repo.git("update-index", "--add", "--cacheinfo", "160000", id, "lib");
+    await writeFile(join(repo.path, ".gitmodules"), '[submodule "lib"]\n\tpath = lib\n\tignore = all\n');
+    repo.git("add", ".gitmodules");
+    pin(A);
+    repo.git("commit", "-qm", "pin library");
+    const baseSha = repo.git("rev-parse", "HEAD");
+    pin(B);
+    repo.git("commit", "-qm", "update library");
+    const changes = [];
+    for (const kind of ["only", "mixed"]) {
+      if (kind === "mixed") {
+        await writeFile(join(repo.path, "app.js"), "useLibrary();\n");
+        repo.git("add", "app.js");
+        repo.git("commit", "-qm", "use library");
+      }
+      const headSha = repo.git("rev-parse", "HEAD");
+      const prepared = await prepareInput({ root: join(directory, kind), source: repo.path, headSha, baseSha, withDiff: true });
+      const lines = prepared.full.flatMap((part) => part.lines);
+      changes.push(lines.filter((line) => /^[+-]Subproject commit /.test(line)));
+      assert.equal(lines.includes("+useLibrary();"), kind === "mixed");
+    }
+    const expected = ["-Subproject commit " + A, "+Subproject commit " + B];
+    assert.deepEqual(changes, [expected, expected]);
+  });
+});
+
 test("consistency checks prepare a checkout without a diff", async () => {
   await scratch(async (directory, repo) => {
     const common = { source: repo.path, headSha: repo.head, baseSha: repo.base };

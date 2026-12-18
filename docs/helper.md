@@ -554,12 +554,13 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 | `pull_request_not_open` | `failed` | PR が開いていない |
 | `chat_busy`、`project_chat_busy` | `failed` | ヘルパーの別の実行が、チャットを使っている |
 | `chat_in_use` | `failed` | Codex のデスクトップアプリなどが、チャットを保持している。整合性の確認で発生する。保持しているプログラムの作業が終わってから、そのプログラムを終了すると、依頼し直せる見込みである。プロジェクトのチャットなら、登録を外して（`project-chat --unregister --revision <project_chat_revision>`）、次の確認でヘルパーに専用のチャットを作らせてもよい。アプリのチャットは削除しない |
+| `chat_not_noted` | `failed` | チャットの利用に必要な控えを書けなかった。新規コードレビューではモデルの回答後にも起き、判定は投稿しない。再実行すると利用枠を再び消費する場合がある |
 | `git_not_found`、`fetch_failed`、`checkout_failed`、`no_merge_base`、`diff_failed`、`no_fetch_address` | `failed` | レビュー用チェックアウトか差分を用意できなかった。Codex は起動していない |
 | `merge_base_mismatch` | `failed` | GitHub が示した共通祖先が、Git で見た base の先頭と `HEAD` の共通祖先のどれとも違う。差分を作らず、Codex は起動していない |
 | `input_changed` | `failed` | Codex に読ませたファイルが、実行の間に変わっていた。読み取り専用の制限が効いていない |
 | `versions_not_confirmed` | `failed` | 投稿の前に、版を読み直せなかった |
 | `post_failed`、`post_not_verified` | `failed` | 投稿できなかった。または、投稿を読み直して確かめられなかった（投稿者が信頼できる投稿者でない場合を含む） |
-| `codex_not_found`、`codex_not_started`、`codex_failed`、`no_answer`、`no_chat_id`、`no_turn_end`、`unexpected_chat`、`chat_not_noted` | `failed` | Codex の起動や答えの受け取りに失敗した（「`close`」の表と同じ）。`codex_failed` の場合、Codex が示した理由を `detail` に出す。選んだモデルを使えない場合も、これに当たる |
+| `codex_not_found`、`codex_not_started`、`codex_failed`、`no_answer`、`no_chat_id`、`no_turn_end`、`unexpected_chat` | `failed` | Codex の起動や答えの受け取りに失敗した（「`close`」の表と同じ）。`codex_failed` の場合、Codex が示した理由を `detail` に出す。選んだモデルを使えない場合も、これに当たる |
 
 終了コードは、実行できれば 0 です。Codex を起動する前に GitHub を読めなかった場合は 1、使い方の誤り（依頼ファイルがない、先頭の項目が正しくない、対象が PR でない、など）は 2 です。
 
@@ -603,7 +604,7 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 
 この 2 つは、同じではありません。Codex は、長い出力を、途中を省いてからモデルに渡します。モデルが道具を呼ぶときの書き方によっても、渡る内容が変わります。実行の記録には全文が残り、モデルには途中が欠けた出力が渡る、ということが、実際のモデルで確かめられています（[検証の記録](plans/2026-12-09-claude-codex-bridge/verification-log.md#子-c-のレビューでの実際のモデルを使った確認2026-12-09)）。そのため、実行の記録だけでは、読んだことの証拠にしません。
 
-- **差分** — GitHub が示した共通祖先から `HEAD` までの全差分を Git で作ります。前回の版を別途取得する必要はありません。`git diff --text` を使い、PR 内の `.gitattributes` で `-diff` とされたテキストも変更行を含めます。出力は文字列に変換する前に検査します。UTF-8 として不正なバイト列や NUL があれば、PR 全体の審査を `diff_failed` で止めます。CP932 のソースや画像などの変更で起こり得ます。Codex は起動せず、判定も投稿しません。
+- **差分** — GitHub が示した共通祖先から `HEAD` までの全差分を Git で作ります。前回の版を別途取得する必要はありません。`git diff --text` を使い、PR 内の `.gitattributes` で `-diff` とされたテキストも変更行を含めます。`--ignore-submodules=none` で `.gitmodules` の `ignore = all` にかかわらず、サブモジュールの参照先の変更も含めます。サブモジュール本体は取得しません。出力は文字列に変換する前に検査します。UTF-8 として不正なバイト列や NUL があれば、PR 全体の審査を `diff_failed` で止めます。CP932 のソースや画像などの変更で起こり得ます。Codex は起動せず、判定も投稿しません。
 - **ファイルに分ける** — 差分を、150 行以下、8,000 バイト以下のファイルに分けます。道具が出力を省略しない大きさにするためです。
 - **長い行** — 1 つのファイルに収まらない長い行は、文字の途中を避けて分けます。分けた場所には、ヘルパーが 1 行を加えます（`[bridge-diff <実行ごとの値> the line above is cut here and continues on the next line]`）。分けないと、その行を含むファイルは、必ず省略されてしまうためです。分けたことは、依頼文に添える案内にも書きます。
 - **最初と最後の行** — 各ファイルの最初と最後に、ヘルパーが 1 行ずつ加えます。実行ごとに作る値、差分の両端の SHA、何個目のファイルかが入ります。
