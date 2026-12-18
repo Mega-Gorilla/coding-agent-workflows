@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { buildParts, commandOutputs, missingParts, PART_MAX_BYTES, PART_MAX_LINES, splitLines, unreadParts } from "../../skills/dev-cycle/scripts/lib/diff.mjs";
 import { inputIntact, InputError, prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 
@@ -60,6 +59,58 @@ test("a line that is too long for one file is cut, and every file still fits", (
   assert.deepEqual(parts("+[bridge-diff other the line above is cut here and continues on the next line]\n").map((part) => part.cut), [false]);
 });
 
+test("whitespace at an artificial line break is part of the diff in both records", () => {
+  const room = PART_MAX_BYTES - 1;
+  for (const gap of [" ", "\t", "　"]) {
+    for (const end of [room - 1, room, 2 * room]) {
+      const prefix = "+" + "a".repeat(end - 1 - Buffer.byteLength(gap));
+      const all = parts(prefix + gap + "RIGHT  \n");
+      const at = all.findIndex((part) => part.lines.some((line) => line.includes("a" + gap)));
+      const intact = all.map(shown);
+      assert.deepEqual(missingParts(intact, all), []);
+      assert.deepEqual(unreadParts(intact.map((text) => command(text)).join("\n"), all), []);
+      for (const change of ["", gap + gap]) {
+        const altered = [...intact];
+        altered[at] = altered[at].replace("a" + gap, "a" + change);
+        assert.deepEqual(missingParts(altered, all), [all[at]]);
+        assert.deepEqual(unreadParts(altered.map((text) => command(text)).join("\n"), all), [all[at]]);
+      }
+    }
+  }
+});
+
+test("Git CR bytes remain visible and distinct from the display's line breaks and literal escapes", () => {
+  const source = "-LEFT\n+LEFT\r\n+LEFT␍r\n+\r\r␍\rMID\r\n";
+  const all = parts(source);
+  assert.deepEqual(all[0].lines, ["-LEFT", "+LEFT␍r", "+LEFT␍␍r", "+␍r␍r␍␍␍rMID␍r"]);
+  for (const display of [all[0].text, shown(all[0])]) {
+    assert.deepEqual(unreadParts(command(display), all), []);
+    assert.deepEqual(missingParts([display], all), []);
+    const lost = display.replace("LEFT␍r", "LEFT");
+    assert.deepEqual(unreadParts(command(lost), all), all);
+    assert.deepEqual(missingParts([lost], all), all);
+  }
+  // Rejoin the fragments before decoding, even if a marker straddles files.
+  const long = "+" + "a".repeat(PART_MAX_BYTES - 5) + "\r␍r\r\n";
+  const pieces = parts(long).flatMap((part) => part.lines);
+  const encoded = pieces.filter((line) => !line.startsWith("[bridge-diff ")).join("");
+  assert.equal(encoded.replace(/␍([r␍])/g, (_, code) => code === "r" ? "\r" : "␍") + "\n", long);
+});
+
+test("line endings may change but trailing whitespace must reach the model intact", () => {
+  for (const gap of [" ", "\t", "　"]) {
+    const all = parts("-LEFT\r\n+LEFT" + gap + "\r\n");
+    const intact = shown(all[0]);
+    assert.deepEqual(missingParts([intact], all), []);
+    assert.deepEqual(unreadParts(command(intact.replaceAll("\r\n", "\n")), all), []);
+    for (const changed of ["", gap + gap]) {
+      const edited = intact.replace("+LEFT" + gap, "+LEFT" + changed);
+      assert.deepEqual(missingParts([edited], all), all);
+      assert.deepEqual(unreadParts(command(edited), all), all);
+    }
+  }
+});
+
 test("what the model was given is checked apart from what the command printed", () => {
   const all = parts("+const a = 1;\n-const b = 2;\n+const c = 3;\n+const d = 4;\n", { maxLines: 2 });
   const [first, second] = all;
@@ -83,8 +134,8 @@ test("a file counts as read only when one command printed all of it", () => {
   assert.deepEqual(unread([command(shown(first)), command(shown(second))].join("\n")), []);
   // Both files in one command, with other output around them.
   assert.deepEqual(unread(command(`PS> cat\r\n${shown(first)}\r\n${shown(second)}done\r\n`)), []);
-  // A shell may print a line that is not plain ASCII in another encoding.
-  assert.deepEqual(unread([command(shown(first)), command(shown(second).replace("日本語の行", "譌･譛ｬ隱槭"))].join("\n")), []);
+  // A different encoding does not prove that the original text was read.
+  assert.deepEqual(unread([command(shown(first)), command(shown(second).replace("日本語の行", "譌･譛ｬ隱槭"))].join("\n")), [2]);
 
   const broken = {
     "only the top": shown(first).split("\r\n").slice(0, 2).join("\r\n"),
@@ -110,6 +161,16 @@ test("a file counts as read only when one command printed all of it", () => {
   const message = JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "agent_message", text: first.text } });
   assert.deepEqual(unread([message, command(shown(second))].join("\n")), [1]);
   assert.deepEqual(commandOutputs(`not json\n${command("x")}\n{"type":"item.completed","item":{"type":"command_execution"}}`), ["x"]);
+});
+
+test("a cut inside a non-ASCII line is detected even when no line goes missing", () => {
+  const all = parts("+const total = price * count; // 金額\n");
+  const whole = shown(all[0]);
+  const cut = whole.replace("price * count", "…12 tokens truncated…");
+  assert.deepEqual(unreadParts(command(whole), all), []);
+  assert.deepEqual(missingParts([whole], all), []);
+  assert.deepEqual(unreadParts(command(cut), all), all);
+  assert.deepEqual(missingParts([cut], all), all);
 });
 
 // A repository with a base branch that moved on and a feature branch of two
@@ -150,10 +211,8 @@ async function scratch(run) {
 test("prepares a checkout at the head and the diff from the merge base", async () => {
   await scratch(async (directory, repo) => {
     const root = join(directory, "run");
-    const prepared = await prepareInput({ root, source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.previous, previousMergeBase: repo.fork, withDiff: true, token: "t0ken" });
+    const prepared = await prepareInput({ root, source: repo.path, headSha: repo.head, baseSha: repo.base, withDiff: true, token: "t0ken" });
     assert.equal(prepared.mergeBase, repo.fork);
-    assert.equal(prepared.previousSha, repo.previous);
-    assert.equal(prepared.sinceUnavailable, null);
     // The checkout is the head, byte for byte, and not the base branch.
     assert.deepEqual((await readdir(prepared.checkout)).sort(), [".git", "a.txt", "b.txt"]);
     assert.equal(await readFile(join(prepared.checkout, "b.txt"), "utf8"), "bee\r\nsecond line\r\n");
@@ -162,68 +221,71 @@ test("prepares a checkout at the head and the diff from the merge base", async (
     const full = prepared.full.map((part) => part.text).join("");
     assert.ok(full.startsWith(`[bridge-diff t0ken full 1/1 ${repo.fork}..${repo.head} begin]\n`));
     assert.ok(full.includes("+two") && full.includes("+bee") && !full.includes("c.txt"));
-    const since = prepared.since.map((part) => part.text).join("");
-    assert.ok(since.startsWith(`[bridge-diff t0ken since 1/1 ${repo.previous}..${repo.head} begin]\n`));
-    assert.ok(since.includes("+bee") && !since.includes("+two"));
-    assert.deepEqual((await readdir(join(prepared.input, "diff"))).sort(), ["full-001-of-001.txt", "since-001-of-001.txt"]);
+    assert.deepEqual(await readdir(join(prepared.input, "diff")), ["full-001-of-001.txt"]);
     assert.equal(await readFile(prepared.full[0].path, "utf8"), prepared.full[0].text);
 
     assert.equal(await inputIntact(prepared), true);
-    await writeFile(prepared.since[0].path, `${prepared.since[0].text}more\n`);
+    await writeFile(prepared.full[0].path, `${prepared.full[0].text}more\n`);
     assert.equal(await inputIntact(prepared), false);
-    await writeFile(prepared.since[0].path, prepared.since[0].text);
+    await writeFile(prepared.full[0].path, prepared.full[0].text);
     await writeFile(prepared.gitConfig, "[alias]\n");
     assert.equal(await inputIntact(prepared), false);
   });
 });
 
-test("leaves out what is not asked for or cannot be had", async () => {
+test("a -diff attribute added by the PR cannot hide UTF-8 code from the full diff", async () => {
   await scratch(async (directory, repo) => {
-    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, previousMergeBase: repo.fork };
-    // A consistency check gets the checkout and no diff.
-    const plain = await prepareInput({ ...common, root: join(directory, "plain"), previousSha: repo.previous, withDiff: false });
-    assert.deepEqual([plain.full, plain.since, plain.mergeBase], [null, null, null]);
-    assert.deepEqual((await readdir(plain.input)).sort(), ["checkout", "gitconfig", "no-hooks"]);
-    // An earlier head that no longer exists, or that is the head itself, gives no second diff.
-    const gone = await prepareInput({ ...common, root: join(directory, "gone"), previousSha: "f".repeat(40), withDiff: true });
-    assert.deepEqual([gone.since, gone.previousSha, gone.sinceUnavailable], [null, null, "earlier_head_not_fetched"]);
-    const same = await prepareInput({ ...common, root: join(directory, "same"), previousSha: repo.head, withDiff: true });
-    assert.deepEqual([same.since, same.previousSha, same.sinceUnavailable], [null, null, null]);
-    // Nor does one that is not in the history of the head, as after a
-    // rewrite: a diff from it would show the rewrite, not what changed.
-    const apart = await prepareInput({ ...common, root: join(directory, "apart"), previousSha: repo.base, withDiff: true });
-    assert.deepEqual([apart.since, apart.previousSha, apart.sinceUnavailable], [null, null, "earlier_head_not_ancestor"]);
-    assert.ok(apart.full.length > 0);
-    // Any commit before the head in its history is compared with.
-    const older = await prepareInput({ ...common, root: join(directory, "older"), previousSha: repo.fork, withDiff: true });
-    assert.deepEqual([older.previousSha, older.sinceUnavailable], [repo.fork, null]);
-    assert.ok(older.since[0].text.includes(`since 1/1 ${repo.fork}..${repo.head} begin`));
+    // A literal replacement character is valid UTF-8, not evidence of a decoding error.
+    const baseSha = await repo.commit("labels.js", 'const label = "あ"; // \uFFFD\n');
+    await writeFile(join(repo.path, ".gitattributes"), "labels.js -diff\n");
+    const headSha = await repo.commit("labels.js", 'const label = "い"; // \uFFFD\n');
+    const prepared = await prepareInput({ root: join(directory, "run"), source: repo.path, headSha, baseSha, withDiff: true });
+    const lines = prepared.full.flatMap((part) => part.lines);
+    assert.ok(lines.includes('-const label = "あ"; // \uFFFD'));
+    assert.ok(lines.includes('+const label = "い"; // \uFFFD'));
   });
 });
 
-test("an earlier head whose place in the history cannot be checked is not called a rewrite", async () => {
+test("a submodule pinned to a new commit is reviewed even with ignore = all", async () => {
   await scratch(async (directory, repo) => {
-    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, previousSha: repo.fork, previousMergeBase: repo.fork, withDiff: true };
-    // Git runs as usual, except the question whether the earlier head comes
-    // before this one, which ends as given.
-    const ancestry = (ending) => async (command, args, options) =>
-      args.includes("--is-ancestor") ? { code: null, signal: null, stdout: "", stderr: "", timed_out: false, ...ending } : runProcess(command, args, options);
-    for (const [name, ending, why] of [
-      ["no", { code: 1 }, "earlier_head_not_ancestor"],
-      ["broken", { code: 128, stderr: "fatal: bad object" }, "earlier_head_unverified"],
-      ["slow", { timed_out: true }, "earlier_head_unverified"],
-      ["yes", { code: 0 }, null],
-    ]) {
-      const prepared = await prepareInput({ ...common, root: join(directory, name), run: ancestry(ending) });
-      assert.equal(prepared.sinceUnavailable, why, name);
-      assert.equal(prepared.since === null, why !== null, name);
-      assert.equal(prepared.previousSha, why === null ? repo.fork : null, name);
-      assert.ok(prepared.full.length > 0, name);
+    // Stage gitlinks directly. No submodule repository is created or fetched.
+    const pin = (id) => repo.git("update-index", "--add", "--cacheinfo", "160000", id, "lib");
+    await writeFile(join(repo.path, ".gitmodules"), '[submodule "lib"]\n\tpath = lib\n\tignore = all\n');
+    repo.git("add", ".gitmodules");
+    pin(A);
+    repo.git("commit", "-qm", "pin library");
+    const baseSha = repo.git("rev-parse", "HEAD");
+    pin(B);
+    repo.git("commit", "-qm", "update library");
+    const changes = [];
+    for (const kind of ["only", "mixed"]) {
+      if (kind === "mixed") {
+        await writeFile(join(repo.path, "app.js"), "useLibrary();\n");
+        repo.git("add", "app.js");
+        repo.git("commit", "-qm", "use library");
+      }
+      const headSha = repo.git("rev-parse", "HEAD");
+      const prepared = await prepareInput({ root: join(directory, kind), source: repo.path, headSha, baseSha, withDiff: true });
+      const lines = prepared.full.flatMap((part) => part.lines);
+      changes.push(lines.filter((line) => /^[+-]Subproject commit /.test(line)));
+      assert.equal(lines.includes("+useLibrary();"), kind === "mixed");
     }
+    const expected = ["-Subproject commit " + A, "+Subproject commit " + B];
+    assert.deepEqual(changes, [expected, expected]);
   });
 });
 
-test("the whole diff starts where GitHub starts it, and the one since the last review needs the same merge base", async () => {
+test("consistency checks prepare a checkout without a diff", async () => {
+  await scratch(async (directory, repo) => {
+    const common = { source: repo.path, headSha: repo.head, baseSha: repo.base };
+    // A consistency check gets the checkout and no diff.
+    const plain = await prepareInput({ ...common, root: join(directory, "plain"), withDiff: false });
+    assert.deepEqual([plain.full, plain.mergeBase], [null, null]);
+    assert.deepEqual((await readdir(plain.input)).sort(), ["checkout", "gitconfig", "no-hooks"]);
+  });
+});
+
+test("the whole diff starts at the merge base selected by GitHub", async () => {
   await scratch(async (directory, repo) => {
     const common = { source: repo.path, headSha: repo.head, baseSha: repo.base, withDiff: true };
     let runs = 0;
@@ -235,14 +297,6 @@ test("the whole diff starts where GitHub starts it, and the one since the last r
     for (const wrong of [repo.previous, repo.base]) {
       await assert.rejects(prepare({ mergeBase: wrong }), (error) => error instanceof InputError && error.code === "merge_base_mismatch");
     }
-    // The step since the earlier review makes up the whole diff only when
-    // that review was about the same merge base.
-    const moved = await prepare({ mergeBase: repo.fork, previousSha: repo.previous, previousMergeBase: repo.base });
-    assert.deepEqual([moved.since, moved.previousSha, moved.sinceUnavailable], [null, null, "merge_base_changed"]);
-    const unnamed = await prepare({ mergeBase: repo.fork, previousSha: repo.previous, previousMergeBase: null });
-    assert.deepEqual([unnamed.since, unnamed.previousSha, unnamed.sinceUnavailable], [null, null, "earlier_scope_unknown"]);
-    const same = await prepare({ mergeBase: repo.fork, previousSha: repo.previous, previousMergeBase: repo.fork });
-    assert.deepEqual([same.previousSha, same.sinceUnavailable], [repo.previous, null]);
 
     // After criss-cross merges, two commits are merge bases. Whichever one
     // GitHub names is taken.

@@ -18,7 +18,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.previous_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
 | header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.previous_review`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
-| 依頼する範囲 | The first review: the whole diff of the pull request, and the acceptance criteria to check. A re-review: the fixes since the head reviewed last (its SHA) and the open findings, as the focus. After a cleanup: the cleanup since the approved head (its SHA), and whether the behavior stayed the same. When `state_reasons` has `merge_base_changed`: the whole diff again, because a change of the base branch changed what the pull request holds; name the merge base the last review named and the one now. With `review_scope_unknown`: the whole diff again, because the last review does not say which diff its decision was for. Which diff the reviewer reads is the helper's to say, in its note |
+| 依頼する範囲 | Every code review covers the whole diff from the current merge base to HEAD and all acceptance criteria. State the focus separately. For a re-review, name the last reviewed SHA, fixes, open findings, responses and outstanding checks. For a cleanup, name the approved SHA and check behavior. For `merge_base_changed` name both bases and explain the change. For `review_scope_unknown` say that the earlier scope is unknown. The exact range is the helper's to say, in its note |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
 | original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
 | terms this review goes by | The same, with what a rework changed. Take a change over only once a review agreed to it or the user decided it, and it is carried out; until then the original stands |
@@ -116,7 +116,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 ## 進め方
 
-1. 判定の前に、末尾の案内にある差分のファイルを、案内のとおりにすべて読んでください。前に見た部分も、変更があれば読み直してください。以前のやり取りの記憶と違うときは、この依頼文と実際のコードに従ってください。
+1. 毎回、新しいチャットで、共通祖先から現在の HEAD までの PR 全体をレビューします。判定の前に、末尾の案内にある差分のファイルを、案内のとおりにすべて読んでください。同じ HEAD の再審査でも、修正後や整理後でも、重点箇所に範囲を絞らないでください。
 2. 変更の周りのコードも、チェックアウトで読んでください。日本語を含むファイルは、差分と同じ方法で表示してください。動作テストは、作業フォルダーで実行できます。実行の仕方は、下の「テストの実行」に従ってください。
 3. 次を確かめてください。受け入れ条件を満たすか。正しさ、境界の条件、失敗したときの動き、安全性、性能、保守のしやすさ、テスト、文書との一致。仕様に書かれていない動きは、使う人が普通に期待するかどうかで判断してください。
 4. これまでの指摘は、1 つずつ、いまのコードで確かめてください。反論に根拠があれば、受け入れてください。ユーザーが見送ると決めた指摘は、解決済みにしてください。
@@ -153,7 +153,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。次の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。
 
 1. `## レビュー結果`
-2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。続けて、判定がどの PR 差分に対するものかを、`- PR 全体の差分: <共通祖先の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「PR 全体の差分の範囲（共通祖先から HEAD まで）」にあるものを、そのまま写します。前回からの差分だけを読んだ場合も書きます。この行は、読んだ範囲ではなく、判定の対象を示します。どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。どちらかの行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。
+2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。続けて、判定がどの PR 差分に対するものかを、`- PR 全体の差分: <共通祖先の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「PR 全体の差分の範囲（共通祖先から HEAD まで）」にあるものを、そのまま写します。両方に同じ全差分の範囲を書きます。途中で省略された場合は確認済みとせず、未確認事項に書いてください。どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。どちらかの行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。
 3. 指摘。重い順に、`### [F1] 高: 題名` の形で、場所（`ファイル:行`）、起きる条件、影響、直し方を書きます。起きる条件には、実際の使い方で、どの経路を通って起きるかを書きます。影響には、どの受け入れ条件や、いままでの動作が、どう損なわれるかを書きます。ID を付けるのは、下の表で「指摘」に当たる問題だけです。前と同じ問題には同じ ID を使い、解決したものは「解決済み」と書きます。`### 任意の提案` は、ID を付けずに、指摘の後に分けます。
 4. `### 質問`。答えによって判定が変わる質問がある場合だけ。
 5. `### 未確認事項`。項目ごとに、内容、理由（対象外、取得できなかった差分、実行できなかったテスト、権限、Web 検索など）、判定に影響するかどうか、影響する場合の扱い（指摘にした、質問にした、など）を書きます。なければ「なし」と書きます。
@@ -211,7 +211,7 @@ The section 「テストの実行」 tells the reviewer to check the change with
 
 ### After a cleanup
 
-When `cleanup.record` is the only change since the approval (its `before_head_sha` is the approved SHA and its `after_head_sha` is the current HEAD), and the approval was for the merge base there is now (`review.merge_base_sha` is `target.merge_base_sha`, and not null), narrow the review. Replace 「この変更」 and step 3 of 進め方:
+When `cleanup.record` is the only change since the approval (its `before_head_sha` is the approved SHA and its `after_head_sha` is the current HEAD), and the approval was for the merge base there is now (`review.merge_base_sha` is `target.merge_base_sha`, and not null), highlight the cleanup while reviewing the whole PR. Replace 「この変更」 and step 3 of 進め方:
 
 ```markdown
 ## この変更
@@ -228,10 +228,10 @@ When `cleanup.record` is the only change since the approval (its `before_head_sh
 ```
 
 ```markdown
-3. 見るのは、承認済みの版からいまの HEAD までの差分だけです。観点は 2 つです。動作が変わっていないか。整理の範囲を超えていないか。「確認した範囲」には、整理差分だけを確かめたことと、動作が保たれたと判断した根拠を書いてください。PR 全体を確かめたとは書かないでください。「PR 全体の差分」の行は、判定の対象を示すものなので、ほかのレビューと同じように書いてください。
+3. PR 全体の差分と受け入れ条件を照合し、正しさ、安全性、失敗時の動作、テストと文書も確認してください。特に、整理で動作が変わっていないか、整理の範囲を超えていないかを確認し、根拠を「確認した範囲」に書いてください。
 ```
 
-If anything else was pushed after the approval, or the merge base is not the one the approval names, ask for an ordinary review: the step since the approved head would then leave part of the pull request unreviewed.
+If anything else was pushed after the approval, or the merge base is not the one the approval names, ask for an ordinary review. Every review covers the full PR.
 
 ### While a rework is proposed
 

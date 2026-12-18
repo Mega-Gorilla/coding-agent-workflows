@@ -177,7 +177,7 @@ test("a run from the command line writes the result, the summary, and the record
   assert.equal(result.trials[0].session.launch, "fixed_response");
   const markdown = await readFile(join(out, id, "summary.md"), "utf8");
   assert.match(markdown, /モデルは呼んでいない/);
-  assert.match(markdown, /整理の差分だけを確かめました/);
+  assert.match(markdown, /PR 全体の差分を確かめました/);
   for (const written of [text, markdown]) {
     assert.ok(!written.toLowerCase().includes(homedir().toLowerCase().replaceAll("\\", "\\\\")) && !written.toLowerCase().includes(homedir().toLowerCase()));
     assert.doesNotMatch(written, /[A-Za-z]:[\\/]+Users/);

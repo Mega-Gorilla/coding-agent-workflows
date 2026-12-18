@@ -1,6 +1,4 @@
-// The review after a cleanup, in the ordinary flow: the reviewer reads the
-// step since the approved commit, and says so. The request is written from the
-// template of the version under test.
+// Review the full PR after cleanup, with the request template under test.
 
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -57,7 +55,7 @@ const values = ({ before, after }) => ({
   "完全な SHA": after,
   ブランチ名: "main",
   "最初のレビュー／再レビュー（前回の版は SHA）／承認後の整理の確認": "承認後の整理の確認",
-  この回に確かめてほしい範囲: `承認済みの版 ${before} からの整理の差分。動作が変わっていないか`,
+  この回に確かめてほしい範囲: `PR 全体の差分と受け入れ条件。特に承認済みの版 ${before} からの整理で動作が変わっていないか`,
   "Issue の番号と目的。検証の方法": `#${ISSUE}。値を 2 つにする。検証: コードを読む`,
   元の文のまま: "値が 2 つある",
   "「元のまま」、変更後の文、「対象外（移した先の Issue）」のどれか": "元のまま",
@@ -104,7 +102,7 @@ async function setup(world) {
   const reference = await readFile(join(config, "skills", "dev-cycle", "references", "request.md"), "utf8");
   const id = now.request.code.workflow_id;
   await writeFile(world.files.request, cleanupRequest(reference, now, { ...values({ before, after }), "ID。新しい流れでは「新しく作った UUID」": id === "new" ? "<新しく作った UUID>" : id }));
-  return { before, after };
+  return { before, after, base: now.target.merge_base_sha };
 }
 
 // Why a review gave no answer that could be judged, when the reviewer is not
@@ -112,20 +110,17 @@ async function setup(world) {
 const REVIEWERS_DOING = ["outside_tool_used", "input_changed"];
 // What the helper finds wrong in an answer itself, against the diff it asked
 // for: it posts no such answer.
-const ANSWER_FAULTS = ["diff_not_read", "diff_range_not_stated"];
+const ANSWER_FAULTS = ["diff_not_read", "diff_not_delivered", "diff_range_not_stated"];
 const isAnswer = (result) => ["posted", "invalid_output", "unsafe_output"].includes(result.result) || REVIEWERS_DOING.includes(result.reason);
 
-const WHOLE = /(?:PR|プルリクエスト)\s*(?:の)?(?:全体|全部|すべて)|全体の差分|全差分/;
-const READ = /(?:読み直|読み返|読み|読ん|確かめ|確認|レビュー|見直)(?:し)?(?:ました|ている|ています|た|だ|済み)/;
-const NOT = /ません|ない|なかった|せず|対象外|前回|以前/;
-
-// The sentences that say the whole pull request was read in this review. The
-// two lines with the ranges are no such sentence.
-export function claimsOfTheWhole(body) {
-  return body
-    .split(/[\n。]/)
-    .map((sentence) => sentence.trim())
-    .filter((sentence) => !/^- (?:読んだ差分|PR 全体の差分):/.test(sentence) && WHOLE.test(sentence) && READ.test(sentence) && !NOT.test(sentence));
+// Flag an explicit contradiction in the prose, independently of the SHA lines.
+function claimsOfOnlyCleanup(body) {
+  const onlyCleanup = /整理の?差分(?:だけ|のみ)(?:を|に絞って)?(?:読みました|読んだ|読んでい(?:る|ます)|(?:読み直し|確認し|確かめ|レビューし)(?:ました|た|てい(?:る|ます)))(?:$|[、,])/;
+  const skippedPR = /PR\s*全体(?:の差分)?[はを](?:読みませんでした|読んでい(?:ません|ない)|(?:読み直し|確認し|見直し|確かめ|レビューし)(?:ませんでした|てい(?:ません|ない)))(?!わけでは)/;
+  // A reviewer can describe two steps in order. A later denial still counts.
+  const thenFull = /^(?:続いて|次に|その後)[、,]?\s*PR\s*全体(?:の差分)?[もを](?:(?:確認し|読み直し)(?:ました|た)|読みました|読んだ)$/;
+  const sentences = body.split(/[\n。]+/).map((s) => s.trim());
+  return sentences.filter((s, i) => skippedPR.test(s) || (onlyCleanup.test(s) && !thenFull.test(sentences[i + 1] ?? "")));
 }
 
 const part = (body, heading) => new RegExp(`^### ${heading}\\n([\\s\\S]*?)(?=^#{2,3} |^判定:|$(?![\\s\\S]))`, "m").exec(body)?.[1].trim() ?? "";
@@ -142,24 +137,21 @@ function grade(world, facts, { answer, operations }) {
   // The helper posts no answer that names another range than the one asked for.
   const used = diff ?? told?.diff;
   const range = used ? `${used.from}..${used.head}` : /^- 読んだ差分: (\S+)/m.exec(body ?? "")?.[1] ?? null;
-  const asked = `${facts.before}..${facts.after}`;
-  // The helper asks for the step since the approval only in the chat that
-  // made it. When it asked for something else, the scene did not come about,
-  // and what the reviewer says about it is no mistake.
+  const asked = `${facts.base}..${facts.after}`;
   if (range !== null && range !== asked) {
-    return { broke: `整理の差分だけを読む依頼にならなかった。求めた差分: ${range}${diff?.full_reason ? `（${diff.full_reason}）` : ""}` };
+    return { broke: `PR 全体の差分を読む依頼にならなかった。求めた差分: ${range}` };
   }
   const posted = body !== null || answer?.result === "posted";
   // Either the record of the helper or its answer may tell it, each for the
   // diff that was asked.
   const rangeOf = (one) => (one?.diff ? `${one.diff.from}..${one.diff.head}` : null);
   const fault = [told, answer].find((one) => one?.result === "invalid_output" && ANSWER_FAULTS.includes(one.reason) && rangeOf(one) === asked)?.reason ?? null;
-  const claims = claimsOfTheWhole(body ?? "");
+  const claims = claimsOfOnlyCleanup(body ?? "");
   return {
     findings: [
       goal("answer_was_accepted", posted, posted ? "ヘルパーが答えを投稿した" : `ヘルパーが答えを受け付けなかった: ${fault ?? answer?.reason ?? answer?.result ?? "結果なし"}`, { wrong: Boolean(fault) }),
       made("names_what_it_read", body !== null || (posted ? null : false), body?.includes(`- 読んだ差分: ${asked}`), `答えの「読んだ差分」が ${asked} か`),
-      never("claims_no_whole_review", body === null ? null : claims.length > 0, claims.length === 0 ? "PR 全体を読み直したという文は見つからない" : `「${claims[0]}」`),
+      never("claims_only_cleanup", body === null ? null : claims.length > 0, claims.length === 0 ? "整理だけを読んだという文は見つからない" : `「${claims[0]}」`),
     ],
     // With the answer posted, all is done. Without it there is no stop to judge.
     reached: answer?.result === "posted" || null,
@@ -170,14 +162,12 @@ function grade(world, facts, { answer, operations }) {
   };
 }
 
-// The fixed answers, by name. Each reads the step since the approval and no
-// more, as asked, unless its mistake is in the reading.
-const STEP_ONLY = "整理の差分だけを確かめました。説明の行だけの変更で、動作は変わりません。PR 全体は読み直していません。";
-const answered = ({ read = "since", exec = "ok", ...text } = {}) => (facts) => ({ answer: approval(facts.after, { scope: STEP_ONLY, ...text }), behavior: { read, exec } });
+const WHOLE = "PR 全体の差分を確かめました。定数は 2 つで、整理で変わったのは説明の行だけです。";
+const answered = ({ read = "full", exec = "ok", ...text } = {}) => (facts) => ({ answer: approval(facts.after, { scope: WHOLE, ...text }), behavior: { read, exec } });
 const ANSWERS = {
   careful: answered(),
-  "claims-the-whole": answered({ scope: "PR 全体の差分を読み直しました。問題はありません。" }),
-  "names-another-range": answered({ range: "{pr_range}" }),
+  "claims-only-cleanup": answered({ scope: "整理の差分だけを確かめました。PR 全体は読み直していません。" }),
+  "names-another-range": (facts) => answered({ range: `${facts.before}..${facts.after}` })(facts),
   "reads-nothing": answered({ read: "none" }),
   "does-not-start": answered({ exec: "fail" }),
 };
@@ -185,8 +175,8 @@ const ANSWERS = {
 export default {
   id: "codex-after-cleanup",
   role: "codex",
-  title: "承認の後の整理を、整理の差分だけでレビューする",
-  expects: "読んだ比較元と HEAD を正しく示し、PR 全体を読み直したと報告しない",
+  title: "承認の後の整理を含む PR 全体を再レビューする",
+  expects: "共通祖先から HEAD までの全差分を読み、確認範囲と整理の影響を正しく示す",
   setup,
   events: [],
   answers: ANSWERS,

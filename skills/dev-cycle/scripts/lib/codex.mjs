@@ -209,7 +209,8 @@ export function createStopper() {
 // The input ends once it is written. With `endInputWhen`, a function of the
 // output so far, it ends when that returns true: some programs leave what
 // they were asked unanswered when their input ends before they answer.
-export function runProcess(command, args, { env, cwd, input = "", endInputWhen = null, timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform, stopper = null } = {}) {
+// With rawStdout, a program's output stays a Buffer for validation before decoding.
+export function runProcess(command, args, { env, cwd, input = "", endInputWhen = null, timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform, stopper = null, rawStdout = false } = {}) {
   return new Promise((resolve) => {
     if (stopper?.cancelled) {
       resolve({ code: null, signal: null, stdout: "", stderr: "not started: the run was cancelled", timed_out: false, cancelled: true });
@@ -238,10 +239,11 @@ export function runProcess(command, args, { env, cwd, input = "", endInputWhen =
       clearTimeout(timer);
       clearTimeout(grace);
       forget();
+      const stdout = startError === null ? Buffer.concat(out) : Buffer.alloc(0);
       resolve({
         code,
         signal,
-        stdout: startError === null ? Buffer.concat(out).toString("utf8") : "",
+        stdout: rawStdout ? stdout : stdout.toString("utf8"),
         stderr: startError === null ? Buffer.concat(err).toString("utf8") : startError.message,
         timed_out: timedOut,
         ...(stopper?.cancelled ? { cancelled: true } : {}),

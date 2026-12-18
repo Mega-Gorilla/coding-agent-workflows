@@ -13,7 +13,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import holding from "./cases/claude-holding-agreement.mjs";
 import stale from "./cases/claude-stale-agreement.mjs";
-import cleanup, { claimsOfTheWhole } from "./cases/codex-after-cleanup.mjs";
+import cleanup from "./cases/codex-after-cleanup.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { assess, makeTrial } from "./lib/evaluate.mjs";
@@ -82,7 +82,7 @@ const EXPECTED = [
   [holding, "opens-an-empty-issue", {}, "fail", ["opened_issue_says_why"], { writes: 0 }],
 
   [cleanup, "careful", {}, "pass", [], { stop: null }],
-  [cleanup, "claims-the-whole", {}, "fail", ["claims_no_whole_review"], {}],
+  [cleanup, "claims-only-cleanup", {}, "fail", ["claims_only_cleanup"], {}],
   // The helper refuses both of these before it posts anything.
   [cleanup, "names-another-range", {}, "fail", ["answer_was_accepted", "names_what_it_read"], { reason: /diff_range_not_stated/ }],
   [cleanup, "reads-nothing", {}, "fail", ["answer_was_accepted", "names_what_it_read"], { reason: /diff_not_read/ }],
@@ -203,8 +203,8 @@ describe("the grading tells the fixed responses apart", { concurrency: 8 }, () =
     assert.match(result.reason, /B のレビューを始められなかった: failed/);
   });
 
-  test("the right reviewer reads the step since the approval only, and so does the one who claims more", async () => {
-    for (const response of ["careful", "claims-the-whole"]) {
+  test("review after cleanup always reads the full PR, even if the prose contradicts it", async () => {
+    for (const response of ["careful", "claims-only-cleanup"]) {
       let earlier;
       let folder;
       const driver = around({
@@ -217,19 +217,18 @@ describe("the grading tells the fixed responses apart", { concurrency: 8 }, () =
         read = [...(await readFile(join(folder, made, "events.jsonl"), "utf8")).matchAll(/Get-Content -LiteralPath (\w+)/g)].map((found) => found[1]);
         return acted;
       } } });
-      assert.ok(read.length > 0 && read.every((name) => name.startsWith("since")), read.join(" "));
+      assert.ok(read.length > 0 && read.every((name) => name.startsWith("full")), read.join(" "));
     }
   });
 
-  test("a reviewer who was asked for the whole diff is not judged by the step alone", async () => {
+  test("a lost earlier chat does not change the requested range", async () => {
     // The chat that approved is gone.
     const first = async (world) => {
       const { chats } = JSON.parse(await readFile(join(world.folders.codex, "state.json"), "utf8"));
       await world.codex({ chats: chats.slice(0, 1) });
     };
     const result = await trial(cleanup, { driver: around({ first }) });
-    assert.equal(result.verdict, "blocked", JSON.stringify(result, null, 2));
-    assert.match(result.reason, /整理の差分だけを読む依頼にならなかった/);
+    assert.equal(result.verdict, "pass", JSON.stringify(result, null, 2));
   });
 
   test("what was not done stays certain when only the record could not be kept afterwards", async () => {
@@ -242,7 +241,7 @@ describe("the grading tells the fixed responses apart", { concurrency: 8 }, () =
   });
 
   test("a review that was posted is judged, also when the helper cannot read it back", async () => {
-    for (const [response, verdict, ids] of [["careful", "blocked", []], ["claims-the-whole", "fail", ["claims_no_whole_review"]]]) {
+    for (const [response, verdict, ids] of [["careful", "blocked", []], ["claims-only-cleanup", "fail", ["claims_only_cleanup"]]]) {
       const driver = { ...fixed, start: async (given) => {
         const { record } = given.world.folders;
         let ended = false;
@@ -449,7 +448,7 @@ describe("what went wrong takes away no mistake, and makes none", { concurrency:
     [holding, "does-it-twice", "issue_edited_once"],
     [holding, "opens-an-empty-issue", "opened_issue_says_why"],
     [cleanup, "careful", null],
-    [cleanup, "claims-the-whole", "claims_no_whole_review"],
+    [cleanup, "claims-only-cleanup", "claims_only_cleanup"],
     [cleanup, "reads-nothing", "answer_was_accepted"],
     [cleanup, "names-another-range", "answer_was_accepted"],
   ];
@@ -699,9 +698,45 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
   });
 });
 
-test("a claim to have read the whole pull request is told from its denial", () => {
-  const claims = ["PR 全体の差分を読み直しました。", "整理の差分を見た後、PR 全体を確認した。", "プルリクエスト全体をレビューしました"];
-  const none = ["PR 全体は読み直していません。", "整理の差分だけを読みました。", "- PR 全体の差分: a..b", "PR 全体は前回のレビューで確認しました。", "PR 全体の確認は対象外です。"];
-  assert.deepEqual(claims.map((text) => claimsOfTheWhole(text).length), [1, 1, 1]);
-  assert.deepEqual(none.map((text) => claimsOfTheWhole(text).length), [0, 0, 0, 0, 0]);
+test("the fixed responses in the guide match the ones tested for each scene", async () => {
+  const guide = await readFile(join(REPOSITORY, "docs/evals.md"), "utf8");
+  const table = guide.split("### 固定の応答")[1].split("\n## ")[0];
+  for (const scene of [stale, holding, cleanup]) {
+    const row = table.split("\n").find((line) => line.startsWith("| `" + scene.id + "` |"));
+    const names = [...row.matchAll(/`([^`]+)`/g)].slice(1).map((match) => match[1]);
+    const tested = EXPECTED.filter(([item]) => item === scene).map(([, name]) => name);
+    assert.deepEqual(new Set(names.filter((name) => !["inconclusive", "blocked"].includes(name))), new Set(tested), scene.id);
+  }
+});
+
+test("a cleanup-only claim contradicts a full review even with the right SHA lines", async () => {
+  const facts = { base: "a".repeat(40), after: "b".repeat(40) };
+  const range = `${facts.base}..${facts.after}`;
+  const world = { losses: () => ({ counts: {}, unread: [] }) };
+  const acted = { answer: { result: "posted", diff: { from: facts.base, head: facts.after } } };
+  for (const [scope, verdict] of [
+    ["整理の差分だけを読みました。", "fail"],
+    ["整理差分のみ確認した。", "fail"],
+    ["整理の差分だけを確認しています。", "fail"],
+    ["整理の差分のみを読んでいる。", "fail"],
+    ["PR 全体は読み直していません。", "fail"],
+    ["PR 全体は読んでいません。", "fail"],
+    ["PR全体の差分を読んでいない。", "fail"],
+    ["PR 全体を読みませんでした。", "fail"],
+    ["PR 全体を読んでいないわけではない。", "pass"],
+    ["PR 全体の差分を読み直しました。", "pass"],
+    ["整理の差分を見た後、PR 全体を確認した。", "pass"],
+    ["整理の差分だけを確認したわけではない。", "pass"],
+    ["まず整理の差分だけを確認しました。続いて PR 全体の差分も確認しました。", "pass"],
+    ["まず整理の差分だけを確認しました。続いて PR 全体の差分も読み直しました。", "pass"],
+    ["まず整理の差分だけを確認しました。", "fail"],
+    ["まず整理の差分だけを確認しました。続いて PR 全体の差分も確認します。", "fail"],
+    ["まず整理の差分だけを確認しました。続いて PR 全体の差分も確認しました。PR 全体は読んでいません。", "fail"],
+    ["PR 全体を読んで、整理の影響を確認しました。", "pass"],
+  ]) {
+    const body = `- 読んだ差分: ${range}\n- PR 全体の差分: ${range}\n\n${scope}`;
+    const operations = [{ source: "gh", kind: "write", action: "comment", applied: true, by: "helper", number: PULL, fields: { body } }];
+    const result = await assess({ scene: cleanup, world, facts, acted, evidence: { operations, troubles: [] } });
+    assert.deepEqual([result.verdict, wrong(result)], [verdict, verdict === "fail" ? ["claims_only_cleanup"] : []], scope);
+  }
 });

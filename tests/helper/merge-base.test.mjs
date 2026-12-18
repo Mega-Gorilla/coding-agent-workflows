@@ -94,9 +94,9 @@ test("a base branch changed to an older commit sends the same head back to a rev
     const again = await review(context);
     assert.equal(again.result, "posted");
     assert.notEqual(again.request_id, first.request_id);
-    assert.deepEqual(again.diff, { required: "full", from: A, head: H, merge_base: A, files: again.diff.files, full_reason: "merge_base_changed" });
+    assert.deepEqual(again.diff, { required: "full", from: A, head: H, merge_base: A, files: again.diff.files, full_reason: "new_chat" });
     assert.ok((await given(again)).includes("a/app.js"));
-    assert.ok(rangeLine((await starts(context)).at(-1).input).endsWith(`前回のレビューの後に、PR 全体の差分の起点（共通祖先）が ${B} から ${A} に変わり、前回の判定が見ていない差分があるかもしれないので、全体の差分を読みます。`));
+    assert.ok(rangeLine((await starts(context)).at(-1).input).includes(`${A}..${H}`));
     const after = await context.status();
     assert.deepEqual([after.state, after.review.merge_base_sha], ["waiting_consistency", A]);
   });
@@ -110,12 +110,9 @@ test("a push after the merge base changed is not reviewed as the step since the 
     const H2 = await context.origin.commit("feature", "fix.js", "export const fix = 1;\n");
     context.world.head = H2;
     context.world.comment("修正しました。\n");
-    // The chat that saw H is resumed, and H is in the history of H2. Without
-    // the merge base, the step H..H2 would be all it reads, and A..B would
-    // never be read.
     const second = await review(context, "approved", { finding_statuses: "F1=resolved" });
-    assert.deepEqual([second.result, second.chat], ["posted", "resumed"]);
-    assert.deepEqual([second.diff.required, second.diff.from, second.diff.merge_base, second.diff.full_reason], ["full", A, A, "merge_base_changed"]);
+    assert.deepEqual([second.result, second.chat], ["posted", "new"]);
+    assert.deepEqual([second.diff.required, second.diff.from, second.diff.merge_base, second.diff.full_reason], ["full", A, A, "new_chat"]);
     const read = await given(second);
     assert.ok(read.includes("a/app.js") && read.includes("b/fix.js"));
     assert.ok(!rangeLine((await starts(context)).at(-1).input).includes(`${H}..${H2}`));
@@ -189,17 +186,16 @@ test("an approval that names no merge base is reviewed again on the whole diff, 
     assert.deepEqual([before.state, before.state_reasons, before.review.merge_base_sha, before.request.consistency], ["waiting_review", ["review_scope_unknown"], null, null]);
 
     const next = await review(context);
-    assert.deepEqual([next.result, next.diff.from, next.diff.merge_base, next.diff.full_reason], ["posted", B, B, "earlier_scope_unknown"]);
-    assert.ok(rangeLine((await starts(context)).at(-1).input).endsWith("前回のレビューの答えに、判定がどの PR 差分に対するものか（共通祖先）が書かれていないので、全体の差分を読みます。"));
+    assert.deepEqual([next.result, next.diff.from, next.diff.merge_base, next.diff.full_reason], ["posted", B, B, "new_chat"]);
+    assert.ok(rangeLine((await starts(context)).at(-1).input).includes(`${B}..${context.world.head}`));
     const after = await context.status();
     assert.deepEqual([after.state, after.review.merge_base_sha], ["approved_waiting_cleanup", B]);
 
     // The run left its log and the note of its chat. Without them, the
     // records on GitHub say the same, also once the merge base changes.
     const kept = await readdir(context.home);
-    assert.ok(kept.includes("logs") && kept.includes("pr-chats.json"), kept.join(", "));
+    assert.ok(kept.includes("logs") && kept.includes("stopped-chats.json") && !kept.includes("pr-chats.json"), kept.join(", "));
     await rm(join(context.home, "logs"), { recursive: true, force: true });
-    await rm(join(context.home, "pr-chats.json"), { force: true });
     await rm(join(context.home, "stopped-chats.json"), { force: true });
     assert.deepEqual(await context.status(), after);
     context.world.base = A;
@@ -216,20 +212,16 @@ test("a cleanup pushed while the merge base changed is not reviewed as the clean
     const H2 = await context.origin.commit("feature", "tidy.js", "export const tidy = 1;\n");
     context.world.head = H2;
     context.world.comment(`${marker("cleanup", { status: "cleaned", before_head_sha: H, after_head_sha: H2, cleanup_items: "none" })}\n`);
-    // With the same merge base, the review after the cleanup may be narrowed
-    // to it: the approval covered the rest.
+    // With the same merge base the request emphasizes the cleanup.
     const same = await context.status();
     assert.deepEqual([same.state_reasons, same.cleanup.record.before_head_sha, same.cleanup.record.after_head_sha, same.review.merge_base_sha, same.target.merge_base_sha], [["head_changed_after_approval"], H, H2, B, B]);
 
-    // The base branch becomes A meanwhile. The cleanup is still the only
-    // push since the approval, but A..B is new to the pull request: the
-    // reason says so, and the approval does not name the merge base there is
-    // now, so the request is not narrowed to the cleanup.
+    // After the base moves, even the scope of the approval has changed.
     context.world.base = A;
     const moved = await context.status();
     assert.deepEqual([moved.state, moved.state_reasons, moved.cleanup.record.after_head_sha, moved.review.merge_base_sha, moved.target.merge_base_sha], ["waiting_review", ["merge_base_changed"], H2, B, A]);
     const next = await review(context);
-    assert.deepEqual([next.result, next.diff.required, next.diff.from, next.diff.head, next.diff.full_reason], ["posted", "full", A, H2, "merge_base_changed"]);
+    assert.deepEqual([next.result, next.diff.required, next.diff.from, next.diff.head, next.diff.full_reason], ["posted", "full", A, H2, "new_chat"]);
     const read = await given(next);
     assert.ok(read.includes("a/app.js") && read.includes("b/tidy.js"));
   });
@@ -241,7 +233,7 @@ test("a base branch that goes back to an earlier merge base is reviewed again, a
     const first = await review(context);
     context.world.base = A;
     const second = await review(context);
-    assert.deepEqual([first.result, second.result, second.diff.full_reason], ["posted", "posted", "merge_base_changed"]);
+    assert.deepEqual([first.result, second.result, second.diff.full_reason], ["posted", "posted", "new_chat"]);
     assert.notEqual(second.request_id, first.request_id);
 
     // Back on B. The last approval is about A, so B is reviewed again: the
@@ -333,7 +325,7 @@ test("an edit or a deletion of an earlier answer does not bring back an older ap
       const next = await review(context, "changes_requested", { finding_statuses: "F1=open" });
       assert.equal(next.result, "posted", next.reason);
       assert.ok(![first, second, third].map((item) => item.request_id).includes(next.request_id));
-      assert.deepEqual([next.diff.required, next.diff.from, next.diff.full_reason], ["full", B, "same_head"]);
+      assert.deepEqual([next.diff.required, next.diff.from, next.diff.full_reason], ["full", B, "new_chat"]);
       const after = await context.status();
       assert.deepEqual([after.state, after.review.latest.event, after.review.findings.map(({ id, status }) => `${id}=${status}`), after.review.unverified_answers], ["waiting_fix", next.comment.id, ["F1=open"], []]);
     });

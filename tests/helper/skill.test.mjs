@@ -489,15 +489,13 @@ test("a review says what it was asked to check, what it checked, and what it cou
   // The scope asked for is in the request, for every kind of code review.
   assert.ok(code.includes("\n- 依頼する範囲: <この回に確かめてほしい範囲>\n"));
   const placeholder = line(text, "| 依頼する範囲 |");
-  for (const part of ["The first review: the whole diff", "A re-review: the fixes since the head reviewed last", "After a cleanup: the cleanup since the approved head", "the helper's to say, in its note"]) {
+  for (const part of ["Every code review covers the whole diff", "last reviewed SHA", "open findings, responses and outstanding checks", "name the approved SHA", "the helper's to say, in its note"]) {
     assert.ok(placeholder.includes(part), part);
   }
-  // A review after a cleanup is narrowed to the cleanup only while the
-  // approval was for the merge base there is now; otherwise the step since
-  // the approved head leaves part of the pull request unreviewed.
-  const narrowed = text.slice(text.indexOf("### After a cleanup"), text.indexOf("### While a rework is proposed"));
-  for (const part of ["and the approval was for the merge base there is now (`review.merge_base_sha` is `target.merge_base_sha`, and not null), narrow the review", "or the merge base is not the one the approval names, ask for an ordinary review"]) {
-    assert.ok(narrowed.includes(part), part);
+  // Cleanup affects emphasis only.
+  const afterCleanup = text.slice(text.indexOf("### After a cleanup"), text.indexOf("### While a rework is proposed"));
+  for (const part of ["and the approval was for the merge base there is now (`review.merge_base_sha` is `target.merge_base_sha`, and not null), highlight the cleanup while reviewing the whole PR", "or the merge base is not the one the approval names, ask for an ordinary review"]) {
+    assert.ok(afterCleanup.includes(part), part);
   }
   const skill = await read("skills/dev-cycle/SKILL.md");
   assert.ok(skill.includes("Write the request as a review after cleanup, unless the merge base changed or is not known"));
@@ -511,7 +509,7 @@ test("a review says what it was asked to check, what it checked, and what it cou
   const [, stated] = /export const READ_RANGE = "(.+?)";/.exec(markers);
   const [, whole] = /export const PULL_REQUEST_RANGE = "(.+?)";/.exec(markers);
   const scope = line(code, "2. `### 確認した範囲`");
-  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `\`- ${stated}: <比較元の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${label}」にあるものを、そのまま写します`, `\`- ${whole}: <共通祖先の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${wholeLabel}」にあるものを、そのまま写します`, "前回からの差分だけを読んだ場合も書きます", "どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます", "HTML コメントとコードブロックの中の行は、数えません", "どちらかの行がない答えと、範囲が違う答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
+  for (const part of ["依頼された範囲と、実際に確かめた範囲を、分けて書きます", `\`- ${stated}: <比較元の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${label}」にあるものを、そのまま写します`, `\`- ${whole}: <共通祖先の SHA>..<HEAD の SHA>\` の形の 1 行で書きます`, `「${wholeLabel}」にあるものを、そのまま写します`, "両方に同じ全差分の範囲を書きます", "どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます", "HTML コメントとコードブロックの中の行は、数えません", "どちらかの行がない答えと、範囲が違う答えは、投稿されません", "全体の差分を読んだ理由", "照合した受け入れ条件と、これまでの指摘"]) {
     assert.ok(scope.includes(part), part);
   }
   const unchecked = line(code, "5. `### 未確認事項`");
@@ -530,8 +528,7 @@ test("a review says what it was asked to check, what it checked, and what it cou
   assert.deepEqual(headings, ["### 確認した範囲", "### 未確認事項", "### 検証"]);
   const must = `${headings.map((heading) => `\`${heading}\``).join("、")} の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。`;
   assert.ok(line(code, "答えは、コメントの本文だけにします。").includes(must));
-  // A review after a cleanup does not pass for one of the whole change.
-  assert.ok(line(text, "3. 見るのは、承認済みの版からいまの HEAD までの差分だけです。").includes("PR 全体を確かめたとは書かないでください"));
+  assert.ok(line(text, "3. PR 全体の差分と受け入れ条件を照合し").includes("整理で動作が変わっていないか"));
   // A consistency check says what it checked, and what it could not.
   const shape = line(check, "答えは、コメントの本文だけにします。");
   for (const part of ["`### 確認した範囲`（HEAD と base の SHA、照合した Issue、計画、関わる変更", "`### 未確認事項`（項目ごとに、内容、理由、判定に影響するかどうか、影響する場合の扱い）", "`### 検証`（自分で実行したコマンドと結果。依頼文にある実装側の結果や CI の結果は、自分で実行したものと分けて、参照しただけと書く。何も実行していなければ、そのことを書く）", must, "`approved` の記録には、`open` の指摘を含めないでください"]) {
@@ -540,19 +537,11 @@ test("a review says what it was asked to check, what it checked, and what it cou
   assert.ok(!text.includes("確かめられなかったこと"));
 });
 
-test("every reason for reading the whole diff is told in the note and in docs/helper.md", async () => {
-  const [input, helper, docs] = await Promise.all(["skills/dev-cycle/scripts/lib/input.mjs", "skills/dev-cycle/scripts/lib/review.mjs", "docs/helper.md"].map(read));
-  const given = [...new Set([...input.matchAll(/"(earlier_head_[a-z_]+)"/g)].map(([, reason]) => reason))].sort();
-  assert.deepEqual(given, ["earlier_head_not_ancestor", "earlier_head_not_fetched", "earlier_head_unverified"]);
-  const [, table] = /const WHY_FULL = \{([\s\S]*?)\n\};/.exec(helper);
-  const told = [...table.matchAll(/^ {2}([a-z_]+):/gm)].map(([, reason]) => reason);
-  const row = line(docs, "| `full_reason` |");
-  const scope = [...new Set([...input.matchAll(/"(earlier_scope_unknown|merge_base_changed)"/g)].map(([, reason]) => reason))].sort();
-  assert.deepEqual(scope, ["earlier_scope_unknown", "merge_base_changed"]);
-  for (const reason of [...given, ...scope, "no_earlier_review", "same_head", "new_chat"]) {
-    assert.ok(told.includes(reason), reason);
-    assert.ok(row.includes(`\`${reason}\``), reason);
-  }
+test("the helper and the request agree on a fresh review of the whole PR", async () => {
+  const [request, docs] = await Promise.all(["skills/dev-cycle/references/request.md", "docs/helper.md"].map(read));
+  assert.ok(request.includes("同じ HEAD の再審査でも、修正後や整理後でも、重点箇所に範囲を絞らない"));
+  assert.ok(line(docs, "| `full_reason` |").includes("`new_chat`"));
+  assert.ok(!line(docs, "| `required` |").includes("`since`"));
 });
 
 test("tests the sandbox kept from running are no finding by themselves, and never count as checked", async () => {
@@ -926,7 +915,7 @@ test("the merge waits for the user's approval of the material, and is pinned to 
   const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
   assert.ok(line(confirm, "| 7 | 確認点 |").includes("a consistency check skipped because the size is 小 and why"));
   // A run of close repeats a step it could not note.
-  assert.ok(section(skill, "The helper").includes("except a step that returned `noted: false`"));
+  assert.ok(section(skill, "The helper").includes("A send with `noted: false` will repeat on retry"));
   // Nothing else is merged on the authority of the invocation.
   const authorization = section(skill, "Authorization");
   assert.ok(authorization.includes("once the user approves the merge of one full SHA in this conversation (see Finish): that merge, pinned to that SHA"));
