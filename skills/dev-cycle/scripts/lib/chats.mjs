@@ -9,6 +9,7 @@ import { join, relative } from "node:path";
 import { askAppServer, whyNotEnded } from "./appserver.mjs";
 import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
+import { completedProjectTurn, knownProject, rememberProject } from "./project-history.mjs";
 import { outsideTools } from "./outside.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
@@ -19,6 +20,7 @@ export const SEARCH_SETTINGS = ["live", "disabled"];
 const CHAT_TIMEOUT_MS = 30 * 60_000;
 // How long a run that only looks at the notes of a chat may keep its lock.
 const IN_USE_WAIT_MS = 10_000;
+const UNVERIFIED = { reason: "chat_history_unverified", detail: "the project chat's origin, registration or history could not be verified; check the registration with the user" };
 // A request to the project chat of a repository waits for another run of the
 // helper that asks it as long as the longest run of Codex for that chat may
 // take, a consistency check (CHAT_TIMEOUT_MS), and this much more for what the
@@ -277,7 +279,7 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
 // the model was given as tool output ({ texts } or { problem }), and `used`,
 // the model that answered ({ model, reasoning_effort }, or null when the
 // record does not say so for this run).
-async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, project, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const notStarted = (reason, why) => ({ ok: false, chat_id: null, reason, detail: why, events: "" });
   const why = resumeId === null ? null : await whyNotToAsk(resumeId, { home });
   if (why !== null) {
@@ -286,16 +288,28 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   const outputFile = join(cwd, `bridge-last-message-${randomUUID()}.txt`);
   const args = execArguments({ read, cwd, search, model, reasoningEffort, resumeId, outputFile, platform });
   const before = record && resumeId !== null ? await chatRecord(resumeId, source) : { turns: [] };
+  const input = `${request.trimEnd()}\n\n${searchNotice(search)}\n`;
+  const unverified = () => notStarted(UNVERIFIED.reason, UNVERIFIED.detail);
+  let prior = "";
   let result;
   try {
     const refusal = await cannotStart({ cwd, source, platform, run });
     if (refusal !== null) {
       return notStarted(refusal.reason, refusal.detail);
     }
-    if (resumeId !== null && !(await written(noteAsking(resumeId, { home, now })))) {
-      return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
+    if (resumeId !== null) {
+      if (!(await written(noteAsking(resumeId, { home, now })))) {
+        return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
+      }
+      // Updating the note can wait for another writer. Check afterwards,
+      // while the project chat is locked and just before the actual resume.
+      prior = await knownProject(project);
+      if (!prior) {
+        await written(noteSettled(resumeId, { home }));
+        return unverified();
+      }
     }
-    result = await runCodex(args, { source, extra: environment, cwd, input: `${request.trimEnd()}\n\n${searchNotice(search)}\n`, timeoutMs, platform, run });
+    result = await runCodex(args, { source, extra: environment, cwd, input, timeoutMs, platform, run });
   } catch (error) {
     if (error instanceof CodexError) {
       return notStarted(error.code, error.message);
@@ -338,6 +352,13 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   } catch {
     return { ok: false, chat_id: chatId, reason: "no_answer", detail: "Codex did not write its last message", events };
   }
+  let digest;
+  if (project) {
+    digest = await completedProjectTurn({ chatId, source }, prior, input);
+    if (!digest || (resumeId !== null && !(await rememberProject(project, digest)))) {
+      return { ...unverified(), chat_id: chatId, events };
+    }
+  }
   const loggedMessage = hideChatId(lastMessage, chatId);
   const outcome = { ok: true, chat_id: chatId, last_message: lastMessage, logged_message: loggedMessage, mentions_chat: loggedMessage !== lastMessage, events };
   if (record) {
@@ -347,7 +368,7 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
     const moved = movedTo(result.stdout);
     outcome.used = moved === null ? ranWith : { model: moved, reasoning_effort: ranWith?.reasoning_effort ?? null };
   }
-  return outcome;
+  return { ...outcome, digest };
 }
 
 // Waits for a change to a note. Returns false when it could not be written.
@@ -407,7 +428,7 @@ export function chatFolder(path, homes) {
 // when the note cannot be read. This starts no model: Codex is asked
 // in `cwd` whether it still has the chat. An answer that is not understood
 // does not say that it has.
-export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), source, platform, run }) {
+export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), source, platform, run, checkHistory = false }) {
   const { chatId, revision, problem } = await readProjectChatId(repository, { home });
   if (problem) {
     return unreadableNote(problem);
@@ -416,7 +437,11 @@ export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), s
     return { ...NOT_REGISTERED, revision };
   }
   const why = await whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run });
-  return why === null ? null : { ...why, revision };
+  if (why) return { ...why, revision };
+  if (checkHistory && !(await knownProject({ repository, home, source, chatId, revision }))) {
+    return { ...UNVERIFIED, revision };
+  }
+  return null;
 }
 
 // Why the registered project chat `chatId` cannot be asked, or null. That it
@@ -478,8 +503,8 @@ async function whatCodexSaysOfChat(chatId, { cwd, source, platform, run }) {
 // root is a scratch folder that is removed afterwards.
 //
 // Without `create`, only a registered chat is asked. With it, a new chat is
-// started when none is registered, or when Codex says that the registered one
-// is gone, and the request is its first message. Whether one is registered is
+// started only when none is registered. A missing chat needs a decision
+// from the user before removing its registration. Whether one is registered is
 // read once it is this run's turn, so that two runs that find none start one
 // chat between them, and a run without `create`, as the report of a merge,
 // waits for a run that is starting the first chat and then asks that one. The new chat is registered only when its run ended well
@@ -536,27 +561,30 @@ export async function askProjectChat({ repository, request, search, read = [], h
     // A new chat, registered in place of what was read: `replacing` (an id,
     // or null for none) as it stood at `revision`.
     const start = async ({ chatId: replacing, revision }, mode) => {
-      const outcome = await ask({});
+      const outcome = await ask({ project: { repository, home } });
       if (!outcome.ok) {
         // Only a chat that Codex said it started was created.
         return failed(outcome, { project_chat: outcome.chat_id === null ? "none" : mode, registered: false });
       }
       const value = answered(outcome, { project_chat: mode });
       const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing, revision })));
+      if (registered) {
+        const saved = await readProjectChatId(repository, { home });
+        if (saved.chatId !== outcome.chat_id || !(await rememberProject({ home, repository, source: launch.source, ...saved }, outcome.digest))) {
+          return { result: "failed", ...UNVERIFIED, project_chat: mode, registered: saved.chatId === outcome.chat_id };
+        }
+      }
       return { ...value, registered };
     };
     if (current.chatId === null) {
       return start(current, "new");
     }
-    const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId }), waiting);
+    const project = { home, repository, source: launch.source, ...current };
+    const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId, project }), waiting);
     if (resumed.busy) {
       return PROJECT_CHAT_BUSY;
     }
     const outcome = resumed.value;
-    if (create && outcome.reason === "chat_not_found") {
-      // Codex has no record of the chat, and started none in its place.
-      return start(current, "replaced");
-    }
     const asked = { project_chat: "resumed", revision: current.revision };
     return outcome.ok ? answered(outcome, asked) : failed(outcome, asked);
   };

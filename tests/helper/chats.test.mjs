@@ -10,6 +10,7 @@ import { askProjectChat, askPullRequestChat, execArguments, searchNotice, withPu
 import { close, CLOSE_SCHEMA } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { noteAsking, noteSettled, readProjectChatId, readPullRequestChat, RegistryError, removeProjectChat, stopChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { registerProject } from "./project-fixture.mjs";
 
 const REPOSITORY = "example/project";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -25,8 +26,10 @@ async function lab(run) {
     const home = join(directory, "home");
     const cwd = join(directory, "work");
     const tmpRoot = join(directory, "tmp");
-    await Promise.all([mkdir(home), mkdir(cwd), mkdir(tmpRoot)]);
-    const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: script, GH_TOKEN: "synthetic", GITHUB_TOKEN: "synthetic" };
+    const codexHome = join(directory, "codex-home");
+    await Promise.all([mkdir(home), mkdir(cwd), mkdir(tmpRoot), mkdir(codexHome)]);
+    await writeFile(join(codexHome, "synthetic-codex-home"), "");
+    const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: script, CODEX_HOME: codexHome, GH_TOKEN: "synthetic", GITHUB_TOKEN: "synthetic" };
     const state = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8").catch(() => '{"chats":[]}'));
     const setState = (value) => writeFile(join(directory, "state.json"), JSON.stringify(value));
     const behave = async (behavior) => setState({ ...(await state()), behavior });
@@ -35,7 +38,7 @@ async function lab(run) {
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line));
-    return await run({ directory, home, cwd, tmpRoot, source, state, setState, behave, calls });
+    return await run({ directory, home, cwd, tmpRoot, codexHome, source, state, setState, behave, calls });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -47,8 +50,9 @@ const askProject = (context, extra = {}) =>
   askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
 const lastChat = async (context) => (await context.state()).chats.at(-1);
 async function register(context, id = PROJECT_CHAT) {
-  await context.setState({ ...(await context.state()), chats: [...(await context.state()).chats, id] });
-  await writeProjectChat(REPOSITORY, id, { home: context.home });
+  const state = await context.state();
+  await context.setState({ ...state, chats: [...state.chats, id] });
+  return registerProject(context, REPOSITORY, id);
 }
 const noted = async (context, number) => (await readPullRequestChat(REPOSITORY, number, { home: context.home })).entry;
 // The revision of the registration of the project chat.
@@ -78,14 +82,13 @@ function gh(pulls) {
 async function merged(context) {
   await ask(context, 7);
   const temporary = await lastChat(context);
-  await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-  await context.setState({ chats: [temporary, PROJECT_CHAT] });
+  const projectRecord = await register(context);
   const reportFile = join(context.directory, "report.md");
   await writeFile(reportFile, "merged 7\n");
   const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
   const options = { home: context.home, source: context.source, tmpRoot: context.tmpRoot };
   const run = (extra = {}) => close(pulls, { target: { number: 7 }, repository: null, reportFile }, { ...options, ...extra });
-  return { temporary, run, before: (await context.calls()).length };
+  return { temporary, projectRecord, run, before: (await context.calls()).length };
 }
 
 test("builds the same launch settings for a new chat and for a resumed one", () => {
@@ -241,8 +244,7 @@ test("never resumes a project chat in which a tool outside the limits was used",
     // Registering it again changes nothing. Another chat takes its place.
     await assert.rejects(writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home }), (error) => error.code === "chat_saw_outside_tool");
     const other = "88888888-aaaa-4bbb-8ccc-dddddddddddd";
-    await context.setState({ chats: [other] });
-    await writeProjectChat(REPOSITORY, other, { home: context.home });
+    await register(context, other);
     assert.equal((await check()).result, "ok");
   });
 });
@@ -368,7 +370,11 @@ test("asks a chat again only when its last run told its end", async () => {
           // Codex named no such new chat, so there is none to resume.
           continue;
         }
-        const run = inPlaceOfRun(async (command, args) => {
+        const run = inPlaceOfRun(async (command, args, options) => {
+          if (id === PROJECT_CHAT && free && end.code === 0) {
+            // A successful resume records the turn for the following run.
+            await runProcess(command, args, options);
+          }
           await writeFile(args[args.indexOf("-o") + 1], "an answer");
           return end;
         });
@@ -472,9 +478,13 @@ test("does not resume a chat that cannot be noted first, and leaves it as it was
     assert.equal((await askProject(context)).result, "ok");
     // A run that told its end, and no such tool, leaves nothing behind.
     assert.deepEqual(await stoppedChats(context), {});
-    for (const exec of ["refused", "no_answer", "active_writer"]) {
+    // Each failure is tried against a known history. An unsuccessful
+    // attempt can add an unverified turn even if it ended cleanly.
+    for (const [index, [exec, reason]] of [["refused", "codex_failed"], ["no_answer", "no_answer"], ["active_writer", "chat_in_use"]].entries()) {
+      await register(context, `11111111-1111-4111-8111-11111111111${index}`);
       await context.behave({ exec });
-      assert.equal((await askProject(context)).result, "failed", exec);
+      const failed = await askProject(context);
+      assert.deepEqual([failed.result, failed.reason], ["failed", reason], exec);
       assert.deepEqual(await stoppedChats(context), {}, exec);
     }
   });
@@ -528,7 +538,7 @@ test("starts no model unless Codex says that it would give no tool outside its l
     await removeProjectChat(REPOSITORY, { home: context.home });
     const fresh = await askProject(context, { create: true });
     assert.deepEqual([fresh.reason, fresh.project_chat, fresh.registered], ["outside_tools_not_ruled_out", "none", false]);
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await register(context, "66666666-aaaa-4bbb-8ccc-dddddddddddd");
     // The report of a merge is not sent either. Deleting a chat starts no model.
     const closed = await run();
     assert.deepEqual([closed.report.reason, closed.temporary_chat.result], ["outside_tools_not_ruled_out", "skipped"]);
@@ -581,8 +591,7 @@ test("asks the registered project chat in a scratch folder that is removed", asy
     assert.equal((await askProjectChat(options)).reason, "not_registered");
     assert.deepEqual(await context.calls(), []);
 
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-    await context.setState({ chats: [PROJECT_CHAT] });
+    await register(context);
     const answered = await askProjectChat(options);
     assert.deepEqual(plain(answered), { result: "ok", project_chat: "resumed", revision: await revision(context), last_message: "answer 1", logged_message: "answer 1", mentions_chat: false });
     assert.ok(!answered.events.includes(PROJECT_CHAT));
@@ -592,7 +601,7 @@ test("asks the registered project chat in a scratch folder that is removed", asy
     assert.ok(call.args[call.args.indexOf("-C") + 1].startsWith(context.tmpRoot));
     assert.deepEqual(await readdir(context.tmpRoot), []);
     // The lock leaves no file behind.
-    assert.deepEqual(await readdir(context.home), ["project-chats.json", "stopped-chats.json"]);
+    assert.deepEqual(await readdir(context.home), ["logs", "project-chats.json", "stopped-chats.json"]);
 
     await context.behave({ exec: "active_writer" });
     assert.equal((await askProjectChat(options)).reason, "chat_in_use");
@@ -615,6 +624,51 @@ test("two first requests for one repository start one project chat between them"
     assert.deepEqual(runs.map(({ args }) => (args.includes("resume") ? args.at(-2) : "new")), ["new", chatId]);
     assert.deepEqual((await context.state()).chats, [chatId]);
     assert.ok(!JSON.stringify(both).includes(chatId));
+  });
+});
+
+test("losing a registered chat's rollout blocks both a new check and a merge report until explicit removal", async () => {
+  await lab(async (context) => {
+    const { run, projectRecord } = await merged(context);
+    const registration = () => readProjectChatId(REPOSITORY, { home: context.home });
+    const before = await registration();
+    const starts = await context.calls();
+    const chats = (await context.state()).chats;
+    await rm(projectRecord);
+    const blocked = await askProject(context, { create: true });
+    const closed = await run();
+    assert.deepEqual([blocked.result, blocked.reason, closed.result, closed.report.reason], ["failed", "chat_history_unverified", "partial", "chat_history_unverified"]);
+    assert.deepEqual(await registration(), before);
+    assert.deepEqual(await context.calls(), starts);
+    assert.deepEqual((await context.state()).chats, chats);
+    assert.ok(!JSON.stringify([blocked, closed]).includes(PROJECT_CHAT));
+    assert.equal((await removeProjectChat(REPOSITORY, { home: context.home, revision: before.revision })).changed, true);
+    const fresh = await askProject(context, { create: true });
+    assert.deepEqual([fresh.result, fresh.project_chat, fresh.registered], ["ok", "new", true]);
+    assert.notEqual((await registration()).chatId, PROJECT_CHAT);
+    assert.deepEqual((await context.state()).chats, [...chats, (await registration()).chatId]);
+    assert.equal((await run()).report.result, "sent");
+  });
+});
+
+test("a changed registration during launch checks prevents sending to the old chat", async () => {
+  await lab(async (context) => {
+    const original = await register(context);
+    const history = await readFile(original, "utf8");
+    const other = "88888888-aaaa-4bbb-8ccc-dddddddddddd";
+    await context.setState({ chats: [PROJECT_CHAT, other] });
+    const run = async (command, args, options) => {
+      const result = await runProcess(command, args, options);
+      if (args.includes("features")) await registerProject(context, REPOSITORY, other);
+      return result;
+    };
+    const blocked = await askProject(context, { create: true, run });
+    assert.deepEqual([blocked.result, blocked.reason], ["failed", "chat_history_unverified"]);
+    assert.deepEqual(await context.calls(), []);
+    assert.equal(await readFile(original, "utf8"), history);
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, other);
+    assert.equal((await askProject(context)).result, "ok");
+    assert.deepEqual((await context.calls()).map(({ args }) => args.slice(-3)), [["resume", other, "-"]]);
   });
 });
 
@@ -658,15 +712,21 @@ test("a project chat that the helper starts does not take the place of a registr
     assert.deepEqual([first.result, first.project_chat, first.registered], ["ok", "new", false]);
     assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, other);
 
-    // The registered chat is gone, and the user removes the registration
-    // while a new one is asked.
+    // Even with create, the missing chat is never silently replaced.
+    const registered = await readProjectChatId(REPOSITORY, { home: context.home });
+    const before = await context.calls();
+    const second = await askProject(context, { create: true });
+    assert.deepEqual([second.result, second.reason], ["failed", "chat_history_unverified"]);
+    assert.deepEqual(await readProjectChatId(REPOSITORY, { home: context.home }), registered);
+    assert.deepEqual(await context.calls(), before);
+
+    // Only the user removes the registration.
+    await removeProjectChat(REPOSITORY, { home: context.home, revision: registered.revision });
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
     const removeIt = async () => {
       await removeProjectChat(REPOSITORY, { home: context.home });
       return true;
     };
-    const second = await askProject(context, { create: true, accept: removeIt });
-    assert.deepEqual([second.result, second.project_chat, second.registered], ["ok", "replaced", false]);
-    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
 
     // None is registered, and the user registers a chat and removes it again
     // while a new one is asked. The registration is none again, as it was
@@ -793,7 +853,7 @@ test("tells when an answer names its own chat, and hides the id in the copy for 
 
 test("a project chat that may not be asked, or that is put away, is not replaced", async () => {
   await lab(async (context) => {
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await register(context);
     await context.setState({ chats: [PROJECT_CHAT], archived: [PROJECT_CHAT] });
     const archived = await askProject(context, { create: true });
     assert.deepEqual([archived.reason, archived.project_chat], ["chat_archived", "resumed"]);
@@ -873,7 +933,7 @@ test("close retries a failed report without touching review chats", async () => 
     const options = { home: context.home, source: context.source, tmpRoot: context.tmpRoot };
 
     // The registered project chat is gone. A report never starts another.
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    await registerProject(context, REPOSITORY, PROJECT_CHAT);
     const first = await close(pulls, { target: { owner: "example", repo: "project", number: 7 }, repository: null, reportFile }, options);
     assert.equal(first.result, "partial");
     assert.deepEqual([first.report.result, first.report.reason], ["failed", "chat_not_found"]);
@@ -929,9 +989,9 @@ function runScript(source, args) {
 }
 
 const ASK_IN_PROCESS = `
-  const [chatsUrl, home, cwd, codex, number] = process.argv.slice(-5);
+  const [chatsUrl, home, cwd, codex, codexHome, number] = process.argv.slice(-6);
   const { askPullRequestChat } = await import(chatsUrl);
-  const result = await askPullRequestChat({ repository: "example/project", number: Number(number), request: "review", search: "disabled", cwd, home, source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex }, lock: { pollMs: 10 } });
+  const result = await askPullRequestChat({ repository: "example/project", number: Number(number), request: "review", search: "disabled", cwd, home, source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex, CODEX_HOME: codexHome }, lock: { pollMs: 10 } });
   if (result.result !== "ok") { console.error(JSON.stringify(result)); process.exit(3); }
 `;
 const chatsUrl = new URL("../../skills/dev-cycle/scripts/lib/chats.mjs", import.meta.url).href;
@@ -939,7 +999,7 @@ const chatsUrl = new URL("../../skills/dev-cycle/scripts/lib/chats.mjs", import.
 test("simultaneous reviews of one PR are serialized and start distinct chats", async () => {
   await lab(async (context) => {
     const codex = join(context.directory, "fake-codex.mjs");
-    await Promise.all(Array.from({ length: 3 }, () => runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, "7"])));
+    await Promise.all(Array.from({ length: 3 }, () => runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, context.codexHome, "7"])));
     const calls = await context.calls();
     assert.equal(calls.length, 3);
     assert.ok(calls.every((call) => !call.args.includes("resume")));
@@ -957,7 +1017,7 @@ test("reviews of different pull requests made at the same time are all noted", a
         await mkdir(own);
         const codex = join(own, "fake-codex.mjs");
         await copyFile(join(context.directory, "fake-codex.mjs"), codex);
-        await runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, String(number)]);
+        await runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, context.codexHome, String(number)]);
       }),
     );
     const ids = Object.keys(await stoppedChats(context));
@@ -1050,17 +1110,25 @@ test("rejects answers without a chat ID for both new reviews and resumed project
     const project = await askProjectChat({ repository: REPOSITORY, request: "merged", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source });
     assert.deepEqual([project.result, project.reason, project.last_message], ["failed", "no_chat_id", undefined]);
 
-    // The report is not kept as sent, so a later run sends it again, once the
-    // user has said that the chat may be used.
-    const register = () => writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-    await register();
+    // Confirming the old id clears the unsettled note, not the change to
+    // its history. No report is sent to the unverified conversation.
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    const starts = await context.calls();
+    assert.equal((await run()).report.reason, "chat_history_unverified");
+    assert.deepEqual(await context.calls(), starts);
+
+    // A report with no chat id also does not count as sent.
+    await removeProjectChat(REPOSITORY, { home: context.home, revision: await revision(context) });
+    await register(context, "77777777-aaaa-4bbb-8ccc-dddddddddddd");
     const closed = await run();
     assert.deepEqual([closed.result, closed.report.result, closed.report.reason], ["partial", "failed", "no_chat_id"]);
     assert.equal(await noted(context, 7), null);
     await context.behave({});
     assert.equal((await run()).report.reason, "chat_unsettled");
-    await register();
-    assert.deepEqual([(await run()).report.result], ["sent"]);
+    await removeProjectChat(REPOSITORY, { home: context.home, revision: await revision(context) });
+    assert.equal((await askProject(context, { create: true })).registered, true);
+    assert.equal((await run()).report.result, "sent");
+    assert.equal((await run()).report.result, "already_sent");
   });
 });
 

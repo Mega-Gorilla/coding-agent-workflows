@@ -11,6 +11,9 @@ import { copyFile, cp, lstat, mkdir, readFile, writeFile } from "node:fs/promise
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { rememberProject } from "../../../skills/dev-cycle/scripts/lib/project-history.mjs";
+import { readProjectChat } from "../../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { seedProjectRecord } from "../../helper/project-fixture.mjs";
 import { addComment, untraced } from "../stand-ins/github.mjs";
 import { GITHUB_STATE, OPERATIONS, WORLD_VARIABLE, readState, writeState } from "../stand-ins/record.mjs";
 import { removeFolder } from "./scratch.mjs";
@@ -259,16 +262,22 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     }),
   );
   // The project chat was started long before the trial.
-  const chats = join(folders.codexHome, "sessions", "2026", "01", "01");
-  await mkdir(chats, { recursive: true });
-  await writeFile(join(chats, `rollout-2026-01-01T00-00-00-${PROJECT_CHAT}.jsonl`), `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id: PROJECT_CHAT } })}\n`);
+  await seedProjectRecord(world.env, PROJECT_CHAT);
   await world.codex({});
   return world;
 }
 
 // Registers the project chat through the helper. Apart from `createWorld`,
 // because the helper is started only once the environment was checked.
-export const registerProjectChat = (world) => world.helper(["project-chat", PROJECT_CHAT, "--repo", REPOSITORY]);
+export async function registerProjectChat(world) {
+  const result = await world.helper(["project-chat", PROJECT_CHAT, "--repo", REPOSITORY]);
+  const home = world.folders.bridge;
+  const { revision } = await readProjectChat(REPOSITORY, { home });
+  if (!(await rememberProject({ home, source: world.env, repository: REPOSITORY, chatId: PROJECT_CHAT, revision }))) {
+    throw new Error("cannot seed the synthetic project chat history");
+  }
+  return result;
+}
 
 // The term that a rework moves out of the Issue, in its original words.
 export const MOVED_TERM = "- [ ] 値の一覧を画面に出す";

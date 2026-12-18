@@ -26,7 +26,8 @@
 // Codex folder.
 //
 // The record also names the model of each turn: the one it was started with,
-// or `behavior.model`. `behavior.moved` is a model it says, in an event, that
+// or `behavior.model` (null omits the name while keeping the whole turn).
+// `behavior.moved` is a model it says, in an event, that
 // the run was moved to. `exec: "refused"` is a model it cannot use.
 // `behavior.outside` is the event of a tool outside its limits that it uses.
 // `exec: "no_end"` leaves an answer but not the end of its turn.
@@ -84,7 +85,7 @@ if (args[0] === "app-server") {
     if (question?.includes('"thread/read"')) {
       text = "";
       const { id, params } = JSON.parse(question);
-      const path = join(process.env.CODEX_HOME, (state.archived ?? []).includes(params.threadId) ? "archived_sessions" : "sessions", `rollout-${params.threadId}.jsonl`);
+      const path = rollout(process.env.CODEX_HOME, params.threadId, (state.archived ?? []).includes(params.threadId));
       const known = state.chats.includes(params.threadId) ? { result: { thread: { id: params.threadId, path } } } : { error: { code: -32600, message: `thread not loaded: ${params.threadId}` } };
       if (state.behavior.thread?.exit) {
         process.exit(state.behavior.thread.exit);
@@ -101,6 +102,16 @@ if (args[0] === "app-server") {
 const input = readFileSync(0, "utf8");
 appendFileSync(here("calls.jsonl"), `${JSON.stringify({ args, env: Object.keys(process.env), git_config: process.env.GIT_CONFIG_GLOBAL ?? null, input, cwd: process.cwd() })}\n`);
 
+function rollout(home, id, archived = false) {
+  return join(home, archived ? "archived_sessions" : "sessions", "2026", "01", "01", `rollout-2026-01-01T00-00-00-${id}.jsonl`);
+}
+
+function record(file, type, payload) {
+  if (file !== null) {
+    appendFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type, payload })}\n`);
+  }
+}
+
 // The file with the record of the chat, or null when none is kept.
 function recordFile(id) {
   const home = process.env.CODEX_HOME;
@@ -108,15 +119,14 @@ function recordFile(id) {
   if (!home || !existsSync(join(home, "synthetic-codex-home")) || how === "none") {
     return null;
   }
-  const directory = join(home, "sessions", "2026", "01", "01");
-  mkdirSync(directory, { recursive: true });
-  const file = join(directory, `rollout-2026-01-01T00-00-00-${id}.jsonl`);
+  const file = rollout(home, id);
+  mkdirSync(dirname(file), { recursive: true });
   if (how === "garbage") {
     writeFileSync(file, "this is not a record\n");
     return null;
   }
   if (!existsSync(file)) {
-    writeFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id } })}\n`);
+    record(file, "session_meta", { id, source: "exec", originator: "codex_exec" });
   }
   return file;
 }
@@ -127,14 +137,15 @@ function option(name) {
   return found === undefined ? null : JSON.parse(found.slice(name.length + 1));
 }
 
-// Adds to the record of the chat which model takes the turn.
-function keepModel(id) {
-  const file = recordFile(id);
-  if (file !== null) {
-    const effort = option("model_reasoning_effort");
-    const payload = { turn_id: randomUUID(), model: state.behavior.model ?? option("model") ?? "model-by-default", ...(effort === null ? {} : { effort }), summary: "none" };
-    appendFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "turn_context", payload })}\n`);
-  }
+// A failed or interrupted turn has a start but no task_complete.
+function startTurn(file) {
+  const turn_id = randomUUID();
+  const effort = option("model_reasoning_effort");
+  const { model = option("model") ?? "model-by-default" } = state.behavior;
+  record(file, "event_msg", { type: "task_started", turn_id });
+  record(file, "turn_context", { turn_id, model: model ?? undefined, ...(effort === null ? {} : { effort }), summary: "none" });
+  record(file, "event_msg", { type: "item_completed", turn_id, item: { type: "UserMessage", content: [{ type: "text", text: input }] } });
+  return turn_id;
 }
 
 // Codex keeps the top and the end of a long output and drops the middle.
@@ -171,21 +182,19 @@ function given(how, printed) {
 }
 
 // Adds one tool output to the record of the chat.
-function keepRecord(id, texts) {
-  const file = recordFile(id);
+function keepRecord(file, texts) {
   if (file === null) {
     return;
   }
   const how = state.behavior.shown ?? "all";
   const items = ["Script completed\nWall time 0.1 seconds\nOutput:\n", ...texts].map((text) => ({ type: "input_text", text }));
-  const entry = (payload) => `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "response_item", payload })}\n`;
   const call = `call_${randomUUID()}`;
-  appendFileSync(file, entry({ type: "custom_tool_call", status: "completed", call_id: call, name: "exec", input: "const r = await tools.exec_command({cmd:\"…\"}); text(r.output);\n" }));
-  appendFileSync(file, entry({ type: "custom_tool_call_output", call_id: call, output: how === "plain" ? `Script completed\nOutput:\n${texts.join("")}` : JSON.stringify(items) }));
+  record(file, "response_item", { type: "custom_tool_call", status: "completed", call_id: call, name: "exec", input: "const r = await tools.exec_command({cmd:\"…\"}); text(r.output);\n" });
+  record(file, "response_item", { type: "custom_tool_call_output", call_id: call, output: how === "plain" ? `Script completed\nOutput:\n${texts.join("")}` : JSON.stringify(items) });
 }
 
 // One command event per diff file, with the output a shell would print.
-function readDiff(how, id) {
+function readDiff(how, recordPath) {
   const directory = join(dirname(process.cwd()), "input", "diff");
   if (!existsSync(directory) || how === "none") {
     return;
@@ -216,7 +225,7 @@ function readDiff(how, id) {
     printed.push(item.aggregated_output);
   });
   for (const texts of given(state.behavior.shown ?? "all", printed)) {
-    keepRecord(id, texts);
+    keepRecord(recordPath, texts);
   }
   if (state.behavior.tamper) {
     const first = readdirSync(directory).sort()[0];
@@ -265,7 +274,8 @@ if (args[0] === "exec") {
   state.answers += 1;
   save();
   // The record is there as soon as the chat is.
-  recordFile(id);
+  const file = recordFile(id);
+  const turn_id = startTurn(file);
   if (behavior !== "no_event") {
     console.log(JSON.stringify({ type: "thread.started", thread_id: id }));
   }
@@ -295,12 +305,12 @@ if (args[0] === "exec") {
     setInterval(() => {}, 1000);
     await new Promise(() => {});
   }
-  keepModel(id);
   if (state.behavior.moved) {
     console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "error", message: `model rerouted: ${option("model")} -> ${state.behavior.moved} (HighRiskCyberActivity)` } }));
   }
-  readDiff(state.behavior.read ?? "all", id);
+  readDiff(state.behavior.read ?? "all", file);
   if (behavior !== "no_end") {
+    record(file, "event_msg", { type: "task_complete", turn_id });
     console.log(JSON.stringify({ type: "turn.completed" }));
   }
   if (behavior !== "no_answer") {

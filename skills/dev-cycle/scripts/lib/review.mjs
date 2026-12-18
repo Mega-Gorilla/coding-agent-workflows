@@ -45,10 +45,7 @@ export function reviewerLine(used) {
 
 // Why a chat that is noted cannot be asked any more: it is gone or put away,
 // or the helper must not ask it again.
-const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "chat_unsettled", "chat_is_temporary"];
-// Why there is no project chat to ask, when the next consistency check starts
-// one: none is registered, or Codex no longer has the registered one.
-const STARTED_WHEN_ASKED = ["not_registered", "chat_not_found"];
+const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "chat_unsettled", "chat_is_temporary", "chat_history_unverified"];
 // What `chat` says for each project chat that `askProjectChat` asked.
 const PROJECT_CHATS = { resumed: "project", new: "project_new", replaced: "project_replaced", none: "none" };
 
@@ -59,7 +56,7 @@ const revisionOf = (value) => (typeof value?.revision === "string" ? { project_c
 // The result that a project chat which cannot be asked leads to, from what
 // `whyNoProjectChat` says. `will_create` is no reason to stop.
 export function resultWithoutProjectChat({ reason, detail }) {
-  if (STARTED_WHEN_ASKED.includes(reason)) {
+  if (reason === "not_registered") {
     return { result: "will_create", reason };
   }
   if (LOST_CHAT.includes(reason)) {
@@ -390,8 +387,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     // A code review goes to another chat, but without a project chat the
     // flow cannot end. So this is found before a review is made, not after.
-    // A chat that is missing is no reason to stop: the consistency check
-    // starts one.
+    // Only an absent registration lets the consistency check start one.
     const unusable = await whyNoProjectChat({ ...launch, repository: name, cwd: root, home });
     if (unusable !== null) {
       const { result, ...why } = resultWithoutProjectChat(unusable);

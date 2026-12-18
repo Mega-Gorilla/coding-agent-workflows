@@ -14,6 +14,7 @@ import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/l
 import { carriedConflicts, idsInWorkflow, REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { marker } from "./fixtures.mjs";
+import { registerProject } from "./project-fixture.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, sections, WORKFLOW } from "./review-lab.mjs";
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -1476,9 +1477,10 @@ test("Codex is started with the search setting, and told it, on each new review"
   });
 });
 
-test("a project chat that goes away just before it is asked is replaced only by a new chat whose answer passes", async () => {
+test("a project chat lost at resume stays registered until explicitly removed, then only an accepted chat takes its place", async () => {
   await lab(async (context) => {
     context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    const original = await readProjectChatId(REPOSITORY, { home: context.home });
     // Codex loses the registered chat when it is asked.
     const run = async (command, args, options) => {
       if (args.includes("resume")) {
@@ -1487,23 +1489,31 @@ test("a project chat that goes away just before it is asked is replaced only by 
       return runProcess(command, args, options);
     };
     const file = await context.request("consistency");
+    const missing = await context.run(file, "consistency", { run });
+    assert.deepEqual([missing.result, missing.reason, missing.project_chat_revision], ["no_project_chat", "chat_not_found", original.revision]);
+    assert.deepEqual(await readProjectChatId(REPOSITORY, { home: context.home }), original);
+    assert.deepEqual((await starts(context)).map(({ args }) => args.includes("resume")), [true]);
+    assert.deepEqual(context.gh.posted, []);
+    assert.ok(!JSON.stringify(missing).includes(PROJECT_CHAT));
+
+    const removed = await projectChat(context.gh, { unregister: true, revision: missing.project_chat_revision }, { home: context.home });
+    assert.deepEqual([removed.changed, removed.registered, (await projectChatNow(context)).result], [true, false, "will_create"]);
     // An answer of the wrong kind: the new chat is not registered.
     await context.answers("approved");
-    const wrong = await context.run(file, "consistency", { run });
-    assert.deepEqual([wrong.result, wrong.reason, wrong.chat, wrong.project_chat_registered], ["invalid_output", "wrong_record_type", "project_replaced", false]);
-    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, PROJECT_CHAT);
+    const wrong = await context.run(file, "consistency");
+    assert.deepEqual([wrong.result, wrong.reason, wrong.chat, wrong.project_chat_registered], ["invalid_output", "wrong_record_type", "project_new", false]);
+    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
     assert.deepEqual((await starts(context)).map(({ args }) => args.includes("resume")), [true, false]);
 
-    await context.setState({ chats: [PROJECT_CHAT, ...(await context.state()).chats] });
     await context.answers("approved", {}, "consistency-review");
-    const result = await context.run(file, "consistency", { run });
-    assert.deepEqual([result.result, result.chat, result.project_chat_registered], ["posted", "project_replaced", true]);
-    // The new chat is given the very request that was written for the
-    // registered one, so a request carries what a new chat needs every time.
-    const [tried, created] = (await starts(context)).slice(-2);
+    const result = await context.run(file, "consistency");
+    assert.deepEqual([result.result, result.chat, result.project_chat_registered], ["posted", "project_new", true]);
+    // Each attempt has its own scratch paths, but all receive the complete
+    // request that was originally written for the registered chat.
+    const [tried, , created] = await starts(context);
     assert.deepEqual([tried.args.includes("resume"), created.args.includes("resume")], [true, false]);
-    assert.equal(created.input, tried.input);
-    assert.ok(created.input.includes(await readFile(file, "utf8")));
+    const request = await readFile(file, "utf8");
+    for (const call of await starts(context)) assert.ok(call.input.startsWith(request));
     const { chatId } = await readProjectChatId(REPOSITORY, { home: context.home });
     assert.ok(isChatId(chatId) && chatId !== PROJECT_CHAT);
     assert.ok(!JSON.stringify(result).includes(chatId) && !JSON.stringify(result).includes(PROJECT_CHAT));
@@ -1511,15 +1521,45 @@ test("a project chat that goes away just before it is asked is replaced only by 
   });
 });
 
-test("a project chat that Codex no longer has does not stop a code review, which leaves the registration alone", async () => {
+test("project-chat needs a known history for this registration even when Codex still has the chat", async () => {
+  await lab(async (context) => {
+    const { home, projectRecord } = context;
+    const original = await readProjectChatId(REPOSITORY, { home });
+    const text = await readFile(projectRecord, "utf8");
+    const blocked = async (revision) => {
+      const check = await projectChatNow(context);
+      assert.deepEqual([check.registered, check.result, check.reason, check.revision], [true, "no_project_chat", "chat_history_unverified", revision]);
+      assert.ok(!JSON.stringify(check).includes(PROJECT_CHAT));
+      assert.deepEqual(await readProjectChatId(REPOSITORY, { home }), { chatId: PROJECT_CHAT, revision });
+    };
+    await rm(projectRecord);
+    await blocked(original.revision);
+    await writeFile(projectRecord, text);
+    assert.equal((await projectChatNow(context)).result, "ok");
+
+    // Registering the same id again cannot reuse the previous revision's
+    // verification, even though the history is byte-for-byte identical.
+    await projectChat(context.gh, { unregister: true, revision: original.revision }, { home });
+    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home });
+    const { revision } = await readProjectChatId(REPOSITORY, { home });
+    assert.notEqual(revision, original.revision);
+    await blocked(revision);
+    assert.deepEqual([await starts(context), context.gh.posted], [[], []]);
+    assert.equal(await readFile(projectRecord, "utf8"), text);
+  });
+});
+
+test("a missing registered project chat stops a code review without replacing the registration", async () => {
   await lab(async (context) => {
     await context.setState({ chats: [] });
     const early = await projectChatNow(context);
-    assert.deepEqual([early.registered, early.result, early.reason], [true, "will_create", "chat_not_found"]);
+    assert.deepEqual([early.registered, early.result, early.reason], [true, "no_project_chat", "chat_not_found"]);
     assert.ok(!JSON.stringify(early).includes(PROJECT_CHAT));
     await context.answers();
-    assert.equal((await context.run(await context.request())).result, "posted");
-    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, PROJECT_CHAT);
+    const result = await context.run(await context.request());
+    assert.deepEqual([result.result, result.reason, result.project_chat_revision], ["no_project_chat", "chat_not_found", early.revision]);
+    assert.deepEqual(await readProjectChatId(REPOSITORY, { home: context.home }), { chatId: PROJECT_CHAT, revision: early.revision });
+    assert.deepEqual([await starts(context), context.gh.posted], [[], []]);
   });
 });
 
@@ -1609,7 +1649,7 @@ test("no kind of review is started when the project chat cannot be asked", async
       async (context) => {
         const other = "88888888-aaaa-4bbb-8ccc-dddddddddddd";
         await context.setState({ chats: [other] });
-        await writeProjectChat(REPOSITORY, other, { home: context.home });
+        await registerProject(context, REPOSITORY, other);
       },
     ],
   ];

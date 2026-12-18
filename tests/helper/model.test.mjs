@@ -312,12 +312,12 @@ test("only the turn of this run says which model answered, not an earlier one of
     const file = await consistencyRequest(context);
     await before(context, file, "consistency");
     // A model that Codex tells by itself is known, its effort is not.
-    await context.setState({ behavior: { shown: "none", moved: other.model } });
+    await context.setState({ behavior: { model: null, moved: other.model } });
     const moved = await context.run(file, "consistency");
     assert.deepEqual([moved.reason, moved.model], ["model_not_used", { requested: CHOICE, used: { ...other, reasoning_effort: null } }]);
-    // The run leaves no turn: which model answered is not known, and the
-    // turn before it neither stops the answer nor names the model.
-    await context.setState({ behavior: { shown: "none" } });
+    // This turn names no model. The earlier one neither stops the answer
+    // nor names the model that answered this time.
+    await context.setState({ behavior: { model: null } });
     const result = await context.run(file, "consistency");
     assert.deepEqual([result.result, result.chat, result.model], ["posted", "project", { requested: CHOICE, used: null }]);
   });
@@ -354,10 +354,23 @@ test("a consistency check is posted even when the record of its chat does not na
   await lab(async (context) => {
     await choose(context, { codex: CHOICE });
     await context.answers("approved", {}, "consistency-review");
-    await context.setState({ behavior: { shown: "none" } });
+    await context.setState({ behavior: { model: null } });
     const result = await context.run(await consistencyRequest(context), "consistency");
     assert.deepEqual([result.result, result.model], ["posted", { requested: CHOICE, used: null }]);
     // What was chosen does not stand in for it.
     assert.match(context.gh.posted[0].body, /\n\nReviewer: Codex \(model unknown\)\n\n<!-- [^\n]* -->\n$/);
   });
+});
+
+test("a consistency check needs a verifiable turn even when the model is unknown", async () => {
+  for (const shown of ["none", "garbage"]) {
+    await lab(async (context) => {
+      await choose(context, { codex: CHOICE });
+      await context.answers("approved", {}, "consistency-review");
+      await context.setState({ behavior: { shown } });
+      const result = await context.run(await consistencyRequest(context), "consistency");
+      assert.deepEqual([result.result, result.reason, result.model.used], ["no_project_chat", "chat_history_unverified", null], shown);
+      assert.equal(context.gh.posted.length, 0);
+    });
+  }
 });
