@@ -199,7 +199,8 @@ export function requestFooters(body) {
   const ids = new Set(receipt ? [receipt.id] : []);
   let guarded = receipt?.guarded ?? false;
   let displaced = false;
-  const lines = withoutFences(String(body ?? "").replace(/\r\n?/g, "\n").trimEnd()).split("\n");
+  const text = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd();
+  const lines = withoutFences(text, { keepUnclosed: true }).split("\n");
   if (receipt) lines.pop();
   for (const [i, line] of lines.entries()) {
     const match = ID_PREFIX.exec(line);

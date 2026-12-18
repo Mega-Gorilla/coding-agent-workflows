@@ -268,6 +268,7 @@ test("a consistency check is not counted once the head or the base branch moves,
 test("an answer without the right record is not posted", async () => {
   await lab(async (context) => {
     const file = await context.request();
+    await context.answers();
     const cases = [
       ["no_record", "LGTM\n"],
       ["empty_answer", "  \n"],
@@ -275,6 +276,7 @@ test("an answer without the right record is not posted", async () => {
       ["malformed_record", `${reviewRecord(context, { decision: "fine" })}\n`],
       ["record_for_another_head", `${reviewRecord(context, { head_sha: context.origin.previous })}\n`],
       ["wrong_record_type", `${marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" })}\n`],
+      ["unclosed_fence", `${(await context.state()).answer}\n\n~~~md\n`],
       ["answer_has_request_id_line", `${reviewRecord(context)}\n\n${requestIdLine("0".repeat(32))}\n`],
     ];
     for (const [reason, answer] of cases) {

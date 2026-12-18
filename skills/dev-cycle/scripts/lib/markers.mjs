@@ -370,7 +370,7 @@ function opened(line, inParagraph) {
   }
 }
 
-export function withoutFences(text) {
+export function withoutFences(text, { keepUnclosed = false } = {}) {
   const kept = [];
   // The list items and quotes that are open, outermost first.
   let containers = [];
@@ -404,13 +404,19 @@ export function withoutFences(text) {
     }
     containers = [...containers.slice(0, open), ...started];
     if (mark !== null) {
-      fence = { mark, depth: containers.length };
+      fence = { mark, depth: containers.length, start: kept.length };
     }
     // Four spaces start no paragraph: they go on with one, or are code. A
     // line of "=" or "-" under a paragraph ends it.
     const goesOn = paragraph && inside && started.length === 0;
     paragraph = plain && (goesOn ? !UNDERLINE.test(after) : !/^ {4}/.test(after));
     kept.push(mark === null ? line : "");
+  }
+  // A helper could append its real receipt under an unterminated fence.
+  // Only the historical receipt scan needs to see those last lines.
+  if (keepUnclosed && fence) {
+    const lines = text.split("\n");
+    for (let i = fence.start; i < lines.length; i++) kept[i] = lines[i];
   }
   return kept.join("\n");
 }

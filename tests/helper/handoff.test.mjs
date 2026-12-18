@@ -1530,12 +1530,47 @@ for (const kind of ["code", "consistency"]) {
       assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
       const finish = await afterMerge(c);
       const calls = (await c.calls()).length;
-      for (const suffix of ["\n追記", "追記", "\n" + requestIdLine("b".repeat(32))]) {
+      const extra = "\n" + followup("applied");
+      const range = original.split("\n").find((line) => line.startsWith("- PR 全体の差分:"));
+      const suffixes = ["\n追記", "追記", "\n" + requestIdLine("b".repeat(32)), extra, "\n" + review("approved")];
+      if (kind === "code") {
+        assert.ok(range);
+        suffixes.unshift("\n" + range);
+      }
+      for (const suffix of suffixes) {
         post.body = original + suffix;
         const result = await finish();
         assert.equal(result.report.reason, "independence_unverified");
         assert.equal(result.temporary_chat.reason, "independence_unverified");
       }
+      assert.equal((await c.calls()).slice(calls).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+    }));
+
+  test(kind + " keeps a legacy footer below an unclosed fence on edit, replay and close", () =>
+    lab(async (c) => {
+      const file = await prepare(c, true);
+      const first = await c.run(file, kind, { implementer });
+      assert.equal(first.result, "posted", JSON.stringify(first));
+      const post = c.gh.posted[0];
+      post.body = post.body.replace("Reviewer: Codex", "~~~\nReviewer: Codex");
+      assert.equal((await c.status()).guarded, true);
+      post.body += "\n追記";
+      const state = await c.status();
+      assert.equal(state.guarded, true);
+      assert.equal(state.events.at(-1).used, false);
+      assert.equal(state.request[kind].previous_review, first.comment.id);
+      assert.equal((await c.run(file, kind, { implementer })).result, "stale");
+      assert.equal(c.gh.posted.length, 1);
+      c.world.edited.add(post.node_id);
+      assert.equal((await c.status()).guarded, true);
+      await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: c.home });
+      await c.setState({ chats: [PROJECT_CHAT, implementer] });
+      assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
+      const finish = await afterMerge(c);
+      const calls = (await c.calls()).length;
+      const result = await finish();
+      assert.equal(result.report.reason, "independence_unverified");
+      assert.equal(result.temporary_chat.reason, "independence_unverified");
       assert.equal((await c.calls()).slice(calls).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
     }));
 

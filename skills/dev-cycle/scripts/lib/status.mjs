@@ -262,12 +262,17 @@ export function chatInputs(discussion) {
   const { events, protectChats } = readRecords(discussion);
   const receipts = new Map();
   for (const { event, markers, footers } of events) {
+    if (!footers?.ids.size) continue;
+    const kinds = new Set(markers.map(({ type }) => KIND_OF_RECORD[type]).filter(Boolean));
+    const receipt = { ids: footers.ids, kinds };
+    receipts.set(event.id, receipt);
+    // More records or more diff ranges can obscure the original answer.
+    // Keep the identity of the post for restrictions, never for approval.
     const [marker] = markers;
-    if (markers.length !== 1 || !marker.valid || !REVIEW_SIDE.includes(marker.type)) continue;
-    if (!footers.ids.size) continue;
-    const kind = KIND_OF_RECORD[marker.type];
-    const mergeBase = kind === "code" ? statedMergeBase(event.body, marker.data.head_sha) : null;
-    receipts.set(event.id, { ids: footers.ids, posted: footers.receipt?.id, kind, data: marker.data, mergeBase });
+    if (markers.length !== 1 || !marker.valid || footers.displaced || !footers.receipt) continue;
+    receipt.posted = footers.receipt.id;
+    receipt.data = marker.data;
+    if (marker.type === "review") receipt.mergeBase = statedMergeBase(event.body, marker.data.head_sha);
   }
   return { receipts, protectChats: discussion.events_truncated || protectChats };
 }

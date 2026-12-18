@@ -15,7 +15,7 @@ import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { chatEvidence, checkHandoff, confirmedDecision, handoffState } from "./handoff.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { CARRIED_LINE, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
+import { CARRIED_LINE, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue, withoutFences } from "./markers.mjs";
 import { readIssue, readPullRequest } from "./read.mjs";
 import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
@@ -170,6 +170,11 @@ function checkAnswer({ text, kind, request, headSha, baseSha, known, mustName = 
   if (mentionsRequestId(text)) {
     // Only the helper writes that line.
     return { problems: ["answer_has_request_id_line"] };
+  }
+  // The helper appends its own lines after a blank line. Refuse an
+  // answer that would turn those lines into part of a code example.
+  if (!withoutFences(text.replace(/\r\n?/g, "\n") + "\n\nReviewer").endsWith("\nReviewer")) {
+    return { problems: ["unclosed_fence"] };
   }
   const markers = parseMarkers(text);
   if (markers.length !== 1) {

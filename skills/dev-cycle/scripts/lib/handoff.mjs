@@ -99,8 +99,10 @@ export async function chatEvidence(snapshot, home) {
   }
   let incomplete = false;
   const suffixes = new Set();
-  for (const { kind, ids } of receipts.values()) {
-    for (const id of ids) suffixes.add(kind + "-" + snapshot.number + "-" + id.slice(0, 8));
+  for (const { kinds, ids } of receipts.values()) {
+    for (const kind of kinds) {
+      for (const id of ids) suffixes.add(kind + "-" + snapshot.number + "-" + id.slice(0, 8));
+    }
   }
   for (const entry of entries) {
     if (!suffixes.has(entry.name.split("-").slice(1, 4).join("-"))) continue;
@@ -116,16 +118,17 @@ export async function chatEvidence(snapshot, home) {
       }
       const event = run.comment?.id;
       const receipt = receipts.get(event);
-      if (!receipt || run.kind !== receipt.kind || !receipt.ids.has(run.request_id) ||
-          run.decision !== receipt.data.decision || run.workflow_id !== receipt.data.workflow_id ||
-          run.target?.repository?.toLowerCase() !== snapshot.repository.toLowerCase() ||
-          run.target.number !== snapshot.number || run.target.head_sha !== receipt.data.head_sha ||
-          (run.kind === "code" ? run.diff?.merge_base !== receipt.mergeBase : run.target.base_sha !== receipt.data.base_sha)) continue;
+      // The same PR, GitHub post, kind and full request ID identify the
+      // failed run even if edits make the rest of the post ambiguous.
+      if (!receipt?.kinds.has(run.kind) || !receipt.ids.has(run.request_id) ||
+          run.target.repository?.toLowerCase() !== snapshot.repository.toLowerCase() || run.target.number !== snapshot.number) continue;
       if (run.result === "stale" && run.stage === "after_post" && run.reason === "handoff_changed") races.add(event);
-      // A displaced ID can expose a race but cannot establish independence.
-      if (run.request_id === receipt.posted && run.result === "posted" && run.independence_verified === true) {
-        verified.set(event, run.handoff_sha ?? null);
-      }
+      // Success additionally needs one intact answer and the exact versions.
+      if (run.result !== "posted" || run.independence_verified !== true || run.request_id !== receipt.posted ||
+          run.decision !== receipt.data.decision || run.workflow_id !== receipt.data.workflow_id ||
+          run.target.head_sha !== receipt.data.head_sha ||
+          (run.kind === "code" ? run.diff?.merge_base !== receipt.mergeBase : run.target.base_sha !== receipt.data.base_sha)) continue;
+      verified.set(event, run.handoff_sha ?? null);
     } catch {
       incomplete = true;
     }
