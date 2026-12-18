@@ -161,7 +161,7 @@ function failureReason(result) {
   if (result.timed_out) {
     return "codex_timed_out";
   }
-  if (result.code === null && !result.signal) {
+  if (result.not_started) {
     return "codex_not_started";
   }
   // The desktop app holds the chat: waiting would not help.
@@ -245,8 +245,8 @@ function modelOfRun(before, after) {
 // Notes after a run whether its chat may be asked again. A chat in which a tool
 // outside the limits was used holds what the tool returned, so it is never
 // resumed, whether or not that run ended well. A chat that is resumed is noted
-// before its run, and that note is taken back here only when the whole log of
-// the run shows no such tool. So a chat is not resumed either when its last run
+// before its run. Take back that note if the program never started or the
+// whole log shows no such tool. So a chat is not resumed either when its last run
 // was stopped, or when the end of that run could not be noted. A new chat is
 // noted here, because its id is not known before. Returns true when the chat
 // must not be resumed and that could not be noted.
@@ -301,18 +301,17 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
     if (!project) {
       result = await start();
     } else {
-      if (resumeId !== null && !(await written(noteAsking(resumeId, { home, now })))) {
-        return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
-      }
       // Resolve the executable first and exclude registration changes
       // between checking the project and starting the process.
       const launched = await startWhileRegistered(home, async () => {
         if (resumeId === null) return registrationUnchanged(project);
         prior = await knownProject(project);
         return prior !== null;
-      }, start);
+      }, start, { resumeId, now });
+      if (launched?.noted === false) {
+        return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
+      }
       if (!launched) {
-        if (resumeId !== null) await written(noteSettled(resumeId, { home }));
         if (resumeId === null || !(await registrationUnchanged(project))) {
           return notStarted("registration_changed", "the project chat registration changed before launch");
         }
@@ -351,10 +350,9 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
     // however it ended and whatever it left behind.
     const reason = failureReason(result);
     if (resumeId !== null && !result.stdout.trim()) {
-      const notLaunched = reason === "codex_not_started" || result.not_started;
       const refused = whole && ["chat_not_found", "chat_archived", "chat_in_use"].includes(reason) &&
         await knownProject(project) === prior;
-      if (notLaunched || refused) return notStarted(reason, detail(result));
+      if (result.not_started || refused) return notStarted(reason, detail(result));
     }
     return failedRun(reason, detail(result));
   }

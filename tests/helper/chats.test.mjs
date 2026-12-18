@@ -9,7 +9,8 @@ import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { askProjectChat, askPullRequestChat, execArguments, searchNotice, withPullRequestLock } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close, CLOSE_SCHEMA } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
-import { noteAsking, noteSettled, readProjectChatId, readPullRequestChat, RegistryError, removeProjectChat, stopChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { hold } from "../../skills/dev-cycle/scripts/lib/lock.mjs";
+import { noteAsking, noteSettled, readProjectChatId, readPullRequestChat, RegistryError, removeProjectChat, startWhileRegistered, stopChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { registerProject } from "./project-fixture.mjs";
 
 const REPOSITORY = "example/project";
@@ -344,7 +345,7 @@ const ENDS = [
   ["cancelled, with a whole log", false, (id) => ({ stdout: wholeLog(id), cancelled: true })],
   ["cancelled, with no log", false, () => ({ code: 1, cancelled: true })],
   ["stopped by a signal", false, (id) => ({ code: null, signal: "SIGKILL", stdout: wholeLog(id) })],
-  ["not started", false, () => ({ code: null, stderr: "spawn EPERM" })],
+  ["unknown start", false, () => ({ code: null, stderr: "spawn EPERM" })],
   ["ended in the middle", false, (id) => ({ code: 1, stdout: log({ type: "thread.started", thread_id: id }, { type: "turn.started" }) })],
   ["ended in the middle, as if well", false, (id) => ({ stdout: log({ type: "thread.started", thread_id: id }, { type: "turn.started" }) })],
   ["ended in the middle of a line", false, (id) => ({ code: 1, stdout: `${log({ type: "thread.started", thread_id: id })}{"type":"turn.compl` })],
@@ -1183,6 +1184,78 @@ test("a report that reached a chat cannot be sent again when its answer or event
       assert.equal((await noted(context, 7)).reported_at, undefined);
     });
   }
+});
+
+test("a failed spawn leaves the same project chat available for both a check and a report", async () => {
+  await lab(async (context) => {
+    const { run, before } = await merged(context);
+    const missing = { run: inPlaceOfRun((_, args, options) => runProcess(join(context.directory, "missing.exe"), args, options)) };
+    const check = await askProject(context, missing);
+    assert.equal(check.reason, "codex_not_started");
+    assert.equal(await whyNotToAsk(PROJECT_CHAT, { home: context.home }), null);
+    const { report } = await run(missing);
+    assert.deepEqual([report.reason, report.delivery_unknown], ["codex_not_started", undefined]);
+    assert.equal(await noted(context, 7), null);
+    assert.equal((await context.calls()).length, before);
+    assert.equal((await askProject(context)).result, "ok");
+    assert.equal((await run()).report.result, "sent");
+  });
+});
+
+test("a timeout waiting for the notes lock leaves the report unsent and retryable", async () => {
+  await lab(async (context) => {
+    const { run, before } = await merged(context);
+    const release = await hold(context.home, "notes");
+    try {
+      const { report } = await run();
+      assert.deepEqual([report.reason, report.delivery_unknown], ["chat_not_noted", undefined]);
+    } finally {
+      await release();
+    }
+    assert.equal(await whyNotToAsk(PROJECT_CHAT, { home: context.home }), null);
+    assert.equal(await noted(context, 7), null);
+    assert.equal((await context.calls()).length, before);
+    assert.equal((await run()).report.result, "sent");
+  });
+});
+
+test("the notes lock covers the pending note, final check and dispatch, and is free during the answer", async () => {
+  await lab(async ({ home }) => {
+    const check = async () => {
+      assert.equal(await whyNotToAsk(PROJECT_CHAT, { home }), "chat_unsettled");
+      const unexpected = await hold(home, "notes");
+      if (unexpected) await unexpected();
+      assert.equal(unexpected, null);
+      return true;
+    };
+    const options = { resumeId: PROJECT_CHAT };
+    const refused = await startWhileRegistered(home, async () => { await check(); return false; }, assert.fail, options);
+    assert.equal(refused, null);
+    assert.equal(await whyNotToAsk(PROJECT_CHAT, { home }), null);
+    const failed = async () => { throw new Error("check failed"); };
+    await assert.rejects(startWhileRegistered(home, failed, assert.fail, options), /check failed/);
+    assert.equal(await whyNotToAsk(PROJECT_CHAT, { home }), null);
+    let answer;
+    const { pending } = await startWhileRegistered(home, check, () => new Promise((resolve) => { answer = resolve; }), options);
+    const release = await hold(home, "notes");
+    assert.ok(release);
+    await release();
+    answer();
+    await pending;
+  });
+});
+
+test("an error without proof that spawn failed holds a report even with no output", async () => {
+  await lab(async (context) => {
+    const { run, before } = await merged(context);
+    const { report } = await run({ run: inPlaceOfRun(async (...args) => {
+      const result = await runProcess(...args);
+      return { ...result, code: null, signal: null, stdout: "", stderr: "process error" };
+    }) });
+    assert.deepEqual([report.reason, report.delivery_unknown], ["codex_failed", true]);
+    assert.equal((await run()).report.reason, "delivery_unknown");
+    assert.equal((await context.calls()).length, before + 1);
+  });
 });
 
 test("close distinguishes cancellation before launch from a silent interruption after dispatch", async () => {

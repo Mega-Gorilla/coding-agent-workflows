@@ -201,11 +201,11 @@ export function createStopper() {
 }
 
 // Starts a program and waits for it. Returns { code, signal, stdout, stderr,
-// timed_out }. A start failure is returned with code and signal both null and
-// the reason in stderr. After the time limit the program is stopped with
-// everything it started, and the call returns even when something keeps the
-// output open. With a `stopper`, the same happens when the run is cancelled,
-// and the result has `cancelled: true`. A cancellation before dispatch also
+// timed_out }. A start failure has not_started: true and the reason in stderr.
+// An error after spawn can also lack both code and signal. At the time limit
+// the program is stopped with everything it started. The call returns even
+// when something keeps the output open. With a `stopper`, the same happens
+// on cancellation. The result then has `cancelled: true`. Cancelling before dispatch
 // returns `not_started: true`, so a report is known not to have been sent.
 // The input ends once it is written. With `endInputWhen`, a function of the
 // output so far, it ends when that returns true: some programs leave what
@@ -223,16 +223,18 @@ export function runProcess(command, args, { env, cwd, input = "", endInputWhen =
       // group can be stopped at the time limit.
       child = spawn(command, args, { env, cwd, windowsHide: true, detached: platform !== "win32", stdio: ["pipe", "pipe", "pipe"] });
     } catch (error) {
-      resolve({ code: null, signal: null, stdout: "", stderr: error.message, timed_out: false });
+      resolve({ code: null, signal: null, stdout: "", stderr: error.message, timed_out: false, not_started: true });
       return;
     }
     const out = [];
     const err = [];
+    let spawned = false;
+    child.once("spawn", () => { spawned = true; });
     let timedOut = false;
     let grace = null;
     let settled = false;
     let forget = () => {};
-    const settle = (code, signal, startError = null) => {
+    const settle = (code, signal, error = null) => {
       if (settled) {
         return;
       }
@@ -240,13 +242,14 @@ export function runProcess(command, args, { env, cwd, input = "", endInputWhen =
       clearTimeout(timer);
       clearTimeout(grace);
       forget();
-      const stdout = startError === null ? Buffer.concat(out) : Buffer.alloc(0);
+      const stdout = Buffer.concat(out);
       resolve({
         code,
         signal,
         stdout: rawStdout ? stdout : stdout.toString("utf8"),
-        stderr: startError === null ? Buffer.concat(err).toString("utf8") : startError.message,
+        stderr: error === null ? Buffer.concat(err).toString("utf8") : error.message,
         timed_out: timedOut,
+        ...(error !== null && !spawned ? { not_started: true } : {}),
         ...(stopper?.cancelled ? { cancelled: true } : {}),
       });
     };

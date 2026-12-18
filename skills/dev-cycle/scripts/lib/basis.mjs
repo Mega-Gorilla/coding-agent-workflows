@@ -187,9 +187,15 @@ export async function checkLinkedIssues(read, readIssue, home) {
       for (const item of status.events.slice(last + 1)) {
         if (item.trusted || !item.records.includes("consistency-review")) continue;
         const event = snapshot.events.find((entry) => entry.id === item.id);
-        if (await matchesReceipt(home, read, event, "consistency", true)) {
+        if (await verified(home, read, event, "consistency") || await matchesReceipt(home, read, event, "consistency", true)) {
           status.consistency.unverified_answers.push(item.id);
         }
+      }
+      // Discarding the later answer cannot make an older resolution
+      // trustworthy. Recover its sources before the early return below.
+      const check = status.consistency;
+      if (check.unverified_answers.length && check.record) {
+        await retainOpen(home, read, "consistency", check.record);
       }
     }
   }

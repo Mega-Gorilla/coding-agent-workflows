@@ -83,16 +83,30 @@ async function changeNotes(home, change) {
   return locked.value;
 }
 
-// Keep registration changes out between the last check and dispatch.
-// Return the completion promise inside an object: only the launch belongs
-// under the notes lock. The project chat lock still covers the whole run.
-export async function startWhileRegistered(home, check, start) {
-  return changeNotes(home, async () => {
-    if (!(await check())) return null;
-    const pending = Promise.resolve(start());
-    pending.catch(() => {}); // The caller awaits it after releasing the lock.
-    return { pending };
-  });
+// Take the notes lock only once, before leaving any pending note. The final
+// check runs after that write, immediately before dispatch. The project chat
+// lock still covers the whole run, including the wait for the answer.
+export async function startWhileRegistered(home, check, start, { resumeId = null, now = () => new Date() } = {}) {
+  let noting = resumeId !== null;
+  try {
+    return await changeNotes(home, async () => {
+      const undo = noting ? await noteAskingLocked(home, resumeId, now) : null;
+      noting = false;
+      let ready = false;
+      try {
+        ready = await check();
+      } finally {
+        if (!ready) await undo?.();
+      }
+      if (!ready) return null;
+      const pending = Promise.resolve(start());
+      pending.catch(() => {}); // The caller awaits it after releasing the lock.
+      return { pending };
+    });
+  } catch (error) {
+    if (noting) return { noted: false };
+    throw error;
+  }
 }
 
 // Writes beside the note and renames, so a stop in the middle leaves the old
@@ -378,16 +392,20 @@ function writeStoppedChats(home, chats, chatId, entry) {
 }
 
 // Replaces the entry of `chatId` with `change(why)`, where `why` is what
-// `whyStopped` says. Nothing is written when that is undefined.
-async function changeStoppedChat(chatId, change, { home }) {
+// `whyStopped` says. Nothing is written when that is undefined. The caller
+// can undo the write only while still holding the same notes lock.
+async function changeStoppedChatLocked(home, chatId, change) {
   const id = chatId.toLowerCase();
-  await changeNotes(home, async () => {
-    const chats = stoppedChats(await readNoteForChange(home, STOPPED_NOTE));
-    const entry = await change(whyStopped(chats, id));
-    if (entry !== undefined) {
-      await writeStoppedChats(home, chats, id, entry);
-    }
-  });
+  const chats = stoppedChats(await readNoteForChange(home, STOPPED_NOTE));
+  const entry = await change(whyStopped(chats, id));
+  if (entry !== undefined) {
+    await writeStoppedChats(home, chats, id, entry);
+    return () => writeNote(home, STOPPED_NOTE, { version: 1, chats });
+  }
+}
+
+async function changeStoppedChat(chatId, change, { home }) {
+  await changeNotes(home, () => changeStoppedChatLocked(home, chatId, change));
 }
 
 // Why `chatId` must not be asked, or null: `chat_unsettled`,
@@ -418,6 +436,10 @@ export async function noteCodeReview(chatId, { home }) {
 // not known before its run, so for one that is not known to have run to its end
 // it is written after it.
 export async function noteAsking(chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
+  await changeNotes(home, () => noteAskingLocked(home, chatId, now));
+}
+
+function noteAskingLocked(home, chatId, now) {
   const change = async (why) => {
     await rejectLegacyReviewChat(home, chatId.toLowerCase());
     if (why === "chat_is_temporary") {
@@ -428,7 +450,7 @@ export async function noteAsking(chatId, { home = bridgeHome(), now = () => new 
     }
     return { asked_at: now().toISOString() };
   };
-  await changeStoppedChat(chatId, change, { home });
+  return changeStoppedChatLocked(home, chatId, change);
 }
 
 // Notes that a run on `chatId` ran to its end without a tool outside the
