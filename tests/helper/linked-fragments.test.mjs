@@ -5,8 +5,8 @@ import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab } from "./review-lab.mjs";
 
 for (const kind of ["code", "consistency"]) {
-  for (const loss of ["record", "basis", "both"]) {
-    test(`a damaged ${kind} answer (missing ${loss}) prevents replay but allows a new review`, async () => {
+  for (const loss of ["record", "basis", "both", "trailing correction"]) {
+    test(`a damaged ${kind} answer (${loss}) prevents replay but allows a new review`, async () => {
       await lab(async (context) => {
         const { world } = context;
         const { read, request, reviewer, run, starts } = await linked(context);
@@ -25,8 +25,11 @@ for (const kind of ["code", "consistency"]) {
         assert.equal((await run(original, kind)).result, "duplicate");
         const event = world.comments.at(-1);
         world.edited.add(event.node_id);
-        if (loss !== "basis") event.body = event.body.slice(event.body.indexOf("<!-- coding-agent-review-basis:"));
-        if (loss !== "record") {
+        if (loss === "record" || loss === "both") event.body = event.body.slice(event.body.indexOf("<!-- coding-agent-review-basis:"));
+        if (loss === "trailing correction") {
+          event.body += "\n確認中です。";
+          reviewer.push = false;
+        } else if (loss !== "record") {
           event.body = event.body.replace(/^<!-- coding-agent-review-basis:.*\n/m, "");
           reviewer.push = false;
         }

@@ -179,6 +179,15 @@ export const requestIdLine = (id) => `<!-- coding-agent-request-id:v1 ${id} -->`
 const ID_LINE = /^<!-- coding-agent-request-id:v1 ([0-9a-f]{32}) -->$/;
 const ANY_ID_LINE = /<!--\s*coding-agent-(?:request-id|review-basis)\b/i;
 
+// For replay prevention and invalidation only. The helper never sends
+// model text containing an ID line, so a later correction can be ignored
+// here. A decision still requires the unedited, complete final lines.
+export function originalFooter(body) {
+  const lines = String(body ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const end = lines.findIndex((line) => ID_LINE.test(line.trimEnd()));
+  return end < 0 ? body : lines.slice(0, end + 1).join("\n");
+}
+
 // Reconstruct the original request even when the Issue has since moved.
 // This only identifies a post. It cannot make a decision current.
 export function postedBasis(body) {

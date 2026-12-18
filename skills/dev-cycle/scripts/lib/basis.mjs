@@ -4,20 +4,25 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
-import { postedBasis, postedCarried, postedRequestId } from "./request.mjs";
+import { originalFooter, postedBasis, postedCarried, postedRequestId } from "./request.mjs";
 import { displacedAnswers, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+// Compare waiting records only. A result may be posted on another head.
+function requestTarget({ workflow_id, head_sha, consistency_event, required, items, checks = "none" }) {
+  return JSON.stringify([workflow_id, head_sha, consistency_event, required, items.split(",").sort(), checks.split(",").sort()]);
+}
 
 // An explicit PR settles the selection among several PRs. It never
 // settles a required question, even on a closed Issue.
 function incomplete({ status, snapshot }) {
   if (snapshot.events_truncated || status.user_requests.some((item) => item.blocking)) return true;
 
-  // A well-formed result can still lack the request it answers. In that
-  // case it is marked used, but cannot appear in user_requests.
+  // A repeated request or unmatched result can be marked used without
+  // contributing to user_requests.
   const unmatched = new Set(status.diagnostics
-    .filter(({ problem }) => problem === "user_request_result_without_request" || problem === "user_request_result_mismatch")
+    .filter(({ problem }) => ["repeated_user_request", "user_request_result_without_request", "user_request_result_mismatch"].includes(problem))
     .map(({ event }) => event));
   const requests = new Map(status.user_requests.map((item) => [item.request_id, item]));
   const order = new Map(status.events.map((event, index) => [event.id, index]));
@@ -26,7 +31,16 @@ function incomplete({ status, snapshot }) {
     if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) return true;
     if (!event.trusted || !event.records.includes("user-request") || (event.used && !unmatched.has(event.id))) return false;
     return parseMarkers(bodies.get(event.id)).some(({ type, data }) => {
-      if (type !== "user-request" || (event.used && data.required !== "yes")) return false;
+      if (type !== "user-request") return false;
+      if (event.used && data.state === "waiting") {
+        // Ignore a retransmission. A different target needs a later,
+        // accepted request under its own ID, subject to the usual stop.
+        const target = requestTarget(data);
+        return !status.user_requests.some(({ request_id, request_event }) =>
+          (request_id === data.request_id || order.get(request_event) > index) &&
+          requestTarget(parseMarkers(bodies.get(request_event))[0].data) === target);
+      }
+      if (event.used && data.required !== "yes") return false;
       // A correction is a new comment. Only a later accepted record for
       // this request, on the same side of the exchange, can replace it.
       const request = requests.get(data.request_id);
@@ -56,7 +70,8 @@ function discussion({ status, snapshot }) {
 // duplicate send even if no decision survives. A bare ID pasted into a
 // new comment is not evidence of a post.
 export function sentRequestId(event) {
-  return (event.edited !== false || postedBasis(event.body)) ? postedRequestId(event.body) : null;
+  if (event.edited !== false) return postedRequestId(originalFooter(event.body));
+  return postedBasis(event.body) ? postedRequestId(event.body) : null;
 }
 
 async function conditions(read, readIssue, home) {
@@ -77,8 +92,10 @@ async function conditions(read, readIssue, home) {
   const later = new Set();
   for (const item of status.events) {
     const event = byId.get(item.id);
-    const id = postedRequestId(event.body);
-    const kind = item.records.includes("review") ? "code" : item.records.includes("consistency-review") ? "consistency" : null;
+    const original = event.edited === false ? event : { ...event, body: originalFooter(event.body) };
+    const id = postedRequestId(original.body);
+    const kind = displaced.get(item.id) ?? (item.records.includes("review") ? "code" :
+      item.records.includes("consistency-review") ? "consistency" : null);
     if (kind) {
       const selected = kind === "code" ? status.review.latest : status.consistency.record;
       if (item.id === selected?.event) later.delete(kind);
@@ -86,7 +103,7 @@ async function conditions(read, readIssue, home) {
     if (id && seen.has(id)) continue;
     if (id) seen.add(id);
     if (item.trusted) continue;
-    if (kind && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, event)))) {
+    if (kind && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, original)))) {
       prior.push(item.id);
       later.add(kind);
     } else if (id && sentRequestId(event) && (!kind || !postedBasis(event.body))) {

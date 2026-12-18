@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { status } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { readIssue, readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
-import { finalReport, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, finalReport, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab } from "./review-lab.mjs";
 
@@ -13,6 +13,77 @@ async function prepareCheck(context, project) {
   await context.answers("approved", {}, "consistency-review");
   return project.request("consistency");
 }
+
+test("reusing an answered Issue request ID for a different finding suspends the approval until corrected", async () => {
+  await lab(async (context) => {
+    const project = await linked(context);
+    const { comment, read, run, starts } = project;
+    const first = { workflow_id: "none", head_sha: (await read(45)).target.issue_version, items: "F1" };
+    comment(userRequest("waiting", first));
+    comment(userResult("decision", first));
+    const check = await prepareCheck(context, project);
+    assert.equal((await run(check, "consistency")).result, "posted");
+    const ready = await read();
+    const report = `issue_comment:${context.world.comment(finalReport(ready.final_reports.basis)).id}`;
+    comment(userRequest("waiting", first));
+    const repeated = await read();
+    assert.deepEqual([repeated.next, repeated.request.review_basis, repeated.final_reports.current], ["final_confirmation", ready.request.review_basis, [report]]);
+
+    const second = { ...first, head_sha: (await read(45)).target.issue_version, items: "F2" };
+    comment(userRequest("waiting", second));
+    const issue = await read(45);
+    assert.deepEqual(issue.user_requests.map(({ items, state }) => [items, state]), [["F1", "answered"]]);
+    assert.equal(issue.diagnostics.filter(({ problem }) => problem === "repeated_user_request").length, 2);
+    const held = await read();
+    assert.deepEqual([held.next, held.request.review_basis, held.final_reports.current, held.final_reports.outdated], ["user", null, [], [report]]);
+    assert.ok(held.state_reasons.includes("linked_issue_blocked"));
+    stale(await run(check, "consistency"), "before_review");
+    assert.deepEqual([await starts(), context.gh.posted.length], [2, 2]);
+
+    const corrected = { ...second, request_id: WF2 };
+    comment(userRequest("waiting", corrected));
+    assert.equal((await read()).next, "user");
+    comment(userResult("decision", corrected));
+    const resumed = await read();
+    assert.equal(resumed.next, "review");
+    assert.match(resumed.request.review_basis, /^[a-f0-9]{64}$/);
+    assert.notEqual(resumed.request.review_basis, ready.request.review_basis);
+    assert.deepEqual(resumed.final_reports.current, []);
+    await context.answers("approved", { workflow_id: WF2 });
+    assert.equal((await run(await project.request())).result, "posted");
+  });
+});
+
+test("a repeated request must refer to the same target, requirement and checks", async () => {
+  await lab(async (context) => {
+    const { read } = await linked(context);
+    const { world } = context;
+    const first = { head_sha: world.head, items: "F1,F2" };
+    world.comment(userRequest("waiting", first));
+    world.comment(userResult("decision", first));
+    const original = (await read()).request.review_basis;
+    assert.ok(original);
+    world.comment(userRequest("waiting", { ...first, items: "F2,F1" }));
+    assert.equal((await read()).request.review_basis, original);
+    for (const record of [
+      userRequest("waiting", { ...first, items: "F1" }),
+      userRequest("waiting", { ...first, required: "no" }),
+      userRequest("waiting", { ...first, workflow_id: WF2 }),
+      userRequest("waiting", { ...first, head_sha: world.base }),
+      userRequest("waiting", { ...first, consistency_event: "issue_comment:10" }),
+      checkRequest("V1=not_checked", first),
+    ]) {
+      world.comment(record);
+      assert.equal((await read()).request.review_basis, null, record);
+      world.comments.pop();
+    }
+    // An earlier answer for this target cannot correct a later collision.
+    world.comment(userRequest("waiting", { ...first, request_id: WF2, required: "no" }));
+    assert.ok((await read()).request.review_basis);
+    world.comment(userRequest("waiting", { ...first, request_id: WF2 }));
+    assert.equal((await read()).request.review_basis, null);
+  });
+});
 
 test("losing the request for a required refusal cannot restore a verified approval or its report", async () => {
   await lab(async (context) => {

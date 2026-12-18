@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { displacedAnswers } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { finalReport, HEAD, MERGE_BASE, review, snapshot, WF2 } from "./fixtures.mjs";
+import { BASE, consistency, finalReport, HEAD, MERGE_BASE, review, snapshot, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 
@@ -246,11 +246,17 @@ test("0.18.0 cannot accept a new approval, and the new reader cannot reuse the o
   });
 });
 
-for (const change of ["edited answer", "malformed answer", "revoked author", "edited question and revoked author"]) {
+for (const [change, approval] of [
+  ["edited answer", true],
+  ["malformed answer", true],
+  ["second marker", true],
+  ["revoked author", false],
+  ["edited question and revoked author", false],
+  ["revoked author of both question and answer", true],
+]) {
   test(`a subsequent 0.18.0 request cannot resurrect an earlier decision (${change})`, async (t) => {
     await withOlder(t, async (context, { older, oldRun, issue, read, request, run, reviewer }) => {
       const { world } = context;
-      const approval = change === "edited answer" || change === "malformed answer";
       await context.answers(approval ? "approved" : "changes_requested");
       const fresh = await run(await request());
       assert.equal(fresh.result, "posted", fresh.reason);
@@ -259,7 +265,10 @@ for (const change of ["edited answer", "malformed answer", "revoked author", "ed
         const report = world.comment(finalReport((await read()).final_reports.basis));
         assert.deepEqual((await read()).final_reports.current, [`issue_comment:${report.id}`]);
       }
-      const question = change === "edited question and revoked author" ? world.comment("Please check this again.") : null;
+      const both = change === "revoked author of both question and answer";
+      const question = both || change === "edited question and revoked author"
+        ? world.comment("Please check this again.", { user: { login: both ? "reviewer" : "maintainer", type: "User" } })
+        : null;
       const fields = (await older()).request;
       if (question) assert.equal(fields.responds_to, `issue_comment:${question.id}`);
       const { workflow_id, previous_review } = fields.code;
@@ -269,12 +278,16 @@ for (const change of ["edited answer", "malformed answer", "revoked author", "ed
       const last = await oldRun(await context.request("code", { workflow_id, previous_review, carried_findings, responds_to: fields.responds_to }));
       assert.equal(last.result, "posted", last.reason);
       assert.equal((await read()).review.latest.event, last.comment.id);
-      if (approval) {
+      if (approval && !both) {
         const answer = world.comments.at(-1);
         if (change === "malformed answer") answer.body = answer.body.replace("F1=open,F2=open", "F1=open, F2=open");
+        if (change === "second marker") {
+          const footer = requestIdLine(last.request_id);
+          answer.body = answer.body.replace(footer, `${consistency("approved")}\n${footer}`);
+        }
         world.edited.add(answer.node_id);
       } else {
-        if (question) {
+        if (question && !both) {
           world.edited.add(question.node_id);
           const changed = await read();
           assert.ok(changed.diagnostics.some((item) => item.event === last.comment.id && item.problem === "outdated_request"));
@@ -284,6 +297,13 @@ for (const change of ["edited answer", "malformed answer", "revoked author", "ed
       const seen = await read();
       if (change === "malformed answer") {
         assert.ok(seen.diagnostics.some((item) => item.event === last.comment.id && item.problem === "malformed_record"));
+      }
+      if (change === "second marker") {
+        assert.ok(seen.diagnostics.some((item) => item.event === last.comment.id && item.problem === "multiple_records"));
+      }
+      if (both) {
+        const target = seen.events.find((item) => item.id === fields.responds_to);
+        assert.deepEqual(target.reasons, ["no_push_permission"]);
       }
       assert.equal(seen.events.find((item) => item.id === last.comment.id).used, false);
       assert.ok(seen.review.unverified_answers.includes(fresh.comment.id));
@@ -300,15 +320,31 @@ for (const change of ["edited answer", "malformed answer", "revoked author", "ed
   });
 }
 
-test("an edited target stops being a candidate at the next trusted request", () => {
+test("an edited or revoked target stops being a candidate at the next trusted request", () => {
   const id = requestId({
     repository: REPOSITORY, number: 7, kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE,
     workflow_id: "new", responds_to: "issue_comment:100", previous_review: "none", outside_decision: "none",
   });
-  const target = { body: "Please check.", edited: true };
   const answer = { body: `${review("approved")}\n${requestIdLine(id)}`, author: "outsider" };
-  assert.deepEqual([...displacedAnswers(snapshot([target, answer]))], ["issue_comment:101"]);
-  assert.deepEqual([...displacedAnswers(snapshot([target, "A newer question.", answer]))], []);
+  for (const target of [{ body: "Please check.", edited: true }, { body: "Please check.", author: "outsider" }]) {
+    assert.equal(displacedAnswers(snapshot([target, answer])).get("issue_comment:101"), "code");
+    assert.equal(displacedAnswers(snapshot([target, "A newer question.", answer])).size, 0);
+  }
+});
+
+test("multiple markers displace only the kind and PR identified by the original request", () => {
+  for (const number of [7, 8]) {
+    const id = requestId({
+      repository: REPOSITORY, number, kind: "consistency", head_sha: HEAD, base_sha: BASE,
+      workflow_id: WORKFLOW, responds_to: "none", previous_review: "none", outside_decision: "none",
+    });
+    const check = consistency("changes_requested", { finding_statuses: "F1=open" });
+    const answer = `${check}\n${requestIdLine(id)}`;
+    for (const body of [`${review("approved")}\n${answer}`, `${answer}\n${review("approved")}`]) {
+      const found = displacedAnswers(snapshot([{ body, edited: true }]));
+      assert.equal(found.get("issue_comment:100"), number === 7 ? "consistency" : undefined);
+    }
+  }
 });
 
 for (const number of [7, 8]) {

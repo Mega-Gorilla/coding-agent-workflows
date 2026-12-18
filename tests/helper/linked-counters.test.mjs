@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeStatus, updateReviewCounters } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { followup, HEAD, review, snapshot, WF2 } from "./fixtures.mjs";
+import { carriedLine, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { BASE, consistency, followup, HEAD, MERGE_BASE, review, snapshot, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
@@ -33,6 +33,43 @@ test("an old receipt for a decision that no longer matches its request cannot en
 });
 
 for (const kind of ["code", "consistency"]) {
+  test(`a confirmed ${kind} handoff keeps the dispute and its pending reply under the assigned ID`, () => {
+    const decision = (value, finding_statuses, workflow_id = WORKFLOW) => kind === "code"
+      ? review(value, finding_statuses, { workflow_id })
+      : consistency(value, { workflow_id, finding_statuses });
+    const open = decision("changes_requested", "F1=open");
+    const reply = (answer) => followup(answer, `F1=${answer}`, { reviewed_head_sha: HEAD });
+    const no = reply("not_applied");
+    const counts = ({ id = "F1", event = "issue_comment:104", answer, verified = true } = {}) => {
+      // The apparent approval in workflow A never passed verification.
+      const history = [open, no, open, no, open, ...(answer ? [reply(answer)] : []), decision("approved", "F1=resolved")];
+      const { repository, number, events } = snapshot(history);
+      const previous = events.at(-1).id;
+      const fields = {
+        repository, number, kind, head_sha: HEAD, review_basis: "a".repeat(64),
+        ...(kind === "code" ? { workflow_id: "new", merge_base_sha: MERGE_BASE } : { workflow_id: WF2, base_sha: BASE }),
+        previous_review: previous, outside_decision: previous, responds_to: answer ? "issue_comment:105" : "issue_comment:103",
+        carried: event ? [{ id, event, from: "F1" }] : [],
+      };
+      const next = decision("changes_requested", id === "F1" ? "F1=open" : `${id}=open,F1=open`, WF2);
+      const body = `${next}\n${carriedLine(fields)}<!-- coding-agent-review-basis:v1 ${fields.review_basis} -->\n${requestIdLine(requestId(fields))}`;
+      const data = snapshot([...history, body]);
+      const status = computeStatus(data);
+      const last = data.events.at(-1).id;
+      assert.equal(status.events.at(-1).used, true);
+      updateReviewCounters(data, status, new Set(verified ? [last] : []));
+      const side = kind === "code" ? status.review : status.consistency;
+      return Object.fromEntries(side.findings.map((item) => [item.id, item.unchanged_dispute_rounds]));
+    };
+    assert.deepEqual(counts(), { F1: 2 });
+    assert.deepEqual(counts({ id: "F7" }), { F7: 2, F1: 0 });
+    assert.deepEqual(counts({ id: "F7", answer: "not_applied" }), { F7: 3, F1: 0 });
+    assert.deepEqual(counts({ answer: "applied" }), { F1: 0 });
+    assert.deepEqual(counts({ event: null }), { F1: 0 });
+    assert.deepEqual(counts({ event: "issue_comment:100" }), { F1: 0 });
+    assert.deepEqual(counts({ verified: false }), { F1: 0 });
+  });
+
   async function disputed(context) {
     const pr = await linked(context);
     if (kind === "consistency") {

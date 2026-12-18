@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
-import { KINDS, postedBasis, postedRequestId, requestId } from "./request.mjs";
+import { KINDS, originalFooter, postedBasis, postedCarried, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
@@ -104,7 +104,7 @@ export function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body, editedTargets = []) {
+function possibleRequestIds(snapshot, marker, before, body, priorTargets = []) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
@@ -130,7 +130,7 @@ function possibleRequestIds(snapshot, marker, before, body, editedTargets = []) 
     }
     return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
   });
-  return [before.responds_to, ...editedTargets].flatMap(idsFor);
+  return [before.responds_to, ...priorTargets].flatMap(idsFor);
 }
 
 // Reads every post in time order. A record is used only when its post is
@@ -143,8 +143,8 @@ function readRecords(snapshot) {
   // them give. They are not used, but they were decisions all the same.
   const unverified = [];
   const answered = new Set();
-  const displaced = new Set();
-  const editedTargets = [];
+  const displaced = new Map();
+  const priorTargets = [];
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
   const decisions = [];
@@ -163,16 +163,16 @@ function readRecords(snapshot) {
     if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
         basis.responds_to = event.id;
-        editedTargets.length = 0;
+        priorTargets.length = 0;
       } else if (posted === null) {
         // Also when the record is malformed: a request written before it
         // did not know about it.
         basis.outside_decision = event.id;
       }
-    } else if (!decides && !isReport(markers) && reasons.some((reason) => EDIT_REASONS.includes(reason))) {
-      // Only edits since the latest trusted reply target can have hidden
-      // which post a later request answered.
-      editedTargets.push(event.id);
+    } else if (!decides && !isReport(markers) && reasons.some((reason) => reason === "no_push_permission" || EDIT_REASONS.includes(reason))) {
+      // An edit or loss of permission can hide the post a request answered.
+      // Only consider candidates since the latest trusted reply target.
+      priorTargets.push(event.id);
     }
     // A review asked for after another one of its kind is another request,
     // also when nothing else changed: the base branch may have gone back
@@ -200,20 +200,24 @@ function readRecords(snapshot) {
       summary.review_state = event.review_state;
       summary.commit_id = event.commit_id;
     }
+    // Negative evidence only. Even when edits break a finding list or add
+    // another record, an original request ID can identify the PR and kind.
+    // Never use these extra candidates to accept a decision.
+    if (decides && reasons.length > 0) {
+      const original = event.edited === false ? event.body : originalFooter(event.body);
+      const id = postedRequestId(original);
+      if (id !== null && !answered.has(id)) {
+        const match = markers.find((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
+          possibleRequestIds(snapshot, marker, before, original, priorTargets).includes(id));
+        if (match) displaced.set(event.id, KIND_OF_RECORD[match.type]);
+      } else if (id === null && markers.length === 1 && markers[0].valid && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
+        displaced.set(event.id, KIND_OF_RECORD[markers[0].type]);
+      }
+    }
     if (markers.length > 1) {
       diagnostics.push({ event: event.id, problem: "multiple_records" });
     } else if (markers.length === 1) {
       const marker = markers[0];
-      // Negative evidence only. An edit can break a finding list or remove
-      // the post being answered from the trusted history. Neither makes an
-      // older decision current. For helper posts, require a distinct request
-      // for this PR even when the author of a pasted copy can push.
-      if (decides && marker.known && reasons.length > 0) {
-        const matches = posted === null
-          ? marker.valid && reasons.every((reason) => EDIT_REASONS.includes(reason))
-          : !answered.has(posted) && possibleRequestIds(snapshot, marker, before, event.body, editedTargets).includes(posted);
-        if (matches) displaced.add(event.id);
-      }
       if (!marker.known) {
         diagnostics.push({ event: event.id, problem: "unknown_record", detail: marker.errors });
       } else if (!marker.valid) {
@@ -258,7 +262,7 @@ function readRecords(snapshot) {
   return { events, records, diagnostics, decisions, basis, unverified, displaced };
 }
 
-// Use this for detecting a superseded decision only, never for approval.
+// Map a superseding event to its review kind. Never use this for approval.
 export function displacedAnswers(snapshot) {
   return readRecords(snapshot).displaced;
 }
@@ -741,32 +745,41 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
 // open, follow-up answers not_applied, review keeps it open" has completed.
 // This is the shape of the history only; whether the reasons were the same is
 // for the agents to judge.
-function disputeRounds(workflow, verifiedEvents) {
-  const rounds = new Map();
-  const answers = new Map();
-  const entries = [
-    ...workflow.reviews.map((record) => ({ kind: "review", record })),
-    ...workflow.followups.map((record) => ({ kind: "followup", record })),
-  ].sort((a, b) => byTime(a.record.event, b.record.event));
-  for (const { kind, record } of entries) {
-    for (const { id, status } of parseStatusList(record.data.finding_statuses)) {
-      if (kind === "followup") {
-        answers.set(id, status);
+function disputeRounds({ reviews, followups }, workflowId, verifiedEvents) {
+  const workflows = new Map();
+  const byEvent = new Map();
+  const entries = [...reviews, ...followups].sort((a, b) => byTime(a.event, b.event));
+  for (const { type, data, event, request_id } of entries) {
+    const open = workflows.get(data.workflow_id) ?? new Map();
+    workflows.set(data.workflow_id, open);
+    const verified = verifiedEvents?.has(event.id);
+    if (verified && request_id) {
+      // Move the dispute and any pending answer only from the exact open
+      // finding named in the verified handoff, even when its ID changes.
+      for (const { id, event: source, from } of postedCarried(event.body)) {
+        const earlier = byEvent.get(source);
+        const prior = earlier?.get(from);
+        if (prior?.event !== source) continue;
+        earlier.delete(from);
+        open.set(id, prior);
+      }
+    }
+    if (type !== "followup") byEvent.set(event.id, open);
+    for (const { id, status } of parseStatusList(data.finding_statuses)) {
+      const prior = open.get(id);
+      if (type === "followup") {
+        if (prior) prior.answer = status;
       } else if (status === "open") {
-        if (!rounds.has(id) || (answers.has(id) && answers.get(id) !== "not_applied")) {
-          rounds.set(id, 0);
-        } else if (answers.has(id)) {
-          rounds.set(id, rounds.get(id) + 1);
-        }
-        answers.delete(id);
-      } else if (!verifiedEvents || verifiedEvents.has(record.event.id)) {
+        let rounds = prior?.rounds ?? 0;
+        if (prior?.answer) rounds = prior.answer === "not_applied" ? rounds + 1 : 0;
+        open.set(id, { event: event.id, rounds });
+      } else if (!verifiedEvents || verified) {
         // A finding stays in the map, even at zero rounds, until resolved.
-        rounds.delete(id);
-        answers.delete(id);
+        open.delete(id);
       }
     }
   }
-  return rounds;
+  return workflows.get(workflowId) ?? new Map();
 }
 
 // How many of the newest reviews in a row asked for changes. An approval, a
@@ -806,11 +819,10 @@ export function updateReviewCounters(snapshot, status, verifiedEvents) {
     const reviews = of(type);
     const counted = reviews.filter((record) => placed.has(record.event.id) || record.data.decision === "changes_requested");
     side.changes_requested_in_a_row = changesRequestedInARow(counted, lastDecided, confirmed);
-    const same = (record) => record.data.workflow_id === workflowId;
-    const rounds = disputeRounds({ reviews: reviews.filter(same), followups: of("followup").filter(same) }, confirmed);
+    const disputes = disputeRounds({ reviews, followups: of("followup") }, workflowId, confirmed);
     for (const finding of side.findings) {
-      if (rounds.has(finding.id)) finding.status = "open";
-      finding.unchanged_dispute_rounds = rounds.get(finding.id) ?? 0;
+      if (disputes.has(finding.id)) finding.status = "open";
+      finding.unchanged_dispute_rounds = disputes.get(finding.id)?.rounds ?? 0;
     }
   };
   update(status.review, "review", status.review.workflow_id);
@@ -822,13 +834,13 @@ function findingStates({ workflow, latestReview, answer }) {
   if (!latestReview) {
     return [];
   }
-  const rounds = disputeRounds(workflow);
+  const disputes = disputeRounds(workflow, latestReview.data.workflow_id);
   const answers = new Map(answer ? parseStatusList(answer.data.finding_statuses).map((item) => [item.id, item.status]) : []);
   return parseStatusList(latestReview.data.finding_statuses).map((item) => ({
     id: item.id,
     status: item.status,
     followup: answers.get(item.id) ?? null,
-    unchanged_dispute_rounds: rounds.get(item.id) ?? 0,
+    unchanged_dispute_rounds: disputes.get(item.id)?.rounds ?? 0,
   }));
 }
 
