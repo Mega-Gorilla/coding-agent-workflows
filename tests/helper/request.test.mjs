@@ -7,7 +7,7 @@ import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { mentionsRequestId, parseRequest, postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { decideSearch, readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { secretShapes } from "../../skills/dev-cycle/scripts/lib/secrets.mjs";
-import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { computeStatus, hasPostedCodeReview } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { BASE, HEAD, MERGE_BASE, OLD, WF, WF2, cleanup, consistency, followup, review, snapshot } from "./fixtures.mjs";
 
@@ -368,4 +368,29 @@ test("finds strings with the fixed shape of a secret and never returns them", ()
   for (const text of ordinary) {
     assert.deepEqual(secretShapes(text), [], text);
   }
+});
+
+test("only the final line identifies a decision, while intact protected footers inside a review still restrict chats", () => {
+  const id = "a".repeat(32);
+  const plain = requestIdLine(id);
+  const protectedPair = requestIdLine(id, true);
+  const pilot = plain.replace(":v1 ", ":v2 ");
+  for (const footer of [protectedPair, protectedPair.replace("\n", "\r\n"), pilot]) {
+    for (const suffix of ["\n追加", " 追加", "\r\n追記\r\n"]) {
+      const body = review("approved") + "\n" + footer + suffix;
+      assert.equal(postedRequestId(body), null);
+      const status = computeStatus(snapshot([body]));
+      assert.equal(status.guarded, true);
+      assert.equal(status.events[0].used, false);
+      assert.equal(status.review.latest, null);
+      assert.equal(hasPostedCodeReview(snapshot([{ body, edited: true }])), true);
+      const check = computeStatus(snapshot([{ body: consistency("approved") + "\n" + footer + suffix, edited: true }]));
+      assert.equal(check.guarded, true);
+      assert.equal(check.consistency.record, null);
+    }
+  }
+  for (const text of [plain, protectedPair.replace("\n", "\nother\n"), protectedPair.replace(id, "short"), "> " + protectedPair]) {
+    assert.equal(computeStatus(snapshot([{ body: review("approved") + "\n" + text + "\nnote", edited: true }])).guarded, undefined);
+  }
+  assert.equal(computeStatus(snapshot(["notes\n" + protectedPair + "\nnote"])).guarded, undefined);
 });

@@ -178,16 +178,28 @@ export function requestIdLine(id, guarded = false) {
   return guarded ? `${GUARD_LINE}\n${last}` : last;
 }
 
-const ID_LINE = /^<!-- coding-agent-request-id:v([12]) ([0-9a-f]{32}) -->$/;
+const ID_PREFIX = /^<!-- coding-agent-request-id:v([12]) ([0-9a-f]{32}) -->/;
 const ANY_ID_LINE = /<!--\s*coding-agent-request-id\b/i;
 
 // The request identifier of a posted comment: the one on its last line, or
 // null. Only the last line counts, because that is where the helper puts it.
 export function postedRequest(body) {
   const lines = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd().split("\n");
-  const match = ID_LINE.exec(lines.at(-1) ?? "");
+  const last = lines.at(-1);
+  const match = ID_PREFIX.exec(last);
+  if (match?.[0] !== last) return null;
   // Accept the pilot's v2 footer on read only.
-  return match ? { id: match[2], guarded: match[1] === "2" || lines.at(-2) === GUARD_LINE } : null;
+  return { id: match[2], guarded: match[1] === "2" || lines.at(-2) === GUARD_LINE };
+}
+
+// Restriction only. An edit can leave text after the original footer,
+// even on its last line. Never use this scan to recover a decision or ID.
+export function hasGuardedRequest(body) {
+  const lines = String(body ?? "").replace(/\r\n?/g, "\n").split("\n");
+  return lines.some((line, i) => {
+    const match = ID_PREFIX.exec(line);
+    return Boolean(match && (match[1] === "2" || lines[i - 1] === GUARD_LINE));
+  });
 }
 
 export const postedRequestId = (body) => postedRequest(body)?.id ?? null;

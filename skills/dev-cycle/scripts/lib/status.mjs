@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { CARRIED_LINE, isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase, statedValue } from "./markers.mjs";
-import { carriedFindings, KINDS, postedRequest, postedRequestId, requestId } from "./request.mjs";
+import { carriedFindings, hasGuardedRequest, KINDS, postedRequest, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
@@ -159,10 +159,14 @@ function readRecords(snapshot) {
     // recognize a pilot ID without a flag while it still matches.
     const guardedId = posted !== null && markers.length === 1 && markers[0].valid &&
       possibleRequestIds(snapshot, markers[0], before, event.body, true).includes(posted);
-    if (receipt?.guarded || guardedId) protectChats = true;
+    const protectedReceipt = receipt?.guarded || (decides && hasGuardedRequest(event.body));
+    if (protectedReceipt || guardedId) protectChats = true;
+    // A displaced footer must not turn a helper answer into a manual
+    // decision, even when the edit lookup did not report an edit.
+    if (protectedReceipt && !receipt?.guarded && !reasons.length) reasons.push("misplaced_protected_request");
     // A failed permission lookup must not unprotect the PR. The decision
     // itself still needs all trust and request checks below.
-    if (receipt?.guarded && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
+    if (protectedReceipt && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
       protectedPost = true;
     }
     if (reasons.length === 0 && !isReport(markers)) {
@@ -298,7 +302,8 @@ const EDIT_REASONS = ["edited", "edit_status_unknown"];
 // or not. A temporary chat wrote it. An edit makes a post unfit to decide
 // anything, but the chat was there all the same.
 export function hasPostedCodeReview(snapshot) {
-  return readRecords(snapshot).events.some(({ event, summary }) => summary.reasons.every((reason) => EDIT_REASONS.includes(reason)) && summary.records.includes("review") && postedRequestId(event.body) !== null);
+  return readRecords(snapshot).events.some(({ event, summary }) => summary.reasons.every((reason) => EDIT_REASONS.includes(reason)) && summary.records.includes("review") &&
+    (postedRequestId(event.body) !== null || hasGuardedRequest(event.body)));
 }
 
 // Every workflow id that appears in a record on the pull request, whether

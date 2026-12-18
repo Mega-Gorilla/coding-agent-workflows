@@ -1433,3 +1433,70 @@ test("close keeps both legacy registrations after a local race and removal of th
     }
     assert.equal((await c.calls()).slice(calls).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
   }));
+
+test("appending to a protected review keeps the Issue hold across implementers without trusting the edit", () =>
+  lab(async (c) => {
+    await switchHome(c);
+    const post = c.gh.posted[0];
+    const original = post.body;
+    c.world.edited.add(post.node_id);
+    const comments = [];
+    const through = async (args, opts) => {
+      const path = args.at(-1).split("?")[0];
+      const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+      if (path.endsWith("/issues/81")) return ok({ state: "open", title: "Issue", body: "terms" });
+      if (path.endsWith("/issues/81/comments")) return ok(comments);
+      if (path.endsWith("/issues/81/timeline")) return ok([]);
+      const response = await c.gh(args, opts);
+      if (!path.endsWith("/pulls/7")) return response;
+      return ok({ ...JSON.parse(response.stdout), body: marker("issue-link", { issue: 81, scope: "partial" }) });
+    };
+    const issue = await readIssue(through, { owner: "example", repo: "project", number: 81 });
+    c.world.comment(userRequest("waiting", { workflow_id: "none", head_sha: issue.status.target.issue_version }));
+    comments.push(c.world.comments.pop());
+    const file = await c.request();
+    const before = (await c.calls()).length;
+    for (const body of ["note\n" + original, original + "\nnote", original.trimEnd() + "note"]) {
+      post.body = body;
+      for (const role of [{}, { implementer }]) {
+        const state = await c.status(role, through);
+        assert.equal(state.events[0].used, false);
+        assert.equal(state.guarded, true);
+        assert.equal(state.next, "user");
+        assert.ok(state.state_reasons.includes("handoff_blocked"));
+        assert.equal((await c.run(file, "code", { ...role, through })).reason, "handoff_blocked");
+      }
+    }
+    comments.length = 0;
+    const ready = await c.status({}, through);
+    assert.equal(ready.next, "review");
+    const retry = await c.request("code", { handoff_sha: ready.handoff.sha, outside_decision: ready.request.outside_decision });
+    assert.equal((await c.run(retry, "code", { through })).reason, "independence_unverified");
+    assert.equal(c.gh.posted.length, 1);
+    assert.equal((await c.calls()).slice(before).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+  }));
+
+for (const permission of ["retained", "lost"]) {
+  test("appending to a protected review keeps both legacy registrations on close, permission " + permission, () =>
+    lab(async (c) => {
+      await switchHome(c);
+      const post = c.gh.posted[0];
+      post.body += "\n追加の説明";
+      c.world.edited.add(post.node_id);
+      if (permission === "lost") post.user = outside.user;
+      const state = await c.status();
+      assert.equal(state.guarded, permission === "lost" ? undefined : true);
+      assert.equal(state.events[0].used, false);
+      assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
+      const finish = await afterMerge(c);
+      const before = (await c.calls()).length;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await finish();
+        assert.equal(result.report.reason, "independence_unverified");
+        assert.equal(result.temporary_chat.reason, "independence_unverified");
+        assert.equal((await readProjectChatId(REPOSITORY, options(c))).chatId, PROJECT_CHAT);
+        assert.equal((await readPullRequestChat(REPOSITORY, 7, options(c))).entry.chat_id, implementer);
+      }
+      assert.equal((await c.calls()).slice(before).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+    }));
+}
