@@ -328,20 +328,28 @@ test("an invalid UTF-8 or NUL-containing diff stops before the reviewer starts",
 
 test("losing the only changed space at a split stops the review before posting", async () => {
   // With the '+' in the diff, the inserted space is byte 7,999.
-  await checkMissingSpace("a".repeat(7993) + "LEFT", "RIGHT\n");
+  await checkMissingCharacter("a".repeat(7993) + "LEFT", "RIGHT\n", " ", "trim");
 });
 
 test("losing the only changed space at a real line end stops the review before posting", async () => {
-  await checkMissingSpace("const value = `LEFT", "\nRIGHT`;\n");
+  await checkMissingCharacter("const value = `LEFT", "\nRIGHT`;\n", " ", "trim");
 });
 
-async function checkMissingSpace(left, right) {
+test("a CR changing the interpreter line from LF to CRLF must reach the model", async () => {
+  await checkMissingCharacter("#!/bin/sh", "\necho ok\n", "\r", "omit_cr");
+});
+
+test("a final CR with no final LF must also reach the model", async () => {
+  await checkMissingCharacter("LEFT", "", "\r", "omit_cr");
+});
+
+async function checkMissingCharacter(left, right, character, loss) {
   await lab(async (context) => {
     context.world.base = await context.origin.commit("feature", "label.js", left + right);
-    context.world.head = await context.origin.commit("feature", "label.js", left + " " + right);
+    context.world.head = await context.origin.commit("feature", "label.js", left + character + right);
     await context.answers();
     const file = await context.request();
-    for (const [behavior, reason] of [[{ shown: "trim" }, "diff_not_delivered"], [{ read: "trim" }, "diff_not_read"]]) {
+    for (const [behavior, reason] of [[{ shown: loss }, "diff_not_delivered"], [{ read: loss }, "diff_not_read"]]) {
       await context.setState({ behavior });
       const result = await context.run(file);
       assert.deepEqual([result.result, result.reason], ["invalid_output", reason]);
@@ -350,6 +358,9 @@ async function checkMissingSpace(left, right) {
     await context.setState({ behavior: {} });
     assert.equal((await context.run(file)).result, "posted");
     assert.equal(context.gh.posted.length, 1);
+    if (character === "\r") {
+      assert.ok((await starts(context)).at(-1).input.includes("␍r"));
+    }
   });
 }
 

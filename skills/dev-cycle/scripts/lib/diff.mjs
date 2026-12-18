@@ -42,7 +42,10 @@ function pieces(line, maxBytes) {
 // but the last, so that no file is too long to be shown whole. An empty diff
 // gives one empty group, so that there is still a file to read.
 export function splitLines(text, { maxLines = PART_MAX_LINES, maxBytes = PART_MAX_BYTES, continues } = {}) {
-  const lines = String(text).split(/\r?\n/);
+  // Git separates diff lines with LF. A CR belongs to the file, even
+  // immediately before LF. Escape it and the escape character before
+  // splitting so that the byte limit applies to what the reviewer sees.
+  const lines = String(text).replaceAll("␍", "␍␍").replaceAll("\r", "␍r").split("\n");
   if (lines.at(-1) === "") {
     lines.pop();
   }
@@ -121,7 +124,7 @@ export function commandOutputs(eventLog) {
 }
 
 // Whether `printed` (the lines of one text) holds the whole file.
-// Only CRLF and LF are interchangeable. A trailing space in a string
+// Only the display line endings may vary. A trailing space in a string
 // literal can be the only change, even on a line that was never split.
 function holds(printed, part) {
   const wanted = [part.begin, ...part.lines, part.end];

@@ -95,6 +95,9 @@ function locationNote({ kind, prepared, headSha, scope = null }) {
   lines.push(
     `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared.full[0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
+  if (prepared.full.some((part) => part.text.includes("␍"))) {
+    lines.push("- 差分では、元ファイルの CR（0x0D）を「␍r」、文字「␍」そのものを「␍␍」で表しています。表示は加工せず、長い行の断片をつないでから左から順に解釈してください。");
+  }
   if (prepared.full.some((part) => part.cut)) {
     lines.push("- 1 つのファイルに収まらない長い行は、途中で分けてあります。分けた場所には、「the line above is cut here and continues on the next line」と書いた行があります。その行は、差分の内容ではありません。");
   }

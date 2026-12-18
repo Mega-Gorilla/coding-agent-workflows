@@ -79,6 +79,24 @@ test("whitespace at an artificial line break is part of the diff in both records
   }
 });
 
+test("Git CR bytes remain visible and distinct from the display's line breaks and literal escapes", () => {
+  const source = "-LEFT\n+LEFT\r\n+LEFT␍r\n+\r\r␍\rMID\r\n";
+  const all = parts(source);
+  assert.deepEqual(all[0].lines, ["-LEFT", "+LEFT␍r", "+LEFT␍␍r", "+␍r␍r␍␍␍rMID␍r"]);
+  for (const display of [all[0].text, shown(all[0])]) {
+    assert.deepEqual(unreadParts(command(display), all), []);
+    assert.deepEqual(missingParts([display], all), []);
+    const lost = display.replace("LEFT␍r", "LEFT");
+    assert.deepEqual(unreadParts(command(lost), all), all);
+    assert.deepEqual(missingParts([lost], all), all);
+  }
+  // Rejoin the fragments before decoding, even if a marker straddles files.
+  const long = "+" + "a".repeat(PART_MAX_BYTES - 5) + "\r␍r\r\n";
+  const pieces = parts(long).flatMap((part) => part.lines);
+  const encoded = pieces.filter((line) => !line.startsWith("[bridge-diff ")).join("");
+  assert.equal(encoded.replace(/␍([r␍])/g, (_, code) => code === "r" ? "\r" : "␍") + "\n", long);
+});
+
 test("line endings may change but trailing whitespace must reach the model intact", () => {
   for (const gap of [" ", "\t", "　"]) {
     const all = parts("-LEFT\r\n+LEFT" + gap + "\r\n");
