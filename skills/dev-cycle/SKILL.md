@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Dev Cycle
 
-Skill version: 0.18.0
+Skill version: 0.19.0
 
 **Keep to the text that is installed now.** Each `status` and `check` returns the version of this file on disk, as `skill.version`. When it is not the one in the line above, the Skill was updated after you read it. When this conversation was summarized since you read it, most of this text is gone from it, even if the line above is still there. In both cases read this file and the references you use again, from disk, before the next step. Tell the user in one line, and go on with the same run. `null` says that the version on disk could not be read, and stops nothing.
 
@@ -134,6 +134,15 @@ For an Issue, run `check` as in step 2, then `status`. It returns whether the Is
 Whatever `next` is, a stop included: for each merged pull request in `pull_requests.linked` whose `reasons` hold `body_edited`, tell the user its number and that its body was edited after it was opened. Its link record may not be the one its author wrote, and by that alone it no longer stops the Issue. Telling it records nothing, so it is told also when the comments could not be read to the end.
 
 When GitHub cannot be read, `status` exits 1; never take that for an Issue without pull requests. A pull request can take a short while to appear on its Issue after it is opened.
+
+## Linked Issues
+
+For an open pull request, read all the Issues in `target.issue_links` and their relevant comments before writing either request. Check their `status` and the pull request again before acting on an answer, after a handoff, and immediately before merging. A direct PR selection settles only which PR to work on. It cannot override a required wait or refusal on an Issue.
+
+- `linked_issue_blocked` or a null `request.review_basis` stops dependent work. Read the linked records, explain the hold and resolve the missing record or required decision there first.
+- Copy `request.review_basis` into both request headers when present. If it changes, re-read the discussions and update the request itself. Never just substitute the new value. A stale answer, even one already posted, grants no approval.
+- When `request.discussion_changed` is true, assess the changed comments before going on. Handle any new requirement or change request first. Check again if the basis moves while preparing or presenting the final material. A comment is never merge permission.
+- On `review_basis_unverified`, keep the findings and replies. Follow `next` to repeat the affected review with the carried IDs. A missing record of verified posting, a different implementation agent, or a matching signature cannot establish approval. Never repost a decision yourself.
 
 ## One poster
 

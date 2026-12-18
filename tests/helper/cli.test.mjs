@@ -70,6 +70,9 @@ function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
 
 function routes(comments = [], extra = {}) {
   return {
+    [`${REPO}/issues/45`]: { state: "open", title: "Issue", body: "Scope" },
+    [`${REPO}/issues/45/comments`]: [],
+    [`${REPO}/issues/45/timeline`]: [],
     [`${REPO}/issues/7`]: { pull_request: {}, html_url: "https://github.com/example/project/pull/7", state: "open" },
     [`${REPO}/pulls/7`]: {
       html_url: "https://github.com/example/project/pull/7",
@@ -454,6 +457,13 @@ test("the status of a pull request gives the link records of its body", async ()
   table[`${REPO}/pulls/7`].body = "- 実装対象: #45\n\n<!-- coding-agent-issue-link:v1\nissue: 45\nscope: full\n-->";
   assert.deepEqual((await run(fakeGh(table))).target.issue_links, [{ issue: 45, scope: "full" }]);
   assert.deepEqual((await run(fakeGh(routes()))).target.issue_links, []);
+});
+
+test("a link naming another pull request does not supply an Issue version", async () => {
+  const table = routes();
+  table[`${REPO}/pulls/7`].body = "<!-- coding-agent-issue-link:v1\nissue: 45\nscope: partial\n-->";
+  table[`${REPO}/issues/45`].pull_request = {};
+  await assert.rejects(run(fakeGh(table)), /expected an Issue/);
 });
 
 test("the status of a pull request gives the Issues its merge may close", async () => {

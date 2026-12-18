@@ -206,7 +206,7 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
 // after its schema.
 const withSkillVersion = async ({ schema, ...result }, read = readSkillVersion) => ({ schema, skill: await read(), ...result });
 
-export async function status(gh, { target, repository }, { projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion } = {}) {
+export async function status(gh, { target, repository }, { projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion, home } = {}) {
   let { owner, repo } = target;
   if (!owner) {
     ({ owner, repo } = repository ?? parseRepository(await currentRepository(gh)));
@@ -219,7 +219,7 @@ export async function status(gh, { target, repository }, { projectChat = readPro
     return withSkillVersion((await readIssue(gh, fixed)).status, skillVersion);
   }
   const name = `${owner}/${repo}`;
-  const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) });
+  const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name), home });
   return withSkillVersion(read.status, skillVersion);
 }
 

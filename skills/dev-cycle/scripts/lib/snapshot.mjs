@@ -1,14 +1,16 @@
 // Reads everything `status` needs from GitHub into one plain object. Nothing
 // is cached on disk: every call reads the current records again.
 
-import { api, apiList, closingIssueReferences, editInfo, GhError } from "./gh.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { api, apiList, closingIssueReferences, editInfo, GhError, PER_PAGE } from "./gh.mjs";
 import { parseMarkers } from "./markers.mjs";
 
 function login(user) {
   return user && typeof user.login === "string" ? user.login : null;
 }
 
-function event(kind, item, createdAt) {
+function event(kind, item) {
+  const review = kind === "pull_review";
   return {
     id: `${kind}:${item.id}`,
     kind,
@@ -16,10 +18,34 @@ function event(kind, item, createdAt) {
     node_id: item.node_id ?? null,
     author: login(item.user),
     author_type: item.user?.type ?? null,
-    created_at: createdAt ?? null,
+    created_at: (review ? item.submitted_at : item.created_at) ?? null,
     updated_at: item.updated_at ?? null,
     body: item.body ?? "",
+    ...(review ? { review_state: item.state ?? null, commit_id: item.commit_id ?? null } : {}),
   };
+}
+
+// A deletion can shift a record to a page already read. An addition can
+// hide the gap even from a count check. Once a second page was needed
+// (even if empty), require two consecutive reads of the same events in the
+// same order. A capped list is already reported as incomplete.
+async function eventList(gh, path, kind) {
+  const attempts = 3;
+  let previous;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const { items, truncated } = await apiList(gh, path);
+    if (items.some((item) => !Number.isSafeInteger(item?.id))) {
+      throw new GhError(`GET ${path} returned an event without a usable id`);
+    }
+    const events = items.map((item) => event(kind, item));
+    const distinct = new Set(events.map((item) => item.id)).size === events.length;
+    const singlePage = attempt === 1 && events.length < PER_PAGE;
+    if (truncated || (distinct && (singlePage || isDeepStrictEqual(events, previous)))) {
+      return { events, truncated };
+    }
+    previous = events;
+  }
+  throw new ChangedWhileReadingError(`GET ${path} did not give a stable event list in ${attempts} reads; run the command again`);
 }
 
 // Whether the login can push, from the collaborator-permission endpoint.
@@ -97,9 +123,12 @@ async function markEdits(gh, events, pulls = []) {
 export async function collectIssueSnapshot(gh, { owner, repo, number }) {
   const repository = `${owner}/${repo}`;
   const issue = await api(gh, `repos/${repository}/issues/${number}`);
-  const comments = await apiList(gh, `repos/${repository}/issues/${number}/comments`);
+  if (issue.pull_request) {
+    throw new GhError(`${repository}#${number} is a pull request, expected an Issue`);
+  }
+  const comments = await eventList(gh, `repos/${repository}/issues/${number}/comments`, "issue_comment");
   const timeline = await apiList(gh, `repos/${repository}/issues/${number}/timeline`);
-  const events = comments.items.map((item) => event("issue_comment", item, item.created_at));
+  const events = comments.events;
 
   const sources = new Map();
   for (const entry of timeline.items) {
@@ -171,8 +200,7 @@ export async function collectIssueSnapshot(gh, { owner, repo, number }) {
   };
 }
 
-// Raised when the head or the base tip kept moving while the records were
-// being read, so no answer could be tied to one pair of versions.
+// Raised when the versions or the records kept changing during a read.
 export class ChangedWhileReadingError extends Error {
   constructor(message) {
     super(message);
@@ -266,19 +294,10 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
   const mergeBase = baseSha ? await collectMergeBase(gh, repository, baseSha, pr.head_sha) : null;
 
   const files = await apiList(gh, `repos/${repository}/pulls/${number}/files`);
-  const comments = await apiList(gh, `repos/${repository}/issues/${number}/comments`);
-  const reviews = await apiList(gh, `repos/${repository}/pulls/${number}/reviews`);
-  const inline = await apiList(gh, `repos/${repository}/pulls/${number}/comments`);
-
-  const events = [
-    ...comments.items.map((item) => event("issue_comment", item, item.created_at)),
-    ...reviews.items.map((item) => ({
-      ...event("pull_review", item, item.submitted_at),
-      review_state: item.state ?? null,
-      commit_id: item.commit_id ?? null,
-    })),
-    ...inline.items.map((item) => event("review_comment", item, item.created_at)),
-  ];
+  const comments = await eventList(gh, `repos/${repository}/issues/${number}/comments`, "issue_comment");
+  const reviews = await eventList(gh, `repos/${repository}/pulls/${number}/reviews`, "pull_review");
+  const inline = await eventList(gh, `repos/${repository}/pulls/${number}/comments`, "review_comment");
+  const events = [...comments.events, ...reviews.events, ...inline.events];
 
   const permissions = {};
   const logins = new Set(events.map((item) => item.author).filter(Boolean));

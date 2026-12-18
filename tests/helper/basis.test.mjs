@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
+import { computeStatus, computeIssueStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { marker, review, snapshot, userRequest, WF2 } from "./fixtures.mjs";
+
+const link = (issue) => marker("issue-link", { issue, scope: "partial" });
+
+function linked(number, comments) {
+  const { events, permissions, edit_source } = snapshot(comments);
+  const data = { repository: "example/project", number, issue: { title: "Title", body: "Body", state: "open" },
+    events, permissions, edit_source, mentions: [], mentions_truncated: false, events_truncated: false };
+  return { snapshot: data, status: computeIssueStatus(data) };
+}
+
+async function joinIssues(posts, issues, body = issues.map((issue) => link(issue.snapshot.number)).join("\n\n")) {
+  const data = snapshot(posts);
+  data.pr.body = body;
+  const status = computeStatus(data);
+  await checkLinkedIssues({ snapshot: data, status }, (number) => issues.find((item) => item.snapshot.number === number));
+  return status;
+}
+
+test("the second linked Issue can block an explicit PR, and malformed links never bypass the check", async () => {
+  const first = linked(45, []);
+  const version = linked(46, []).status.target.issue_version;
+  const other = linked(46, [userRequest("waiting", { head_sha: version, workflow_id: "none" })]);
+  const result = await joinIssues([], [first, other]);
+  assert.equal(result.next, "user");
+  assert.equal(result.request.review_basis, null);
+  const repeated = await joinIssues([], [first, first]);
+  assert.equal(repeated.next, "user");
+  assert.equal(repeated.request.review_basis, null);
+});
+
+test("an approval without evidence cannot hide an open finding even if its source request became outdated", async () => {
+  const missing = review("changes_requested", "F1=open") + "\n<!-- coding-agent-request-id:v1 " + "a".repeat(32) + " -->";
+  const approval = review("approved", "F1=resolved", { workflow_id: WF2 });
+  const status = await joinIssues([missing, approval], [linked(45, [])]);
+  assert.equal(status.next, "review");
+  assert.deepEqual(status.request.code.carried.map(({ event, id }) => [event, id]), [["issue_comment:100", "F1"]]);
+});

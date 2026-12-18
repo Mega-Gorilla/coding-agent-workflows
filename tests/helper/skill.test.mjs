@@ -685,6 +685,14 @@ test("the Skill names only fields that status returns", async () => {
   const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust|pull_requests|final_reports)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
   assert.ok(named.has("consistency.findings") && named.has("review.findings") && named.has("target.issue_version") && named.has("pull_requests.current"));
   assert.ok(named.has("final_reports.basis") && named.has("final_reports.current") && named.has("final_reports.outdated"));
+  // readPullRequest joins formal Issues after the pure PR calculation.
+  const { checkLinkedIssues } = await import("../../skills/dev-cycle/scripts/lib/basis.mjs");
+  const linked = snapshot();
+  linked.pr.body = "<!-- coding-agent-issue-link:v1\nissue: 45\nscope: partial\n-->";
+  const joined = computeStatus(linked);
+  await checkLinkedIssues({ snapshot: linked, status: joined }, () => ({ status: issue, snapshot: { events } }));
+  assert.match(joined.request.review_basis, /^[a-f0-9]{64}$/);
+  assert.equal(joined.request.discussion_changed, false);
   // A field of an Issue is named for an Issue, and every other one for a pull request.
   const has = (root, path) => {
     let at = root;
@@ -701,7 +709,7 @@ test("the Skill names only fields that status returns", async () => {
     return true;
   };
   for (const path of named) {
-    assert.ok(has(result, path) || has(issue, path), path);
+    assert.ok(has(result, path) || has(issue, path) || has(joined, path), path);
   }
 });
 

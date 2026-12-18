@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
-import { KINDS, postedRequestId, requestId } from "./request.mjs";
+import { KINDS, postedBasis, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
@@ -118,6 +118,12 @@ function possibleRequestIds(snapshot, marker, before, body) {
       workflow_id: workflow,
       responds_to: before.responds_to,
     };
+    const reviewBasis = postedBasis(body);
+    if (reviewBasis) {
+      if (kind === "code" && mergeBase === null) return [];
+      return [requestId({ ...fields, review_basis: reviewBasis, outside_decision: before.outside_decision,
+        merge_base_sha: mergeBase, previous_review: kind === "code" ? before.previous_review : before.previous_check })];
+    }
     const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
     if (kind === "consistency") {
       return [requestId({ ...fields, outside_decision: before.outside_decision, previous_review: before.previous_check }), ...ids];
@@ -238,6 +244,13 @@ function readRecords(snapshot) {
 // that holds exactly one well-formed record.
 export function usedRecords(snapshot) {
   return readRecords(snapshot).records;
+}
+
+// Include trusted answers whose requests no longer match history. A later
+// unconfirmed resolution cannot bury their findings.
+export function reviewHistory(snapshot, type) {
+  const { records, unverified } = readRecords(snapshot);
+  return [...records, ...unverified].filter((item) => item.type === type).sort((a, b) => byTime(b.event, a.event));
 }
 
 // The answer that was posted for a request, or null. When a request was

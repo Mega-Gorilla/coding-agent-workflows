@@ -7,6 +7,7 @@
 // again from GitHub, so a run can be repeated safely after any failure.
 
 import { randomBytes } from "node:crypto";
+import { noteVerified, verified } from "./basis.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +18,7 @@ import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedValue } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, readProjectChat } from "./registry.mjs";
-import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
+import { KINDS, mentionsRequestId, parseRequest, postedRequestId, requestId, requestIdLine } from "./request.mjs";
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
@@ -286,7 +287,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
   // still fits, or the result to give instead. It is asked twice, before
   // Codex is started and again before its answer is posted, because a push
   // or a trusted post can arrive while Codex is working.
-  const mismatch = ({ snapshot, status }, stage) => {
+  let approvedEvent;
+  const mismatch = async (read, stage) => {
+    const { snapshot, status } = read;
     const current = { head_sha: snapshot.pr.head_sha, base_sha: snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: snapshot.merge_base_sha ?? null } : {}) };
     if (snapshot.pr.state !== "open") {
       return ["failed", { reason: "pull_request_not_open", current }];
@@ -310,6 +313,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // about the one the request names is not about the one there is now.
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
+    }
+    // Losing push access must never turn a visible answer into a retry.
+    if (request.review_basis !== status.request.review_basis ||
+        (approvedEvent && status.review.latest?.event !== approvedEvent) ||
+        (request.review_basis && !existing && snapshot.events.some((event) => postedRequestId(event.body) === id)) ||
+        (existing && request.review_basis && !(await verified(home, read, existing.event, kind)))) {
+      return ["stale", { reason: "review_basis_changed", stage, current }];
     }
     if (existing) {
       return ["duplicate", described(existing)];
@@ -340,9 +350,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
 
   const steps = async () => {
     const choice = await readSearchChoice(name, { home });
-    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice });
-    const { snapshot, status } = await read();
-    const early = mismatch({ snapshot, status }, "before_review");
+    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice, home });
+    const initial = await read();
+    const { snapshot, status } = initial;
+    if (kind === "consistency" && request.review_basis) approvedEvent = status.review.latest?.event;
+    const early = await mismatch(initial, "before_review");
     if (early) {
       return answer(...early);
     }
@@ -529,7 +541,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // without having seen it.
     let late;
     try {
-      late = mismatch(await read(), "after_review");
+      late = await mismatch(await read(), "after_review");
     } catch (error) {
       if (error instanceof GhError && error.code === "cancelled") {
         return done("cancelled", { detail: error.message });
@@ -543,7 +555,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return done(...late);
     }
 
-    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${requestIdLine(id)}\n`;
+    const basis = request.review_basis ? `<!-- coding-agent-review-basis:v1 ${request.review_basis} -->\n` : "";
+    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${basis}${requestIdLine(id)}\n`;
     let posted;
     try {
       posted = await postComment(gh, name, target.number, body);
@@ -563,8 +576,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let latest;
     let overtaken;
     let outside;
+    let again;
     try {
-      const again = await read();
+      again = await read();
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
@@ -591,6 +605,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // use it: a record for another version is not the decision for this
     // one, and an answer that a trusted post overtook is set aside.
     const outcome = { ...described({ event: { id: mine.id }, data: checked.record }), comment: mine };
+    if (request.review_basis !== again.status.request.review_basis ||
+        (approvedEvent && (again.status.review.latest?.event !== approvedEvent || !again.status.request.consistency))) {
+      return done("stale", { reason: "review_basis_changed", stage: "after_post", current: latest, ...outcome });
+    }
     if (outside) {
       return done("stale", { reason: "outside_decision", stage: "after_post", current: latest, ...outcome });
     }
@@ -616,6 +634,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
             : null;
     if (moved) {
       return done("stale", { reason: moved, stage: "after_post", current: latest, ...outcome });
+    }
+    if (request.review_basis && !(await noteVerified(home, again, stored, kind, request.review_basis))) {
+      return done("failed", { reason: "post_not_verified", comment: mine });
     }
     return done("posted", outcome);
   };
