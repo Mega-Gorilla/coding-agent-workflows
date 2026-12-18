@@ -1,10 +1,10 @@
 // Join a PR to its formal Issues. The contents stay on GitHub. The request
 // fixes what the implementer read, not whichever version exists at launch.
-import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
-import { postedBasis, postedRequestId } from "./request.mjs";
+import { postedBasis, postedCarried, postedRequestId } from "./request.mjs";
 import { displacedAnswers, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -52,6 +52,13 @@ function discussion({ status, snapshot }) {
     .map(({ id, author, review_state, commit_id }) => [id, author, review_state, commit_id, bodies.get(id)]);
 }
 
+// A complete footer, or the ID left on an edited reply, can stop a
+// duplicate send even if no decision survives. A bare ID pasted into a
+// new comment is not evidence of a post.
+export function sentRequestId(event) {
+  return (event.edited !== false || postedBasis(event.body)) ? postedRequestId(event.body) : null;
+}
+
 async function conditions(read, readIssue, home) {
   const { status, snapshot } = read;
   const { issue_links: links, repository, number, base_ref, head_ref } = status.target;
@@ -72,14 +79,20 @@ async function conditions(read, readIssue, home) {
     const event = byId.get(item.id);
     const id = postedRequestId(event.body);
     const kind = item.records.includes("review") ? "code" : item.records.includes("consistency-review") ? "consistency" : null;
-    if (!kind) continue;
-    const selected = kind === "code" ? status.review.latest : status.consistency.record;
-    if (item.id === selected?.event) later.delete(kind);
+    if (kind) {
+      const selected = kind === "code" ? status.review.latest : status.consistency.record;
+      if (item.id === selected?.event) later.delete(kind);
+    }
     if (id && seen.has(id)) continue;
     if (id) seen.add(id);
-    if (!item.trusted && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, event)))) {
+    if (item.trusted) continue;
+    if (kind && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, event)))) {
       prior.push(item.id);
       later.add(kind);
+    } else if (id && sentRequestId(event) && (!kind || !postedBasis(event.body))) {
+      // Separate retry identity from displacing a decision. An incomplete
+      // answer is not enough to attribute the post to a particular review.
+      prior.push(item.id);
     }
   }
   const comments = [discussion(read), prior];
@@ -185,15 +198,22 @@ function receipt(home, read, event, kind, terms = read.conditions.terms) {
 }
 
 export async function noteVerified(home, read, event, kind, basis) {
+  let temporary;
   try {
-    await mkdir(join(home, "logs", "verified"), { recursive: true });
+    const directory = join(home, "logs", "verified");
+    await mkdir(directory, { recursive: true });
     for (const edit of read.conditions.edits) {
       await writeFile(receipt(home, read, event, kind, edit.key), edit.version, { mode: 0o600 });
     }
-    await writeFile(receipt(home, read, event, kind), basis, { mode: 0o600 });
     await writeFile(latestPath(home, read.snapshot, kind), confirmed(event), { mode: 0o600 });
+    // History uses this receipt even after a later attempt replaces latest.
+    // Publish it only once all writes, including the receipt itself, succeeded.
+    temporary = join(directory, `${randomUUID()}.tmp`);
+    await writeFile(temporary, basis, { flag: "wx", mode: 0o600 });
+    await rename(temporary, receipt(home, read, event, kind));
     return true;
   } catch {
+    if (temporary) await rm(temporary, { force: true }).catch(() => {});
     return false;
   }
 }
@@ -226,30 +246,38 @@ async function reworkBasis(home, read, event, kind) {
   return null;
 }
 
-// A verdict that has lost its evidence cannot resolve an older finding.
-// Keep the original event for the header, including across workflow changes.
-async function retainOpen(home, read, kind, latest) {
-  const side = kind === "code" ? read.status.review : read.status.consistency;
-  const fields = read.status.request[kind];
-  if (!side.unverified_answers.includes(latest.event)) side.unverified_answers.push(latest.event);
-  if (!fields) return;
+// A later approval can omit findings resolved earlier. Replay the evidence
+// for each one so losing an intermediate resolution restores its source.
+async function retainOpen(home, read, kind, latest, checked = new Set()) {
   const type = kind === "code" ? "review" : "consistency-review";
-  const carried = new Map(fields.carried.map((item) => [item.workflow_id + "/" + item.id, item]));
-  const seen = new Set();
-  for (const record of reviewHistory(read.snapshot, type)) {
-    const { data, event } = record;
-    for (const { id, status } of parseStatusList(data.finding_statuses)) {
-      if (status !== "open") continue;
-      const same = data.workflow_id === fields.workflow_id;
-      if (same && latest.workflow_id === data.workflow_id && side.findings.some((item) => item.id === id && item.status === "open")) continue;
-      const key = data.workflow_id + "/" + id;
-      if (!seen.has(key)) carried.set(key, { id, event: event.id, workflow_id: data.workflow_id });
-      seen.add(key);
+  const open = new Map();
+  for (const { data, event, request_id } of reviewHistory(read.snapshot, type).reverse()) {
+    const { workflow_id } = data;
+    const findings = parseStatusList(data.finding_statuses);
+    const key = (id) => workflow_id + "/" + id;
+    const proved = request_id && await verified(home, read, event, kind);
+    if (proved) {
+      checked.add(event.id);
+      // Remove only the sources explicitly carried by this verified
+      // answer. Its own open findings are added below under their new IDs.
+      const carried = new Set(postedCarried(event.body).map((item) => item.event + "/" + item.from));
+      for (const [source, item] of open) {
+        if (carried.has(item.event + "/" + item.id)) open.delete(source);
+      }
     }
-    // A verified review has already accounted for earlier carried IDs.
-    if (record.request_id && await verified(home, read, event, kind)) break;
+    for (const { id, status } of findings) {
+      if (status === "open") open.set(key(id), { id, event: event.id, workflow_id });
+      else if (proved) open.delete(key(id));
+    }
+  }
+  const fields = read.status.request[kind];
+  if (!fields) return false;
+  const carried = new Map(fields.carried.map((item) => [item.workflow_id + "/" + item.id, item]));
+  for (const [key, item] of open) {
+    if (item.event !== latest.event || item.workflow_id !== fields.workflow_id) carried.set(key, item);
   }
   fields.carried = [...carried.values()];
+  return [...open.values()].some((item) => item.event !== latest.event);
 }
 
 export async function checkLinkedIssues(read, readIssue, home) {
@@ -264,6 +292,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
     status.consistency.rework_basis = null;
   }
   const { review, consistency, final_reports: reports } = status;
+  const checked = new Set();
   const usable = async (record, kind) => {
     const side = kind === "code" ? review : consistency;
     const proof = current ? await latestProof(home, snapshot, kind) : null;
@@ -273,7 +302,8 @@ export async function checkLinkedIssues(read, readIssue, home) {
     const later = unplaced || (current && proof !== confirmed(event));
     const basis = postedBasis(event.body);
     if (!basis && current === undefined) return true;
-    if (!later && record.request_id && await verified(home, read, event, kind)) {
+    const missing = await retainOpen(home, read, kind, record, checked);
+    if (!later && !missing && checked.has(record.event)) {
       if (basis !== current.basis) status.request.discussion_changed = true;
       return true;
     }
@@ -284,22 +314,14 @@ export async function checkLinkedIssues(read, readIssue, home) {
         status.request.discussion_changed = true;
       }
     }
-    await retainOpen(home, read, kind, record);
+    if (!side.unverified_answers.includes(record.event)) side.unverified_answers.push(record.event);
     return false;
   };
   const code = await usable(review.latest, "code");
   const check = await usable(consistency.record, "consistency");
   // Recompute the safeguards for long-running reviews with the same
   // historical evidence as the open findings.
-  if (current !== undefined) {
-    const checked = new Set();
-    for (const [kind, type] of [["code", "review"], ["consistency", "consistency-review"]]) {
-      for (const { event, request_id } of reviewHistory(snapshot, type)) {
-        if (request_id && await verified(home, read, event, kind)) checked.add(event.id);
-      }
-    }
-    updateReviewCounters(snapshot, status, checked);
-  }
+  if (current !== undefined) updateReviewCounters(snapshot, status, checked);
   if (current !== null && code && check) return;
 
   reports.outdated.push(...reports.current);

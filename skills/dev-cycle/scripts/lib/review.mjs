@@ -7,7 +7,7 @@
 // again from GitHub, so a run can be repeated safely after any failure.
 
 import { randomBytes } from "node:crypto";
-import { noteAttempt, noteVerified, verified } from "./basis.mjs";
+import { noteAttempt, noteVerified, sentRequestId, verified } from "./basis.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +18,7 @@ import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedValue } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, readProjectChat } from "./registry.mjs";
-import { KINDS, mentionsRequestId, parseRequest, postedBasis, postedRequestId, requestId, requestIdLine } from "./request.mjs";
+import { carriedLine, KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
@@ -322,8 +322,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // Losing push access must never turn a visible answer into a retry.
     if (request.review_basis !== status.request.review_basis ||
         (approvedEvent && status.review.latest?.event !== approvedEvent) ||
-        (request.review_basis && !existing && snapshot.events.some((event) => postedRequestId(event.body) === id && postedBasis(event.body))) ||
-        (existing && request.review_basis && !(await verified(home, read, existing.event, kind)))) {
+        (request.review_basis && !existing && snapshot.events.some((event) => sentRequestId(event) === id)) ||
+        (existing && request.review_basis &&
+          ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
+           !(await verified(home, read, existing.event, kind))))) {
       return ["stale", { reason: "review_basis_changed", stage, current }];
     }
     if (existing) {
@@ -561,7 +563,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
 
     const basis = request.review_basis ? `<!-- coding-agent-review-basis:v1 ${request.review_basis} -->\n` : "";
-    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${basis}${requestIdLine(id)}\n`;
+    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${carriedLine(request)}${basis}${requestIdLine(id)}\n`;
     if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body))) {
       return done("failed", { reason: "post_not_verified", detail: "could not record the attempt, nothing was posted" });
     }

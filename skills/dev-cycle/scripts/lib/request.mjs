@@ -187,6 +187,20 @@ export function postedBasis(body) {
   return /^<!-- coding-agent-review-basis:v1 ([a-f0-9]{64}) -->$/.exec(lines.at(-2))?.[1] ?? null;
 }
 
+// Retain the mapping checked when a linked review carried findings into
+// another workflow. The following basis and ID lines stay in place.
+export function carriedLine(request) {
+  if (!request.review_basis || !request.carried.length) return "";
+  const fields = request.carried.map(({ id, event, from }) => `${id}=${event}/${from}`);
+  return `<!-- coding-agent-reviewed-findings:v1 ${fields.join(",")} -->\n`;
+}
+
+export function postedCarried(body) {
+  const line = body.trimEnd().split(/\r?\n/).at(-3);
+  const match = /^<!-- coding-agent-reviewed-findings:v1 (.+) -->$/.exec(line ?? "");
+  return (match && carriedFindings(match[1])) || [];
+}
+
 // The request identifier of a posted comment: the one on its last line, or
 // null. Only the last line counts, because that is where the helper puts it.
 export function postedRequestId(body) {

@@ -104,11 +104,12 @@ export function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body) {
+function possibleRequestIds(snapshot, marker, before, body, editedTargets = []) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
-  return workflows.flatMap((workflow) => {
+  const reviewBasis = postedBasis(body);
+  const idsFor = (responds_to) => workflows.flatMap((workflow) => {
     const fields = {
       repository: snapshot.repository,
       number: snapshot.number,
@@ -116,9 +117,8 @@ function possibleRequestIds(snapshot, marker, before, body) {
       head_sha: marker.data.head_sha,
       base_sha: kind === "consistency" ? marker.data.base_sha : null,
       workflow_id: workflow,
-      responds_to: before.responds_to,
+      responds_to,
     };
-    const reviewBasis = postedBasis(body);
     if (reviewBasis) {
       if (kind === "code" && mergeBase === null) return [];
       return [requestId({ ...fields, review_basis: reviewBasis, outside_decision: before.outside_decision,
@@ -130,6 +130,7 @@ function possibleRequestIds(snapshot, marker, before, body) {
     }
     return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
   });
+  return [before.responds_to, ...editedTargets].flatMap(idsFor);
 }
 
 // Reads every post in time order. A record is used only when its post is
@@ -143,6 +144,7 @@ function readRecords(snapshot) {
   const unverified = [];
   const answered = new Set();
   const displaced = new Set();
+  const editedTargets = [];
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
   const decisions = [];
@@ -161,11 +163,16 @@ function readRecords(snapshot) {
     if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
         basis.responds_to = event.id;
+        editedTargets.length = 0;
       } else if (posted === null) {
         // Also when the record is malformed: a request written before it
         // did not know about it.
         basis.outside_decision = event.id;
       }
+    } else if (!decides && !isReport(markers) && reasons.some((reason) => EDIT_REASONS.includes(reason))) {
+      // Only edits since the latest trusted reply target can have hidden
+      // which post a later request answered.
+      editedTargets.push(event.id);
     }
     // A review asked for after another one of its kind is another request,
     // also when nothing else changed: the base branch may have gone back
@@ -197,17 +204,22 @@ function readRecords(snapshot) {
       diagnostics.push({ event: event.id, problem: "multiple_records" });
     } else if (markers.length === 1) {
       const marker = markers[0];
+      // Negative evidence only. An edit can break a finding list or remove
+      // the post being answered from the trusted history. Neither makes an
+      // older decision current. For helper posts, require a distinct request
+      // for this PR even when the author of a pasted copy can push.
+      if (decides && marker.known && reasons.length > 0) {
+        const matches = posted === null
+          ? marker.valid && reasons.every((reason) => EDIT_REASONS.includes(reason))
+          : !answered.has(posted) && possibleRequestIds(snapshot, marker, before, event.body, editedTargets).includes(posted);
+        if (matches) displaced.add(event.id);
+      }
       if (!marker.known) {
         diagnostics.push({ event: event.id, problem: "unknown_record", detail: marker.errors });
       } else if (!marker.valid) {
         diagnostics.push({ event: event.id, problem: "malformed_record", record: marker.type, detail: marker.errors });
       } else if (reasons.length > 0) {
         diagnostics.push({ event: event.id, problem: "untrusted_record", record: marker.type, detail: reasons });
-        // Only negative evidence. An answer can lose its author or be
-        // edited after posting. A pasted answer to another PR or to a
-        // request already accounted for must not displace ours.
-        if ((posted && !answered.has(posted) && possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) ||
-            (decides && reasons.every((reason) => EDIT_REASONS.includes(reason)))) displaced.add(event.id);
       } else {
         // The helper marks each answer it posts with the identifier of the
         // request. When two runs answered the same request, only the first
