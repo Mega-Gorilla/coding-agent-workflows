@@ -122,7 +122,8 @@ export async function chatEvidence(snapshot, home) {
       // failed run even if edits make the rest of the post ambiguous.
       if (!receipt?.kinds.has(run.kind) || !receipt.ids.has(run.request_id) ||
           run.target.repository?.toLowerCase() !== snapshot.repository.toLowerCase() || run.target.number !== snapshot.number) continue;
-      if (run.result === "stale" && run.stage === "after_post" && run.reason === "handoff_changed") races.add(event);
+      const changed = run.reason === "handoff_changed" || (run.reason === "outside_decision" && run.handoff_changed === true);
+      if (run.result === "stale" && run.stage === "after_post" && changed) races.add(event);
       // Success additionally needs one intact answer and the exact versions.
       if (run.result !== "posted" || run.independence_verified !== true || run.request_id !== receipt.posted ||
           run.decision !== receipt.data.decision || run.workflow_id !== receipt.data.workflow_id ||

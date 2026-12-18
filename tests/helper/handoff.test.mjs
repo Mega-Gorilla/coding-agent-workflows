@@ -1434,26 +1434,31 @@ test("close keeps both legacy registrations after a local race and removal of th
     assert.equal((await c.calls()).slice(calls).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
   }));
 
+async function holdIssue(c) {
+  const comments = [];
+  const through = async (args, opts) => {
+    const path = args.at(-1).split("?")[0];
+    const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+    if (path.endsWith("/issues/81")) return ok({ state: "open", title: "Issue", body: "terms" });
+    if (path.endsWith("/issues/81/comments")) return ok(comments);
+    if (path.endsWith("/issues/81/timeline")) return ok([]);
+    const response = await c.gh(args, opts);
+    if (!path.endsWith("/pulls/7")) return response;
+    return ok({ ...JSON.parse(response.stdout), body: marker("issue-link", { issue: 81, scope: "partial" }) });
+  };
+  const issue = await readIssue(through, { owner: "example", repo: "project", number: 81 });
+  c.world.comment(userRequest("waiting", { workflow_id: "none", head_sha: issue.status.target.issue_version }));
+  comments.push(c.world.comments.pop());
+  return { comments, through };
+}
+
 test("appending to a protected review keeps the Issue hold across implementers without trusting the edit", () =>
   lab(async (c) => {
     await switchHome(c);
     const post = c.gh.posted[0];
     const original = post.body;
     c.world.edited.add(post.node_id);
-    const comments = [];
-    const through = async (args, opts) => {
-      const path = args.at(-1).split("?")[0];
-      const ok = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
-      if (path.endsWith("/issues/81")) return ok({ state: "open", title: "Issue", body: "terms" });
-      if (path.endsWith("/issues/81/comments")) return ok(comments);
-      if (path.endsWith("/issues/81/timeline")) return ok([]);
-      const response = await c.gh(args, opts);
-      if (!path.endsWith("/pulls/7")) return response;
-      return ok({ ...JSON.parse(response.stdout), body: marker("issue-link", { issue: 81, scope: "partial" }) });
-    };
-    const issue = await readIssue(through, { owner: "example", repo: "project", number: 81 });
-    c.world.comment(userRequest("waiting", { workflow_id: "none", head_sha: issue.status.target.issue_version }));
-    comments.push(c.world.comments.pop());
+    const { comments, through } = await holdIssue(c);
     const file = await c.request();
     const before = (await c.calls()).length;
     for (const body of ["note\n" + original, original + "\nnote", original.trimEnd() + "note"]) {
@@ -1512,6 +1517,66 @@ for (const kind of ["code", "consistency"]) {
     const input = { responds_to: (await c.status()).request.responds_to };
     await c.answers("approved", {}, kind === "code" ? "review" : "consistency-review");
     return protect ? guarded(c, kind, input) : c.request(kind, input);
+  }
+
+  test(kind + " keeps a linked Issue hold when a fenced request with open findings loses its basis", () =>
+    lab(async (c) => {
+      c.world.comment("implementation terms");
+      const file = await prepare(c, true);
+      const basis = c.world.comments.at(-1);
+      await c.answers("changes_requested", { finding_statuses: "F1=open" }, kind === "code" ? "review" : "consistency-review");
+      const result = await c.run(file, kind, { implementer });
+      assert.equal(result.result, "posted", JSON.stringify(result));
+      const post = c.gh.posted[0];
+      post.body = post.body.replace("Reviewer: Codex", "~~~\nReviewer: Codex");
+      const { through } = await holdIssue(c);
+      for (const change of ["edit", "delete"]) {
+        if (change === "edit") c.world.edited.add(basis.node_id);
+        else {
+          c.world.comments.splice(c.world.comments.indexOf(basis), 1);
+          post.body += "\n~~~";
+        }
+        const state = await c.status({}, through);
+        assert.equal(state.guarded, true);
+        assert.equal(state.next, "user");
+        assert.ok(state.state_reasons.includes("handoff_blocked"));
+      }
+    }));
+
+  for (const protect of [true, false]) {
+    test(kind + " reports a conflicting external approval during posting, protected " + protect, () =>
+      lab(async (c) => {
+        const file = await prepare(c, protect);
+        await c.answers("changes_requested", { finding_statuses: "F1=open" }, kind === "code" ? "review" : "consistency-review");
+        const through = (args, opts) => args.at(-1).endsWith("/collaborators/second/permission")
+          ? { code: 0, stdout: JSON.stringify({ permission: "write", user: { permissions: { push: true } } }), stderr: "" } : c.gh(args, opts);
+        let incoming;
+        c.world.onPost = () => {
+          const fields = { workflow_id: WORKFLOW, head_sha: c.world.head, finding_statuses: "F1=resolved" };
+          const approval = kind === "code"
+            ? c.scope() + review("approved", "F1=resolved", fields, { mergeBase: null })
+            : consistency("approved", { ...fields, base_sha: c.world.base });
+          incoming = c.world.comment(approval + "\n~~~\n" + requestIdLine("a".repeat(32), true) + "\n~~~", { user: { login: "second", type: "User" } });
+        };
+        const result = await c.run(file, kind, { through, ...(protect ? { implementer } : {}) });
+        assert.deepEqual([result.result, result.reason, result.stage], ["stale", "outside_decision", "after_post"]);
+        const state = await c.status({}, through);
+        assert.deepEqual(state.unexpected_decisions, ["issue_comment:" + incoming.id]);
+        assert.equal(state.events.at(-1).used, false);
+        assert.equal(state.request.outside_decision, "issue_comment:" + incoming.id);
+        assert.notEqual(state.next, "final_confirmation");
+        if (!protect) {
+          // An outside decision and a change of protection arrived together.
+          // The latter must survive removal of the outside post.
+          c.world.comments.splice(c.world.comments.indexOf(incoming), 1);
+          await c.setState({ chats: [PROJECT_CHAT, implementer] });
+          assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
+          const finish = await afterMerge(c);
+          const closed = await finish();
+          assert.equal(closed.report.reason, "independence_unverified");
+          assert.equal(closed.temporary_chat.reason, "independence_unverified");
+        }
+      }));
   }
 
   test(kind + " keeps a local race after an ordinary footer gains text and the copy is removed", () =>

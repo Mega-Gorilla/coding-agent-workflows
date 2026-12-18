@@ -724,7 +724,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // one, and an answer that a trusted post overtook is set aside.
     const outcome = { ...described({ event: { id: mine.id }, data: checked.record }), comment: mine };
     if (outside) {
-      return done("stale", { reason: "outside_decision", stage: "after_post", current: latest, ...outcome });
+      // Resolving the competing poster must not erase a concurrent
+      // change of chat protection if their comment later disappears.
+      return done("stale", { reason: "outside_decision", stage: "after_post", current: latest,
+        ...(handoffChanged ? { handoff_changed: true } : {}), ...outcome });
     }
     if (handoffChanged) {
       return done("stale", { reason: "handoff_changed", stage: "after_post", ...outcome });

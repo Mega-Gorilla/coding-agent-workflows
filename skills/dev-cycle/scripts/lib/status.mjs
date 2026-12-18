@@ -167,22 +167,20 @@ function readRecords(snapshot) {
     // outside objections that only open findings. No ambiguous post can
     // authorize a resolution, an approval or the use of an old chat.
     const [candidate] = markers;
-    const example = footers?.fencedOnly && !reasons.length && markers.length === 1 && candidate.valid &&
+    const onlyNewFindings = footers?.fencedOnly && !reasons.length && markers.length === 1 && candidate.valid &&
       candidate.data.decision === "changes_requested" && !matchesGuard &&
       parseStatusList(candidate.data.finding_statuses).every(({ status }) => status === "open");
-    if (footers?.displaced && !example && !reasons.length) {
+    if (footers?.displaced && !onlyNewFindings && !reasons.length) {
+      // We cannot attribute this post to the helper. It can interrupt an
+      // in-flight request even though it cannot settle a single finding.
+      basis.outside_decision = event.id;
+      decisions.push({ event: event.id, by_helper: false, used: false });
       reasons.push("misplaced_request");
-      if (markers.length === 1 && candidate.valid) {
-        unverified.push({ type: candidate.type, data: candidate.data, event });
-        if (footers.fencedOnly && candidate.data.decision !== "approved") {
-          basis.outside_decision = event.id;
-          decisions.push({ event: event.id, by_helper: false, used: false });
-        }
-      }
+      if (markers.length === 1 && candidate.valid) unverified.push({ type: candidate.type, data: candidate.data, event });
     }
     // A failed permission lookup must not unprotect the PR. The decision
     // itself still needs all trust and request checks below.
-    if (footers?.guarded && !example && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
+    if (footers?.guarded && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
       protectedPost = true;
     }
     if (reasons.length === 0 && !isReport(markers)) {

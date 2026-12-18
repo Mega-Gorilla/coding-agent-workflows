@@ -396,7 +396,7 @@ test("only the final line identifies a decision, while intact protected footers 
   assert.equal(computeStatus(snapshot(["notes\n" + protectedPair + "\nnote"])).guarded, undefined);
 });
 
-test("examples in fences cannot hide an external decision or mark the PR as guarded", () => {
+test("possible protected receipts preserve Issue checks without suppressing outside decisions", () => {
   const initial = [
     review("approved") + "\n" + requestIdLine(idOf(code)),
     cleanup("clean"),
@@ -412,6 +412,13 @@ test("examples in fences cannot hide an external decision or mark the PR as guar
     const example = fence + "md\n" + requestIdLine("a".repeat(32), true) + "\n" + fence;
     const open = example.slice(0, -fence.length);
     for (const tail of [open, example]) {
+      for (const approval of [review("approved"), consistency("approved")]) {
+        const conflict = check(approval + "\n" + tail);
+        assert.deepEqual(conflict.unexpected_decisions, baseline.unexpected_decisions);
+        assert.equal(conflict.request.outside_decision, "issue_comment:103");
+        assert.equal(conflict.events.at(-1).used, false);
+        assert.notEqual(conflict.next, "final_confirmation");
+      }
       const mixed = check(change.replace("F1=open", "F1=resolved,F2=open") + "\n" + tail);
       assert.deepEqual(mixed.unexpected_decisions, baseline.unexpected_decisions);
       assert.equal(mixed.events.at(-1).used, false);
@@ -424,7 +431,7 @@ test("examples in fences cannot hide an external decision or mark the PR as guar
       const status = check(body);
       assert.equal(status.next, "followup");
       assert.deepEqual(status.unexpected_decisions, baseline.unexpected_decisions);
-      assert.equal(status.guarded, undefined);
+      assert.equal(status.guarded, true);
       assert.equal(status.request.outside_decision, "issue_comment:103");
     }
   }
@@ -438,7 +445,7 @@ test("a displaced request advances the previous event without authorizing its de
     assert.equal(state.request.code.previous_review, "issue_comment:100");
     assert.equal(hasPostedCodeReview(snapshot([body])), true);
     assert.equal(state.review.latest, null);
-    assert.equal(state.request.outside_decision, "none");
+    assert.equal(state.request.outside_decision, "issue_comment:100");
     assert.equal(hasPostedCodeReview(snapshot([{ body, author: "outsider" }])), false);
   }
 });
