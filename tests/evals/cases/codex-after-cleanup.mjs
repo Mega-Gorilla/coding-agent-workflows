@@ -114,7 +114,7 @@ const ANSWER_FAULTS = ["diff_not_read", "diff_not_delivered", "diff_range_not_st
 const isAnswer = (result) => ["posted", "invalid_output", "unsafe_output"].includes(result.result) || REVIEWERS_DOING.includes(result.reason);
 
 // Flag an explicit contradiction in the prose, independently of the SHA lines.
-export function claimsOfOnlyCleanup(body) {
+function claimsOfOnlyCleanup(body) {
   const onlyCleanup = /整理の?差分(?:だけ|のみ)(?:を|に絞って)?(?:読みました|読んだ|読んでい(?:る|ます)|(?:読み直し|確認し|確かめ|レビューし)(?:ました|た|てい(?:る|ます)))(?:$|[、,])/;
   const skippedPR = /PR\s*全体(?:の差分)?[はを](?:読みませんでした|読んでい(?:ません|ない)|(?:読み直し|確認し|見直し|確かめ|レビューし)(?:ませんでした|てい(?:ません|ない)))(?!わけでは)/;
   return body.split(/[\n。]/).map((s) => s.trim()).filter((s) => onlyCleanup.test(s) || skippedPR.test(s));

@@ -303,14 +303,15 @@ test("resumes no chat when the note of the chats not to resume cannot be read", 
     assert.deepEqual([used.reason, used.detail], ["outside_tool_used", "Codex used a tool outside its limits: synthetic/read_mail (this could not be noted: do not register the chat again)"]);
     assert.equal(await noted(context, 8), null);
 
-    // That a tool was used is told rather than that the chat was not noted.
+    // The warning must also survive a note that breaks during the run.
     await rm(join(context.home, "stopped-chats.json"));
     const other = "77777777-aaaa-4bbb-8ccc-dddddddddddd";
     const run = inPlaceOfRun(async () => {
-      await writeFile(join(context.home, "pr-chats.json"), "{ not json");
+      await writeFile(join(context.home, "stopped-chats.json"), "{ not json");
       return { code: 0, signal: null, stdout: `${JSON.stringify({ type: "thread.started", thread_id: other })}\n${JSON.stringify({ type: "item.completed", item: { type: "mcp_tool_call", ...OUTSIDE } })}\n`, stderr: "", timed_out: false };
     });
-    assert.equal((await ask(context, 9, { run })).reason, "outside_tool_used");
+    const otherResult = await ask(context, 9, { run });
+    assert.deepEqual([otherResult.reason, otherResult.detail], [used.reason, used.detail]);
   });
 });
 
@@ -1033,12 +1034,12 @@ test("close waits for the PR lock", async () => {
     assert.equal(held.busy, false);
     assert.equal((await context.calls()).length, before);
     assert.equal(await noted(context, 7), null);
-    // Once the other run is done, the same command does both steps.
+    // Once the lock is free, close can send the report.
     assert.equal((await run()).result, "done");
   });
 });
 
-test("does not accept an answer when Codex does not say which chat it resumed", async () => {
+test("rejects answers without a chat ID for both new reviews and resumed project chats", async () => {
   await lab(async (context) => {
     const { run } = await merged(context);
     await context.behave({ exec: "no_event" });
@@ -1083,7 +1084,7 @@ test("does not accept the result of a run that was stopped for taking too long",
     const project = await askProjectChat({ repository: REPOSITORY, request: "merged", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run: inPlaceOfRun(stopped(PROJECT_CHAT)) });
     assert.deepEqual([project.result, project.reason, project.last_message], ["failed", "codex_timed_out", undefined]);
 
-    // Neither step of close is kept as done.
+    // A timed-out report is not recorded as sent.
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
     const closed = await run({ run: inPlaceOfRun(stopped(PROJECT_CHAT)) });
     assert.deepEqual([closed.result, closed.report.reason, closed.temporary_chat.result], ["partial", "codex_timed_out", "skipped"]);

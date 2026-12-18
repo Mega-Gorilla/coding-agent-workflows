@@ -276,8 +276,7 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
 // ended well also returns what the record of the chat says: `shown`, what
 // the model was given as tool output ({ texts } or { problem }), and `used`,
 // the model that answered ({ model, reasoning_effort }, or null when the
-// record does not say so for this run). `unnoted: true` is what
-// `noteAfterRun` returns.
+// record does not say so for this run).
 async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
   const notStarted = (reason, why) => ({ ok: false, chat_id: null, reason, detail: why, events: "" });
   const why = resumeId === null ? null : await whyNotToAsk(resumeId, { home });
@@ -316,12 +315,12 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
     // The permission settings did not hold for that tool, so the answer may
     // contain something no reviewer was meant to see.
     const detail = `Codex used a tool outside its limits: ${outside.slice(0, 200)}${unnoted ? " (this could not be noted: do not register the chat again)" : ""}`;
-    return { ok: false, chat_id: chatId, unnoted, reason: "outside_tool_used", detail, events };
+    return { ok: false, chat_id: chatId, reason: "outside_tool_used", detail, events };
   }
   if (result.cancelled || result.timed_out || result.code !== 0) {
     // A run that was stopped, for taking too long or on request, failed,
     // however it ended and whatever it left behind.
-    return { ok: false, chat_id: chatId, unnoted, reason: failureReason(result), detail: detail(result), events };
+    return { ok: false, chat_id: chatId, reason: failureReason(result), detail: detail(result), events };
   }
   if (chatId === null) {
     // Without the id there is no telling which chat answered. For a resumed
@@ -331,7 +330,7 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   }
   if (!whole) {
     // What the log does not show may be a tool outside the limits.
-    return { ok: false, chat_id: chatId, unnoted, reason: "no_turn_end", detail: "Codex did not report the end of its turn", events };
+    return { ok: false, chat_id: chatId, reason: "no_turn_end", detail: "Codex did not report the end of its turn", events };
   }
   let lastMessage;
   try {
