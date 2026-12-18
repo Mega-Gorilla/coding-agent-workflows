@@ -11,6 +11,7 @@
 // request that was already answered.
 
 import { createHash } from "node:crypto";
+import { withoutFences } from "./markers.mjs";
 import { UsageError } from "./target.mjs";
 
 // The kinds of request, and the record that the answer to each must carry.
@@ -181,25 +182,33 @@ export function requestIdLine(id, guarded = false) {
 const ID_PREFIX = /^<!-- coding-agent-request-id:v([12]) ([0-9a-f]{32}) -->/;
 const ANY_ID_LINE = /<!--\s*coding-agent-request-id\b/i;
 
-// The request identifier of a posted comment: the one on its last line, or
-// null. Only the last line counts, because that is where the helper puts it.
+// Only an exact final line can identify a decision or a duplicate. Keep
+// reading this line even if the model left a fence open above the footer.
 export function postedRequest(body) {
   const lines = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd().split("\n");
   const last = lines.at(-1);
   const match = ID_PREFIX.exec(last);
   if (match?.[0] !== last) return null;
-  // Accept the pilot's v2 footer on read only.
   return { id: match[2], guarded: match[1] === "2" || lines.at(-2) === GUARD_LINE };
 }
 
-// Restriction only. An edit can leave text after the original footer,
-// even on its last line. Never use this scan to recover a decision or ID.
-export function hasGuardedRequest(body) {
-  const lines = String(body ?? "").replace(/\r\n?/g, "\n").split("\n");
-  return lines.some((line, i) => {
+// Earlier IDs can only restrict chat use and track previous posts. Ignore
+// fenced examples. withoutFences preserves the position of the last line.
+export function requestFooters(body) {
+  const receipt = postedRequest(body);
+  const ids = new Set(receipt ? [receipt.id] : []);
+  let guarded = receipt?.guarded ?? false;
+  let displaced = false;
+  const lines = withoutFences(String(body ?? "").replace(/\r\n?/g, "\n").trimEnd()).split("\n");
+  if (receipt) lines.pop();
+  for (const [i, line] of lines.entries()) {
     const match = ID_PREFIX.exec(line);
-    return Boolean(match && (match[1] === "2" || lines[i - 1] === GUARD_LINE));
-  });
+    if (!match) continue;
+    ids.add(match[2]);
+    guarded ||= match[1] === "2" || lines[i - 1] === GUARD_LINE;
+    displaced = true;
+  }
+  return { receipt, ids, guarded, displaced };
 }
 
 export const postedRequestId = (body) => postedRequest(body)?.id ?? null;

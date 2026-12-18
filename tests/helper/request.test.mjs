@@ -110,6 +110,7 @@ test("the identifier line is read from the last line only and is not a record", 
   const id = "0123456789abcdef0123456789abcdef";
   const body = `${review("approved")}\n\nReviewer: Codex (model-x.1)\n\n${requestIdLine(id)}\n`;
   assert.equal(postedRequestId(body), id);
+  assert.equal(postedRequestId(review("approved") + "\n~~~\n\n" + requestIdLine(id)), id);
   assert.equal(postedRequestId(body.replace(/\n/g, "\r\n")), id);
   assert.equal(postedRequestId(`${requestIdLine(id)}\n\n${review("approved")}\n`), null);
   assert.equal(postedRequestId(`${review("approved")}\n`), null);
@@ -393,4 +394,35 @@ test("only the final line identifies a decision, while intact protected footers 
     assert.equal(computeStatus(snapshot([{ body: review("approved") + "\n" + text + "\nnote", edited: true }])).guarded, undefined);
   }
   assert.equal(computeStatus(snapshot(["notes\n" + protectedPair + "\nnote"])).guarded, undefined);
+});
+
+test("examples in fences cannot hide an external decision or mark the PR as guarded", () => {
+  const initial = [review("approved"), cleanup("clean"), consistency("approved")];
+  const change = review("changes_requested", "F1=open", { workflow_id: WF2 });
+  const check = (body) => computeStatus(snapshot([...initial, { body, author: "second" }], { permissions: { maintainer: true, second: true } }));
+  const baseline = check(change);
+  assert.equal(baseline.next, "followup");
+  for (const fence of ["```", "~~~"]) {
+    const example = fence + "md\n" + requestIdLine("a".repeat(32), true) + "\n" + fence;
+    for (const body of [example + "\n" + change, change + "\n" + example]) {
+      const status = check(body);
+      assert.equal(status.next, "followup");
+      assert.deepEqual(status.unexpected_decisions, baseline.unexpected_decisions);
+      assert.equal(status.guarded, undefined);
+      assert.equal(status.request.outside_decision, "issue_comment:103");
+    }
+  }
+});
+
+test("a displaced request advances the previous event without authorizing its decision", () => {
+  for (const guarded of [true, false]) {
+    const footer = requestIdLine("b".repeat(32), guarded);
+    const body = review("approved") + "\n" + footer + " note";
+    const state = computeStatus(snapshot([body]));
+    assert.equal(state.request.code.previous_review, "issue_comment:100");
+    assert.equal(hasPostedCodeReview(snapshot([body])), true);
+    assert.equal(state.review.latest, null);
+    assert.equal(state.request.outside_decision, "none");
+    assert.equal(hasPostedCodeReview(snapshot([{ body, author: "outsider" }])), false);
+  }
 });

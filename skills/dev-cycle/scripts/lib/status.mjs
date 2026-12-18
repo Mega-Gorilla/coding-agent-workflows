@@ -4,7 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { CARRIED_LINE, isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase, statedValue } from "./markers.mjs";
-import { carriedFindings, hasGuardedRequest, KINDS, postedRequest, postedRequestId, requestId } from "./request.mjs";
+import { carriedFindings, KINDS, requestFooters, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
@@ -152,21 +152,22 @@ function readRecords(snapshot) {
     const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
     const before = { ...basis };
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
-    const receipt = decides ? postedRequest(event.body) : null;
+    const footers = decides ? requestFooters(event.body) : null;
+    const receipt = footers?.receipt;
     const posted = receipt?.id ?? null;
     // A former reviewer can lose push access. A protected receipt can
     // only restrict chat use, never make the decision trusted. Also
     // recognize a pilot ID without a flag while it still matches.
-    const guardedId = posted !== null && markers.length === 1 && markers[0].valid &&
-      possibleRequestIds(snapshot, markers[0], before, event.body, true).includes(posted);
-    const protectedReceipt = receipt?.guarded || (decides && hasGuardedRequest(event.body));
-    if (protectedReceipt || guardedId) protectChats = true;
+    const guardedIds = footers?.ids.size && markers.length === 1 && markers[0].valid
+      ? possibleRequestIds(snapshot, markers[0], before, event.body, true) : [];
+    const guardedId = guardedIds.includes(posted);
+    if (footers?.guarded || guardedIds.some((id) => footers.ids.has(id))) protectChats = true;
     // A displaced footer must not turn a helper answer into a manual
     // decision, even when the edit lookup did not report an edit.
-    if (protectedReceipt && !receipt?.guarded && !reasons.length) reasons.push("misplaced_protected_request");
+    if (footers?.displaced && !reasons.length) reasons.push("misplaced_request");
     // A failed permission lookup must not unprotect the PR. The decision
     // itself still needs all trust and request checks below.
-    if (protectedReceipt && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
+    if (footers?.guarded && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
       protectedPost = true;
     }
     if (reasons.length === 0 && !isReport(markers)) {
@@ -244,7 +245,7 @@ function readRecords(snapshot) {
     if (reasons.length === 0 && decides) {
       decisions.push({ event: event.id, by_helper: posted !== null, used: summary.used });
     }
-    return { event, summary, markers };
+    return { event, summary, markers, footers };
   });
   if (snapshot.events_truncated) {
     diagnostics.push({ problem: "events_truncated" });
@@ -260,14 +261,13 @@ function readRecords(snapshot) {
 export function chatInputs(discussion) {
   const { events, protectChats } = readRecords(discussion);
   const receipts = new Map();
-  for (const { event, markers } of events) {
+  for (const { event, markers, footers } of events) {
     const [marker] = markers;
     if (markers.length !== 1 || !marker.valid || !REVIEW_SIDE.includes(marker.type)) continue;
-    const id = postedRequestId(event.body);
-    if (!id) continue;
+    if (!footers.ids.size) continue;
     const kind = KIND_OF_RECORD[marker.type];
     const mergeBase = kind === "code" ? statedMergeBase(event.body, marker.data.head_sha) : null;
-    receipts.set(event.id, { id, kind, data: marker.data, mergeBase });
+    receipts.set(event.id, { ids: footers.ids, posted: footers.receipt?.id, kind, data: marker.data, mergeBase });
   }
   return { receipts, protectChats: discussion.events_truncated || protectChats };
 }
@@ -296,14 +296,14 @@ export function answerTo(snapshot, requestId) {
   return usedRecords(snapshot).find((record) => record.request_id === requestId) ?? null;
 }
 
-const EDIT_REASONS = ["edited", "edit_status_unknown"];
+const EDIT_REASONS = ["edited", "edit_status_unknown", "misplaced_request"];
 
 // Whether the helper posted a code review on the pull request before, used
 // or not. A temporary chat wrote it. An edit makes a post unfit to decide
 // anything, but the chat was there all the same.
 export function hasPostedCodeReview(snapshot) {
-  return readRecords(snapshot).events.some(({ event, summary }) => summary.reasons.every((reason) => EDIT_REASONS.includes(reason)) && summary.records.includes("review") &&
-    (postedRequestId(event.body) !== null || hasGuardedRequest(event.body)));
+  return readRecords(snapshot).events.some(({ summary, footers }) => summary.reasons.every((reason) => EDIT_REASONS.includes(reason)) &&
+    summary.records.includes("review") && footers.ids.size > 0);
 }
 
 // Every workflow id that appears in a record on the pull request, whether

@@ -1500,3 +1500,62 @@ for (const permission of ["retained", "lost"]) {
       assert.equal((await c.calls()).slice(before).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
     }));
 }
+
+for (const kind of ["code", "consistency"]) {
+  async function prepare(c, protect) {
+    if (protect) await removeProjectChat(REPOSITORY, options(c));
+    if (kind === "consistency") {
+      const head = c.world.head;
+      c.world.comment(c.scope() + review("approved", "none", { workflow_id: WORKFLOW, head_sha: head }, { mergeBase: null }));
+      c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+    }
+    const input = { responds_to: (await c.status()).request.responds_to };
+    await c.answers("approved", {}, kind === "code" ? "review" : "consistency-review");
+    return protect ? guarded(c, kind, input) : c.request(kind, input);
+  }
+
+  test(kind + " keeps a local race after an ordinary footer gains text and the copy is removed", () =>
+    lab(async (c) => {
+      const file = await prepare(c, false);
+      c.world.beforePost = () => {
+        c.world.comment(review("approved", "none", { workflow_id: WF2 }) + "\n\n" + requestIdLine("a".repeat(32), true), outside);
+      };
+      const late = await c.run(file, kind);
+      assert.deepEqual([late.reason, late.stage], ["handoff_changed", "after_post"]);
+      c.world.comments.splice(-2, 1);
+      const post = c.gh.posted[0];
+      c.world.edited.add(post.node_id);
+      const original = post.body.trimEnd();
+      await c.setState({ chats: [PROJECT_CHAT, implementer] });
+      assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
+      const finish = await afterMerge(c);
+      const calls = (await c.calls()).length;
+      for (const suffix of ["\n追記", "追記", "\n" + requestIdLine("b".repeat(32))]) {
+        post.body = original + suffix;
+        const result = await finish();
+        assert.equal(result.report.reason, "independence_unverified");
+        assert.equal(result.temporary_chat.reason, "independence_unverified");
+      }
+      assert.equal((await c.calls()).slice(calls).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+    }));
+
+  test(kind + " rejects a replay after a footer gains text even when edit history is unavailable", () =>
+    lab(async (c) => {
+      const file = await prepare(c, true);
+      const first = await c.run(file, kind, { implementer });
+      assert.equal(first.result, "posted", JSON.stringify(first));
+      const post = c.gh.posted[0];
+      post.body += "\n追記";
+      c.world.edited.add(post.node_id);
+      const through = (args, opts) => args[1] === "graphql" && opts.input.includes("lastEditedAt")
+        ? { code: 1, stdout: "", stderr: "unavailable" } : c.gh(args, opts);
+      const state = await c.status({ implementer }, through);
+      assert.ok(state.diagnostics.some(({ problem }) => problem === "edit_status_from_rest_timestamps"));
+      if (kind === "code") await c.answers("approved", { workflow_id: WF2 });
+      const retry = await c.run(file, kind, { implementer, through });
+      assert.equal(retry.result, "stale", JSON.stringify(retry));
+      assert.equal(state.request[kind].previous_review, first.comment.id);
+      assert.equal((await c.status({ implementer })).request[kind].previous_review, first.comment.id);
+      assert.equal(c.gh.posted.length, 1);
+    }));
+}
