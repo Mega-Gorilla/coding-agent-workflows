@@ -66,6 +66,7 @@ test("a legacy check cannot vanish into a skipped check after permission loss", 
     reviewer.push = false;
     const after = await read();
     assert.equal(after.next, "consistency");
+    assert.deepEqual(after.consistency.unverified_answers, [checked.comment.id]);
     assert.equal(after.ready_if_consistency_is_skipped, false);
     assert.deepEqual(after.final_reports.current, []);
     assert.deepEqual(after.final_reports.outdated, [`issue_comment:${report.id}`]);

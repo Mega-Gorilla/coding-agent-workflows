@@ -180,6 +180,18 @@ export async function checkLinkedIssues(read, readIssue, home) {
     status.request.discussion_changed = false;
     status.review.rework_basis = null;
     status.consistency.rework_basis = null;
+    // A legacy post cannot authorize a decision. Keep the exact event
+    // visible as an unverified answer if the author has since lost access.
+    if (current) {
+      const last = status.events.findIndex((item) => item.id === status.consistency.record?.event);
+      for (const item of status.events.slice(last + 1)) {
+        if (item.trusted || !item.records.includes("consistency-review")) continue;
+        const event = snapshot.events.find((entry) => entry.id === item.id);
+        if (await matchesReceipt(home, read, event, "consistency", true)) {
+          status.consistency.unverified_answers.push(item.id);
+        }
+      }
+    }
   }
   const { review, consistency, final_reports: reports } = status;
   const usable = async (record, kind) => {
@@ -193,10 +205,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
         if (item.id === record?.event) break;
         if (!item.trusted && item.records.includes(type)) {
           const event = snapshot.events.find((entry) => entry.id === item.id);
-          // A legacy check is evidence against skipping, never permission
-          // to accept a decision made before project history was checked.
-          if (await verified(home, read, event, kind) ||
-              (kind === "consistency" && await matchesReceipt(home, read, event, kind, true))) return false;
+          if (await verified(home, read, event, kind)) return false;
         }
       }
     }
