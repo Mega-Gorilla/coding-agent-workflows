@@ -1710,8 +1710,9 @@ test("a code review is posted only when the answer names the diff it was asked t
     await context.answers("changes_requested");
     const first = await context.run(await context.request());
     assert.deepEqual([first.result, first.diff], ["posted", firstDiff(context, { files: 1 })]);
-    assert.equal(rangeLine((await starts(context)).at(-1).input), `- 判定の前に読む差分の範囲: ${context.origin.base}..${context.origin.previous}（「コードの差分」）。`);
-    assert.ok(rangeLine((await starts(context)).at(-1).input).includes(`${context.origin.base}..${context.origin.previous}（「コードの差分」）`));
+    const range = `${context.origin.base}..${context.origin.previous}`;
+    assert.ok(rangeLine((await starts(context)).at(-1).input).includes(`${range}（「コードの差分」）`));
+    assert.ok(context.gh.posted[0].body.includes(`- 読んだ差分: ${range}`));
 
     // On a re-review the step alone is a wrong range.
     context.world.head = context.origin.head;
