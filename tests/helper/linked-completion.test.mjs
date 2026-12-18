@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { noteVerified } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { followup } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
@@ -47,8 +48,14 @@ for (const kind of ["code", "consistency"]) {
               const { snapshot, status, conditions } = await readPullRequest(through, { owner: "example", repo: "project", number: 7 }, { home });
               const event = snapshot.events.at(-1);
               const identity = [event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd()];
-              const code = kind === "consistency" ? status.review.latest.event : null;
-              receipt = join(receipts, hash([REPOSITORY, 7, kind, code, conditions.terms, ...identity]));
+              // Ask the writer for the receipt name in isolation, without the per-Issue edit records.
+              const probe = join(home, "probe");
+              await mkdir(join(probe, "logs", "latest"), { recursive: true });
+              const sample = { snapshot, status, conditions: { ...conditions, edits: [] } };
+              assert.ok(await noteVerified(probe, sample, event, kind, conditions.basis));
+              const names = await readdir(join(probe, "logs", "verified"));
+              assert.equal(names.length, 1);
+              receipt = join(receipts, names[0]);
               confirmed = hash(identity);
               if (blocked === "latest") await rename(latest, pending);
               await mkdir(blocked === "latest" ? latest : receipt);
