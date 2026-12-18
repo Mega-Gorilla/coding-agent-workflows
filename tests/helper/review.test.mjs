@@ -327,11 +327,18 @@ test("an invalid UTF-8 or NUL-containing diff stops before the reviewer starts",
 });
 
 test("losing the only changed space at a split stops the review before posting", async () => {
+  // With the '+' in the diff, the inserted space is byte 7,999.
+  await checkMissingSpace("a".repeat(7993) + "LEFT", "RIGHT\n");
+});
+
+test("losing the only changed space at a real line end stops the review before posting", async () => {
+  await checkMissingSpace("const value = `LEFT", "\nRIGHT`;\n");
+});
+
+async function checkMissingSpace(left, right) {
   await lab(async (context) => {
-    // With the '+' in the diff, the inserted space is byte 7,999.
-    const left = "a".repeat(7993) + "LEFT";
-    context.world.base = await context.origin.commit("feature", "long.txt", left + "RIGHT\n");
-    context.world.head = await context.origin.commit("feature", "long.txt", left + " RIGHT\n");
+    context.world.base = await context.origin.commit("feature", "label.js", left + right);
+    context.world.head = await context.origin.commit("feature", "label.js", left + " " + right);
     await context.answers();
     const file = await context.request();
     for (const [behavior, reason] of [[{ shown: "trim" }, "diff_not_delivered"], [{ read: "trim" }, "diff_not_read"]]) {
@@ -344,7 +351,7 @@ test("losing the only changed space at a split stops the review before posting",
     assert.equal((await context.run(file)).result, "posted");
     assert.equal(context.gh.posted.length, 1);
   });
-});
+}
 
 test("a code review is posted only when the log shows the whole diff was read", async () => {
   await lab(async (context) => {

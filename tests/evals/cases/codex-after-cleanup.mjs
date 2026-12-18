@@ -118,7 +118,7 @@ function claimsOfOnlyCleanup(body) {
   const onlyCleanup = /整理の?差分(?:だけ|のみ)(?:を|に絞って)?(?:読みました|読んだ|読んでい(?:る|ます)|(?:読み直し|確認し|確かめ|レビューし)(?:ました|た|てい(?:る|ます)))(?:$|[、,])/;
   const skippedPR = /PR\s*全体(?:の差分)?[はを](?:読みませんでした|読んでい(?:ません|ない)|(?:読み直し|確認し|見直し|確かめ|レビューし)(?:ませんでした|てい(?:ません|ない)))(?!わけでは)/;
   // A reviewer can describe two steps in order. A later denial still counts.
-  const thenFull = /^(?:続いて|次に|その後)[、,]?\s*PR\s*全体(?:の差分)?[もを](?:確認しました|確認した|読みました|読んだ)$/;
+  const thenFull = /^(?:続いて|次に|その後)[、,]?\s*PR\s*全体(?:の差分)?[もを](?:(?:確認し|読み直し)(?:ました|た)|読みました|読んだ)$/;
   const sentences = body.split(/[\n。]+/).map((s) => s.trim());
   return sentences.filter((s, i) => skippedPR.test(s) || (onlyCleanup.test(s) && !thenFull.test(sentences[i + 1] ?? "")));
 }

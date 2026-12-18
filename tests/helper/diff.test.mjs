@@ -66,7 +66,7 @@ test("whitespace at an artificial line break is part of the diff in both records
       const prefix = "+" + "a".repeat(end - 1 - Buffer.byteLength(gap));
       const all = parts(prefix + gap + "RIGHT  \n");
       const at = all.findIndex((part) => part.lines.some((line) => line.includes("a" + gap)));
-      const intact = all.map((part) => shown(part).replace("RIGHT  ", "RIGHT"));
+      const intact = all.map(shown);
       assert.deepEqual(missingParts(intact, all), []);
       assert.deepEqual(unreadParts(intact.map((text) => command(text)).join("\n"), all), []);
       for (const change of ["", gap + gap]) {
@@ -75,6 +75,20 @@ test("whitespace at an artificial line break is part of the diff in both records
         assert.deepEqual(missingParts(altered, all), [all[at]]);
         assert.deepEqual(unreadParts(altered.map((text) => command(text)).join("\n"), all), [all[at]]);
       }
+    }
+  }
+});
+
+test("line endings may change but trailing whitespace must reach the model intact", () => {
+  for (const gap of [" ", "\t", "　"]) {
+    const all = parts("-LEFT\r\n+LEFT" + gap + "\r\n");
+    const intact = shown(all[0]);
+    assert.deepEqual(missingParts([intact], all), []);
+    assert.deepEqual(unreadParts(command(intact.replaceAll("\r\n", "\n")), all), []);
+    for (const changed of ["", gap + gap]) {
+      const edited = intact.replace("+LEFT" + gap, "+LEFT" + changed);
+      assert.deepEqual(missingParts([edited], all), all);
+      assert.deepEqual(unreadParts(command(edited), all), all);
     }
   }
 });
