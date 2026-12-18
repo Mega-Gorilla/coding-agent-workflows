@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { execArguments } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
-import { readPullRequestChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { reviewerLine } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
@@ -119,7 +118,7 @@ test("every run of Codex uses the chosen model and effort, and the result names 
     const followup = context.world.comment("修正しました。\n");
     await context.answers("approved", { finding_statuses: "F1=resolved" });
     const second = await context.run(await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` }));
-    assert.deepEqual([second.result, second.chat, second.model], ["posted", "resumed", { requested: CHOICE, used: CHOICE }]);
+    assert.deepEqual([second.result, second.chat, second.model], ["posted", "new", { requested: CHOICE, used: CHOICE }]);
 
     await context.answers("approved", {}, "consistency-review");
     const check = await context.run(await consistencyRequest(context, { approved: true }), "consistency");
@@ -244,7 +243,7 @@ test("settings that are not understood start no Codex and post nothing", async (
     assert.deepEqual(await starts(context), []);
     assert.equal(context.gh.posted.length, 0);
 
-    // After a merge, the chat is deleted all the same.
+    // A failed report never deletes review chats.
     await choose(context, {});
     assert.equal((await context.run(await context.request())).result, "posted");
     await choose(context, "{");
@@ -252,7 +251,7 @@ test("settings that are not understood start no Codex and post nothing", async (
     await writeFile(reportFile, "merged 7\n");
     const merged = async () => ({ code: 0, stdout: JSON.stringify({ merged: true, merge_commit_sha: "a".repeat(40) }), stderr: "" });
     const closed = await close(merged, { target: { owner: "example", repo: "project", number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
-    assert.deepEqual([closed.result, closed.report.reason, closed.temporary_chat.result], ["partial", "settings_unreadable", "deleted"]);
+    assert.deepEqual([closed.result, closed.report.reason, closed.temporary_chat.result], ["partial", "settings_unreadable", "skipped"]);
     assert.equal((await starts(context)).length, 1);
   });
 });
@@ -269,14 +268,11 @@ test("a model that cannot be used is a failure with the reason Codex gave, and n
     assert.ok(!result.detail.includes("\n"));
     assert.equal((await starts(context)).length, 1);
     assert.equal(context.gh.posted.length, 0);
-
-    // The user chooses another model, and the same chat goes on.
     await choose(context, { codex: { ...CHOICE, model: "model-y" } });
     await context.setState({ behavior: {} });
-    const { entry } = await readPullRequestChat(REPOSITORY, 7, { home: context.home });
     const next = await context.run(file);
-    assert.deepEqual([next.result, next.chat, next.model.used.model], ["posted", "resumed", "model-y"]);
-    assert.deepEqual((await starts(context)).at(-1).args.slice(-3), ["resume", entry.chat_id, "-"]);
+    assert.deepEqual([next.result, next.chat, next.model.used.model], ["posted", "new", "model-y"]);
+    assert.ok(!(await starts(context)).at(-1).args.includes("resume"));
   });
 });
 
@@ -335,22 +331,22 @@ test("only the turn of this run says which model answered, not an earlier one of
       await context.setState({ behavior: { shown: "none" } });
       const unknown = await context.run(file);
       // A code review also needs what the model was shown in this run.
-      assert.deepEqual([unknown.reason, unknown.chat, unknown.model], ["diff_not_delivered", "resumed", { requested: choice, used: null }]);
+      assert.deepEqual([unknown.reason, unknown.chat, unknown.model], ["chat_record_unreadable", "new", { requested: choice, used: null }]);
     }
     await context.setState({ behavior: {} });
     const result = await context.run(file);
-    assert.deepEqual([result.result, result.chat, result.model], ["posted", "resumed", { requested: other, used: other }]);
+    assert.deepEqual([result.result, result.chat, result.model], ["posted", "new", { requested: other, used: other }]);
   });
 
   await lab(async (context) => {
-    // Which turns were there before the run cannot be told.
+    // A corrupt record from an earlier run cannot hide the new model.
     await context.answers("approved");
     await context.setState({ behavior: { shown: "garbage" } });
     const file = await context.request();
     assert.equal((await context.run(file)).reason, "chat_record_unreadable");
     await context.setState({ behavior: {} });
     const result = await context.run(file);
-    assert.deepEqual([result.result, result.chat, result.model.used], ["posted", "resumed", null]);
+    assert.deepEqual([result.result, result.chat, result.model.used.model], ["posted", "new", "model-by-default"]);
   });
 });
 

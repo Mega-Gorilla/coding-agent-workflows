@@ -72,8 +72,7 @@ export function splitLines(text, { maxLines = PART_MAX_LINES, maxBytes = PART_MA
   return groups;
 }
 
-// The files of one diff. `name` is `full` (merge base to head) or `since`
-// (the version reviewed before to head). Returns a list of
+// The files of the full diff (merge base to head). Returns a list of
 // { name, index, total, file, begin, end, lines, text, cut }. `cut` says
 // that the file holds a piece of a line that was too long for one file.
 export function buildParts({ name, token, from, head, text, ...limits }) {

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { main, PROJECT_CHAT_SCHEMA, projectChat, status } from "../../skills/dev-cycle/scripts/bridge.mjs";
-import { isProjectChat, isRevision, noteAsking, readProjectChat, readProjectChatId, RegistryError, removeProjectChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { isRevision, noteAsking, readProjectChat, readProjectChatId, RegistryError, removeProjectChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { parseTarget, UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { BASE, BASE2, HEAD, MERGE_BASE, NEWER, OLD, WF2, cleanup, consistency, review } from "./fixtures.mjs";
 
@@ -575,7 +575,6 @@ test("takes an entry that is not understood for a note that cannot be read, not 
         // The other repositories are read as before, and the user can mend
         // the entry by registering a chat or by removing it.
         assert.deepEqual(await registration("example/other", { home }), { registered: true }, what);
-        assert.deepEqual(await isProjectChat(CHAT, { home }), { registered: true }, what);
         assert.deepEqual(await removeProjectChat("example/project", { home, revision: entryRevision }), { changed: true }, what);
         assert.deepEqual(await registration("example/project", { home }), { registered: false }, what);
         await writeFile(join(home, "project-chats.json"), text);
@@ -583,7 +582,6 @@ test("takes an entry that is not understood for a note that cannot be read, not 
         assert.deepEqual(await registration("example/project", { home }), { registered: true }, what);
       } else {
         // Nothing is known of which chats are registered, so none is deleted.
-        assert.deepEqual(await isProjectChat(CHAT, { home }), { registered: false, problem: "unreadable_note" }, what);
         await assert.rejects(removeProjectChat("example/project", { home }), (error) => error.code === "unreadable_note", what);
         await assert.rejects(writeProjectChat("example/project", CHAT, { home }), (error) => error.code === "unreadable_note", what);
       }

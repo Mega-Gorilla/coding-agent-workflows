@@ -154,6 +154,7 @@ package 0.5.0で、Claude Codeが実装し、Codexがレビューする流れを
   - 必要な変更は導入先の外に退避し、`-Force -WhatIf`（`--force --dry-run`）で更新対象を確認してください。Claudeだけを更新する場合は、確認時と実行時の両方で`-Target claude`（`--target claude`）を指定します。この場合もClaude側の他のSkillが対象になります。
   - 表示された更新対象をすべて上書きしてよい場合に限り、対象の指定はそのままで`-WhatIf`（`--dry-run`）だけを外して実行してください。
 
+- package 0.18.0では、コードレビューは毎回、新しいチャットでPR全体の差分を読みます。以前のPR用チャットは再開も削除もしません。登録済みのプロジェクトのチャットと過去のGitHub記録はそのまま使えます。手動の移行は不要です。`review`の`diff.required`は常に`full`、`close`の`temporary_chat.result`は常に`skipped`です。
 - package 0.17.2で、`dev-cycle`の依頼文と報告の「Claudeが決めたこと」を「実装担当が決めたこと」に変えました。コメントには実際の担当名を書きます。過去のコメントや登録の移行は不要です。実装を開始できるのは引き続きClaude Codeだけです。
 
 watch／loopの4つのSkillは、`dev-cycle`が試験版でなくなるときに削除する予定です。それまでは、これまでどおり使えます。

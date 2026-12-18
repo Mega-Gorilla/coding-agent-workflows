@@ -34,20 +34,9 @@ const firstLine = (text) => String(text).trim().split(/\r?\n/)[0].slice(0, 300);
 // request is against. `mergeBase` is where GitHub starts the whole diff of
 // the pull request; the diff starts there too, once Git confirms it is a
 // merge base of the base tip and the head. Without it, the one Git gives is
-// used. `previousSha` is the head of the latest earlier review, when there is
-// one, and `previousMergeBase` the merge base that review names; a diff from
-// that head is added when that commit can be had, comes before the head in
-// its history, and the merge base is still the same. Otherwise the step since
-// then would not make up the whole diff.
-// Returns { root, input, checkout, work, gitConfig, mergeBase, full, since,
-// previousSha, sinceUnavailable } where `full` and `since` are lists of diff
-// files (`since` is null when there is no earlier version to compare with).
-// `sinceUnavailable` says why an earlier version that was given is not
-// compared with: `earlier_head_not_fetched`, `earlier_head_not_ancestor`,
-// `earlier_head_unverified`, `earlier_scope_unknown` (the earlier review
-// names no merge base), or `merge_base_changed`.
-export async function prepareInput({ root, source, headSha, baseSha, mergeBase: expectedMergeBase = null, previousSha = null, previousMergeBase = null, withDiff, token = randomBytes(8).toString("hex"), env = process.env, run = runProcess }) {
-  for (const sha of [headSha, baseSha, ...(previousSha === null ? [] : [previousSha]), ...(expectedMergeBase === null ? [] : [expectedMergeBase])]) {
+// used. A code review always gets the entire diff, including after cleanup.
+export async function prepareInput({ root, source, headSha, baseSha, mergeBase: expectedMergeBase = null, withDiff, token = randomBytes(8).toString("hex"), env = process.env, run = runProcess }) {
+  for (const sha of [headSha, baseSha, ...(expectedMergeBase === null ? [] : [expectedMergeBase])]) {
     if (!SHA.test(sha)) {
       throw new InputError("invalid_commit", "a commit must be named by its complete SHA");
     }
@@ -99,32 +88,9 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   if (fetched.timed_out || fetched.code !== 0 || !(await has(headSha)) || !(await has(baseSha))) {
     throw new InputError("fetch_failed", fetched.timed_out ? "the fetch was stopped for taking too long" : firstLine(fetched.stderr) || "the commits could not be fetched");
   }
-  let previous = previousSha !== null && previousSha !== headSha ? previousSha : null;
-  let sinceUnavailable = null;
-  if (previous !== null && !(await has(previous))) {
-    // An earlier head can be gone after the branch was rewritten. The review
-    // then reads the whole diff instead.
-    await fetch([previous]);
-    if (!(await has(previous))) {
-      previous = null;
-      sinceUnavailable = "earlier_head_not_fetched";
-    }
-  }
-  if (previous !== null) {
-    // After a rewrite, the earlier head is not in the history of this one. A
-    // diff between them would show what the rewrite brought in, not what was
-    // changed since that review, so the whole diff is read instead. Git says
-    // "no" with the code 1; any other end, or none in time, tells nothing,
-    // and the whole diff is read then too, without calling it a rewrite.
-    const ancestry = await git(["merge-base", "--is-ancestor", previous, headSha]);
-    if (ancestry.timed_out || ancestry.code !== 0) {
-      previous = null;
-      sinceUnavailable = !ancestry.timed_out && ancestry.code === 1 ? "earlier_head_not_ancestor" : "earlier_head_unverified";
-    }
-  }
   await must("checkout_failed", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.symlinks=false", "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", headSha]);
 
-  const prepared = { root, input, checkout, work, gitConfig, mergeBase: null, full: null, since: null, previousSha: previous, sinceUnavailable };
+  const prepared = { root, input, checkout, work, gitConfig, mergeBase: null, full: null };
   if (!withDiff) {
     return prepared;
   }
@@ -139,25 +105,15 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   if (!mergeBases.includes(mergeBase)) {
     throw new InputError("merge_base_mismatch", `GitHub starts the diff at ${mergeBase}, which Git does not find to be a merge base of the base branch and the head`);
   }
-  if (previous !== null && previousMergeBase !== mergeBase) {
-    previous = null;
-    prepared.previousSha = null;
-    prepared.sinceUnavailable = previousMergeBase === null ? "earlier_scope_unknown" : "merge_base_changed";
-  }
   // Git ending normally is what says the diff is whole: a diff that was cut
   // short comes with a failure.
-  const diff = (from) => must("diff_failed", ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", from, headSha]);
+  const text = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", mergeBase, headSha]);
   await mkdir(diffDirectory, { recursive: true });
-  const write = async (name, from) => {
-    const parts = buildParts({ name, token, from, head: headSha, text: await diff(from) }).map((part) => ({ ...part, path: join(diffDirectory, part.file) }));
-    for (const part of parts) {
-      await writeFile(part.path, part.text);
-    }
-    return parts;
-  };
   prepared.mergeBase = mergeBase;
-  prepared.full = await write("full", mergeBase);
-  prepared.since = previous === null ? null : await write("since", previous);
+  prepared.full = buildParts({ name: "full", token, from: mergeBase, head: headSha, text }).map((part) => ({ ...part, path: join(diffDirectory, part.file) }));
+  for (const part of prepared.full) {
+    await writeFile(part.path, part.text);
+  }
   return prepared;
 }
 
@@ -168,7 +124,7 @@ export async function inputIntact(prepared) {
     if ((await readFile(prepared.gitConfig, "utf8")) !== "") {
       return false;
     }
-    for (const part of [...(prepared.full ?? []), ...(prepared.since ?? [])]) {
+    for (const part of prepared.full ?? []) {
       if ((await readFile(part.path, "utf8")) !== part.text) {
         return false;
       }

@@ -10,20 +10,20 @@ import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
+import { askFreshChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
+import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedValue } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
-import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
+import { bridgeHome, readProjectChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, hasPostedCodeReview, knownWorkflowIds, usedRecords } from "./status.mjs";
+import { answerTo, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -44,7 +44,7 @@ export function reviewerLine(used) {
 
 // Why a chat that is noted cannot be asked any more: it is gone or put away,
 // or the helper must not ask it again.
-const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "chat_unsettled"];
+const LOST_CHAT = ["chat_not_found", "chat_archived", "chat_saw_outside_tool", "chat_unsettled", "chat_is_temporary"];
 // Why there is no project chat to ask, when the next consistency check starts
 // one: none is registered, or Codex no longer has the registered one.
 const STARTED_WHEN_ASKED = ["not_registered", "chat_not_found"];
@@ -76,22 +76,7 @@ export function showCommand(path) {
 
 // What the helper adds below the request: where the things to read are. The
 // request itself is passed on as it was written.
-// Why the whole diff is read and not the one since the earlier review, in
-// the words of the note. Nothing when there was no earlier review.
-// `earlier` is the head reviewed last, and `earlierBase` the merge base that
-// review names.
-const WHY_FULL = {
-  no_earlier_review: () => "",
-  earlier_scope_unknown: () => "。前回のレビューの答えに、判定がどの PR 差分に対するものか（共通祖先）が書かれていないので、全体の差分を読みます",
-  merge_base_changed: ({ earlierBase, mergeBase }) => `。前回のレビューの後に、PR 全体の差分の起点（共通祖先）が ${earlierBase} から ${mergeBase} に変わり、前回の判定が見ていない差分があるかもしれないので、全体の差分を読みます`,
-  same_head: () => "。前回のレビューと同じ版なので、全体の差分を読みます",
-  new_chat: () => "。このチャットは前回のレビューを見ていないので、全体の差分を読みます",
-  earlier_head_not_fetched: ({ earlier }) => `。前回レビューした版（${earlier}）を取得できなかったので、前回からの差分は作っていません`,
-  earlier_head_not_ancestor: ({ earlier }) => `。前回レビューした版（${earlier}）は、この HEAD の履歴にない（履歴が書き換えられた）ので、前回からの差分は作っていません`,
-  earlier_head_unverified: ({ earlier }) => `。前回レビューした版（${earlier}）が、この HEAD の履歴にあるかどうかを確かめられなかったので、前回からの差分は作っていません`,
-};
-
-function locationNote({ kind, prepared, headSha, scope = null, earlier = {} }) {
+function locationNote({ kind, prepared, headSha, scope = null }) {
   const lines = [
     "（ヘルパーからの補足）このレビューのために、次の場所を用意しました。どれも読み取り専用です。書き込めるのは、現在の作業フォルダーだけです。",
     "",
@@ -105,15 +90,12 @@ function locationNote({ kind, prepared, headSha, scope = null, earlier = {} }) {
   const range = (parts) => (parts.length === 1 ? `${parts[0].path}（1 個）` : `${parts[0].path} から ${parts.at(-1).file} まで（${parts.length} 個）`);
   lines.push(`- コードの差分（${prepared.mergeBase} から ${headSha} まで）: ${range(prepared.full)}`);
   lines.push(`- PR 全体の差分の範囲（共通祖先から HEAD まで）: ${prepared.mergeBase}..${headSha}`);
-  if (prepared.since) {
-    lines.push(`- 前回レビューした版からの差分（${prepared.previousSha} から ${headSha} まで）: ${range(prepared.since)}`);
-  }
-  const name = scope.required === "since" ? "前回レビューした版からの差分" : "コードの差分";
-  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason]({ ...earlier, mergeBase: prepared.mergeBase }) : ""}。`);
+  const name = "コードの差分";
+  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）。毎回、新しいチャットで PR 全体の差分を読みます。修正箇所は確認の重点です。`);
   lines.push(
-    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[scope.required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
+    `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared.full[0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
-  if (prepared[scope.required].some((part) => part.cut)) {
+  if (prepared.full.some((part) => part.cut)) {
     lines.push("- 1 つのファイルに収まらない長い行は、途中で分けてあります。分けた場所には、「the line above is cut here and continues on the next line」と書いた行があります。その行は、差分の内容ではありません。");
   }
   return lines.join("\n");
@@ -402,18 +384,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         return answer(result, { ...why, ...revisionOf(unusable), web_search: search });
       }
     }
-    // The head the latest review was of, for the diff "since last time", and
-    // the merge base that review names. When that review was of this same
-    // head, nothing changed since: the whole diff is read again, not the step
-    // before it. When it names another merge base, or none, the step since
-    // then does not make up the whole diff there is now.
-    const lastReview = usedRecords(snapshot).findLast((record) => record.type === "review") ?? null;
-    const lastReviewed = lastReview?.data.head_sha ?? null;
-    const earlierBase = lastReview ? statedMergeBase(lastReview.event.body, lastReviewed) : null;
-    const previousSha = kind === "code" && lastReviewed !== headSha ? lastReviewed : null;
     let prepared;
     try {
-      prepared = await prepare({ root, source, headSha, baseSha, mergeBase: kind === "code" ? request.merge_base_sha : null, previousSha, previousMergeBase: earlierBase, withDiff: kind === "code", run: launch.run });
+      prepared = await prepare({ root, source, headSha, baseSha, mergeBase: kind === "code" ? request.merge_base_sha : null, withDiff: kind === "code", run: launch.run });
     } catch (error) {
       if (error instanceof InputError) {
         return answer(error.code === "cancelled" ? "cancelled" : "failed", { reason: error.code, detail: error.message, web_search: search });
@@ -424,30 +397,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
     let asked;
     let chat;
-    // The diff a code review is to read: { required, from, head, files }, and
-    // for the whole diff, why it is not the one since the earlier review.
-    let scope = null;
-    const diffScope = (resuming) => {
-      const required = resuming && prepared.since ? "since" : "full";
-      const fullReason =
-        lastReviewed === null
-          ? "no_earlier_review"
-          : earlierBase === null
-            ? "earlier_scope_unknown"
-            : earlierBase !== prepared.mergeBase
-              ? "merge_base_changed"
-              : lastReviewed === headSha
-                ? "same_head"
-                : (prepared.sinceUnavailable ?? "new_chat");
-      return {
-        required,
-        from: required === "since" ? prepared.previousSha : prepared.mergeBase,
-        head: headSha,
-        merge_base: prepared.mergeBase,
-        files: prepared[required].length,
-        ...(required === "full" ? { full_reason: fullReason } : {}),
-      };
-    };
+    const scope = kind === "code"
+      ? { required: "full", from: prepared.mergeBase, head: headSha, merge_base: prepared.mergeBase, files: prepared.full.length, full_reason: "new_chat" }
+      : null;
 
     // What is wrong with an answer, as { stop: [result, extra] }, or
     // { checked } when nothing is. `diff` says what was read of the diff. The
@@ -478,7 +430,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       }
       let diff;
       if (kind === "code") {
-        const parts = prepared[scope.required];
+        const parts = prepared.full;
         const unread = unreadParts(value.events, parts);
         if (unread.length > 0) {
           return { stop: ["invalid_output", { reason: "diff_not_read", diff: { ...scope, unread: unread.map((part) => part.file) } }] };
@@ -509,38 +461,18 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     };
 
     if (kind === "code") {
-      const { entry } = await readPullRequestChat(name, target.number, { home });
-      const noted = Boolean(entry && isChatId(entry.chat_id));
-      const ask = (resuming, extra = {}) => {
-        // A chat that already saw this pull request reads what changed since
-        // then. A new chat has seen nothing and reads the whole diff.
-        scope = diffScope(resuming);
-        return askNotedChat({
-          ...launch,
-          ...started,
-          repository: name,
-          number: target.number,
-          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, earlier: { earlier: lastReviewed, earlierBase } })}`,
-          search: search.setting,
-          read: [prepared.input],
-          cwd: prepared.work,
-          environment,
-          home,
-          now,
-          ...extra,
-        });
-      };
-      // No chat is noted, but the helper posted a review here before: the
-      // note was lost, and the chat of that review may still exist.
-      asked = await ask(noted, { earlierChatMayRemain: !noted && hasPostedCodeReview(snapshot) });
+      asked = await askFreshChat({
+        ...launch,
+        ...started,
+        request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope })}`,
+        search: search.setting,
+        read: [prepared.input],
+        cwd: prepared.work,
+        environment,
+        home,
+        now,
+      });
       chat = asked.mode;
-      if (asked.result === "failed" && asked.mode === "resumed" && LOST_CHAT.includes(asked.reason)) {
-        // The temporary chat is gone, or must not be asked again. A request
-        // is written so that it can be read without the memory of the chat,
-        // so a new chat takes it over.
-        asked = await ask(false, { replace: true });
-        chat = "replaced";
-      }
     } else {
       asked = await askProject({
         ...launch,

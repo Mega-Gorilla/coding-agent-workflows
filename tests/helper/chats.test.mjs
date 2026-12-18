@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { main } from "../../skills/dev-cycle/scripts/bridge.mjs";
-import { askProjectChat, askPullRequestChat, deletePullRequestChat, execArguments, searchNotice, withPullRequestLock } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
+import { askProjectChat, askPullRequestChat, execArguments, searchNotice, withPullRequestLock } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close, CLOSE_SCHEMA } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { noteAsking, noteSettled, readProjectChatId, readPullRequestChat, RegistryError, removeProjectChat, stopChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
@@ -45,7 +45,11 @@ const ask = (context, number, extra = {}) =>
   askPullRequestChat({ repository: REPOSITORY, number, request: `review ${number}`, search: "disabled", read: ["/target"], cwd: context.cwd, home: context.home, source: context.source, platform: "win32", ...extra });
 const askProject = (context, extra = {}) =>
   askProjectChat({ repository: REPOSITORY, request: "check", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, ...extra });
-const remove = (context, number) => deletePullRequestChat({ repository: REPOSITORY, number, home: context.home, source: context.source });
+const lastChat = async (context) => (await context.state()).chats.at(-1);
+async function register(context, id = PROJECT_CHAT) {
+  await context.setState({ ...(await context.state()), chats: [...(await context.state()).chats, id] });
+  await writeProjectChat(REPOSITORY, id, { home: context.home });
+}
 const noted = async (context, number) => (await readPullRequestChat(REPOSITORY, number, { home: context.home })).entry;
 // The revision of the registration of the project chat.
 const revision = async (context) => (await readProjectChatId(REPOSITORY, { home: context.home })).revision;
@@ -73,7 +77,7 @@ function gh(pulls) {
 // file, and a GitHub that says the pull request is merged.
 async function merged(context) {
   await ask(context, 7);
-  const temporary = (await noted(context, 7)).chat_id;
+  const temporary = await lastChat(context);
   await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
   await context.setState({ chats: [temporary, PROJECT_CHAT] });
   const reportFile = join(context.directory, "report.md");
@@ -128,27 +132,23 @@ test("refuses to start without an explicit search setting or by a chat name", ()
   assert.throws(() => execArguments({ ...options, search: "live", resumeId: "PR 7 review" }), TypeError);
 });
 
-test("starts a temporary chat on the first review and resumes the same chat afterwards", async () => {
+test("every code review starts a new chat even on the same PR", async () => {
   await lab(async (context) => {
     const first = await ask(context, 7);
     assert.deepEqual(plain(first), { result: "ok", mode: "new", last_message: "answer 1", logged_message: "answer 1", mentions_chat: false });
     // The event log is returned for the run log, with the chat id taken out.
     assert.ok(first.events.includes('"thread_id":"<chat>"'));
-    const entry = await noted(context, 7);
-    assert.match(entry.chat_id, UUID);
-    assert.deepEqual((await context.state()).chats, [entry.chat_id]);
+    const firstId = await lastChat(context);
+    assert.match(firstId, UUID);
+    assert.equal(await noted(context, 7), null);
 
     const second = await ask(context, 7, { search: "live" });
-    assert.deepEqual(plain(second), { result: "ok", mode: "resumed", last_message: "answer 2", logged_message: "answer 2", mentions_chat: false });
-    assert.equal((await noted(context, 7)).chat_id, entry.chat_id);
-    assert.equal((await context.state()).chats.length, 1);
-    // No result carries the chat id.
-    assert.ok(!JSON.stringify([first, second]).includes(entry.chat_id));
-
-    const [started, resumed] = await context.calls();
-    assert.deepEqual(resumed.args.slice(-3), ["resume", entry.chat_id, "-"]);
-    assert.ok(!started.args.includes("resume"));
-    for (const call of [started, resumed]) {
+    assert.deepEqual(plain(second), { result: "ok", mode: "new", last_message: "answer 2", logged_message: "answer 2", mentions_chat: false });
+    assert.notEqual(await lastChat(context), firstId);
+    assert.ok(!JSON.stringify([first, second]).includes(firstId));
+    const [started, next] = await context.calls();
+    for (const call of [started, next]) {
+      assert.ok(!call.args.some((arg) => ["resume", "fork", "--ephemeral"].includes(arg)));
       assert.equal(call.args[0], "exec");
       assert.ok(call.args.includes("--ignore-user-config"));
       assert.ok(call.args.includes("windows.sandbox=mxc"));
@@ -163,117 +163,38 @@ test("starts a temporary chat on the first review and resumes the same chat afte
     }
     // Same permission profile both times; the search setting is always explicit.
     const profile = (call) => call.args.find((value) => value.startsWith("permissions.review="));
-    assert.equal(profile(started), profile(resumed));
+    assert.equal(profile(started), profile(next));
     assert.ok(started.args.includes('web_search="disabled"'));
-    assert.ok(resumed.args.includes('web_search="live"'));
+    assert.ok(next.args.includes('web_search="live"'));
     // The request is passed on standard input, followed by the matching search line.
     assert.equal(started.input, `review 7\n\n${searchNotice("disabled")}\n`);
-    assert.equal(resumed.input, `review 7\n\n${searchNotice("live")}\n`);
+    assert.equal(next.input, `review 7\n\n${searchNotice("live")}\n`);
     // The answer file is the only thing left in the work area.
     assert.ok((await readdir(context.cwd)).every((name) => name.startsWith("bridge-last-message-")));
   });
 });
 
-test("keeps the chats of different pull requests apart", async () => {
+test("legacy review ids can neither direct a new review nor become project chats", async () => {
   await lab(async (context) => {
-    await ask(context, 7);
-    await ask(context, 8);
-    await ask(context, 7);
-    const [seven, eight] = [await noted(context, 7), await noted(context, 8)];
-    assert.notEqual(seven.chat_id, eight.chat_id);
-    const calls = await context.calls();
-    assert.deepEqual(calls[2].args.slice(-3), ["resume", seven.chat_id, "-"]);
+    const legacy = { repository: REPOSITORY, number: 7, chat_id: PROJECT_CHAT };
+    await writeFile(join(context.home, "pr-chats.json"), JSON.stringify({ version: 1, pull_requests: { [REPOSITORY + "#7"]: legacy } }));
+    await assert.rejects(writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home }), (e) => e.code === "chat_is_temporary");
+    const result = await ask(context, 7, { resumeId: PROJECT_CHAT });
+    assert.equal(result.mode, "new");
+    assert.equal(result.result, "ok");
+    assert.ok(!(await context.calls())[0].args.includes(PROJECT_CHAT));
+    assert.deepEqual(await noted(context, 7), legacy);
   });
 });
 
-test("after the note is lost, starts a new chat and leaves the old one alone", async () => {
-  await lab(async (context) => {
-    await ask(context, 7);
-    const old = (await noted(context, 7)).chat_id;
-    await rm(join(context.home, "pr-chats.json"));
-
-    const again = await ask(context, 7, { earlierChatMayRemain: true });
-    assert.equal(again.mode, "new");
-    const current = await noted(context, 7);
-    assert.notEqual(current.chat_id, old);
-    assert.equal(current.earlier_chat_may_remain, true);
-    // The old chat was neither resumed nor deleted.
-    assert.ok(!(await context.calls()).some((call) => call.args.includes(old) && call.args.includes("resume")));
-
-    assert.deepEqual(await remove(context, 7), { result: "deleted", earlier_chat_may_remain: true });
-    assert.deepEqual((await context.state()).chats, [old]);
-  });
-});
-
-test("replaces a lost chat on request without deleting the old one", async () => {
-  await lab(async (context) => {
-    await ask(context, 7);
-    const old = (await noted(context, 7)).chat_id;
-    const replaced = await ask(context, 7, { replace: true });
-    assert.equal(replaced.mode, "new");
-    const current = await noted(context, 7);
-    assert.notEqual(current.chat_id, old);
-    assert.equal(current.earlier_chat_may_remain, true);
-    assert.equal((await context.state()).chats.length, 2);
-  });
-});
-
-test("reports why a resumed chat could not be used and keeps the note", async () => {
-  await lab(async (context) => {
-    await ask(context, 7);
-    const id = (await noted(context, 7)).chat_id;
-
-    await context.behave({ exec: "fail" });
-    const failed = await ask(context, 7);
-    assert.equal(failed.result, "failed");
-    assert.equal(failed.mode, "resumed");
-    assert.equal(failed.reason, "codex_failed");
-    assert.equal(failed.detail, "Error: synthetic failure for <chat>");
-
-    await context.behave({ exec: "active_writer" });
-    assert.equal((await ask(context, 7)).reason, "chat_in_use");
-
-    await context.behave({ exec: "no_answer" });
-    assert.equal((await ask(context, 7)).reason, "no_answer");
-
-    await context.behave({ exec: "other_chat" });
-    assert.equal((await noted(context, 7)).earlier_chat_may_remain, false);
-    assert.equal((await ask(context, 7)).reason, "unexpected_chat");
-    // The chat Codex started instead is not used, and the note says one may remain.
-    assert.equal((await noted(context, 7)).earlier_chat_may_remain, true);
-
-    // Nothing is known of the chat that was asked, so it is not asked again.
-    await context.behave({});
-    const starts = (await context.calls()).length;
-    assert.deepEqual([plain(await ask(context, 7)), (await context.calls()).length], [{ ...UNSETTLED, mode: "resumed" }, starts]);
-    assert.equal((await noted(context, 7)).chat_id, id);
-  });
-});
-
-test("notes a new chat even when its first run fails, and fails when no id is reported", async () => {
+test("after a failed run the next review starts fresh", async () => {
   await lab(async (context) => {
     await context.behave({ exec: "fail_after_start" });
-    const failed = await ask(context, 7);
-    assert.deepEqual([failed.result, failed.mode, failed.reason], ["failed", "new", "codex_failed"]);
-    const entry = await noted(context, 7);
-    assert.deepEqual((await context.state()).chats, [entry.chat_id]);
-    // Its id is there to delete it, not to resume it: how far it came is not known.
+    assert.equal((await ask(context, 7)).reason, "codex_failed");
+    const failed = await lastChat(context);
     await context.behave({});
-    const starts = (await context.calls()).length;
-    assert.deepEqual([plain(await ask(context, 7)), (await context.calls()).length], [{ ...UNSETTLED, mode: "resumed" }, starts]);
-    assert.equal((await remove(context, 7)).result, "deleted");
-    assert.deepEqual((await context.state()).chats, []);
-
-    // A run that failed, but told its end, leaves a chat that is resumed.
-    await context.behave({ exec: "refused" });
-    assert.deepEqual([(await ask(context, 9)).reason, (await noted(context, 9)).chat_id !== null], ["codex_failed", true]);
-    await context.behave({});
-    assert.deepEqual([(await ask(context, 9)).mode, (await ask(context, 9)).result], ["resumed", "ok"]);
-
-    await context.behave({ exec: "no_event" });
-    const silent = await ask(context, 8);
-    assert.deepEqual([silent.result, silent.reason], ["failed", "no_chat_id"]);
-    assert.equal(await noted(context, 8), null);
+    assert.deepEqual([(await ask(context, 7)).result, (await ask(context, 8)).mode], ["ok", "new"]);
+    assert.equal(await whyNotToAsk(failed, { home: context.home }), "chat_is_temporary");
   });
 });
 
@@ -286,25 +207,15 @@ test("does not accept an answer when Codex used a tool outside its limits, and n
     const review = await ask(context, 7);
     assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "new", "outside_tool_used", undefined]);
     assert.equal(review.detail, "Codex used a tool outside its limits: synthetic/read_mail");
-    // The chat is there, so it is noted and can be deleted later.
-    const id = (await noted(context, 7)).chat_id;
+    const id = await lastChat(context);
     assert.deepEqual((await context.state()).chats, [id]);
     // A call that names nothing is still a call.
     await context.behave({ outside: { status: "failed" } });
-    assert.deepEqual([(await ask(context, 8)).detail, (await noted(context, 8)).chat_id !== id], ["Codex used a tool outside its limits: unnamed", true]);
+    assert.deepEqual([(await ask(context, 8)).detail, await lastChat(context) !== id], ["Codex used a tool outside its limits: unnamed", true]);
 
-    // What the tool returned is in the chat, so it is not asked again, even
-    // when no such tool is there any more. Codex is not started.
     await context.behave({});
-    const starts = (await context.calls()).length;
-    assert.deepEqual(plain(await ask(context, 7)), { ...SAW_OUTSIDE, mode: "resumed" });
-    assert.equal((await context.calls()).length, starts);
-    // Nor can it become the project chat, whatever the other note says of it.
-    const replaced = await ask(context, 7, { replace: true });
-    assert.deepEqual([replaced.result, replaced.mode, (await noted(context, 7)).earlier_chat_may_remain], ["ok", "new", true]);
+    assert.equal((await ask(context, 7)).mode, "new");
     await assert.rejects(writeProjectChat(REPOSITORY, id.toUpperCase(), { home: context.home }), (error) => error instanceof RegistryError && error.code === "chat_saw_outside_tool");
-    // The chat that took over, and those of others, are resumed as ever.
-    assert.deepEqual([(await ask(context, 7)).result, (await ask(context, 9)).result, (await ask(context, 9)).mode], ["ok", "ok", "resumed"]);
   });
 });
 
@@ -324,8 +235,8 @@ test("never resumes a project chat in which a tool outside the limits was used",
     assert.equal((await context.calls()).length, starts);
     // The report of a merge is not sent to it, and the rest goes on.
     const closed = await run();
-    assert.deepEqual([closed.result, closed.report, closed.temporary_chat.result], ["partial", SAW_OUTSIDE, "deleted"]);
-    assert.ok(!(await context.state()).chats.includes(temporary));
+    assert.deepEqual([closed.result, closed.report, closed.temporary_chat.result], ["partial", SAW_OUTSIDE, "skipped"]);
+    assert.ok((await context.state()).chats.includes(temporary));
 
     // Registering it again changes nothing. Another chat takes its place.
     await assert.rejects(writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home }), (error) => error.code === "chat_saw_outside_tool");
@@ -347,22 +258,22 @@ test("notices a tool outside the limits however the run ended", async () => {
       ["cancelled", (id) => ({ run: inPlaceOfRun(async () => ({ code: null, signal: "SIGKILL", stdout: printed(id), stderr: "", timed_out: false, cancelled: true })) })],
     ];
     for (const [index, [what, arrange]] of cases.entries()) {
-      const number = 20 + index;
       await context.behave({});
-      assert.equal((await ask(context, number)).result, "ok", what);
-      const used = await ask(context, number, (await arrange((await noted(context, number)).chat_id)) ?? {});
-      assert.deepEqual([used.result, used.mode, used.reason], ["failed", "resumed", "outside_tool_used"], what);
+      const id = `11111111-1111-4111-8111-11111111111${index}`;
+      await register(context, id);
+      const used = await askProject(context, (await arrange(id)) ?? {});
+      assert.deepEqual([used.result, used.project_chat, used.reason], ["failed", "resumed", "outside_tool_used"], what);
       await context.behave({});
-      assert.equal((await ask(context, number)).reason, "chat_saw_outside_tool", what);
+      assert.equal((await askProject(context)).reason, "chat_saw_outside_tool", what);
     }
 
     // When another chat answered in the place of the noted one, neither is
     // asked again: nothing says which of them was given what.
-    assert.equal((await ask(context, 30)).result, "ok");
+    await register(context);
     await context.behave({ exec: "other_chat", outside: OUTSIDE });
-    assert.equal((await ask(context, 30)).reason, "unexpected_chat");
+    assert.equal((await askProject(context)).reason, "unexpected_chat");
     await context.behave({});
-    assert.equal((await ask(context, 30)).reason, "chat_saw_outside_tool");
+    assert.equal((await askProject(context)).reason, "chat_saw_outside_tool");
     const stopped = Object.keys(await stoppedChats(context));
     assert.equal(stopped.length, cases.length + 2);
     assert.deepEqual((await context.state()).chats.filter((id) => stopped.includes(id)).length, cases.length + 2);
@@ -371,17 +282,17 @@ test("notices a tool outside the limits however the run ended", async () => {
 
 test("resumes no chat when the note of the chats not to resume cannot be read", async () => {
   await lab(async (context) => {
-    await ask(context, 7);
-    const { chat_id: id } = await noted(context, 7);
+    await register(context);
+    const id = PROJECT_CHAT;
     // An entry that is not understood counts as one of the worst kind.
     for (const entry of [null, "x", {}, { asked_at: 1 }, { asked_at: "x", stopped_at: "y" }]) {
       await writeFile(join(context.home, "stopped-chats.json"), JSON.stringify({ version: 1, chats: { [id]: entry } }));
-      assert.equal((await ask(context, 7)).reason, "chat_saw_outside_tool", JSON.stringify(entry));
+      assert.equal((await askProject(context)).reason, "chat_saw_outside_tool", JSON.stringify(entry));
     }
     for (const text of ["{ not json", "[]", '{"version":1}', '{"version":1,"chats":["x"]}']) {
       await writeFile(join(context.home, "stopped-chats.json"), text);
       const starts = (await context.calls()).length;
-      const refused = await ask(context, 7);
+      const refused = await askProject(context);
       assert.deepEqual([refused.result, refused.reason, (await context.calls()).length], ["failed", "unreadable_note", starts], text);
       await assert.rejects(writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home }), (error) => error.code === "unreadable_note", text);
     }
@@ -390,7 +301,7 @@ test("resumes no chat when the note of the chats not to resume cannot be read", 
     await context.behave({ outside: OUTSIDE });
     const used = await ask(context, 8);
     assert.deepEqual([used.reason, used.detail], ["outside_tool_used", "Codex used a tool outside its limits: synthetic/read_mail (this could not be noted: do not register the chat again)"]);
-    assert.deepEqual([(await noted(context, 8)).chat_id, (await noted(context, 8)).earlier_chat_may_remain], [null, true]);
+    assert.equal(await noted(context, 8), null);
 
     // That a tool was used is told rather than that the chat was not noted.
     await rm(join(context.home, "stopped-chats.json"));
@@ -447,12 +358,10 @@ const ENDS = [
 test("asks a chat again only when its last run told its end", async () => {
   const each = ([what, free, left]) =>
     lab(async (context) => {
-      const { temporary } = await merged(context);
+      await register(context);
       const fresh = "77777777-aaaa-4bbb-8ccc-dddddddddddd";
-      await context.setState({ chats: [temporary, PROJECT_CHAT, fresh, "66666666-aaaa-4bbb-8ccc-dddddddddddd"] });
-      const check = (extra) => askProject(context, extra);
-      // A new chat, one that is resumed, and the project chat.
-      for (const [id, send] of [[fresh, (extra) => ask(context, 8, extra)], [temporary, (extra) => ask(context, 7, extra)], [PROJECT_CHAT, check]]) {
+      for (const id of [fresh, PROJECT_CHAT]) {
+        const send = (extra) => (id === fresh ? ask(context, 8, extra) : askProject(context, extra));
         const end = { code: 0, signal: null, stdout: "", stderr: "", timed_out: false, ...left(id) };
         if (id === fresh && !end.stdout.includes(id)) {
           // Codex named no such new chat, so there is none to resume.
@@ -468,7 +377,7 @@ test("asks a chat again only when its last run told its end", async () => {
 
         const starts = (await context.calls()).length;
         const { mode, project_chat, revision, ...next } = plain(await send({}));
-        if (free) {
+        if (id === fresh || free) {
           assert.deepEqual([next.result, (await context.calls()).length], ["ok", starts + 1], what);
         } else {
           assert.deepEqual([next, (await context.calls()).length], [UNSETTLED, starts], what);
@@ -484,10 +393,9 @@ test("does not accept an answer when Codex does not say that its turn ended", as
     await context.behave({ exec: "no_end" });
     const refused = { result: "failed", reason: "no_turn_end", detail: "Codex did not report the end of its turn" };
     assert.deepEqual(plain(await ask(context, 8)), { ...refused, mode: "new" });
-    assert.deepEqual(plain(await ask(context, 7)), { ...refused, mode: "resumed" });
     // The report of a merge does not count as sent.
     const closed = await run();
-    assert.deepEqual([closed.result, closed.report.result, closed.report.reason, (await noted(context, 7)).reported_at], ["partial", "failed", "no_turn_end", undefined]);
+    assert.deepEqual([closed.result, closed.report.result, closed.report.reason], ["partial", "failed", "no_turn_end"]);
   });
 });
 
@@ -506,29 +414,26 @@ test("does not resume a chat when the end of its last run could not be noted", a
   for (const outside of [OUTSIDE, undefined]) {
     for (const before of [{}, { "66666666-aaaa-4bbb-8ccc-dddddddddddd": { stopped_at: "2026-01-01T00:00:00.000Z" } }]) {
       await lab(async (context) => {
-        const { temporary } = await merged(context);
+        await register(context);
         if (Object.keys(before).length > 0) {
           await writeFile(join(context.home, "stopped-chats.json"), JSON.stringify({ version: 1, chats: before }));
         }
-        for (const [chat, send] of [[temporary, (extra) => ask(context, 7, extra)], [PROJECT_CHAT, (extra) => askProject(context, extra)]]) {
-          await context.behave({ outside });
-          const held = blocking(context);
-          const result = await send({ run: held.run });
-          assert.deepEqual([result.result, result.reason], outside ? ["failed", "outside_tool_used"] : ["ok", undefined]);
-          assert.equal(result.detail, outside && "Codex used a tool outside its limits: synthetic/read_mail (this could not be noted: do not register the chat again)");
-          await held.unblock();
+        const send = (extra) => askProject(context, extra);
+        await context.behave({ outside });
+        const held = blocking(context);
+        const result = await send({ run: held.run });
+        assert.deepEqual([result.result, result.reason], outside ? ["failed", "outside_tool_used"] : ["ok", undefined]);
+        assert.equal(result.detail, outside && "Codex used a tool outside its limits: synthetic/read_mail (this could not be noted: do not register the chat again)");
+        await held.unblock();
 
-          // The note that was written before the run still says no. Codex is
-          // not started, and nothing is told of the chat but that.
-          await context.behave({});
-          const starts = (await context.calls()).length;
-          const { mode, project_chat, revision, ...refused } = plain(await send({}));
-          assert.deepEqual(refused, UNSETTLED);
-          assert.equal((await context.calls()).length, starts);
-          assert.deepEqual(Object.keys(await stoppedChats(context)).includes(chat), true);
-        }
-        // What was noted before is still there.
-        assert.deepEqual(Object.keys(await stoppedChats(context)).sort(), [...Object.keys(before), temporary, PROJECT_CHAT].sort());
+        // The note that was written before the run still says no. Codex is
+        // not started, and nothing is told of the chat but that.
+        await context.behave({});
+        const starts = (await context.calls()).length;
+        const { mode, project_chat, revision, ...refused } = plain(await send({}));
+        assert.deepEqual(refused, UNSETTLED);
+        assert.equal((await context.calls()).length, starts);
+        assert.deepEqual(Object.keys(await stoppedChats(context)).sort(), [...Object.keys(before), PROJECT_CHAT].sort());
       });
     }
   }
@@ -555,39 +460,20 @@ test("nothing but the end of a run frees a chat, and nothing frees one in which 
   });
 });
 
-test("does not keep the id of a new chat that must not be resumed when that could not be noted", async () => {
-  await lab(async (context) => {
-    // The same for one whose run is not known to have ended.
-    for (const [number, behavior, reason] of [[7, { outside: OUTSIDE }, "outside_tool_used"], [8, { exec: "fail_after_start" }, "codex_failed"], [9, { exec: "no_end" }, "no_turn_end"]]) {
-      await context.behave(behavior);
-      const unblock = await blockStoppedNote(context);
-      const used = await ask(context, number);
-      assert.deepEqual([used.mode, used.reason], ["new", reason]);
-      const entry = await noted(context, number);
-      assert.deepEqual([entry.chat_id, entry.earlier_chat_may_remain], [null, true], reason);
-      await unblock();
-      await context.behave({});
-      const next = await ask(context, number);
-      assert.deepEqual([next.result, next.mode, (await noted(context, number)).earlier_chat_may_remain], ["ok", "new", true]);
-      assert.equal((await ask(context, number)).mode, "resumed");
-    }
-  });
-});
-
 test("does not resume a chat that cannot be noted first, and leaves it as it was", async () => {
   await lab(async (context) => {
-    await ask(context, 7);
+    await register(context);
     const unblock = await blockStoppedNote(context);
     const starts = (await context.calls()).length;
-    const refused = await ask(context, 7);
-    assert.deepEqual([refused.result, refused.mode, refused.reason, (await context.calls()).length], ["failed", "resumed", "chat_not_noted", starts]);
+    const refused = await askProject(context);
+    assert.deepEqual([refused.result, refused.reason, (await context.calls()).length], ["failed", "chat_not_noted", starts]);
     await unblock();
-    assert.deepEqual([(await ask(context, 7)).mode, (await ask(context, 7)).result], ["resumed", "ok"]);
+    assert.equal((await askProject(context)).result, "ok");
     // A run that told its end, and no such tool, leaves nothing behind.
     assert.deepEqual(await stoppedChats(context), {});
     for (const exec of ["refused", "no_answer", "active_writer"]) {
       await context.behave({ exec });
-      assert.equal((await ask(context, 7)).result, "failed", exec);
+      assert.equal((await askProject(context)).result, "failed", exec);
       assert.deepEqual(await stoppedChats(context), {}, exec);
     }
   });
@@ -602,7 +488,6 @@ test("does not resume a chat after a run on it that was killed, until the user r
     await assert.rejects(ask(context, 7, killed), /killed/);
     await assert.rejects(check(killed), /killed/);
     const starts = (await context.calls()).length;
-    assert.deepEqual(plain(await ask(context, 7)), { ...UNSETTLED, mode: "resumed" });
     assert.deepEqual(plain(await check()), { ...UNSETTLED, project_chat: "resumed", revision: await revision(context) });
     assert.equal((await context.calls()).length, starts);
 
@@ -610,14 +495,13 @@ test("does not resume a chat after a run on it that was killed, until the user r
     // this chat only.
     assert.deepEqual(await writeProjectChat(REPOSITORY, PROJECT_CHAT.toUpperCase(), { home: context.home }), { changed: false });
     assert.equal((await check()).result, "ok");
-    assert.equal((await ask(context, 7)).reason, "chat_unsettled");
     await assert.rejects(check(killed), /killed/);
     assert.deepEqual(await writeProjectChat("example/other", PROJECT_CHAT, { home: context.home }), { changed: true });
     assert.equal((await check()).result, "ok");
     assert.deepEqual(Object.keys(await stoppedChats(context)), [temporary]);
     // A registration that is refused settles nothing.
     await assert.rejects(writeProjectChat(REPOSITORY, temporary, { home: context.home }), (error) => error.code === "chat_is_temporary");
-    assert.equal((await ask(context, 7)).reason, "chat_unsettled");
+    assert.equal((await ask(context, 7)).mode, "new");
   });
 });
 
@@ -635,8 +519,6 @@ test("starts no model unless Codex says that it would give no tool outside its l
     for (const [behavior, detail] of cases) {
       const refused = { result: "failed", reason: "outside_tools_not_ruled_out", detail };
       await context.behave(behavior);
-      // A chat that is resumed, a new one, and the project chat.
-      assert.deepEqual(plain(await ask(context, 7)), { ...refused, mode: "resumed" });
       assert.deepEqual(plain(await ask(context, 8)), { ...refused, mode: "new" });
       assert.deepEqual(plain(await check()), { ...refused, project_chat: "resumed", revision: await revision(context) });
       assert.equal(await noted(context, 8), null);
@@ -648,19 +530,19 @@ test("starts no model unless Codex says that it would give no tool outside its l
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
     // The report of a merge is not sent either. Deleting a chat starts no model.
     const closed = await run();
-    assert.deepEqual([closed.report.reason, closed.temporary_chat.result], ["outside_tools_not_ruled_out", "deleted"]);
-    assert.deepEqual((await context.calls()).slice(starts).map(({ args }) => args[0]), ["delete"]);
-    assert.ok(!(await context.state()).chats.includes(temporary));
+    assert.deepEqual([closed.report.reason, closed.temporary_chat.result], ["outside_tools_not_ruled_out", "skipped"]);
+    assert.equal((await context.calls()).length, starts);
+    assert.ok((await context.state()).chats.includes(temporary));
 
     // It is asked anew each time, about the folder the run is made in, and
     // nothing of the refusals stays.
     await context.behave({});
     const asked = async () => (await readFile(join(context.directory, "asked.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
     const before = (await asked()).length;
-    assert.deepEqual([(await ask(context, 8)).result, (await ask(context, 8)).mode, (await check()).result], ["ok", "resumed", "ok"]);
+    assert.deepEqual([(await ask(context, 8)).result, (await ask(context, 8)).mode, (await check()).result], ["ok", "new", "ok"]);
     const folders = (await context.calls()).slice(-3).map(({ cwd }) => cwd);
     assert.deepEqual((await asked()).slice(before).map(({ args, cwd }) => [args[0], cwd]), folders.flatMap((cwd) => [["features", cwd], ["app-server", cwd]]));
-    assert.deepEqual(await stoppedChats(context), {});
+    assert.ok(Object.values(await stoppedChats(context)).every((entry) => entry.code_review));
   });
 });
 
@@ -680,62 +562,14 @@ test("starts no model when the run is cancelled while Codex is asked about its t
   });
 });
 
-test("does not start Codex when the note cannot be read or Codex is missing", async () => {
+test("fresh reviews ignore the legacy PR note and fail when Codex is missing", async () => {
   await lab(async (context) => {
     await writeFile(join(context.home, "pr-chats.json"), "{ not json");
-    const unreadable = await ask(context, 7);
-    assert.deepEqual([unreadable.result, unreadable.reason], ["failed", "unreadable_note"]);
-    assert.deepEqual(await context.calls(), []);
-    assert.deepEqual(await remove(context, 7), { result: "none_noted", reason: "unreadable_note", earlier_chat_may_remain: true });
+    assert.equal((await ask(context, 7)).result, "ok");
 
     await rm(join(context.home, "pr-chats.json"));
     const missing = await ask(context, 7, { source: { ...context.source, CODING_AGENT_BRIDGE_CODEX: join(context.directory, "missing.mjs") } });
     assert.deepEqual([missing.result, missing.reason], ["failed", "codex_not_found"]);
-  });
-});
-
-test("deletes only the chat noted for the pull request", async () => {
-  await lab(async (context) => {
-    assert.deepEqual(await remove(context, 7), { result: "none_noted", earlier_chat_may_remain: true });
-    await ask(context, 7);
-    await ask(context, 8);
-    const other = (await noted(context, 8)).chat_id;
-
-    assert.deepEqual(await remove(context, 7), { result: "deleted", earlier_chat_may_remain: null });
-    assert.deepEqual((await context.state()).chats, [other]);
-    const entry = await noted(context, 7);
-    assert.equal(entry.chat_id, null);
-    assert.ok(entry.deleted_at);
-    // Running again does not ask Codex again.
-    const before = (await context.calls()).length;
-    assert.deepEqual(await remove(context, 7), { result: "already_deleted", earlier_chat_may_remain: null });
-    assert.equal((await context.calls()).length, before);
-  });
-});
-
-test("reports a chat it could not delete and keeps its note", async () => {
-  await lab(async (context) => {
-    await ask(context, 7);
-    const id = (await noted(context, 7)).chat_id;
-    await context.behave({ delete: "fail" });
-    const result = await remove(context, 7);
-    assert.deepEqual(result, { result: "not_deleted", reason: "delete_failed", detail: "Error: failed to delete session", earlier_chat_may_remain: null });
-    assert.equal((await noted(context, 7)).chat_id, id);
-  });
-});
-
-test("ignores a note entry whose stored target does not match", async () => {
-  await lab(async (context) => {
-    await ask(context, 8);
-    const note = JSON.parse(await readFile(join(context.home, "pr-chats.json"), "utf8"));
-    // An entry filed under pull request 7 that says it belongs to 8.
-    note.pull_requests[`${REPOSITORY}#7`] = note.pull_requests[`${REPOSITORY}#8`];
-    await writeFile(join(context.home, "pr-chats.json"), JSON.stringify(note));
-    assert.equal(await noted(context, 7), null);
-    assert.deepEqual(await remove(context, 7), { result: "none_noted", earlier_chat_may_remain: true });
-    assert.equal((await context.state()).chats.length, 1);
-    assert.equal((await ask(context, 7)).mode, "new");
-    assert.equal((await context.state()).chats.length, 2);
   });
 });
 
@@ -945,7 +779,7 @@ test("tells when an answer names its own chat, and hides the id in the copy for 
   await lab(async (context) => {
     await context.setState({ chats: [], answer: "chat {chat_id}, {CHAT_ID}" });
     const temporary = await ask(context, 7);
-    const id = (await noted(context, 7)).chat_id;
+    const id = await lastChat(context);
     assert.deepEqual([temporary.mentions_chat, temporary.logged_message, temporary.last_message], [true, "chat <chat>, <chat>", `chat ${id}, ${id.toUpperCase()}`]);
     const project = await askProject(context, { create: true });
     assert.deepEqual([project.result, project.mentions_chat, project.logged_message], ["ok", true, "chat <chat>, <chat>"]);
@@ -991,14 +825,15 @@ test("close does nothing for a pull request that is not merged", async () => {
       temporary_chat: { result: "skipped" },
     });
     assert.equal((await context.calls()).length, before);
-    assert.match((await noted(context, 7)).chat_id, UUID);
+    assert.equal(await noted(context, 7), null);
   });
 });
 
-test("close reports to the project chat, deletes the temporary chat, and repeats neither", async () => {
+test("close reports once and never deletes a legacy chat", async () => {
   await lab(async (context) => {
     const { temporary, run } = await merged(context);
-    // That the user turned search on is for reviews, not for a report.
+    const legacy = { repository: REPOSITORY, number: 7, chat_id: temporary };
+    await writeFile(join(context.home, "pr-chats.json"), JSON.stringify({ version: 1, pull_requests: { [REPOSITORY + "#7"]: legacy } }));
     await writeFile(join(context.home, "settings.json"), JSON.stringify({ repositories: { [REPOSITORY]: { review_web_search: "enabled" } } }));
 
     const first = await run();
@@ -1007,27 +842,28 @@ test("close reports to the project chat, deletes the temporary chat, and repeats
       target: { repository: REPOSITORY, number: 7, merged: true, merge_commit_sha: "a".repeat(40) },
       result: "done",
       report: { result: "sent" },
-      temporary_chat: { result: "deleted", earlier_chat_may_remain: null },
+      temporary_chat: { result: "skipped" },
     });
     // The project chat is never deleted.
-    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
+    assert.deepEqual((await context.state()).chats, [temporary, PROJECT_CHAT]);
     const calls = await context.calls();
-    const report = calls.at(-2);
+    const report = calls.at(-1);
     assert.deepEqual(report.args.slice(-3), ["resume", PROJECT_CHAT, "-"]);
     // A report never searches, and carries no credential.
     assert.deepEqual(report.args.filter((value) => value.startsWith("web_search=")), ['web_search="disabled"']);
     assert.equal(report.input, `merged 7\n\n${searchNotice("disabled")}\n`);
     assert.ok(!report.env.map((name) => name.toUpperCase()).includes("GH_TOKEN"));
-    assert.deepEqual(calls.at(-1).args, ["delete", temporary, "--force"]);
+    assert.ok(calls.every((call) => call.args[0] !== "delete"));
+    assert.equal((await noted(context, 7)).chat_id, temporary);
     assert.ok(!JSON.stringify(first).includes(temporary) && !JSON.stringify(first).includes(PROJECT_CHAT));
 
     const second = await run();
-    assert.deepEqual([second.result, second.report.result, second.temporary_chat.result], ["done", "already_sent", "already_deleted"]);
+    assert.deepEqual([second.result, second.report.result, second.temporary_chat.result], ["done", "already_sent", "skipped"]);
     assert.equal((await context.calls()).length, calls.length);
   });
 });
 
-test("close still deletes when the report fails, and a second run only reports", async () => {
+test("close retries a failed report without touching review chats", async () => {
   await lab(async (context) => {
     await ask(context, 7);
     const reportFile = join(context.directory, "report.md");
@@ -1040,34 +876,17 @@ test("close still deletes when the report fails, and a second run only reports",
     const first = await close(pulls, { target: { owner: "example", repo: "project", number: 7 }, repository: null, reportFile }, options);
     assert.equal(first.result, "partial");
     assert.deepEqual([first.report.result, first.report.reason], ["failed", "chat_not_found"]);
-    assert.equal(first.temporary_chat.result, "deleted");
-    assert.deepEqual((await context.state()).chats, []);
+    assert.equal(first.temporary_chat.result, "skipped");
+    assert.equal((await context.state()).chats.length, 1);
     assert.equal((await context.calls()).filter(({ args }) => args[0] === "exec" && !args.includes("resume")).length, 1);
 
     await context.setState({ chats: [PROJECT_CHAT] });
     const before = (await context.calls()).length;
     const second = await close(pulls, { target: { number: 7 }, repository: { owner: "example", repo: "project" }, reportFile }, options);
-    assert.deepEqual([second.result, second.report.result, second.temporary_chat.result], ["done", "sent", "already_deleted"]);
+    assert.deepEqual([second.result, second.report.result, second.temporary_chat.result], ["done", "sent", "skipped"]);
     const added = (await context.calls()).slice(before);
     assert.equal(added.length, 1);
     assert.equal(added[0].args[0], "exec");
-  });
-});
-
-test("close without a noted chat reports and says that nothing was deleted", async () => {
-  await lab(async (context) => {
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
-    await context.setState({ chats: [PROJECT_CHAT, "12121212-3434-4565-8787-909090909090"] });
-    const reportFile = join(context.directory, "report.md");
-    await writeFile(reportFile, "merged 7\n");
-    const pulls = gh({ "repos/example/project/pulls/7": { merged: true, merge_commit_sha: "a".repeat(40) } });
-    const result = await close(pulls, { target: { number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
-    assert.deepEqual([result.result, result.report.result, result.temporary_chat.result], ["done", "sent", "none_noted"]);
-    // Nothing was looked up by name or title, and nothing was deleted.
-    assert.equal((await context.state()).chats.length, 2);
-    assert.ok(!(await context.calls()).some((call) => call.args[0] === "delete"));
-    // The report is kept, so a second run does not send it again.
-    assert.ok((await noted(context, 7)).reported_at);
   });
 });
 
@@ -1094,7 +913,7 @@ test("close rejects a missing or empty report and wrong arguments", async () => 
   });
 });
 
-// Makes every write of the note of temporary chats fail, while reads still work.
+// Makes every write of the note of reports fail, while reads still work.
 const blockNoteWrites = (context) => mkdir(join(context.home, `pr-chats.json.${process.pid}.tmp`));
 
 // Runs a module script in its own process and waits for it.
@@ -1116,15 +935,14 @@ const ASK_IN_PROCESS = `
 `;
 const chatsUrl = new URL("../../skills/dev-cycle/scripts/lib/chats.mjs", import.meta.url).href;
 
-test("first reviews of one pull request made at the same time share one chat", async () => {
+test("simultaneous reviews of one PR are serialized and start distinct chats", async () => {
   await lab(async (context) => {
     const codex = join(context.directory, "fake-codex.mjs");
     await Promise.all(Array.from({ length: 3 }, () => runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, "7"])));
     const calls = await context.calls();
-    assert.equal(calls.filter((call) => !call.args.includes("resume")).length, 1);
-    assert.equal(calls.filter((call) => call.args.includes("resume")).length, 2);
-    assert.deepEqual((await context.state()).chats, [(await noted(context, 7)).chat_id]);
-    assert.equal((await noted(context, 7)).earlier_chat_may_remain, false);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every((call) => !call.args.includes("resume")));
+    assert.equal(new Set((await context.state()).chats).size, 3);
   });
 });
 
@@ -1141,133 +959,80 @@ test("reviews of different pull requests made at the same time are all noted", a
         await runScript(ASK_IN_PROCESS, [chatsUrl, context.home, context.cwd, codex, String(number)]);
       }),
     );
-    const ids = [];
-    for (const number of [1, 2, 3, 4]) {
-      ids.push((await noted(context, number)).chat_id);
-    }
+    const ids = Object.keys(await stoppedChats(context));
     assert.equal(new Set(ids).size, 4);
   });
 });
 
 test("says so when a new chat was started but could not be noted", async () => {
   await lab(async (context) => {
-    await blockNoteWrites(context);
+    await blockStoppedNote(context);
     const result = await ask(context, 7);
     assert.deepEqual([result.result, result.mode, result.reason], ["failed", "new", "chat_not_noted"]);
-  });
-});
-
-test("never deletes a chat that is registered as a project chat", async () => {
-  await lab(async (context) => {
-    await ask(context, 7);
-    await writeProjectChat("example/other", PROJECT_CHAT, { home: context.home });
-    // A note of temporary chats that names the project chat, as after a hand edit.
-    const path = join(context.home, "pr-chats.json");
-    const note = JSON.parse(await readFile(path, "utf8"));
-    note.pull_requests[`${REPOSITORY}#7`].chat_id = PROJECT_CHAT;
-    await writeFile(path, JSON.stringify(note));
-    await context.setState({ chats: [PROJECT_CHAT] });
-
-    assert.deepEqual(await remove(context, 7), { result: "not_deleted", reason: "is_project_chat", earlier_chat_may_remain: null });
-    // When the registrations cannot be read, nothing is deleted either.
-    await writeFile(join(context.home, "project-chats.json"), "{ not json");
-    assert.deepEqual(await remove(context, 7), { result: "not_deleted", reason: "unreadable_note", earlier_chat_may_remain: null });
-    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
-    assert.ok(!(await context.calls()).some((call) => call.args[0] === "delete"));
   });
 });
 
 test("refuses to register a temporary chat as the project chat", async () => {
   await lab(async (context) => {
     await ask(context, 7);
-    const temporary = (await noted(context, 7)).chat_id;
+    const temporary = await lastChat(context);
     await assert.rejects(writeProjectChat(REPOSITORY, temporary, { home: context.home }), (error) => error instanceof RegistryError && error.code === "chat_is_temporary");
     await assert.rejects(writeProjectChat("example/other", temporary.toUpperCase(), { home: context.home }), (error) => error.code === "chat_is_temporary");
   });
 });
 
-test("close still deletes when Codex fails to take the report", async () => {
+test("close records no success when Codex fails to take the report", async () => {
   await lab(async (context) => {
     const { run } = await merged(context);
     await context.behave({ exec: "fail" });
     const result = await run();
-    assert.deepEqual([result.result, result.report.result, result.report.reason, result.temporary_chat.result], ["partial", "failed", "codex_failed", "deleted"]);
-    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
-    assert.equal((await noted(context, 7)).reported_at, undefined);
+    assert.deepEqual([result.result, result.report.result, result.report.reason, result.temporary_chat.result], ["partial", "failed", "codex_failed", "skipped"]);
+    assert.equal(await noted(context, 7), null);
   });
 });
 
-test("close finishes both steps and says so when neither can be noted", async () => {
+test("close says when a sent report cannot be noted", async () => {
   await lab(async (context) => {
     const { run } = await merged(context);
     await blockNoteWrites(context);
     const result = await run();
     assert.deepEqual(result.report, { result: "sent", noted: false });
-    assert.deepEqual(result.temporary_chat, { result: "deleted", noted: false, earlier_chat_may_remain: null });
+    assert.deepEqual(result.temporary_chat, { result: "skipped" });
     assert.equal(result.result, "done");
-    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
+    assert.equal((await context.state()).chats.length, 2);
   });
 });
 
-test("tells a chat that no longer exists apart, so that the caller can start a new one", async () => {
-  await lab(async (context) => {
-    await ask(context, 7);
-    const lost = (await noted(context, 7)).chat_id;
-    await context.setState({ chats: [] });
-
-    const missing = await ask(context, 7);
-    assert.deepEqual(plain(missing), {
-      result: "failed",
-      reason: "chat_not_found",
-      detail: "Error: thread/resume: thread/resume failed: no rollout found for thread id <chat> (code -32600)",
-      mode: "resumed",
-    });
-    // Nothing is started in its place until the caller asks for it.
-    assert.deepEqual((await context.state()).chats, []);
-    assert.equal((await noted(context, 7)).chat_id, lost);
-
-    const replaced = await ask(context, 7, { replace: true });
-    assert.deepEqual([replaced.result, replaced.mode], ["ok", "new"]);
-    assert.notEqual((await noted(context, 7)).chat_id, lost);
-  });
-});
-
-test("close runs made at the same time report once and delete once", async () => {
+test("close runs made at the same time report once", async () => {
   await lab(async (context) => {
     const { run, before } = await merged(context);
     const results = await Promise.all(Array.from({ length: 3 }, () => run({ lock: { pollMs: 10 } })));
     const calls = (await context.calls()).slice(before);
-    assert.deepEqual(calls.map((call) => (call.args.includes("resume") ? "report" : call.args[0])), ["report", "delete"]);
+    assert.deepEqual(calls.map((call) => call.args.includes("resume")), [true]);
     assert.deepEqual(results.map((result) => result.result), ["done", "done", "done"]);
     assert.deepEqual(
       results.map((result) => `${result.report.result} ${result.temporary_chat.result}`).sort(),
-      ["already_sent already_deleted", "already_sent already_deleted", "sent deleted"],
+      ["already_sent skipped", "already_sent skipped", "sent skipped"],
     );
-    assert.deepEqual((await context.state()).chats, [PROJECT_CHAT]);
+    assert.equal((await context.state()).chats.length, 2);
   });
 });
 
-test("close and delete do nothing while another run holds the pull request, and say so", async () => {
+test("close waits for the PR lock", async () => {
   await lab(async (context) => {
-    const { temporary, run, before } = await merged(context);
+    const { run, before } = await merged(context);
     const held = await withPullRequestLock(
       REPOSITORY,
       7,
       async () => {
         const result = await run({ lock: { waitMs: 0 } });
-        assert.deepEqual(
-          [result.result, result.report.result, result.report.reason, result.temporary_chat.result, result.temporary_chat.reason],
-          ["partial", "failed", "chat_busy", "not_deleted", "chat_busy"],
-        );
-        const removed = await deletePullRequestChat({ repository: REPOSITORY, number: 7, home: context.home, source: context.source, lock: { waitMs: 0 } });
-        assert.deepEqual(removed, { result: "not_deleted", reason: "chat_busy", detail: "another helper run is still working on this pull request", earlier_chat_may_remain: null });
+        assert.deepEqual([result.result, result.report.reason, result.temporary_chat.result], ["partial", "chat_busy", "skipped"]);
       },
       { home: context.home },
     );
     assert.equal(held.busy, false);
     assert.equal((await context.calls()).length, before);
-    const entry = await noted(context, 7);
-    assert.deepEqual([entry.chat_id, entry.reported_at, entry.deleted_at], [temporary, undefined, undefined]);
+    assert.equal(await noted(context, 7), null);
     // Once the other run is done, the same command does both steps.
     assert.equal((await run()).result, "done");
   });
@@ -1275,13 +1040,11 @@ test("close and delete do nothing while another run holds the pull request, and 
 
 test("does not accept an answer when Codex does not say which chat it resumed", async () => {
   await lab(async (context) => {
-    const { temporary, run } = await merged(context);
+    const { run } = await merged(context);
     await context.behave({ exec: "no_event" });
 
     const review = await ask(context, 7);
-    assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "resumed", "no_chat_id", undefined]);
-    assert.equal(review.detail, "Codex did not report which chat it resumed");
-    assert.equal((await noted(context, 7)).chat_id, temporary);
+    assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "new", "no_chat_id", undefined]);
 
     const project = await askProjectChat({ repository: REPOSITORY, request: "merged", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source });
     assert.deepEqual([project.result, project.reason, project.last_message], ["failed", "no_chat_id", undefined]);
@@ -1292,7 +1055,7 @@ test("does not accept an answer when Codex does not say which chat it resumed", 
     await register();
     const closed = await run();
     assert.deepEqual([closed.result, closed.report.result, closed.report.reason], ["partial", "failed", "no_chat_id"]);
-    assert.equal((await noted(context, 7)).reported_at, undefined);
+    assert.equal(await noted(context, 7), null);
     await context.behave({});
     assert.equal((await run()).report.reason, "chat_unsettled");
     await register();
@@ -1314,20 +1077,16 @@ test("does not accept the result of a run that was stopped for taking too long",
     };
 
     const review = await ask(context, 7, { run: inPlaceOfRun(stopped(temporary)) });
-    assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "resumed", "codex_timed_out", undefined]);
+    assert.deepEqual([review.result, review.mode, review.reason, review.last_message], ["failed", "new", "codex_timed_out", undefined]);
     assert.equal(review.detail, "stopped for taking too long");
 
     const project = await askProjectChat({ repository: REPOSITORY, request: "merged", search: "disabled", home: context.home, tmpRoot: context.tmpRoot, source: context.source, run: inPlaceOfRun(stopped(PROJECT_CHAT)) });
     assert.deepEqual([project.result, project.reason, project.last_message], ["failed", "codex_timed_out", undefined]);
 
-    const removed = await deletePullRequestChat({ repository: REPOSITORY, number: 7, home: context.home, source: context.source, run: stopped(null) });
-    assert.deepEqual([removed.result, removed.reason], ["not_deleted", "codex_timed_out"]);
-
     // Neither step of close is kept as done.
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
     const closed = await run({ run: inPlaceOfRun(stopped(PROJECT_CHAT)) });
-    assert.deepEqual([closed.result, closed.report.reason, closed.temporary_chat.reason], ["partial", "codex_timed_out", "codex_timed_out"]);
-    const entry = await noted(context, 7);
-    assert.deepEqual([entry.chat_id, entry.reported_at, entry.deleted_at], [temporary, undefined, undefined]);
+    assert.deepEqual([closed.result, closed.report.reason, closed.temporary_chat.result], ["partial", "codex_timed_out", "skipped"]);
+    assert.equal(await noted(context, 7), null);
   });
 });

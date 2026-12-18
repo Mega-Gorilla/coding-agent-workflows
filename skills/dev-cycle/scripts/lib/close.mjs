@@ -1,17 +1,14 @@
 // `close`: what follows a merge. The result of the merge is reported to the
-// project chat, and the temporary chat noted for the pull request is deleted.
+// project chat. No review chat is resumed, archived or deleted.
 // Without a registered project chat the report is left out: no chat is
 // started for it, and the next consistency check carries what was merged.
 // Whether one is registered is read in the turn of the project chat, so that
 // a report waits for a consistency check that is starting the first one, and
 // then goes to it.
-// The two steps are reported separately. A step that is done is kept in the
-// local note, so running the command again does only what is left. Both
-// steps run under the lock of the pull request: a second run that starts
-// meanwhile waits, and then finds in the note what the first one did.
+// Serialize with reviews and other reports and remember a successful send.
 
 import { readFile } from "node:fs/promises";
-import { askProjectChat, deleteNotedChat, keepInNote, withPullRequestLock } from "./chats.mjs";
+import { askProjectChat, keepInNote, withPullRequestLock } from "./chats.mjs";
 import { api, currentRepository } from "./gh.mjs";
 import { bridgeHome, readPullRequestChat } from "./registry.mjs";
 import { readModelChoice } from "./settings.mjs";
@@ -29,7 +26,7 @@ async function report({ name, number, text, home, now, launch, ask }) {
   }
   if (problem) {
     // The step could not be kept, so it would be repeated on every run.
-    return { result: "failed", reason: problem, detail: "the note of temporary chats exists but cannot be read" };
+    return { result: "failed", reason: problem, detail: "the note of reports exists but cannot be read" };
   }
   const skipped = { result: "skipped", reason: "not_registered" };
   // The project chat keeps to one model: moving it to another one for a
@@ -43,14 +40,13 @@ async function report({ name, number, text, home, now, launch, ask }) {
     return outcome.reason === skipped.reason ? skipped : { result: "failed", reason: outcome.reason, detail: outcome.detail };
   }
   // When the step cannot be kept, a second run would send the report again;
-  // `noted: false` says so. The deletion still follows.
+  // `noted: false` says so.
   const kept = await keepInNote(name, number, (current) => ({ ...current, reported_at: now().toISOString() }), { home });
   return kept ? { result: "sent" } : { result: "sent", noted: false };
 }
 
-// Returns the result of the two steps. Nothing is done unless GitHub says the
-// pull request is merged.
-export async function close(gh, { target, repository, reportFile }, { home = bridgeHome(), now = () => new Date(), ask = askProjectChat, remove = deleteNotedChat, lock = {}, ...launch } = {}) {
+// Nothing is done unless GitHub says the pull request is merged.
+export async function close(gh, { target, repository, reportFile }, { home = bridgeHome(), now = () => new Date(), ask = askProjectChat, lock = {}, ...launch } = {}) {
   let text;
   try {
     text = await readFile(reportFile, "utf8");
@@ -77,15 +73,11 @@ export async function close(gh, { target, repository, reportFile }, { home = bri
     };
   }
   const steps = async () => {
-    // A failed report does not stop the deletion: the next request to the
-    // project chat carries the merged pull requests anyway.
-    let reported;
     try {
-      reported = await report({ name, number: target.number, text, home, now, launch: { ...launch, lock }, ask });
+      return await report({ name, number: target.number, text, home, now, launch: { ...launch, lock }, ask });
     } catch (error) {
-      reported = { result: "failed", reason: "report_error", detail: String(error?.message ?? error).slice(0, 300) };
+      return { result: "failed", reason: "report_error", detail: String(error?.message ?? error).slice(0, 300) };
     }
-    return { reported, removed: await remove({ ...launch, repository: name, number: target.number, home, now }) };
   };
   const locked = await withPullRequestLock(name, target.number, steps, { home, lock });
   if (locked.busy) {
@@ -97,16 +89,16 @@ export async function close(gh, { target, repository, reportFile }, { home = bri
       target: { ...described, merge_commit_sha: pull.merge_commit_sha ?? null },
       result: "partial",
       report: { result: "failed", ...busy },
-      temporary_chat: { result: "not_deleted", ...busy },
+      temporary_chat: { result: "skipped" },
     };
   }
-  const { reported, removed } = locked.value;
-  const done = ["sent", "already_sent", "skipped"].includes(reported.result) && ["deleted", "already_deleted", "none_noted"].includes(removed.result);
+  const reported = locked.value;
+  const done = ["sent", "already_sent", "skipped"].includes(reported.result);
   return {
     schema: CLOSE_SCHEMA,
     target: { ...described, merge_commit_sha: pull.merge_commit_sha ?? null },
     result: done ? "done" : "partial",
     report: reported,
-    temporary_chat: removed,
+    temporary_chat: { result: "skipped" }, // Keep the v1 shape for earlier callers.
   };
 }
