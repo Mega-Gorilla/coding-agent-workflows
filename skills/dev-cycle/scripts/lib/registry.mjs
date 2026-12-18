@@ -1,6 +1,6 @@
 // Local notes track the registered project chat, reports after a merge, and
 // chats that must not be resumed. Legacy pull request ids are retained only
-// to refuse project registration. A code review never resumes any chat.
+// to refuse project registration and reuse. A code review never resumes any chat.
 // The last note lists chats that must not be asked again, and those
 // that are being asked. Losing that one alone means that such a chat may be
 // asked again. The notes live outside every working tree and are never
@@ -241,6 +241,15 @@ export async function readProjectChatId(repository, { home = bridgeHome() } = {}
   return projectChatEntry(repository, home);
 }
 
+// Restoring an old PR note can make an existing registration unsafe, even
+// when the note belongs to a different repository. Check again on resume.
+async function rejectLegacyReviewChat(home, id) {
+  const note = await readNoteForChange(home, PULL_REQUEST_NOTE);
+  if (Object.values(note?.pull_requests ?? {}).some((entry) => typeof entry?.chat_id === "string" && entry.chat_id.toLowerCase() === id)) {
+    throw new RegistryError("chat_is_temporary", "a legacy code review chat cannot be the project chat");
+  }
+}
+
 // Registers `chatId` as the project chat of `repository`. Returns { changed }.
 // Neither new nor legacy code-review chats may become project chats.
 // Registration is also refused for any chat in which
@@ -285,13 +294,10 @@ export async function writeProjectChat(repository, chatId, { home = bridgeHome()
         await writeStoppedChats(home, chats, normalized, null);
       }
     };
+    await rejectLegacyReviewChat(home, normalized);
     if (repositories[key]?.chat_id === normalized) {
       await settled();
       return { changed: false };
-    }
-    const temporary = await readNoteForChange(home, PULL_REQUEST_NOTE);
-    if (Object.values(temporary?.pull_requests ?? {}).some((entry) => typeof entry?.chat_id === "string" && entry.chat_id.toLowerCase() === normalized)) {
-      throw new RegistryError("chat_is_temporary", "this chat is noted as the temporary chat of a pull request and cannot be the project chat");
     }
     const next = changed(note, repositories, repository, { chat_id: normalized, registered_at: now().toISOString(), ...(replacing === undefined ? {} : { started_by_helper: true }) });
     await settled();
@@ -365,7 +371,7 @@ async function changeStoppedChat(chatId, change, { home }) {
   const id = chatId.toLowerCase();
   await changeNotes(home, async () => {
     const chats = stoppedChats(await readNoteForChange(home, STOPPED_NOTE));
-    const entry = change(whyStopped(chats, id));
+    const entry = await change(whyStopped(chats, id));
     if (entry !== undefined) {
       await writeStoppedChats(home, chats, id, entry);
     }
@@ -373,11 +379,13 @@ async function changeStoppedChat(chatId, change, { home }) {
 }
 
 // Why `chatId` must not be asked, or null: `chat_unsettled`,
-// `chat_saw_outside_tool`, or `unreadable_note`. In the last case nothing is
+// `chat_is_temporary`, `chat_saw_outside_tool`, or `unreadable_note`. In the last case nothing is
 // known about the chat, so it must not be asked either.
 export async function whyNotToAsk(chatId, { home = bridgeHome() } = {}) {
   try {
-    return whyStopped(stoppedChats(await readNoteForChange(home, STOPPED_NOTE)), chatId.toLowerCase());
+    const id = chatId.toLowerCase();
+    await rejectLegacyReviewChat(home, id);
+    return whyStopped(stoppedChats(await readNoteForChange(home, STOPPED_NOTE)), id);
   } catch (error) {
     if (error instanceof RegistryError) {
       return error.code;
@@ -398,7 +406,8 @@ export async function noteCodeReview(chatId, { home }) {
 // not known before its run, so for one that is not known to have run to its end
 // it is written after it.
 export async function noteAsking(chatId, { home = bridgeHome(), now = () => new Date() } = {}) {
-  const change = (why) => {
+  const change = async (why) => {
+    await rejectLegacyReviewChat(home, chatId.toLowerCase());
     if (why === "chat_is_temporary") {
       throw new RegistryError(why, "a code review chat cannot be resumed");
     }

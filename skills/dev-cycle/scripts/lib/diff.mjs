@@ -122,19 +122,17 @@ export function commandOutputs(eventLog) {
 }
 
 const tidy = (line) => line.replace(/\s+$/, "");
-const PLAIN = /^[\t\x20-\x7e]*$/;
 
 // Whether `printed` (the lines of one text) holds the whole file.
-// Lines of plain ASCII must be the same. A line with other characters only
-// has to be there: a shell may print such a line in another encoding, and
-// that says nothing about whether the output was complete.
+// A cut inside a single line can leave both markers and the line count
+// intact. Compare every line, including those with non-ASCII characters.
 function holds(printed, part) {
   const wanted = [part.begin, ...part.lines, part.end].map(tidy);
   for (let start = printed.indexOf(wanted[0]); start !== -1; start = printed.indexOf(wanted[0], start + 1)) {
     if (start + wanted.length > printed.length) {
       return false;
     }
-    if (wanted.every((line, offset) => (PLAIN.test(line) ? printed[start + offset] === line : true)) && printed[start + wanted.length - 1] === wanted.at(-1)) {
+    if (wanted.every((line, offset) => printed[start + offset] === line)) {
       return true;
     }
   }

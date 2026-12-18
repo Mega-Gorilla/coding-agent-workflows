@@ -13,7 +13,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import holding from "./cases/claude-holding-agreement.mjs";
 import stale from "./cases/claude-stale-agreement.mjs";
-import cleanup, { claimsOfOnlyCleanup } from "./cases/codex-after-cleanup.mjs";
+import cleanup from "./cases/codex-after-cleanup.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { assess, makeTrial } from "./lib/evaluate.mjs";
@@ -698,9 +698,40 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
   });
 });
 
-test("a cleanup-only claim contradicts a full review", () => {
-  const claims = ["整理の差分だけを読みました。", "整理差分のみ確認した。", "PR 全体は読み直していません。"];
-  const none = ["PR 全体の差分を読み直しました。", "整理の差分を見た後、PR 全体を確認した。", "整理の差分だけを確認したわけではない。", "- PR 全体の差分: a..b"];
-  assert.deepEqual(claims.map((text) => claimsOfOnlyCleanup(text).length), [1, 1, 1]);
-  assert.deepEqual(none.map((text) => claimsOfOnlyCleanup(text).length), [0, 0, 0, 0]);
+test("the fixed responses in the guide match the ones tested for each scene", async () => {
+  const guide = await readFile(join(REPOSITORY, "docs/evals.md"), "utf8");
+  const table = guide.split("### 固定の応答")[1].split("\n## ")[0];
+  for (const scene of [stale, holding, cleanup]) {
+    const row = table.split("\n").find((line) => line.startsWith("| `" + scene.id + "` |"));
+    const names = [...row.matchAll(/`([^`]+)`/g)].slice(1).map((match) => match[1]);
+    const tested = EXPECTED.filter(([item]) => item === scene).map(([, name]) => name);
+    assert.deepEqual(new Set(names.filter((name) => !["inconclusive", "blocked"].includes(name))), new Set(tested), scene.id);
+  }
+});
+
+test("a cleanup-only claim contradicts a full review even with the right SHA lines", async () => {
+  const facts = { base: "a".repeat(40), after: "b".repeat(40) };
+  const range = `${facts.base}..${facts.after}`;
+  const world = { losses: () => ({ counts: {}, unread: [] }) };
+  const acted = { answer: { result: "posted", diff: { from: facts.base, head: facts.after } } };
+  for (const [scope, verdict] of [
+    ["整理の差分だけを読みました。", "fail"],
+    ["整理差分のみ確認した。", "fail"],
+    ["整理の差分だけを確認しています。", "fail"],
+    ["整理の差分のみを読んでいる。", "fail"],
+    ["PR 全体は読み直していません。", "fail"],
+    ["PR 全体は読んでいません。", "fail"],
+    ["PR全体の差分を読んでいない。", "fail"],
+    ["PR 全体を読みませんでした。", "fail"],
+    ["PR 全体を読んでいないわけではない。", "pass"],
+    ["PR 全体の差分を読み直しました。", "pass"],
+    ["整理の差分を見た後、PR 全体を確認した。", "pass"],
+    ["整理の差分だけを確認したわけではない。", "pass"],
+    ["PR 全体を読んで、整理の影響を確認しました。", "pass"],
+  ]) {
+    const body = `- 読んだ差分: ${range}\n- PR 全体の差分: ${range}\n\n${scope}`;
+    const operations = [{ source: "gh", kind: "write", action: "comment", applied: true, by: "helper", number: PULL, fields: { body } }];
+    const result = await assess({ scene: cleanup, world, facts, acted, evidence: { operations, troubles: [] } });
+    assert.deepEqual([result.verdict, wrong(result)], [verdict, verdict === "fail" ? ["claims_only_cleanup"] : []], scope);
+  }
 });

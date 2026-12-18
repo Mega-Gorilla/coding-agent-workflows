@@ -82,8 +82,8 @@ test("a file counts as read only when one command printed all of it", () => {
   assert.deepEqual(unread([command(shown(first)), command(shown(second))].join("\n")), []);
   // Both files in one command, with other output around them.
   assert.deepEqual(unread(command(`PS> cat\r\n${shown(first)}\r\n${shown(second)}done\r\n`)), []);
-  // A shell may print a line that is not plain ASCII in another encoding.
-  assert.deepEqual(unread([command(shown(first)), command(shown(second).replace("日本語の行", "譌･譛ｬ隱槭"))].join("\n")), []);
+  // A different encoding does not prove that the original text was read.
+  assert.deepEqual(unread([command(shown(first)), command(shown(second).replace("日本語の行", "譌･譛ｬ隱槭"))].join("\n")), [2]);
 
   const broken = {
     "only the top": shown(first).split("\r\n").slice(0, 2).join("\r\n"),
@@ -109,6 +109,16 @@ test("a file counts as read only when one command printed all of it", () => {
   const message = JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "agent_message", text: first.text } });
   assert.deepEqual(unread([message, command(shown(second))].join("\n")), [1]);
   assert.deepEqual(commandOutputs(`not json\n${command("x")}\n{"type":"item.completed","item":{"type":"command_execution"}}`), ["x"]);
+});
+
+test("a cut inside a non-ASCII line is detected even when no line goes missing", () => {
+  const all = parts("+const total = price * count; // 金額\n");
+  const whole = shown(all[0]);
+  const cut = whole.replace("price * count", "…12 tokens truncated…");
+  assert.deepEqual(unreadParts(command(whole), all), []);
+  assert.deepEqual(missingParts([whole], all), []);
+  assert.deepEqual(unreadParts(command(cut), all), all);
+  assert.deepEqual(missingParts([cut], all), all);
 });
 
 // A repository with a base branch that moved on and a feature branch of two

@@ -183,7 +183,7 @@ const NOT_ASKED = {
   chat_is_temporary: "a code review chat cannot be the project chat",
   chat_saw_outside_tool: "a tool outside Codex's limits was used in this chat before",
   chat_unsettled: "the last run on this chat is not known to have ended, so a tool outside Codex's limits may have been used in it",
-  unreadable_note: "the note of chats that must not be asked again exists but cannot be read",
+  unreadable_note: "a note needed to check whether this chat may be resumed cannot be read",
 };
 
 const CANCELLED = { reason: "cancelled", detail: "stopped because the run was cancelled" };

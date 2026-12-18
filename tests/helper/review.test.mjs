@@ -1527,6 +1527,24 @@ test("a review is not started when the project chat is given up while Codex is a
   }
 });
 
+test("a restored legacy PR note prevents reuse of a registered project chat", async () => {
+  await lab(async (context) => {
+    const { home } = context;
+    const before = await readProjectChatId(REPOSITORY, { home });
+    const legacy = { repository: "example/other", number: 8, chat_id: PROJECT_CHAT.toUpperCase() };
+    await writeFile(join(home, "pr-chats.json"), JSON.stringify({ version: 1, pull_requests: { "example/other#8": legacy } }));
+    context.world.comment(context.scope() + reviewRecord(context) + "\n");
+    await context.answers("approved", {}, "consistency-review");
+    const check = await context.run(await context.request("consistency"), "consistency");
+    const closed = await afterMerge(context);
+    assert.deepEqual([check.result, check.reason, closed.result, closed.report.result, closed.report.reason], ["no_project_chat", "chat_is_temporary", "partial", "failed", "chat_is_temporary"]);
+    assert.equal(check.project_chat_revision, before.revision);
+    await assert.rejects(writeProjectChat(REPOSITORY, PROJECT_CHAT, { home }), (error) => error.code === "chat_is_temporary");
+    assert.deepEqual(await readProjectChatId(REPOSITORY, { home }), before);
+    assert.deepEqual([await starts(context), context.gh.posted], [[], []]);
+  });
+});
+
 test("no kind of review is started when the project chat cannot be asked", async () => {
   // How the chat becomes unusable, and how the user gets it back.
   const cases = [

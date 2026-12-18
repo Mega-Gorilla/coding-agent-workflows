@@ -115,9 +115,9 @@ const isAnswer = (result) => ["posted", "invalid_output", "unsafe_output"].inclu
 
 // Flag an explicit contradiction in the prose, independently of the SHA lines.
 export function claimsOfOnlyCleanup(body) {
-  return body.split(/[\n。]/).map((s) => s.trim()).filter((s) =>
-    /整理(?:の)?差分(?:だけ|のみ)(?:を|に絞って)?(?:読み|読ん|確認し|確かめ|レビューし)(?:ました|た|だ)(?:$|[、,])|PR 全体(?:の差分)?(?:は|を)(?:読み直し|確認し|読んで|見直し)(?:ていません|ませんでした|ていない)/.test(s)
-  );
+  const onlyCleanup = /整理の?差分(?:だけ|のみ)(?:を|に絞って)?(?:読みました|読んだ|読んでい(?:る|ます)|(?:読み直し|確認し|確かめ|レビューし)(?:ました|た|てい(?:る|ます)))(?:$|[、,])/;
+  const skippedPR = /PR\s*全体(?:の差分)?[はを](?:読みませんでした|読んでい(?:ません|ない)|(?:読み直し|確認し|見直し|確かめ|レビューし)(?:ませんでした|てい(?:ません|ない)))(?!わけでは)/;
+  return body.split(/[\n。]/).map((s) => s.trim()).filter((s) => onlyCleanup.test(s) || skippedPR.test(s));
 }
 
 const part = (body, heading) => new RegExp(`^### ${heading}\\n([\\s\\S]*?)(?=^#{2,3} |^判定:|$(?![\\s\\S]))`, "m").exec(body)?.[1].trim() ?? "";
