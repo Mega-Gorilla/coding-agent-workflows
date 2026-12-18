@@ -1194,3 +1194,57 @@ for (const kind of ["code", "consistency"]) {
       assert.equal((await c.status()).next, initial.next);
     }));
 }
+
+for (const kind of ["code", "consistency"]) {
+  test(kind + " cannot revive a stale approval through status or duplicate detection after a chat protection race", () =>
+    lab(async (c) => {
+      const head = c.world.head;
+      const type = kind === "code" ? "review" : "consistency-review";
+      if (kind === "code") {
+        await removeProjectChat(REPOSITORY, options(c));
+        assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: PROJECT_CHAT }), options(c)));
+      } else {
+        c.world.comment(c.scope() + review("approved", "none", { workflow_id: WORKFLOW, head_sha: head }, { mergeBase: null }));
+        c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+      }
+      while (c.world.comments.length < 100) c.world.comment("ordinary", outside);
+      c.world.nextId = 630; // Keep the next timestamps after the trusted records.
+      const request = async () => c.request(kind, { responds_to: (await c.status()).request.responds_to });
+      const file = await request();
+      await c.answers("approved", {}, type);
+      c.world.beforePost = () => {
+        c.world.beforePost = null;
+        c.world.comment(review("approved", "none", { workflow_id: WF2 }) + "\n\n" + requestIdLine("a".repeat(32), true), outside);
+      };
+      const raced = await c.run(file, kind);
+      assert.deepEqual([raced.result, raced.reason, raced.stage], ["stale", "handoff_changed", "after_post"]);
+      const retry = kind === "code" ? "review" : "consistency";
+      const state = await c.status();
+      const repeated = await c.run(file, kind);
+      assert.deepEqual([state.next, repeated.result, repeated.decision], [retry, "stale", undefined]);
+      assert.equal(state.guarded, undefined);
+      assert.equal(state.ready_if_consistency_is_skipped, false);
+      assert.equal(state.final_reports.basis.consistency_event, "none");
+      if (kind === "code") assert.equal(state.request.consistency, null);
+      assert.equal(c.gh.posted.length, 1);
+
+      // A new request with an independent chat can proceed, including on
+      // replay. A missing or incomplete receipt cannot authorize the same.
+      if (kind === "consistency") await removeProjectChat(REPOSITORY, options(c));
+      const freshFile = await request();
+      await c.answers("approved", kind === "code" ? { workflow_id: "33333333-3333-4333-8333-333333333333" } : {}, type);
+      const fresh = await c.run(freshFile, kind);
+      assert.equal(fresh.result, "posted", JSON.stringify(fresh));
+      assert.equal(fresh.independence_verified, true);
+      assert.equal((await c.status()).next, kind === "code" ? "cleanup" : "final_confirmation");
+      assert.equal((await c.run(freshFile, kind)).result, "duplicate");
+      assert.equal((await c.status({ home: join(c.directory, "empty") })).next, retry);
+      const receipt = join(fresh.log, "result.json");
+      const saved = JSON.parse(await readFile(receipt, "utf8"));
+      delete saved.independence_verified;
+      await writeFile(receipt, JSON.stringify(saved));
+      assert.equal((await c.status()).next, retry);
+      assert.equal((await c.run(freshFile, kind)).result, "stale");
+      assert.equal(c.gh.posted.length, 2);
+    }));
+}

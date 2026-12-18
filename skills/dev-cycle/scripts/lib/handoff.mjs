@@ -6,6 +6,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseMarkers } from "./markers.mjs";
+import { requiresIndependentChats } from "./status.mjs";
 
 const incomplete = ({ problem }) => ["events_truncated", "not_an_issue_version", "repeated_user_request",
   "user_request_result_without_request", "user_request_result_mismatch"].includes(problem);
@@ -82,10 +83,12 @@ export async function handoffState(read, readIssue) {
 // An interrupted post can look like an approval on GitHub. Its request ID
 // identifies it even after an implementer switch. A log can only corroborate
 // a trusted decision, never supply one. Losing it requires a fresh review.
-async function witnessed(home, status, record, kind) {
-  if (!record?.guarded || record.decision !== "approved") return true;
+async function witnessed(home, status, record, kind, protectChats) {
+  // A regular helper approval can race a change in chat protection.
+  // Check the receipt even when the PR needs no handoff digest.
+  if (!record?.request_id || record.decision !== "approved" || !(record.guarded || protectChats)) return true;
   const { target, handoff } = status;
-  if (!handoff || record.head_sha !== target.head_sha) return false;
+  if ((record.guarded && !handoff) || record.head_sha !== target.head_sha) return false;
   const logs = join(home, "logs");
   const suffix = "-" + kind + "-" + target.number + "-" + record.request_id.slice(0, 8) + "-";
   const entries = await readdir(logs, { withFileTypes: true }).catch(() => []);
@@ -95,7 +98,8 @@ async function witnessed(home, status, record, kind) {
       const run = JSON.parse(await readFile(join(logs, entry.name, "result.json"), "utf8"));
       if (run.kind === kind && run.result === "posted" && run.decision === record.decision &&
           run.workflow_id === record.workflow_id && run.request_id === record.request_id &&
-          run.comment?.id === record.event && run.handoff_sha === handoff.sha && run.independence_verified === true &&
+          run.comment?.id === record.event && run.independence_verified === true &&
+          (!record.guarded || run.handoff_sha === handoff.sha) &&
           run.target?.repository?.toLowerCase() === target.repository.toLowerCase() &&
           run.target.number === target.number && run.target.head_sha === target.head_sha &&
           (kind === "code" ? run.diff?.merge_base === target.merge_base_sha :
@@ -111,16 +115,19 @@ async function witnessed(home, status, record, kind) {
 // the comment we just posted: its own result cannot exist yet.
 export async function checkHandoff(read, readIssue, home) {
   const { status } = read;
-  if (!status.guarded || status.target.state !== "open") return;
-  status.handoff = await handoffState(read, readIssue);
-  const code = await witnessed(home, status, status.review.latest, "code");
-  const check = await witnessed(home, status, status.consistency.record, "consistency");
-  if (status.handoff && code && check) return;
+  if (status.target.state !== "open") return;
+  const protectChats = requiresIndependentChats(read.snapshot);
+  if (!status.guarded && !protectChats) return;
+  if (status.guarded) status.handoff = await handoffState(read, readIssue);
+  const handoffBlocked = status.handoff === null;
+  const code = await witnessed(home, status, status.review.latest, "code", protectChats);
+  const check = await witnessed(home, status, status.consistency.record, "consistency", protectChats);
+  if (!handoffBlocked && code && check) return;
 
   const reports = status.final_reports;
   reports.outdated.push(...reports.current);
   reports.current = [];
-  if (!code || !status.handoff) {
+  if (!code || handoffBlocked) {
     reports.basis.review_event = null;
     status.request.consistency = null;
   }
@@ -130,7 +137,7 @@ export async function checkHandoff(read, readIssue, home) {
     status.consistency.valid = false;
     status.consistency.reason = "handoff_unverified";
   }
-  if (!status.handoff) {
+  if (handoffBlocked) {
     if (status.state !== "stopped") {
       status.state_without_stop = status.state;
       status.state_reasons = [];

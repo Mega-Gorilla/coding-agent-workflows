@@ -305,6 +305,18 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return answer("no_project_chat", { reason: projectChat.problem });
   }
 
+  // A replay is not another way to accept an approval that status
+  // rejected. Only the currently verified answer can authorize progress.
+  const duplicate = (existing, { snapshot, status }, stage) => {
+    if (existing.data.decision === "approved" && (existing.guarded || requiresIndependentChats(snapshot))) {
+      const verified = kind === "code"
+        ? status.request.consistency && status.review.latest?.event
+        : status.consistency.valid && status.consistency.record?.event;
+      if (verified !== existing.event.id) return ["stale", { reason: "handoff_changed", stage }];
+    }
+    return ["duplicate", described(existing)];
+  };
+
   // Compares the request with what GitHub says now: the versions, and the
   // records the request was written from. Returns null while the request
   // still fits, or the result to give instead. It is asked twice, before
@@ -335,9 +347,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
-    if (existing) {
-      return ["duplicate", described(existing)];
-    }
+    if (existing) return duplicate(existing, { snapshot, status }, stage);
     // The header must say what GitHub says now. Otherwise the request was
     // written before something changed: a review arrived, or a trusted post.
     const expected = status.request[kind];
@@ -583,7 +593,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
     const about = {
       ...(handoff ? { handoff_sha: handoff.sha } : {}),
-      ...(requireIndependent ? { independence_verified: asked.independenceVerified === true } : {}),
+      ...(requireIndependent || asked.independenceVerified ? { independence_verified: asked.independenceVerified === true } : {}),
       chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used },
     };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.logged_message ?? asked.last_message, result });
@@ -671,11 +681,17 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let outside;
     try {
       const again = await read();
+      first = answerTo(again.snapshot, id);
+      if (first && first.event.id !== mine.id) {
+        // Another request finished first. Check its evidence, not ours.
+        await checkHandoff(again, readLinkedIssue, home);
+        const [result, details] = duplicate(first, again, "after_post");
+        return done(result, { ...details, superseded_comment: mine });
+      }
       // Compare the guard even when we started without one. Our own
       // receipt is not on disk yet, so only re-read the handoff inputs.
       if (handoff && again.status.guarded) again.status.handoff = await handoffState(again, readLinkedIssue);
       handoffChanged = !sameHandoff(handoff, requireIndependent, again);
-      first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
       outside = request.outside_decision !== latest.outside_decision;
@@ -688,9 +704,6 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         return done("failed", { reason: "post_not_verified", detail: error.message, comment: mine });
       }
       throw error;
-    }
-    if (first && first.event.id !== mine.id) {
-      return done("duplicate", { ...described(first), superseded_comment: mine });
     }
     if (!stored || comparable(stored.body) !== comparable(body)) {
       return done("failed", { reason: "post_not_verified", comment: mine });
