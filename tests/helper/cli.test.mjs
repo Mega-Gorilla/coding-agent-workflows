@@ -140,6 +140,25 @@ test("reads every page of a long comment list", async () => {
   assert.equal(result.review.latest.event, "issue_comment:2000");
 });
 
+for (const endpoint of ["issues/7/comments", "pulls/7/reviews", "pulls/7/comments"]) {
+  test("a page boundary edit must settle even at the same timestamp: " + endpoint, async () => {
+    const items = Array.from({ length: 100 }, (_, i) => comment(i + 1, "note"));
+    const path = REPO + "/" + endpoint;
+    const changing = (read) => [{ ...items[0], body: "revision " + read }, ...items.slice(1)];
+    const gh = fakeGh(routes([], { [path]: changing }));
+    await assert.rejects(run(gh), { code: "changed_while_reading" });
+    assert.equal(gh.calls.filter((call) => call.endsWith(path + "?per_page=100&page=1")).length, 3);
+  });
+}
+
+test("a short discussion needs only one page and a repeated ID cannot confirm a long one", async () => {
+  const items = Array.from({ length: 99 }, (_, i) => comment(i + 1, "note"));
+  const gh = fakeGh(routes(items));
+  await run(gh);
+  assert.equal(gh.calls.filter((call) => call.includes("issues/7/comments?")).length, 1);
+  await assert.rejects(run(fakeGh(routes([...items, items[0]]))), { code: "changed_while_reading" });
+});
+
 test("an edited comment is found through the edit lookup, and through timestamps when the lookup fails", async () => {
   const edited = await run(fakeGh({ ...routes([comment(1, review("approved"))]), edited: ["IC_1"] }));
   assert.equal(edited.state, "waiting_review");

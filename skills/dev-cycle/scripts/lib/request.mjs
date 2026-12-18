@@ -11,6 +11,7 @@
 // request that was already answered.
 
 import { createHash } from "node:crypto";
+import { withoutFences } from "./markers.mjs";
 import { UsageError } from "./target.mjs";
 
 // The kinds of request, and the record that the answer to each must carry.
@@ -32,7 +33,7 @@ const CARRIED = /^(F[1-9][0-9]*)=((?:issue_comment|pull_review|review_comment):[
 // "F7=issue_comment:123/F2", which gives the finding F2 of that post the ID F7
 // in this request. Returns [{ id, event, from }], or null when the value is
 // not such a list, or names an ID or a finding twice.
-function carriedFindings(value) {
+export function carriedFindings(value) {
   if (value === "none") {
     return [];
   }
@@ -46,6 +47,7 @@ function carriedFindings(value) {
 }
 
 const FIELDS = {
+  handoff_sha: (value) => (/^[0-9a-f]{64}$/.test(value) ? null : "must be a lowercase SHA-256 digest"),
   kind: (value) => (value in KINDS ? null : `must be one of ${Object.keys(KINDS).join(", ")}`),
   head_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
   base_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
@@ -69,7 +71,7 @@ const REQUIRED = {
   consistency: ["kind", "head_sha", "base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
 };
 // Fields a request may leave out. Without `carried_findings`, it carries none.
-const OPTIONAL = ["carried_findings"];
+const OPTIONAL = ["carried_findings", "handoff_sha"];
 
 // A file saved by a Windows editor may start with a byte order mark.
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -129,6 +131,7 @@ export function parseRequest(text) {
   }
   return {
     kind: data.kind,
+    ...(data.handoff_sha ? { handoff_sha: data.handoff_sha } : {}),
     head_sha: data.head_sha,
     base_sha: data.base_sha ?? null,
     merge_base_sha: data.merge_base_sha ?? null,
@@ -149,10 +152,12 @@ export function parseRequest(text) {
 // one answered before. With the newest review of the same kind before it, so
 // is one needed after the base branch went back: the review about the other
 // base came in between.
-export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside }) {
+export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside, handoff_sha, guarded = Boolean(handoff_sha) }) {
   const parts = [kind, `${repository.toLowerCase()}#${number}`, workflow, head, base ?? "-", respondsTo];
   const third = mergeBase !== null || previousReview !== null;
-  parts.unshift(`coding-agent-request:${third ? "v3" : outside === undefined ? "v1" : "v2"}`);
+  // V4 distinguishes a protected request without publishing the digest.
+  // GitHub alone still identifies the request if a log is lost.
+  parts.unshift(`coding-agent-request:${guarded ? "v4" : third ? "v3" : outside === undefined ? "v1" : "v2"}`);
   if (outside !== undefined) {
     parts.push(outside);
   }
@@ -165,20 +170,51 @@ export function requestId({ repository, number, kind, head_sha: head, base_sha: 
   return createHash("sha256").update(parts.join("\n")).digest("hex").slice(0, 32);
 }
 
-// The line the helper adds below the answer it posts. It is one line on
-// purpose: the multi-line records of the protocol are not affected by it, and
-// a comment still holds exactly one record.
-export const requestIdLine = (id) => `<!-- coding-agent-request-id:v1 ${id} -->`;
+// Keep the final ID readable by older helpers. They cannot verify a v4
+// digest, so they request another review. A separate flag survives races
+// that prevent recomputing that digest. Neither line is a protocol record.
+const GUARD_LINE = "<!-- coding-agent-request-id:guarded -->";
+export function requestIdLine(id, guarded = false) {
+  const last = `<!-- coding-agent-request-id:v1 ${id} -->`;
+  return guarded ? `${GUARD_LINE}\n${last}` : last;
+}
 
-const ID_LINE = /^<!-- coding-agent-request-id:v1 ([0-9a-f]{32}) -->$/;
+const ID_PREFIX = /^<!-- coding-agent-request-id:v([12]) ([0-9a-f]{32}) -->/;
 const ANY_ID_LINE = /<!--\s*coding-agent-request-id\b/i;
 
-// The request identifier of a posted comment: the one on its last line, or
-// null. Only the last line counts, because that is where the helper puts it.
-export function postedRequestId(body) {
+// Only an exact final line can identify a decision or a duplicate. Keep
+// reading this line even if the model left a fence open above the footer.
+export function postedRequest(body) {
   const lines = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd().split("\n");
-  return ID_LINE.exec(lines.at(-1) ?? "")?.[1] ?? null;
+  const last = lines.at(-1);
+  const match = ID_PREFIX.exec(last);
+  if (match?.[0] !== last) return null;
+  return { id: match[2], guarded: match[1] === "2" || lines.at(-2) === GUARD_LINE };
 }
+
+// A fence can be closed by a later edit. Keep all candidate IDs for
+// restrictions, but never treat an example as an authenticated receipt.
+export function requestFooters(body) {
+  const text = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd();
+  const lines = text.split("\n");
+  const visible = withoutFences(text).split("\n");
+  const receipt = visible.at(-1) ? postedRequest(text) : null;
+  const ids = new Set();
+  let guarded = false;
+  let displaced = false;
+  let outside = false;
+  for (const [i, line] of lines.entries()) {
+    const match = ID_PREFIX.exec(line);
+    if (!match) continue;
+    ids.add(match[2]);
+    guarded ||= match[1] === "2" || lines[i - 1] === GUARD_LINE;
+    outside ||= Boolean(visible[i]);
+    displaced ||= !receipt || i !== lines.length - 1;
+  }
+  return { receipt, ids, guarded, displaced, fencedOnly: ids.size > 0 && !outside };
+}
+
+export const postedRequestId = (body) => postedRequest(body)?.id ?? null;
 
 // Whether a text mentions a request identifier line anywhere. An answer from
 // Codex must not: the line is added by the helper alone.

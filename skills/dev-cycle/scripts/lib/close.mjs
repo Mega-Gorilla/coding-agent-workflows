@@ -14,6 +14,8 @@ import { readFile } from "node:fs/promises";
 import { askProjectChat, deleteNotedChat, keepInNote, withPullRequestLock } from "./chats.mjs";
 import { api, currentRepository } from "./gh.mjs";
 import { bridgeHome, readPullRequestChat } from "./registry.mjs";
+import { collectDiscussion } from "./snapshot.mjs";
+import { chatEvidence } from "./handoff.mjs";
 import { readModelChoice } from "./settings.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
@@ -77,15 +79,22 @@ export async function close(gh, { target, repository, reportFile }, { home = bri
     };
   }
   const steps = async () => {
+    // Another installation may have only pre-handoff registrations. Read
+    // the PR under its lock before either step, including on a retry.
+    // Even when the implementer already requires independent chats, an
+    // unstable discussion must postpone both operations.
+    const discussion = await collectDiscussion(gh, name, target.number);
+    const requireIndependent = Boolean(launch.implementer) || (await chatEvidence(discussion, home)).protectChats;
+    const guardedLaunch = { ...launch, requireIndependent };
     // A failed report does not stop the deletion: the next request to the
     // project chat carries the merged pull requests anyway.
     let reported;
     try {
-      reported = await report({ name, number: target.number, text, home, now, launch: { ...launch, lock }, ask });
+      reported = await report({ name, number: target.number, text, home, now, launch: { ...guardedLaunch, lock }, ask });
     } catch (error) {
       reported = { result: "failed", reason: "report_error", detail: String(error?.message ?? error).slice(0, 300) };
     }
-    return { reported, removed: await remove({ ...launch, repository: name, number: target.number, home, now }) };
+    return { reported, removed: await remove({ ...guardedLaunch, repository: name, number: target.number, home, now }) };
   };
   const locked = await withPullRequestLock(name, target.number, steps, { home, lock });
   if (locked.busy) {

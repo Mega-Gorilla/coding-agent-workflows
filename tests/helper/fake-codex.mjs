@@ -116,7 +116,7 @@ function recordFile(id) {
     return null;
   }
   if (!existsSync(file)) {
-    writeFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id } })}\n`);
+    writeFileSync(file, `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id, source: "exec" } })}\n`);
   }
   return file;
 }

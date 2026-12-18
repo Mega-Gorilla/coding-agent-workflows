@@ -3,8 +3,8 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
-import { KINDS, postedRequestId, requestId } from "./request.mjs";
+import { CARRIED_LINE, isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase, statedValue } from "./markers.mjs";
+import { carriedFindings, KINDS, requestFooters, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
@@ -69,7 +69,7 @@ function reference(record) {
   if (!record) {
     return null;
   }
-  return { event: record.event.id, created_at: record.event.created_at, ...(record.request_id ? { request_id: record.request_id } : {}), ...record.data };
+  return { event: record.event.id, created_at: record.event.created_at, ...(record.request_id ? { request_id: record.request_id } : {}), ...(record.guarded ? { guarded: true } : {}), ...record.data };
 }
 
 // The records that answer a request made through the helper.
@@ -104,7 +104,7 @@ function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body) {
+function possibleRequestIds(snapshot, marker, before, body, guarded = false) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
@@ -118,11 +118,11 @@ function possibleRequestIds(snapshot, marker, before, body) {
       workflow_id: workflow,
       responds_to: before.responds_to,
     };
-    const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
+    const ids = guarded ? [] : [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
     if (kind === "consistency") {
-      return [requestId({ ...fields, outside_decision: before.outside_decision, previous_review: before.previous_check }), ...ids];
+      return [requestId({ ...fields, guarded, outside_decision: before.outside_decision, previous_review: before.previous_check }), ...ids];
     }
-    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
+    return mergeBase === null ? ids : [requestId({ ...fields, guarded, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
   });
 }
 
@@ -135,6 +135,8 @@ function readRecords(snapshot) {
   // Answers the helper posted whose request is not the one the records before
   // them give. They are not used, but they were decisions all the same.
   const unverified = [];
+  let protectedPost = false;
+  let protectChats = false;
   const answered = new Set();
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
@@ -150,7 +152,37 @@ function readRecords(snapshot) {
     const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
     const before = { ...basis };
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
-    const posted = decides ? postedRequestId(event.body) : null;
+    const footers = decides ? requestFooters(event.body) : null;
+    const receipt = footers?.receipt;
+    const posted = receipt?.id ?? null;
+    // A former reviewer can lose push access. A protected receipt can
+    // only restrict chat use, never make the decision trusted. Also
+    // recognize a pilot ID without a flag while it still matches.
+    const guardedIds = footers?.ids.size && markers.length === 1 && markers[0].valid
+      ? possibleRequestIds(snapshot, markers[0], before, event.body, true) : [];
+    const guardedId = guardedIds.includes(posted);
+    const matchesGuard = guardedIds.some((id) => footers.ids.has(id));
+    if (footers?.guarded || matchesGuard) protectChats = true;
+    // A fenced ID could be an example OR an old helper footer. Preserve
+    // outside objections that only open findings. No ambiguous post can
+    // authorize a resolution, an approval or the use of an old chat.
+    const [candidate] = markers;
+    const onlyNewFindings = footers?.fencedOnly && !reasons.length && markers.length === 1 && candidate.valid &&
+      candidate.data.decision === "changes_requested" && !matchesGuard &&
+      parseStatusList(candidate.data.finding_statuses).every(({ status }) => status === "open");
+    if (footers?.displaced && !onlyNewFindings && !reasons.length) {
+      // We cannot attribute this post to the helper. It can interrupt an
+      // in-flight request even though it cannot settle a single finding.
+      basis.outside_decision = event.id;
+      decisions.push({ event: event.id, by_helper: false, used: false });
+      reasons.push("misplaced_request");
+      if (markers.length === 1 && candidate.valid) unverified.push({ type: candidate.type, data: candidate.data, event });
+    }
+    // A failed permission lookup must not unprotect the PR. The decision
+    // itself still needs all trust and request checks below.
+    if (footers?.guarded && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
+      protectedPost = true;
+    }
     if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
         basis.responds_to = event.id;
@@ -206,9 +238,12 @@ function readRecords(snapshot) {
         // before the answer, the answer was written without it and must not
         // become the latest decision: it is not used, and the post stays
         // unanswered.
+        // The flag survives a change of basis. An unmarked pilot footer
+        // can prove protection only by a matching ID.
+        const guarded = guardedId || receipt?.guarded === true;
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) {
+        } else if (posted !== null && !guardedId && (guarded || !possibleRequestIds(snapshot, marker, before, event.body).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
           unverified.push({ type: marker.type, data: marker.data, event });
         } else {
@@ -216,14 +251,14 @@ function readRecords(snapshot) {
             answered.add(posted);
           }
           summary.used = true;
-          records.push({ type: marker.type, data: marker.data, event, request_id: posted });
+          records.push({ type: marker.type, data: marker.data, event, request_id: posted, guarded });
         }
       }
     }
     if (reasons.length === 0 && decides) {
       decisions.push({ event: event.id, by_helper: posted !== null, used: summary.used });
     }
-    return { event, summary, markers };
+    return { event, summary, markers, footers };
   });
   if (snapshot.events_truncated) {
     diagnostics.push({ problem: "events_truncated" });
@@ -231,7 +266,28 @@ function readRecords(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics, decisions, basis, unverified };
+  return { events, records, diagnostics, decisions, basis, unverified, protectChats, guarded: protectedPost || records.some((record) => record.guarded) };
+}
+
+// Include untrusted receipts for restricting chat use only. Decisions
+// still come exclusively from readRecords' accepted records.
+export function chatInputs(discussion) {
+  const { events, protectChats } = readRecords(discussion);
+  const receipts = new Map();
+  for (const { event, markers, footers } of events) {
+    if (!footers?.ids.size) continue;
+    const kinds = new Set(markers.map(({ type }) => KIND_OF_RECORD[type]).filter(Boolean));
+    const receipt = { ids: footers.ids, kinds };
+    receipts.set(event.id, receipt);
+    // More records or more diff ranges can obscure the original answer.
+    // Keep the identity of the post for restrictions, never for approval.
+    const [marker] = markers;
+    if (markers.length !== 1 || !marker.valid || footers.displaced || !footers.receipt) continue;
+    receipt.posted = footers.receipt.id;
+    receipt.data = marker.data;
+    if (marker.type === "review") receipt.mergeBase = statedMergeBase(event.body, marker.data.head_sha);
+  }
+  return { receipts, protectChats: discussion.events_truncated || protectChats };
 }
 
 // The records the status is decided from, oldest first: one per trusted post
@@ -240,19 +296,32 @@ export function usedRecords(snapshot) {
   return readRecords(snapshot).records;
 }
 
+// The finding IDs that the records of one workflow use: its reviews, its
+// consistency checks, and the answers to them. Nothing for a new workflow.
+export function idsInWorkflow(records, workflowId) {
+  const ids = new Set();
+  for (const record of records) {
+    if (workflowId !== "new" && record.data.workflow_id === workflowId && typeof record.data.finding_statuses === "string") {
+      parseStatusList(record.data.finding_statuses).forEach(({ id }) => ids.add(id));
+    }
+  }
+  return ids;
+}
+
 // The answer that was posted for a request, or null. When a request was
 // answered more than once, this is the first answer.
 export function answerTo(snapshot, requestId) {
   return usedRecords(snapshot).find((record) => record.request_id === requestId) ?? null;
 }
 
-const EDIT_REASONS = ["edited", "edit_status_unknown"];
+const EDIT_REASONS = ["edited", "edit_status_unknown", "misplaced_request"];
 
 // Whether the helper posted a code review on the pull request before, used
 // or not. A temporary chat wrote it. An edit makes a post unfit to decide
 // anything, but the chat was there all the same.
 export function hasPostedCodeReview(snapshot) {
-  return readRecords(snapshot).events.some(({ event, summary }) => summary.reasons.every((reason) => EDIT_REASONS.includes(reason)) && summary.records.includes("review") && postedRequestId(event.body) !== null);
+  return readRecords(snapshot).events.some(({ summary, footers }) => summary.reasons.every((reason) => EDIT_REASONS.includes(reason)) &&
+    summary.records.includes("review") && footers.ids.size > 0);
 }
 
 // Every workflow id that appears in a record on the pull request, whether
@@ -471,6 +540,58 @@ function passedOver(decisions, followups, current, head) {
     }
   }
   return found;
+}
+
+// A posted decision of ANY kind can be invalidated after publication. The
+// public record alone cannot prove which resolutions survived verification.
+// When retrying, recover each previously open ID once per workflow, along
+// with the answer to its last open occurrence. Current opens already have
+// mandatory handling. This does not reopen findings or trigger a review.
+function previousFindings(decisions, records, latest) {
+  const followups = records.filter((record) => record.type === "followup");
+  const pending = new Map();
+  const transferred = new Set();
+  const sources = new Map();
+  for (const record of decisions) {
+    const { workflow_id, head_sha, finding_statuses } = record.data;
+    const findings = parseStatusList(finding_statuses);
+    // Only a placed helper response can establish an alias. Require the
+    // exact earlier source, a fresh destination and a verdict for that ID.
+    const line = record.request_id && statedValue(record.event.body, CARRIED_LINE);
+    const mappings = (line && carriedFindings(line)) || [];
+    // Match request admission. An overtaken verdict can contribute an
+    // unresolved finding, but only accepted records reserve destination
+    // IDs. Include both kinds of review and their follow-ups up to this point.
+    const used = mappings.length ? idsInWorkflow(records.filter((other) => after(record, other)), workflow_id) : null;
+    for (const { id, event, from } of mappings) {
+      const origin = sources.get(event + "/" + from);
+      const target = workflow_id + "/" + id;
+      const old = pending.get(origin);
+      if (!old || old.event !== event || old.workflow_id === workflow_id || used.has(id) ||
+          !findings.some((finding) => finding.id === id)) continue;
+      transferred.add(origin);
+      pending.delete(origin);
+      // Keep the destination even when the very first decision about
+      // the transferred finding marked it resolved and may be stale.
+      pending.set(target, { id, event: record.event.id, workflow_id, head_sha, followup: old.followup,
+        source: { event, id: from, workflow_id: old.workflow_id } });
+    }
+    for (const { id, status } of findings) {
+      const identity = workflow_id + "/" + id;
+      sources.set(record.event.id + "/" + id, identity);
+      if (status !== "open") continue;
+      transferred.delete(identity);
+      if (record === latest) {
+        pending.delete(identity);
+        continue;
+      }
+      const reply = followups.findLast((other) => after(other, record) && other.data.workflow_id === workflow_id &&
+        other.data.reviewed_head_sha === head_sha &&
+        parseStatusList(other.data.finding_statuses).some((item) => item.id === id && item.status !== "blocked"));
+      pending.set(identity, { id, event: record.event.id, workflow_id, head_sha, followup: reply?.event.id ?? null });
+    }
+  }
+  return { restored: [...pending.values()], transferred };
 }
 
 // Picks the review workflow to continue, its latest review, and the follow-up
@@ -918,9 +1039,28 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
   return ["waiting_consistency", consistency.reason];
 }
 
-export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {
+function recheck(records, unplaced, type, side, latest) {
+  if (!side) return [];
+  const history = [...records, ...unplaced].filter((item) => item.type === type).sort((a, b) => byTime(a.event, b.event));
+  const { restored, transferred } = previousFindings(history, records, latest);
+  const remaining = side.carried.filter((entry) => !transferred.has(entry.workflow_id + "/" + entry.id));
+  side.carried = carriedFrom(null, side.workflow_id, [], [...remaining, ...restored]);
+  return restored;
+}
+
+// Even a regular approval can fail the local check after publication.
+// Restore its inputs without turning an untrusted copy into a handoff.
+export function restoreFindings({ snapshot, status }, kind) {
+  const { records, unverified } = readRecords(snapshot);
+  const side = kind === "code" ? status.review : status.consistency;
+  const event = kind === "code" ? side.latest.event : side.record.event;
+  const latest = records.find((item) => item.event.id === event && item.type === KINDS[kind].record);
+  side.recheck = recheck(records, unverified, KINDS[kind].record, status.request[kind], latest);
+}
+
+export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {}, guarded = false } = {}) {
   const head = snapshot.pr.head_sha;
-  const { events, records, diagnostics, decisions, basis, unverified: unplaced } = readRecords(snapshot);
+  const { events, records, diagnostics, decisions, basis, unverified: unplaced, guarded: protectedPR } = readRecords(snapshot);
   const of = (type) => records.filter((record) => record.type === type);
   // Answers that cannot be placed and came after the record in effect.
   const unverifiedAfter = (type, record) => unplaced.filter((item) => item.type === type && (!record || after(item, record)));
@@ -961,6 +1101,12 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const lastDecided = of("user-request").filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
   const closing = closingIssues(snapshot);
 
+  // Keep the same checks if the other implementation agent takes over.
+  guarded ||= protectedPR;
+  const request = requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified });
+  const codeRecheck = guarded ? recheck(records, unplaced, "review", request.code, latestReview) : [];
+  const consistencyRecheck = guarded ? recheck(records, unplaced, "consistency-review", request.consistency, consistencyRecord) : [];
+
   const result = {
     schema: SCHEMA,
     target: {
@@ -979,12 +1125,13 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       closing_issues: closing?.here ?? null,
       closing_issues_elsewhere: closing?.elsewhere ?? null,
     },
+    ...(guarded ? { guarded: true } : {}),
     pr_trust: pullRequestTrust(snapshot),
     state: null,
     state_reasons: [],
     next: null,
     project_chat: projectChat,
-    request: requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified }),
+    request,
     // Whether a review of this pull request may use web search. `review`
     // starts Codex with exactly this setting.
     web_search: decideSearch({ kind: "code", trusted: pullRequestTrust(snapshot).trusted, visibility: snapshot.pr.visibility ?? null, choice: search.choice ?? null, problem: search.problem ?? null }),
@@ -995,12 +1142,13 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
       merge_base_sha: reviewedFrom,
       findings: findingStates(selection),
       passed_over: skipped,
+      ...(guarded ? { recheck: codeRecheck } : {}),
       unverified_answers: unverified.code.map((record) => record.event.id),
       changes_requested_in_a_row: changesRequestedInARow(of("review"), lastDecided),
     },
     followup: { latest: reference(answer), for_current_head: answerIsCurrent },
     cleanup,
-    consistency: { ...consistency, changes_requested_in_a_row: changesRequestedInARow(consistencyReviews, lastDecided) },
+    consistency: { ...consistency, ...(guarded ? { recheck: consistencyRecheck } : {}), changes_requested_in_a_row: changesRequestedInARow(consistencyReviews, lastDecided) },
     user_requests: userRequests,
     later_feedback: later.map(({ event }) => event.id),
     final_reports: finalReports(snapshot, of(REPORT), { latestReview, consistencyRecord, boundary }),
@@ -1017,18 +1165,20 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
 
   const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests });
   const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified: unverified.code, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
+  const step = state === "waiting_fix" && reason === "question_open" ? "answer" : NEXT[state];
   if (stops.length > 0) {
     result.state = "stopped";
     result.state_reasons = stops;
     result.state_without_stop = state;
+    if (guarded && stops.length === 1 && stops[0] === "consistency_needs_user_decision") {
+      // Only the implementer can verify an answer. Never clear the stop on a comment.
+      result.resume_after_answer = step;
+    }
   } else {
     result.state = state;
     result.state_reasons = [reason];
   }
-  result.next = NEXT[result.state];
-  if (result.state === "waiting_fix" && reason === "question_open") {
-    result.next = "answer";
-  }
+  result.next = stops.length > 0 ? NEXT.stopped : step;
   if (result.state === "waiting_consistency") {
     // Everything else is in place. A small change may skip this check; that
     // choice belongs to the entry Skill, not to the helper. Once a check is on

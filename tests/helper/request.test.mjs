@@ -7,7 +7,7 @@ import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { mentionsRequestId, parseRequest, postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { decideSearch, readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { secretShapes } from "../../skills/dev-cycle/scripts/lib/secrets.mjs";
-import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { computeStatus, hasPostedCodeReview } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { BASE, HEAD, MERGE_BASE, OLD, WF, WF2, cleanup, consistency, followup, review, snapshot } from "./fixtures.mjs";
 
@@ -110,6 +110,7 @@ test("the identifier line is read from the last line only and is not a record", 
   const id = "0123456789abcdef0123456789abcdef";
   const body = `${review("approved")}\n\nReviewer: Codex (model-x.1)\n\n${requestIdLine(id)}\n`;
   assert.equal(postedRequestId(body), id);
+  assert.equal(postedRequestId(review("approved") + "\n~~~\n\n" + requestIdLine(id)), id);
   assert.equal(postedRequestId(body.replace(/\n/g, "\r\n")), id);
   assert.equal(postedRequestId(`${requestIdLine(id)}\n\n${review("approved")}\n`), null);
   assert.equal(postedRequestId(`${review("approved")}\n`), null);
@@ -367,5 +368,105 @@ test("finds strings with the fixed shape of a secret and never returns them", ()
   const ordinary = [HEAD, WF, "sk-learn", "const token = process.env.GH_TOKEN;", "ghp_short", "-----BEGIN CERTIFICATE-----", "AKIAIOSFODNN7", "password = hunter2"];
   for (const text of ordinary) {
     assert.deepEqual(secretShapes(text), [], text);
+  }
+});
+
+test("only the final line identifies a decision, while intact protected footers inside a review still restrict chats", () => {
+  const id = "a".repeat(32);
+  const plain = requestIdLine(id);
+  const protectedPair = requestIdLine(id, true);
+  const pilot = plain.replace(":v1 ", ":v2 ");
+  for (const footer of [protectedPair, protectedPair.replace("\n", "\r\n"), pilot]) {
+    for (const suffix of ["\n追加", " 追加", "\r\n追記\r\n"]) {
+      const body = review("approved") + "\n" + footer + suffix;
+      assert.equal(postedRequestId(body), null);
+      const status = computeStatus(snapshot([body]));
+      assert.equal(status.guarded, true);
+      assert.equal(status.events[0].used, false);
+      assert.equal(status.review.latest, null);
+      assert.equal(hasPostedCodeReview(snapshot([{ body, edited: true }])), true);
+      const check = computeStatus(snapshot([{ body: consistency("approved") + "\n" + footer + suffix, edited: true }]));
+      assert.equal(check.guarded, true);
+      assert.equal(check.consistency.record, null);
+    }
+  }
+  for (const text of [plain, protectedPair.replace("\n", "\nother\n"), protectedPair.replace(id, "short"), "> " + protectedPair]) {
+    assert.equal(computeStatus(snapshot([{ body: review("approved") + "\n" + text + "\nnote", edited: true }])).guarded, undefined);
+  }
+  assert.equal(computeStatus(snapshot(["notes\n" + protectedPair + "\nnote"])).guarded, undefined);
+});
+
+test("possible protected receipts preserve Issue checks without suppressing outside decisions", () => {
+  const initial = [
+    review("approved") + "\n" + requestIdLine(idOf(code)),
+    cleanup("clean"),
+    consistency("approved") + "\n" + requestIdLine(idOf({ kind: "consistency", base_sha: BASE, workflow_id: WF, previous_review: "none", responds_to: "issue_comment:101" })),
+  ];
+  assert.equal(computeStatus(snapshot(initial)).next, "final_confirmation");
+  const change = review("changes_requested", "F1=open", { workflow_id: WF2 });
+  const check = (body) => computeStatus(snapshot([...initial, { body, author: "second" }], { permissions: { maintainer: true, second: true } }));
+  const baseline = check(change);
+  assert.equal(baseline.next, "followup");
+  assert.deepEqual(baseline.unexpected_decisions, ["issue_comment:103"]);
+  for (const fence of ["```", "~~~"]) {
+    const example = fence + "md\n" + requestIdLine("a".repeat(32), true) + "\n" + fence;
+    const open = example.slice(0, -fence.length);
+    for (const tail of [open, example]) {
+      for (const approval of [review("approved"), consistency("approved")]) {
+        const conflict = check(approval + "\n" + tail);
+        assert.deepEqual(conflict.unexpected_decisions, baseline.unexpected_decisions);
+        assert.equal(conflict.request.outside_decision, "issue_comment:103");
+        assert.equal(conflict.events.at(-1).used, false);
+        assert.notEqual(conflict.next, "final_confirmation");
+      }
+      const mixed = check(change.replace("F1=open", "F1=resolved,F2=open") + "\n" + tail);
+      assert.deepEqual(mixed.unexpected_decisions, baseline.unexpected_decisions);
+      assert.equal(mixed.events.at(-1).used, false);
+      assert.notEqual(mixed.next, "final_confirmation");
+      const second = check(consistency("changes_requested", { finding_statuses: "F1=open" }) + "\n" + tail);
+      assert.equal(second.next, "followup");
+      assert.deepEqual(second.unexpected_decisions, baseline.unexpected_decisions);
+    }
+    for (const body of [example + "\n" + change, change + "\n" + example, change + "\n" + open + "note", change + "\n" + open]) {
+      const status = check(body);
+      assert.equal(status.next, "followup");
+      assert.deepEqual(status.unexpected_decisions, baseline.unexpected_decisions);
+      assert.equal(status.guarded, true);
+      assert.equal(status.request.outside_decision, "issue_comment:103");
+    }
+  }
+});
+
+test("a displaced request advances the previous event without authorizing its decision", () => {
+  for (const guarded of [true, false]) {
+    const footer = requestIdLine("b".repeat(32), guarded);
+    const body = review("approved") + "\n" + footer + " note";
+    const state = computeStatus(snapshot([body]));
+    assert.equal(state.request.code.previous_review, "issue_comment:100");
+    assert.equal(hasPostedCodeReview(snapshot([body])), true);
+    assert.equal(state.review.latest, null);
+    assert.equal(state.request.outside_decision, "issue_comment:100");
+    assert.equal(hasPostedCodeReview(snapshot([{ body, author: "outsider" }])), false);
+  }
+});
+
+test("a fenced ID cannot turn a possible helper answer into a manual approval", () => {
+  const pair = requestIdLine("a".repeat(32), true);
+  for (const fence of ["```", "~~~"]) {
+    const old = "\n" + fence + "\nReviewer: Codex (test)\n\n" + pair;
+    for (const extra of ["\ntext", "\n" + fence, " note\n" + fence + "\ntext"]) {
+      for (const edited of [true, false]) {
+        const entry = (body) => ({ body: body + old + extra, edited });
+        const code = computeStatus(snapshot([entry(review("approved"))]));
+        assert.equal(code.guarded, true);
+        assert.equal(code.review.latest, null);
+        assert.equal(code.request.code.previous_review, "issue_comment:100");
+        const state = computeStatus(snapshot([review("approved"), cleanup("clean"), entry(consistency("approved"))]));
+        assert.equal(state.guarded, true);
+        assert.equal(state.consistency.record, null);
+        assert.equal(state.request.consistency.previous_review, "issue_comment:102");
+        assert.notEqual(state.next, "final_confirmation");
+      }
+    }
   }
 });

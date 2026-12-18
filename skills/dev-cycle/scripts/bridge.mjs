@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Bridge helper for the Claude-implements / Codex-reviews workflow.
+// Bridge helper for the implementation / independent Codex review workflow.
 // Commands print one JSON object on standard output.
 //
 //   node bridge.mjs status <target> [--repo owner/name]
@@ -24,6 +24,7 @@ import { cleanup } from "./lib/cleanup.mjs";
 import { close } from "./lib/close.mjs";
 import { createStopper, runProcess } from "./lib/codex.mjs";
 import { createGh, currentRepository, GhError } from "./lib/gh.mjs";
+import { checkHandoff } from "./lib/handoff.mjs";
 import { readIssue, readPullRequest } from "./lib/read.mjs";
 import { bridgeHome, isChatId, isRevision, readProjectChat, RegistryError, removeProjectChat, writeProjectChat } from "./lib/registry.mjs";
 import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
@@ -43,6 +44,7 @@ const USAGE = [
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
   "       node bridge.mjs cleanup",
+  "       For Codex implementation append --codex-implementer to status, project-chat, review and close.",
 ].join("\n");
 
 const COMMANDS = ["status", "check", "project-chat", "review", "close", "cleanup"];
@@ -198,6 +200,9 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
       await scratch.remove();
     }
   }
+  if (launch.implementer) {
+    throw new UsageError("Codex implementation uses only helper-created project chats");
+  }
   const { changed } = await write(name, chatId, { home });
   return { schema: PROJECT_CHAT_SCHEMA, repository: name, registered: true, changed };
 }
@@ -206,7 +211,7 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
 // after its schema.
 const withSkillVersion = async ({ schema, ...result }, read = readSkillVersion) => ({ schema, skill: await read(), ...result });
 
-export async function status(gh, { target, repository }, { projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion } = {}) {
+export async function status(gh, { target, repository }, { implementer, home = bridgeHome(), projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion } = {}) {
   let { owner, repo } = target;
   if (!owner) {
     ({ owner, repo } = repository ?? parseRepository(await currentRepository(gh)));
@@ -219,7 +224,8 @@ export async function status(gh, { target, repository }, { projectChat = readPro
     return withSkillVersion((await readIssue(gh, fixed)).status, skillVersion);
   }
   const name = `${owner}/${repo}`;
-  const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name) });
+  const read = await readPullRequest(gh, fixed, { projectChat: await projectChat(name), search: await searchChoice(name), guarded: Boolean(implementer) });
+  await checkHandoff(read, (number) => readIssue(gh, { ...fixed, number }), home);
   return withSkillVersion(read.status, skillVersion);
 }
 
@@ -241,7 +247,7 @@ async function run(gh, parsed, launch) {
   if (parsed.command === "review") {
     return review(gh, parsed, launch);
   }
-  return status(gh, parsed);
+  return status(gh, parsed, { implementer: launch.implementer });
 }
 
 // What tells a run on Windows to stop: Ctrl+C, Ctrl+Break, and the console
@@ -283,7 +289,15 @@ export async function main(argv, { stopper = createStopper(), gh = createGh({ st
   const forget = cancelOnSignals(stopper, { source: signals });
   try {
     const launch = { run: (command, args, options) => runProcess(command, args, { ...options, stopper }) };
-    const result = await run(gh, parseArguments(argv), launch);
+    const guarded = argv.includes("--codex-implementer");
+    const parsed = parseArguments(guarded ? argv.toSpliced(argv.indexOf("--codex-implementer"), 1) : argv);
+    const usesChats = ["review", "project-chat", "close"].includes(parsed.command);
+    if (guarded && !usesChats && parsed.command !== "status") throw new UsageError("only status, review, project-chat and close take --codex-implementer");
+    if (guarded || (usesChats && process.env.CODEX_THREAD_ID && startedDirectly())) {
+      if (!isChatId(process.env.CODEX_THREAD_ID)) throw new UsageError("Codex implementation needs CODEX_THREAD_ID");
+      launch.implementer = process.env.CODEX_THREAD_ID;
+    }
+    const result = await run(gh, parsed, launch);
     write(`${JSON.stringify(result, null, 2)}\n`);
     return 0;
   } catch (error) {

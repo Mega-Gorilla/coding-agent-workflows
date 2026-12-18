@@ -11,10 +11,10 @@ import { computeIssueStatus, computeStatus } from "./status.mjs";
 const READ_ATTEMPTS = 3;
 
 // Returns { snapshot, status }. `fixed` is { owner, repo, number }.
-export async function readPullRequest(gh, fixed, { projectChat = { registered: false }, search = {} } = {}) {
+export async function readPullRequest(gh, fixed, { projectChat = { registered: false }, search = {}, guarded = false } = {}) {
   for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
     const snapshot = await collectSnapshot(gh, fixed);
-    const options = { ancestry: {}, projectChat, search };
+    const options = { ancestry: {}, projectChat, search, guarded };
     let status = computeStatus(snapshot, options);
     if (status.needs) {
       for (const sha of status.needs.compare) {

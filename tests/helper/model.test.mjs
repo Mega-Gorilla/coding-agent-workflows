@@ -127,8 +127,8 @@ test("every run of Codex uses the chosen model and effort, and the result names 
 
     const reportFile = join(context.directory, "report.md");
     await writeFile(reportFile, "merged 7\n");
-    const merged = async () => ({ code: 0, stdout: JSON.stringify({ merged: true, merge_commit_sha: "a".repeat(40) }), stderr: "" });
-    const closed = await close(merged, { target: { owner: "example", repo: "project", number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
+    context.world.merged = true;
+    const closed = await close(context.gh, { target: { owner: "example", repo: "project", number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
     assert.deepEqual([closed.result, closed.report.result], ["done", "sent"]);
 
     const runs = await starts(context);
@@ -250,8 +250,8 @@ test("settings that are not understood start no Codex and post nothing", async (
     await choose(context, "{");
     const reportFile = join(context.directory, "report.md");
     await writeFile(reportFile, "merged 7\n");
-    const merged = async () => ({ code: 0, stdout: JSON.stringify({ merged: true, merge_commit_sha: "a".repeat(40) }), stderr: "" });
-    const closed = await close(merged, { target: { owner: "example", repo: "project", number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
+    context.world.merged = true;
+    const closed = await close(context.gh, { target: { owner: "example", repo: "project", number: 7 }, repository: null, reportFile }, { home: context.home, source: context.source, tmpRoot: context.tmpRoot });
     assert.deepEqual([closed.result, closed.report.reason, closed.temporary_chat.result], ["partial", "settings_unreadable", "deleted"]);
     assert.equal((await starts(context)).length, 1);
   });
@@ -334,8 +334,10 @@ test("only the turn of this run says which model answered, not an earlier one of
       await choose(context, { codex: choice });
       await context.setState({ behavior: { shown: "none" } });
       const unknown = await context.run(file);
-      // A code review also needs what the model was shown in this run.
-      assert.deepEqual([unknown.reason, unknown.chat, unknown.model], ["diff_not_delivered", "resumed", { requested: choice, used: null }]);
+      // A protected chat without a new turn fails before checking diff delivery.
+      // The prior turn still cannot identify the model or justify publication.
+      assert.deepEqual([unknown.result, unknown.reason, unknown.chat, unknown.model], ["failed", "independence_changed", "resumed", { requested: choice, used: null }]);
+      assert.equal(context.gh.posted.length, 0);
     }
     await context.setState({ behavior: {} });
     const result = await context.run(file);

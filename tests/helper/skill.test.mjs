@@ -119,7 +119,15 @@ test("what is posted names the role, the agent, and the model, in no other form"
   }
   // The role in a template must not authorize another agent to run the Skill.
   const skill = await read("skills/dev-cycle/SKILL.md");
-  assert.ok(section(skill, "Authorization").includes("if you are Codex, stop"));
+  const auth = section(skill, "Authorization");
+  assert.ok(auth.includes("Only a direct user `$dev-cycle <PR番号>`"));
+  assert.ok(auth.includes("In review or delegated contexts stop"));
+  assert.ok(auth.includes("--codex-implementer"));
+  const handoff = await read("skills/dev-cycle/references/codex-implementation.md");
+  for (const requirement of ["target.issue_links", "review.recheck", "consistency.recheck", "handoff.sha", "handoff_sha", "result: posted", "ordinary full code review", "required wait or refusal", "before editing", "each commit, push or GitHub write", "untracked files and unpushed commits", "Resolve competing posters", "Even unanimous Codex agreement", "never inherited even in a fork", "Codex App", "Codex CLI"]) {
+    assert.ok(handoff.includes(requirement), requirement);
+  }
+  assert.equal((await read("skills/dev-cycle/references/request.md")).match(/dev-cycle を起動したりしない/g)?.length, 2);
   const user = await read("skills/dev-cycle/references/user-request.md");
   const final = await read("skills/dev-cycle/references/final-confirmation.md");
   for (const [ref, count] of [[user, 4], [final, 3]]) {
@@ -430,14 +438,19 @@ test("a request shows a rework for what it is, next to the original terms", asyn
   const [code, consistency] = await templates();
   for (const template of [code, consistency]) {
     assert.ok(template.includes("\n## 進め方\n"));
-    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、合意したレビューかユーザーの決定、反映したコミットと Issue。[^>]*>\n/);
+    assert.ok(template.includes("- 実装担当: <Claude Code または Codex>"));
+    assert.ok(template.includes("「- 指摘の引き継ぎ: 」に続けて、その値を順序も含めてそのまま 1 行"));
+    assert.ok(template.includes("- 関連 Issue: <番号、範囲、版。"));
+    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、ユーザーの明示判断の根拠（Claude Code は合意したレビューも可）、反映したコミットと Issue。[^>]*>\n/);
     // Which terms count: the changed ones, once agreed on and carried out.
     assert.match(template, /\n\| 元の条件 \| 今回の判定に使う条件 \|\n\| --- \| --- \|\n\| <元の文のまま> \| <「元のまま」、変更後の文、「対象外（移した先の Issue）」のどれか> \|\n/);
     const judge = line(template, "判定には、右の列の条件を使ってください。");
-    for (const part of ["対象外にした条件は、満たしていなくても指摘にしないでください。", "合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。", "チェックアウトの内容と合わない変更も同じです。"]) {
+    for (const part of ["対象外にした条件は、満たしていなくても指摘にしないでください。", "実装担当が Codex の場合、ユーザーの明示判断の根拠と反映した場所が両方そろわなければ、元の条件で判定してください。", "Claude Code の場合は、合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。", "チェックアウトの内容と合わない変更も同じです。"]) {
       assert.ok(judge.includes(part), part);
     }
   }
+  assert.ok(text.includes("`handoff_sha: <handoff.sha>`"));
+  assert.ok(text.includes("For Codex implementation keep the ordinary full review"));
   const terms = line(text, "| terms this review goes by |");
   assert.ok(terms.includes("only once a review agreed to it or the user decided it, and it is carried out"));
   assert.ok(consistency.includes("見直しで変えたことも、同じように確かめてください。"));
@@ -500,7 +513,8 @@ test("a review says what it was asked to check, what it checked, and what it cou
     assert.ok(narrowed.includes(part), part);
   }
   const skill = await read("skills/dev-cycle/SKILL.md");
-  assert.ok(skill.includes("Write the request as a review after cleanup, unless the merge base changed or is not known"));
+  assert.ok(skill.includes("Codex implementers always request an ordinary full review, including after cleanup"));
+  assert.ok(skill.includes("Claude Code writes the request as a review after cleanup, unless the merge base changed or is not known"));
   // The answer names the range the helper gave, under the label the helper
   // writes it with, on the one line the helper looks for, and the helper
   // posts no answer without it.
@@ -688,9 +702,11 @@ test("the final report is guarded by a last status, and by every next step it ma
 });
 
 test("the Skill names only fields that status returns", async () => {
-  const files = ["SKILL.md", "references/request.md", "references/user-request.md", "references/final-confirmation.md", "references/issue-link.md", "references/dedicated-session.md"];
+  const files = ["SKILL.md", "references/request.md", "references/user-request.md", "references/final-confirmation.md", "references/issue-link.md", "references/dedicated-session.md", "references/codex-implementation.md"];
   const text = (await Promise.all(files.map((file) => read(`skills/dev-cycle/${file}`)))).join("\n");
-  const result = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]));
+  const data = snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]);
+  const result = computeStatus(data);
+  const guarded = computeStatus(data, { guarded: true });
   const { events, permissions, edit_source } = snapshot();
   const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source });
   const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust|pull_requests|final_reports)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
@@ -712,7 +728,7 @@ test("the Skill names only fields that status returns", async () => {
     return true;
   };
   for (const path of named) {
-    assert.ok(has(result, path) || has(issue, path), path);
+    assert.ok(has(result, path) || has(guarded, path) || has(issue, path), path);
   }
 });
 
@@ -1533,4 +1549,26 @@ test("no document says that the version of an Issue never changes with a request
   const flow = await read("docs/plans/2026-12-09-claude-codex-bridge/flow.md");
   assert.ok(line(flow, "| 版が同じでも止まる場合 |").includes("版が変わらないことがある"));
   assert.ok(line(await read("docs/helper.md"), "- **見直しでの使い方**").includes("版が変わらないことがあるので"));
+});
+
+test("both Codex clients preserve the search boundary and use the authorized restart command", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const guide = await read("skills/dev-cycle/references/codex-implementation.md");
+  const research = line(guide, "| Research |").split("|").slice(2, 4);
+  assert.equal(research.length, 2);
+  for (const client of research) assert.match(client, /Web search.*Verify isolation/);
+  assert.doesNotMatch(guide, /Use the available web tool directly|Use available search/);
+  assert.match(guide, /never search directly.*no inherited context, credentials or write access.*ask the user for evidence and stop/);
+  const web = line(section(skill, "Boundaries"), "- **Web search.");
+  assert.match(web, /only the question.*no inherited conversation, write access or credentials.*claims, URLs, and short quotes/);
+  const stop = section(skill, "Stop");
+  assert.ok(line(stop, "- Claude Code resumes").includes("/dev-cycle <target>"));
+  const codex = line(stop, "- Codex resumes");
+  assert.ok(codex.includes("$dev-cycle <PR番号>"));
+  assert.match(codex, /current implementation chat.*Repeat Handoff.*ownership.*PR and linked Issue/);
+  assert.ok(!codex.includes("/dev-cycle"));
+  assert.match(stop, /verify the user's answer.*matching result.*unrelated comment never clears a stop/);
+  assert.match(stop, /sole stop.*consistency_needs_user_decision.*resume_after_answer.*full code review.*request.code.*handoff.sha.*request.consistency/);
+  assert.match(section(skill, "Loop"), /Claude Code takes over.*handoff_blocked.*handoff.sha.*both requests/);
+  assert.match(await read("skills/dev-cycle/references/request.md"), /Claude Code uses the same digest.*guarded/);
 });

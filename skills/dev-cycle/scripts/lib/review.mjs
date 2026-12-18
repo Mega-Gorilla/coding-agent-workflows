@@ -13,9 +13,10 @@ import { join } from "node:path";
 import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
+import { chatEvidence, checkHandoff, confirmedDecision, handoffState } from "./handoff.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
-import { readPullRequest } from "./read.mjs";
+import { CARRIED_LINE, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue, withoutFences } from "./markers.mjs";
+import { readIssue, readPullRequest } from "./read.mjs";
 import { bridgeHome, isChatId, readProjectChat, readPullRequestChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
 import { makeScratch } from "./scratch.mjs";
@@ -23,7 +24,7 @@ import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, hasPostedCodeReview, knownWorkflowIds, usedRecords } from "./status.mjs";
+import { answerTo, hasPostedCodeReview, idsInWorkflow, knownWorkflowIds, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -61,7 +62,7 @@ export function resultWithoutProjectChat({ reason, detail }) {
   if (STARTED_WHEN_ASKED.includes(reason)) {
     return { result: "will_create", reason };
   }
-  if (LOST_CHAT.includes(reason)) {
+  if (LOST_CHAT.includes(reason) || reason === "independence_unverified") {
     return { result: "no_project_chat", reason };
   }
   return { result: reason === "cancelled" ? "cancelled" : "failed", reason, detail };
@@ -81,6 +82,7 @@ export function showCommand(path) {
 // `earlier` is the head reviewed last, and `earlierBase` the merge base that
 // review names.
 const WHY_FULL = {
+  protected_request: ({ implementer }) => `。保護付きの依頼です。実装担当は ${implementer ? "Codex" : "Claude Code"} です。前の承認や整理の有無にかかわらず、PR 全体の差分を審査してください`,
   no_earlier_review: () => "",
   earlier_scope_unknown: () => "。前回のレビューの答えに、判定がどの PR 差分に対するものか（共通祖先）が書かれていないので、全体の差分を読みます",
   merge_base_changed: ({ earlierBase, mergeBase }) => `。前回のレビューの後に、PR 全体の差分の起点（共通祖先）が ${earlierBase} から ${mergeBase} に変わり、前回の判定が見ていない差分があるかもしれないので、全体の差分を読みます`,
@@ -91,7 +93,7 @@ const WHY_FULL = {
   earlier_head_unverified: ({ earlier }) => `。前回レビューした版（${earlier}）が、この HEAD の履歴にあるかどうかを確かめられなかったので、前回からの差分は作っていません`,
 };
 
-function locationNote({ kind, prepared, headSha, scope = null, earlier = {} }) {
+function locationNote({ kind, prepared, headSha, scope = null, earlier = {}, implementer = false }) {
   const lines = [
     "（ヘルパーからの補足）このレビューのために、次の場所を用意しました。どれも読み取り専用です。書き込めるのは、現在の作業フォルダーだけです。",
     "",
@@ -109,7 +111,7 @@ function locationNote({ kind, prepared, headSha, scope = null, earlier = {} }) {
     lines.push(`- 前回レビューした版からの差分（${prepared.previousSha} から ${headSha} まで）: ${range(prepared.since)}`);
   }
   const name = scope.required === "since" ? "前回レビューした版からの差分" : "コードの差分";
-  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason]({ ...earlier, mergeBase: prepared.mergeBase }) : ""}。`);
+  lines.push(`- 判定の前に読む差分の範囲: ${scope.from}..${scope.head}（「${name}」）${scope.required === "full" ? WHY_FULL[scope.full_reason]({ ...earlier, implementer, mergeBase: prepared.mergeBase }) : ""}。`);
   lines.push(
     `- 判定の前に、「${name}」のファイルをすべて読んでください。1 回のコマンドで 1 つのファイルだけを、加工も省略もせずに、最初の行から最後の行まで表示します（例: ${showCommand(prepared[scope.required][0].path)}）。文字コードを指定しないと、読んだと確かめられないことがあります。コマンドの出力は、変えずに、すべて受け取ってください。すべてのファイルが、最初の行から最後の行まで、コマンドの出力に現れ、そのまま手元に届いたことを、実行の記録とチャットの記録で確かめます。確かめられない場合、このレビューは投稿されません。`,
   );
@@ -137,17 +139,7 @@ function findingsToName(status, kind, request) {
 // The findings the request carries, as "<event>/<id>", in one order.
 const carriedKeys = (list) => list.map(({ event, id }) => `${event}/${id}`).sort();
 
-// The finding IDs that the records of one workflow use: its reviews, its
-// consistency checks, and the answers to them. Nothing for a new workflow.
-export function idsInWorkflow(records, workflowId) {
-  const ids = new Set();
-  for (const record of records) {
-    if (workflowId !== "new" && record.data.workflow_id === workflowId && typeof record.data.finding_statuses === "string") {
-      parseStatusList(record.data.finding_statuses).forEach(({ id }) => ids.add(id));
-    }
-  }
-  return ids;
-}
+export { idsInWorkflow };
 
 // The IDs a request gives to the findings it carries, against the rule that
 // keeps one finding from standing in for another. A finding of the request's
@@ -178,6 +170,11 @@ function checkAnswer({ text, kind, request, headSha, baseSha, known, mustName = 
   if (mentionsRequestId(text)) {
     // Only the helper writes that line.
     return { problems: ["answer_has_request_id_line"] };
+  }
+  // The helper appends its own lines after a blank line. Refuse an
+  // answer that would turn those lines into part of a code example.
+  if (!withoutFences(text.replace(/\r\n?/g, "\n") + "\n\nReviewer").endsWith("\nReviewer")) {
+    return { problems: ["unclosed_fence"] };
   }
   const markers = parseMarkers(text);
   if (markers.length !== 1) {
@@ -214,6 +211,13 @@ function checkAnswer({ text, kind, request, headSha, baseSha, known, mustName = 
   if (kind === "consistency" && marker.data.decision === "approved" && named.some((item) => item.status === "open")) {
     // A code review record says the same by its form.
     problems.push("approved_with_open_finding");
+  }
+  // Keep the verified source -> ID mapping in the review itself. An
+  // unguarded client using the older template may still omit the line.
+  const mapping = statedValue(text, CARRIED_LINE);
+  const expected = request.carried.map(({ id, event, from }) => id + "=" + event + "/" + from).join(",");
+  if ((mapping !== null || (request.handoff_sha && expected)) && mapping !== expected) {
+    problems.push("carried_mapping_mismatch");
   }
   const lines = shownLines(text);
   const missing = REQUIRED_SECTIONS.filter((heading) => !lines.includes(heading));
@@ -253,6 +257,16 @@ function described(record) {
     decision: record.data.decision,
     findings: parseStatusList(record.data.finding_statuses),
   };
+}
+
+// An unguarded request has no handoff. A blocked one has a null handoff.
+// Neither may stand in for the other, even though both lack a digest.
+function sameHandoff(initial, requireIndependent, { status: current, evidence }) {
+  if (current.handoff === null || Boolean(initial) !== Boolean(current.guarded)) return false;
+  // An untrusted receipt can change the chat requirement without
+  // changing the handoff, the accepted decision or its request ID.
+  if (!initial) return requireIndependent === evidence.protectChats;
+  return current.handoff?.sha === initial.sha;
 }
 
 // Returns the result of the request. Throws only when GitHub cannot be read
@@ -296,12 +310,26 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return answer("no_project_chat", { reason: projectChat.problem });
   }
 
+  // A replay cannot authorize resolutions that status rejected.
+  const duplicate = (existing, { status, evidence }, stage) => {
+    if (!confirmedDecision({ status, evidence }, existing.event.id, existing.guarded)) {
+      return ["stale", { reason: "handoff_changed", stage }];
+    }
+    if (existing.data.decision === "approved") {
+      const verified = kind === "code"
+        ? status.request.consistency && status.review.latest?.event
+        : status.consistency.valid && status.consistency.record?.event;
+      if (verified !== existing.event.id) return ["stale", { reason: "handoff_changed", stage }];
+    }
+    return ["duplicate", described(existing)];
+  };
+
   // Compares the request with what GitHub says now: the versions, and the
   // records the request was written from. Returns null while the request
   // still fits, or the result to give instead. It is asked twice, before
   // Codex is started and again before its answer is posted, because a push
   // or a trusted post can arrive while Codex is working.
-  const mismatch = ({ snapshot, status }, stage) => {
+  const mismatch = ({ snapshot, status, evidence }, stage) => {
     const current = { head_sha: snapshot.pr.head_sha, base_sha: snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: snapshot.merge_base_sha ?? null } : {}) };
     if (snapshot.pr.state !== "open") {
       return ["failed", { reason: "pull_request_not_open", current }];
@@ -326,9 +354,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
-    if (existing) {
-      return ["duplicate", described(existing)];
-    }
+    if (existing) return duplicate(existing, { status, evidence }, stage);
     // The header must say what GitHub says now. Otherwise the request was
     // written before something changed: a review arrived, or a trusted post.
     const expected = status.request[kind];
@@ -350,17 +376,31 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (conflicts.length > 0) {
       return ["stale", { reason: "carried_id_conflict", stage, current: { ...current, conflicts } }];
     }
+    // A recorded failure with a GitHub comment ID blocks another POST
+    // even if the author is not trusted or the list is still behind.
+    if (evidence.pending.has(id) || evidence.unreadable.has("*") || evidence.unreadable.has(id.slice(0, 8))) {
+      return ["failed", { reason: "post_not_verified", stage }];
+    }
     return null;
   };
 
+  const readLinkedIssue = (number) => readIssue(gh, { ...fixed, number });
   const steps = async () => {
     const choice = await readSearchChoice(name, { home });
-    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice });
-    const { snapshot, status } = await read();
-    const early = mismatch({ snapshot, status }, "before_review");
-    if (early) {
-      return answer(...early);
+    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice, guarded: Boolean(launch.implementer) });
+    const initial = await read();
+    await checkHandoff(initial, readLinkedIssue, home);
+    const { snapshot, status, evidence } = initial;
+    const handoff = status.handoff;
+    if (handoff === null) return answer("stale", { reason: "handoff_blocked", stage: "before_review" });
+    const early = mismatch(initial, "before_review");
+    if (early && early[0] !== "duplicate") return answer(...early);
+    if (handoff) {
+      if (request.handoff_sha !== handoff.sha) return answer("stale", { reason: "handoff_changed", stage: "before_review" });
+    } else if (request.handoff_sha) {
+      throw new UsageError("a request with handoff_sha requires --codex-implementer");
     }
+    if (early) return answer(...early);
     const search = status.web_search;
     const source = fetchFrom ?? snapshot.pr.clone_url;
     if (typeof source !== "string" || (fetchFrom === null && !source.startsWith("https://"))) {
@@ -378,14 +418,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
+      finished = await run({ snapshot, handoff, evidence, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, model, source, root, read, mustName }) => {
+  const run = async ({ snapshot, handoff, evidence, search, model, source, root, read, mustName }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -395,7 +435,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // flow cannot end. So this is found before a review is made, not after.
     // A chat that is missing is no reason to stop: the consistency check
     // starts one.
-    const unusable = await whyNoProjectChat({ ...launch, repository: name, cwd: root, home });
+    // The requirement follows the PR across implementers and installations.
+    // Check again under the chat lock in case the registration changes.
+    const requireIndependent = Boolean(handoff) || evidence.protectChats;
+    const unusable = await whyNoProjectChat({ ...launch, requireIndependent, repository: name, cwd: root, home });
     if (unusable !== null) {
       const { result, ...why } = resultWithoutProjectChat(unusable);
       if (result !== "will_create") {
@@ -410,7 +453,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const lastReview = usedRecords(snapshot).findLast((record) => record.type === "review") ?? null;
     const lastReviewed = lastReview?.data.head_sha ?? null;
     const earlierBase = lastReview ? statedMergeBase(lastReview.event.body, lastReviewed) : null;
-    const previousSha = kind === "code" && lastReviewed !== headSha ? lastReviewed : null;
+    // Chat continuity alone does not prove which review the chat posted.
+    const previousSha = kind === "code" && !handoff && lastReviewed !== headSha ? lastReviewed : null;
     let prepared;
     try {
       prepared = await prepare({ root, source, headSha, baseSha, mergeBase: kind === "code" ? request.merge_base_sha : null, previousSha, previousMergeBase: earlierBase, withDiff: kind === "code", run: launch.run });
@@ -421,7 +465,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       throw error;
     }
     const environment = { GIT_CONFIG_GLOBAL: prepared.gitConfig };
-    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
+    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true, requireIndependent };
     let asked;
     let chat;
     // The diff a code review is to read: { required, from, head, files }, and
@@ -445,7 +489,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         head: headSha,
         merge_base: prepared.mergeBase,
         files: prepared[required].length,
-        ...(required === "full" ? { full_reason: fullReason } : {}),
+        ...(required === "full" ? { full_reason: handoff ? "protected_request" : fullReason } : {}),
       };
     };
 
@@ -520,7 +564,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           ...started,
           repository: name,
           number: target.number,
-          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, earlier: { earlier: lastReviewed, earlierBase } })}`,
+          request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, implementer: Boolean(launch.implementer), earlier: { earlier: lastReviewed, earlierBase } })}`,
           search: search.setting,
           read: [prepared.input],
           cwd: prepared.work,
@@ -534,7 +578,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // note was lost, and the chat of that review may still exist.
       asked = await ask(noted, { earlierChatMayRemain: !noted && hasPostedCodeReview(snapshot) });
       chat = asked.mode;
-      if (asked.result === "failed" && asked.mode === "resumed" && LOST_CHAT.includes(asked.reason)) {
+      if (asked.result === "failed" && asked.mode === "resumed" && (LOST_CHAT.includes(asked.reason) || asked.reason === "independence_unverified")) {
         // The temporary chat is gone, or must not be asked again. A request
         // is written so that it can be read without the memory of the chat,
         // so a new chat takes it over.
@@ -560,7 +604,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
-    const about = { chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used } };
+    const about = {
+      ...(handoff ? { handoff_sha: handoff.sha } : {}),
+      ...(requireIndependent || asked.independenceVerified ? { independence_verified: asked.independenceVerified === true } : {}),
+      chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used },
+    };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.logged_message ?? asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
@@ -574,10 +622,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       if (asked.reason === "cancelled") {
         return done("cancelled", { detail: asked.detail });
       }
-      if (kind === "consistency" && LOST_CHAT.includes(asked.reason)) {
+      if (kind === "consistency" && (LOST_CHAT.includes(asked.reason) || asked.reason === "independence_unverified")) {
         return done("no_project_chat", { reason: asked.reason });
       }
       return done("failed", { reason: asked.reason, detail: asked.detail });
+    }
+    if (requireIndependent && !about.independence_verified) {
+      return done("failed", { reason: "independence_unverified" });
     }
     const verdict = await judge(asked);
     if (verdict.diff) {
@@ -594,7 +645,19 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // without having seen it.
     let late;
     try {
-      late = mismatch(await read(), "after_review");
+      // Read the original links first. A push or PR decision during those
+      // requests must be caught by the final PR read, before posting. A
+      // newly linked Issue has no entry here and invalidates this request.
+      const refreshed = new Map();
+      for (const { issue } of handoff?.issues ?? []) {
+        refreshed.set(issue, await readLinkedIssue(issue));
+      }
+      const current = await read();
+      await checkHandoff(current, (issue) => refreshed.get(issue), home);
+      late = mismatch(current, "after_review");
+      if (!late && !sameHandoff(handoff, requireIndependent, current)) {
+        late = ["stale", { reason: "handoff_changed", stage: "after_review" }];
+      }
     } catch (error) {
       if (error instanceof GhError && error.code === "cancelled") {
         return done("cancelled", { detail: error.message });
@@ -608,7 +671,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return done(...late);
     }
 
-    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${requestIdLine(id)}\n`;
+    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${requestIdLine(id, Boolean(handoff))}\n`;
     let posted;
     try {
       posted = await postComment(gh, name, target.number, body);
@@ -626,11 +689,27 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let first;
     let stored;
     let latest;
+    let handoffChanged;
     let overtaken;
     let outside;
+    const unverifiedPost = (detail) => done("failed", {
+      reason: "post_not_verified", stage: "after_post", comment: mine,
+      ...(handoffChanged ? { handoff_changed: true } : {}), ...(detail ? { detail } : {}),
+    });
     try {
       const again = await read();
       first = answerTo(again.snapshot, id);
+      if (first && first.event.id !== mine.id) {
+        // Another request finished first. Check its evidence, not ours.
+        await checkHandoff(again, readLinkedIssue, home);
+        const [result, details] = duplicate(first, again, "after_post");
+        return done(result, { ...details, superseded_comment: mine });
+      }
+      // Compare the guard even when we started without one. Our own
+      // receipt is not on disk yet, so only re-read the handoff inputs.
+      if (handoff && again.status.guarded) again.status.handoff = await handoffState(again, readLinkedIssue);
+      if (!handoff) again.evidence = await chatEvidence(again.snapshot, home);
+      handoffChanged = !sameHandoff(handoff, requireIndependent, again);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
       outside = request.outside_decision !== latest.outside_decision;
@@ -640,16 +719,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       overtaken = again.status.diagnostics.some((entry) => entry.event === mine.id && entry.problem === "outdated_request");
     } catch (error) {
       if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
-        return done("failed", { reason: "post_not_verified", detail: error.message, comment: mine });
+        return unverifiedPost(error.message);
       }
       throw error;
     }
-    if (first && first.event.id !== mine.id) {
-      return done("duplicate", { ...described(first), superseded_comment: mine });
-    }
-    if (!stored || comparable(stored.body) !== comparable(body)) {
-      return done("failed", { reason: "post_not_verified", comment: mine });
-    }
+    if (!stored || comparable(stored.body) !== comparable(body)) return unverifiedPost();
     // GitHub cannot be told to accept a comment only for one commit or one
     // state of the records, so a push or a post can still arrive between
     // the last check and the post. The comment stays, and `status` does not
@@ -657,14 +731,18 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // one, and an answer that a trusted post overtook is set aside.
     const outcome = { ...described({ event: { id: mine.id }, data: checked.record }), comment: mine };
     if (outside) {
-      return done("stale", { reason: "outside_decision", stage: "after_post", current: latest, ...outcome });
+      // Resolving the competing poster must not erase a concurrent
+      // change of chat protection if their comment later disappears.
+      return done("stale", { reason: "outside_decision", stage: "after_post", current: latest,
+        ...(handoffChanged ? { handoff_changed: true } : {}), ...outcome });
+    }
+    if (handoffChanged) {
+      return done("stale", { reason: "handoff_changed", stage: "after_post", ...outcome });
     }
     if (overtaken) {
       return done("stale", { reason: "records_changed", stage: "after_post", current: latest, ...outcome });
     }
-    if (!first) {
-      return done("failed", { reason: "post_not_verified", comment: mine });
-    }
+    if (!first) return unverifiedPost();
     // As before posting, a version that cannot be read now is not called a
     // change.
     const moved =

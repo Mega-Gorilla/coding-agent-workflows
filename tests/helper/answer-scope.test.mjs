@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { HEAD, NEWER, OLD, REQ, WF, WF2, checkRequest, cleanup, marker, review, snapshot, userRequest, userResult } from "./fixtures.mjs";
+import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { BASE, HEAD, MERGE_BASE, NEWER, OLD, REQ, WF, WF2, checkRequest, cleanup, consistency, marker, review, snapshot, userRequest, userResult } from "./fixtures.mjs";
 
 // What an answer of the user covers (Issue #71): the commit the user checked,
 // what was checked on it, and whether the head moved since.
@@ -314,16 +315,15 @@ test("an answer on an Issue says what it covers, with no head to compare with", 
   assert.deepEqual([checked.verified_sha, checked.verified_head, checked.result_head_sha, checked.head_moved_since_result], [OLD, null, version, null]);
 });
 
-// The helper of 0.15.3, the last one that knows only the first version, read
-// from the history of this repository into a temporary folder.
+// Read a released helper from this repository into a temporary folder.
 const LAST_WITHOUT = "20fd44dced2a06e8273cd308fa6c462fcc465fb3";
-async function oldHelper(t) {
+async function oldHelper(t, commit = LAST_WITHOUT) {
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const lib = "skills/dev-cycle/scripts/lib/";
   let files;
   try {
-    files = git("ls-tree", "--name-only", LAST_WITHOUT, lib).trim().split("\n").map((path) => [path.slice(lib.length), git("show", `${LAST_WITHOUT}:${path}`)]);
+    files = git("ls-tree", "--name-only", commit, lib).trim().split("\n").map((path) => [path.slice(lib.length), git("show", `${commit}:${path}`)]);
   } catch {
     return null;
   }
@@ -357,4 +357,37 @@ test("the helper of 0.15.3 takes no new record for an answer, and does not see a
   assert.deepEqual(read([asked, passed(HEAD)]).answers, []);
   // This helper stops for it.
   assert.deepEqual(state([approved, cleanup("clean"), asked]).state_reasons, ["user_request_waiting"]);
+});
+
+test("0.17.2 sets protected approvals aside and both versions reject an overtaken answer", async (t) => {
+  const old = await oldHelper(t, "108e69ef15be8b48b548d970d23f7923c9c0df2a");
+  if (old === null) return t.skip("the history of this repository cannot be read here");
+  for (const kind of ["code", "consistency"]) {
+    const code = kind === "code";
+    const earlier = requestId({ repository: "example/project", number: 7, kind: "code", head_sha: HEAD,
+      workflow_id: "new", merge_base_sha: MERGE_BASE, responds_to: "none", outside_decision: "none", previous_review: "none" });
+    const prior = code ? [] : [approved + "\n\n" + requestIdLine(earlier), cleanup("clean")];
+    const fields = {
+      repository: "example/project", number: 7, kind, head_sha: HEAD, previous_review: "none",
+      ...(code ? { workflow_id: "new", merge_base_sha: MERGE_BASE, responds_to: "none", outside_decision: "none" }
+        : { workflow_id: WF, base_sha: BASE, responds_to: "issue_comment:101", outside_decision: "none" }),
+    };
+    const retry = code ? "review" : "consistency";
+    const next = code ? "cleanup" : "final_confirmation";
+    for (const guarded of [true, false]) {
+      const id = requestId({ ...fields, guarded });
+      const answer = (code ? approved : consistency("approved")) + "\n\n" + requestIdLine(id, guarded);
+      for (const extra of [["new comment"], []]) {
+        const data = snapshot([...prior, ...extra, answer]);
+        const legacy = old.computeStatus(data);
+        assert.equal(legacy.next, guarded || extra.length ? retry : next, kind);
+        assert.equal(legacy.events.at(-1).used, !guarded && !extra.length);
+        assert.deepEqual(legacy.unexpected_decisions, []);
+        const current = computeStatus(data);
+        assert.equal(current.next, extra.length ? retry : next);
+        assert.equal(current.events.at(-1).used, !extra.length);
+        assert.equal(Boolean(current.guarded), guarded);
+      }
+    }
+  }
 });
