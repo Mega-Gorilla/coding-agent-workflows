@@ -65,13 +65,14 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 | Command | Use |
 | --- | --- |
 | `status <target> --repo <owner/name>` | Where the pull request, or the Issue, stands and what comes next. Read-only |
+| `status <issue> --conditions-only --repo <owner/name>` | Read an Issue's state, versions, requests and comment records once the pull request is fixed. Skips the search for pull requests |
 | `check` | Whether Codex can be started safely on this computer. Uses no model |
 | `project-chat [<id> \| --unregister --revision <revision>] --repo <owner/name>` | Whether the project chat is registered and can be used, or that the next consistency check creates one; register one, or remove the registration. Uses no model |
 | `review <target> --kind <code\|consistency> --request <file> --repo <owner/name>` | One review request |
 | `close <target> --report <file> --repo <owner/name>` | After GitHub confirms the merge, send the report to the registered project chat once. Skip it if unregistered. A send with `noted: false` will repeat on retry. Leave all review chats alone |
 | `cleanup` | Removes leftovers of a killed run from the temporary folder. Not the cleanup of the pull request |
 
-- It prints one JSON object. Exit code 0: read `state` or `result`. Exit code 1: it could not run; try once more, then report `error`. Exit code 2: the call was wrong; correct it.
+- It prints one JSON object. On exit code 0, read `state` or `result`. For `--conditions-only`, read `target.state` and `state_reasons`. On exit code 1, try once more, then report `error`. On exit code 2, correct the call.
 - `review` can take 45 minutes, and a consistency check up to 90 minutes when it waits for another one of the same repository. Run it where no command time limit can stop it, and wait for its end without polling. Until then, do not push to the branch, post on the pull request, or start another review of it.
 - Codex uses the model and the reasoning effort the user chose in `~/.coding-agent-bridge/settings.json`, or its own default. Never change that choice yourself. Report `model.used` to the user. Each code review starts a fresh chat and checks the full PR from `diff.from` (merge base) to `diff.head`. Report this range. Reconstruct the request from trusted GitHub records, including the criteria, finding IDs, prior responses and outstanding checks. Never resume or fork a chat for a code review.
 - Never show a chat ID or the content of a run log on GitHub.
@@ -137,7 +138,9 @@ When GitHub cannot be read, `status` exits 1; never take that for an Issue witho
 
 ## Linked Issues
 
-For an open pull request, read all the Issues in `target.issue_links` and their relevant comments before writing either request. Check their `status` and the pull request again before acting on an answer, after a handoff, and immediately before merging. A direct PR selection settles only which PR to work on. It cannot override a required wait or refusal on an Issue.
+For an open pull request, run `status <issue> --conditions-only` for each Issue in `target.issue_links` and read the Issues and their relevant comments before writing either request. Repeat this check and the pull request's `status` before acting on an answer, after a handoff, for final confirmation and immediately before merging. A direct PR selection settles only which PR to work on. It cannot override a required wait or refusal on an Issue.
+
+Use `--conditions-only` for Issue checks once the pull request is fixed. If `target.issue_version` is null, retry once, then stop if it is still null. When choosing or confirming which pull request to follow from an Issue, always use ordinary `status` as in An Issue as the target.
 
 - `linked_issue_blocked` or a null `request.review_basis` stops dependent work. Read the linked records, explain the hold and resolve the missing record or required decision there first.
 - Copy `request.review_basis` into both request headers when present. If it changes, re-read the discussions and update the request itself. Never just substitute the new value. A stale answer, even one already posted, grants no approval.
@@ -224,6 +227,8 @@ Before each push, of a fix and of a cleanup alike, compare everything it changes
 ### Rework
 
 A rework changes the approach, or what was agreed, instead of fixing one more finding. It does not stop the flow: you propose it, the reviewer judges it, and you carry it out once you both agree.
+
+Throughout Rework, run `status <issue> --conditions-only` for the named Issue, from the proposal through each check before and after an edit and before a push. Use ordinary `status` for the pull request.
 
 1. **Propose.** Find out why findings keep coming, or why the fix goes against what was agreed. Choose the smallest change that settles it: undo an earlier fix, narrow the scope, move a part to another Issue, or change what the Issue asks for. Push nothing of it yet. Put it into the response to the findings, under 「見直しの案」: what changes, before and after, why, what is lost, and what becomes of each finding. A finding that waits for it is `not_applied`, which here is no dispute. For each changed term, name the Issue it stands in and the version you read, in both forms that one `status` of that Issue gives as you write the proposal: `target.issue_version`, and `target.issue_version_without_body`, which leaves the body out. If it is not clear which Issue that is, name none and edit none later; the final confirmation material says so. If you know the Issue and `status` gives no version for it, run it once more; when there is still none, propose no change of its terms: stop and report it.
 2. **Ask.** The next request carries the proposal ([references/request.md](references/request.md)). The review answers it under 「見直しの案への答え」. To agree is not to approve: the findings it concerns stay open until a later review has seen it carried out. If the review that agrees says `approved` all the same, that approval does not count: request another review once it is carried out, even when `next` is `cleanup`, `consistency`, or `final_confirmation`.
@@ -333,7 +338,9 @@ Stop on any of the conditions above, when a decision belongs to the user, or aft
 
 Open that report with what the user has to decide or do and what you recommend, and close it with one short question. Do not explain the choices twice, and do not ask the user for anything you can check yourself. In a dedicated session, when the stop waits for a request that has a record, ask nothing: close with the link to the request, which the session that started it puts to the user (Who asks).
 
-When the user answers a consistency review that ended in `needs_user_decision`, post the decision as a comment, then read both statuses and request the check again. If the answer changed the conditions and `next` is `review`, request the code review first, then the consistency check. Use the answer already on record and do not ask the same question again. In a dedicated session, post a required request record for that decision first, of version 1; the result that the session that started it records is that comment. A review that ended in `blocked` may resume its workflow only when the user says so.
+For `consistency_needs_user_decision`, link the required request on the pull request to `consistency.record.event` with `consistency_event` ([references/user-request.md](references/user-request.md)). In a dedicated session, post a required request record for that decision first, of version 1. The starting session records the result. In one session, post the same request and record the result here.
+
+Once the user decides or withdraws that request, read both statuses again. Follow `next` for any other stop, a fresh code review, findings to address, or a question to answer. Request the consistency check again when due. Use the answer already on record and do not ask the same question again. If an older record lacks the link or the kind of answer, follow the recovery steps in [references/user-request.md](references/user-request.md). A review that ended in `blocked` may resume its workflow only when the user says so.
 
 ## Boundaries
 

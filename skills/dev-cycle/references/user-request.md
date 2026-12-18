@@ -18,6 +18,12 @@ A record of version 2 is the first thing in its comment, with nothing before it,
 
 ## The request for a decision or an operation
 
+When a consistency check asks for a decision (`needs_user_decision`), post a required request on that pull request. Copy `workflow_id` and `head_sha` from `consistency.record`. In the v1 record below, add one line before `state: waiting`, for example `consistency_event: issue_comment:123`, using that record's exact `event`. Omit this field in all other requests and in every result.
+
+Use the same `request_id` in the v2 result and `answer_kind: decision` for the user's choice or withdrawal. When the user expressly withdraws the request because the requirements changed, `criteria_change` with `withdrawn` also counts. An operation, a check, or an answer to another request leaves this decision open.
+
+Older records still stand, but a missing link or unknown answer kind cannot settle this stop. Check the original request and the user's words in the session that asked. If they clearly settle this exact choice, post the linked request if missing and have that session record the result for it. Never edit the old comments. If the answer cannot be established, keep the stop and ask only what remains unresolved.
+
 ````markdown
 ## ユーザーへの依頼
 

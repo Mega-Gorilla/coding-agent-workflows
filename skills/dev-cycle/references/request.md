@@ -6,6 +6,8 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 ## Linked Issues in both headers
 
+Run `status` on the pull request for the header values. For each linked Issue, run `status <issue> --conditions-only` to check its versions, requests and comments, including when preparing a rework proposal.
+
 For either kind, when `status.request.review_basis` is present, add the line `review_basis: <review_basis>` just above `carried_findings` in the template below, copying the 64 lowercase hex digits from that same read. Omit it only when the field is absent. A null value stops the request. Read the linked Issues and related decisions, including the latest comments, before describing the acceptance criteria. On `review_basis_changed`, read them again and rebuild the request. The helper adds the basis to the posted answer, so never put that footer in the model's answer template.
 
 ## Rules

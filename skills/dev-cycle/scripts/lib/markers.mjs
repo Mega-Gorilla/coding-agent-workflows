@@ -176,6 +176,15 @@ const SCHEMAS = {
       required: oneOf("yes", "no"),
       state: oneOf("waiting", "answered", "declined", "withdrawn"),
     },
+    // A decision requested by one particular consistency check. Its v2
+    // result points back to this request by the usual request_id.
+    optional: { consistency_event: matches(COMMENT, "the id of a comment") },
+    check(data) {
+      if (data.consistency_event && (data.state !== "waiting" || data.required !== "yes" || data.workflow_id === "none" || !SHA.test(data.head_sha))) {
+        return "consistency_event belongs only to a required request on a reviewed pull request";
+      }
+      return null;
+    },
   },
   // In the body of a pull request: the Issue it implements, and how much of
   // it (references/issue-link.md). `status` finds the pull requests of an
@@ -513,13 +522,14 @@ export function parseMarkers(body) {
         continue;
       }
       const [, key, value] = field;
-      if (!(key in schema.fields)) {
+      const validate = schema.fields[key] ?? schema.optional?.[key];
+      if (!validate) {
         marker.errors.push(`unknown field ${key}`);
       } else if (key in marker.data) {
         marker.errors.push(`repeats field ${key}`);
       } else {
         marker.data[key] = value;
-        const problem = schema.fields[key](value);
+        const problem = validate(value);
         if (problem) {
           marker.errors.push(`${key} ${problem}`);
         }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { status } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { readIssue, readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { finalReport, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
@@ -128,6 +129,9 @@ test("an explicit pull request needs the Issue comments in full but not the time
     assert.equal(pr.status.request.review_basis, (await read()).request.review_basis);
     const missing = await readPullRequest(capped("comments"), fixed, { home: context.home });
     assert.deepEqual([missing.status.next, missing.status.request.review_basis], ["user", null]);
+    const conditions = await status(capped("comments"), { target: { ...fixed, number: 45 }, conditionsOnly: true });
+    assert.deepEqual(conditions.state_reasons, ["events_incomplete"]);
+    assert.deepEqual([conditions.target.issue_version, conditions.target.issue_version_without_body], [null, null]);
   });
 });
 
@@ -151,15 +155,30 @@ for (const unavailable of ["issues/45/timeline", "pulls/8"]) {
         return project.through(args, options);
       };
       const issue = { owner: "example", repo: "project", number: 45 };
-      await assert.rejects(readIssue(through, issue), { code: "github", status: 503 });
+      await assert.rejects(status(through, { target: issue }), { code: "github", status: 503 });
 
       selection.length = 0;
+      const conditions = () => status(through, { target: issue, conditionsOnly: true });
+      const before = await conditions();
+      assert.deepEqual(before.state_reasons, []);
+      assert.deepEqual(before.target, (await project.read(45)).target);
       outage = false;
       context.world.onPost = () => { outage = true; };
       await context.answers();
       const file = await project.request();
       assert.equal((await project.run(file, "code", { through })).result, "posted");
       assert.equal((await project.run(file, "code", { through })).result, "duplicate");
+      // A handoff reads the fixed PR and its Issue independently. A
+      // required refusal stops both even when the Issue version is unchanged.
+      project.record("waiting");
+      project.record("declined");
+      const resumed = await conditions();
+      assert.deepEqual(resumed.target, before.target);
+      assert.deepEqual(resumed.state_reasons, ["user_request_declined"]);
+      assert.equal(resumed.user_requests[0].state, "declined");
+      assert.equal(resumed.events.length, 2);
+      const pr = await readPullRequest(through, { ...issue, number: 7 }, { home: context.home });
+      assert.equal(pr.status.next, "user");
       assert.deepEqual(selection, []);
       assert.deepEqual([await project.starts(), context.gh.posted.length], [1, 1]);
     });

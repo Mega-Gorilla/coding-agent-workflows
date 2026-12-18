@@ -18,7 +18,7 @@ import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedValue } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, readProjectChat } from "./registry.mjs";
-import { KINDS, mentionsRequestId, parseRequest, postedRequestId, requestId, requestIdLine } from "./request.mjs";
+import { KINDS, mentionsRequestId, parseRequest, postedBasis, postedRequestId, requestId, requestIdLine } from "./request.mjs";
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
@@ -317,7 +317,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // Losing push access must never turn a visible answer into a retry.
     if (request.review_basis !== status.request.review_basis ||
         (approvedEvent && status.review.latest?.event !== approvedEvent) ||
-        (request.review_basis && !existing && snapshot.events.some((event) => postedRequestId(event.body) === id)) ||
+        (request.review_basis && !existing && snapshot.events.some((event) => postedRequestId(event.body) === id && postedBasis(event.body))) ||
         (existing && request.review_basis && !(await verified(home, read, existing.event, kind)))) {
       return ["stale", { reason: "review_basis_changed", stage, current }];
     }

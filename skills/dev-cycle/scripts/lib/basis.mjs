@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
 import { postedBasis, postedRequestId } from "./request.mjs";
-import { reviewHistory, withoutRecord } from "./status.mjs";
+import { reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -40,17 +40,19 @@ function incomplete({ status, snapshot }) {
 // A late edit to an earlier post can be invisible to responds_to. Include
 // the discussion in admission, but don't expire an already verified
 // approval for a greeting. Show changed discussions for the agent to read.
-const optionalWait = (item) => !item.required && item.state === "waiting";
+const optionalWait = (item) => !item.required && (item.state === "waiting" ||
+  (item.state === "declined" && item.answer_kind === "verification" &&
+    item.verified.every((check) => check.result === "not_checked")));
 
 function discussion({ status, snapshot }) {
   const bodies = new Map(snapshot.events.map((event) => [event.id, event.body]));
-  const optional = new Set(status.user_requests.filter(optionalWait).map((item) => item.request_event));
+  const optional = new Set(status.user_requests.filter(optionalWait).flatMap((item) => [item.request_event, item.result_event]));
   return status.events.filter((event) => event.trusted &&
       (optional.has(event.id) || withoutRecord(event.records.length ? parseMarkers(bodies.get(event.id)) : [])))
     .map(({ id, author, review_state, commit_id }) => [id, author, review_state, commit_id, bodies.get(id)]);
 }
 
-async function conditions(read, readIssue) {
+async function conditions(read, readIssue, home) {
   const { status, snapshot } = read;
   const { issue_links: links, repository, number, base_ref, head_ref } = status.target;
   const badLink = status.diagnostics.some((d) => d.problem === "repeated_issue_link" || (!d.event && d.record === "issue-link"));
@@ -59,10 +61,21 @@ async function conditions(read, readIssue) {
 
   const issues = [];
   const withoutBody = [];
-  // A visible but untrusted answer cannot approve or be reposted.
-  // Give a fresh request its own ID even when the old reviewer lost push.
-  const rejected = new Set(status.events.filter((event) => !event.trusted).map((event) => event.id));
-  const prior = snapshot.events.filter((event) => rejected.has(event.id) && postedRequestId(event.body)).map((event) => event.id);
+  // A copied answer (or just a request footer) from an outsider must
+  // not change a request. Only the first occurrence of one of our own
+  // attempts can require a different ID after permission loss.
+  const prior = [];
+  const seen = new Set();
+  const byId = new Map(snapshot.events.map((event) => [event.id, event]));
+  for (const item of status.events) {
+    const event = byId.get(item.id);
+    const id = postedRequestId(event.body);
+    if (!id || !postedBasis(event.body) || seen.has(id)) continue;
+    const kind = item.records.includes("review") ? "code" : item.records.includes("consistency-review") ? "consistency" : null;
+    if (!kind) continue;
+    if (!item.trusted && await sentBefore(home, snapshot, kind, event)) prior.push(event.id);
+    seen.add(id);
+  }
   const comments = [discussion(read), prior];
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
@@ -89,6 +102,25 @@ async function conditions(read, readIssue) {
   return { terms, edits, basis: hash([terms, comments]) };
 }
 
+// The newest attempt displaces the previous proof *before* the POST.
+// Retaining only an old per-event receipt after a crash can never revive
+// it. This is a local check on GitHub records, not a stored verdict.
+function latestPath(home, snapshot, kind) {
+  return join(home, "logs", "latest", hash([snapshot.repository.toLowerCase(), snapshot.number, kind]));
+}
+
+const confirmed = (event) => hash([event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd()]);
+const pending = (body) => hash(["pending", body.replace(/\r\n?/g, "\n").trimEnd()]);
+const unused = hash("no consistency check");
+
+async function latestProof(home, snapshot, kind) {
+  try {
+    return await readFile(latestPath(home, snapshot, kind), "utf8");
+  } catch {
+    return null;
+  }
+}
+
 // Record what this helper is about to send before GitHub can accept it.
 // It can invalidate an earlier answer, never authorize this one. This
 // evidence must outlive a change of conditions or of the preceding review.
@@ -99,6 +131,16 @@ function attempted(home, snapshot, kind, body) {
 
 export async function noteAttempt(home, snapshot, kind, body) {
   try {
+    await mkdir(join(home, "logs", "latest"), { recursive: true });
+    if (kind === "code" && !snapshot.events.some((event) => postedBasis(event.body))) {
+      // An absent check is eligible for skipping only on a fresh flow.
+      try {
+        await writeFile(latestPath(home, snapshot, "consistency"), unused, { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+    }
+    await writeFile(latestPath(home, snapshot, kind), pending(body), { mode: 0o600 });
     await mkdir(join(home, "logs", "attempted"), { recursive: true });
     await writeFile(attempted(home, snapshot, kind, body), "", { mode: 0o600 });
     return true;
@@ -110,6 +152,8 @@ export async function noteAttempt(home, snapshot, kind, body) {
 async function sentBefore(home, snapshot, kind, event) {
   if (!postedBasis(event.body)) return false;
   try {
+    const proof = await latestProof(home, snapshot, kind);
+    if (proof === pending(event.body) || proof === confirmed(event)) return true;
     await readFile(attempted(home, snapshot, kind, event.body));
     return true;
   } catch {
@@ -136,6 +180,7 @@ export async function noteVerified(home, read, event, kind, basis) {
       await writeFile(receipt(home, read, event, kind, edit.key), edit.version, { mode: 0o600 });
     }
     await writeFile(receipt(home, read, event, kind), basis, { mode: 0o600 });
+    await writeFile(latestPath(home, read.snapshot, kind), confirmed(event), { mode: 0o600 });
     return true;
   } catch {
     return false;
@@ -185,7 +230,7 @@ async function retainOpen(home, read, kind, latest) {
     for (const { id, status } of parseStatusList(data.finding_statuses)) {
       if (status !== "open") continue;
       const same = data.workflow_id === fields.workflow_id;
-      if (same && side.findings.some((item) => item.id === id && item.status === "open")) continue;
+      if (same && latest.workflow_id === data.workflow_id && side.findings.some((item) => item.id === id && item.status === "open")) continue;
       const key = data.workflow_id + "/" + id;
       if (!seen.has(key)) carried.set(key, { id, event: event.id, workflow_id: data.workflow_id });
       seen.add(key);
@@ -199,7 +244,7 @@ async function retainOpen(home, read, kind, latest) {
 export async function checkLinkedIssues(read, readIssue, home) {
   const { status, snapshot } = read;
   if (snapshot.pr.state !== "open") return;
-  const current = await conditions(read, readIssue);
+  const current = await conditions(read, readIssue, home);
   if (current !== undefined) {
     read.conditions = current;
     status.request.review_basis = current?.basis ?? null;
@@ -210,33 +255,16 @@ export async function checkLinkedIssues(read, readIssue, home) {
   const { review, consistency, final_reports: reports } = status;
   const usable = async (record, kind) => {
     const side = kind === "code" ? review : consistency;
-    let later = current !== undefined && side.unverified_answers.length > 0;
-    // A completed check must not disappear merely because its author
-    // lost push access. Do not accept its decision or an older approval.
-    if (current) {
-      const type = kind === "code" ? "review" : "consistency-review";
-      const byId = new Map(snapshot.events.map((event) => [event.id, event]));
-      const seen = new Set();
-      for (const item of status.events) {
-        if (!item.records.includes(type)) continue;
-        const event = byId.get(item.id);
-        const id = postedRequestId(event.body);
-        // Copying an already visible answer cannot veto a later review.
-        if (id && !seen.has(id) && !item.trusted &&
-            (await sentBefore(home, snapshot, kind, event) || await verified(home, read, event, kind))) {
-          later = true;
-        }
-        if (item.id === record?.event) later = side.unverified_answers.length > 0;
-        seen.add(id);
-      }
-    }
-    if (!record) return !later;
+    const proof = current ? await latestProof(home, snapshot, kind) : null;
+    const unplaced = current !== undefined && side.unverified_answers.length > 0;
+    if (!record) return !unplaced && (!current || kind === "code" || proof === unused);
     const event = snapshot.events.find((item) => item.id === record.event);
+    const later = unplaced || (current && proof !== confirmed(event));
     const basis = postedBasis(event.body);
     if (!basis && current === undefined) return true;
-    if (record.request_id && await verified(home, read, event, kind)) {
+    if (!later && record.request_id && await verified(home, read, event, kind)) {
       if (basis !== current.basis) status.request.discussion_changed = true;
-      return !later;
+      return true;
     }
     if (!later && current && record.request_id && basis && (kind === "code" || consistency.valid)) {
       const prior = await reworkBasis(home, read, event, kind);
@@ -250,20 +278,16 @@ export async function checkLinkedIssues(read, readIssue, home) {
   };
   const code = await usable(review.latest, "code");
   const check = await usable(consistency.record, "consistency");
-  // A required answer to this check is a new condition. Keep all other
-  // stops, but do not ask the same question again while renewing approval.
-  if (current && status.state_reasons.length === 1 && status.state_reasons[0] === "consistency_needs_user_decision" &&
-      status.state_without_stop === "waiting_consistency") {
-    const position = (id) => status.events.findIndex((event) => event.id === id);
-    const asked = consistency.record;
-    if (status.user_requests.some((item) => item.required && item.state === "answered" &&
-        item.workflow_id === asked.workflow_id && item.head_sha === asked.head_sha &&
-        position(item.request_event) > position(asked.event))) {
-      status.state = status.state_without_stop;
-      delete status.state_without_stop;
-      status.next = "consistency";
-      status.state_reasons = ["consistency_decision_answered"];
+  // Recompute the safeguards for long-running reviews with the same
+  // historical evidence as the open findings.
+  if (current !== undefined) {
+    const checked = new Set();
+    for (const [kind, type] of [["code", "review"], ["consistency", "consistency-review"]]) {
+      for (const { event, request_id } of reviewHistory(snapshot, type)) {
+        if (request_id && await verified(home, read, event, kind)) checked.add(event.id);
+      }
     }
+    updateReviewCounters(snapshot, status, checked);
   }
   if (current !== null && code && check) return;
 
@@ -275,7 +299,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
     status.request.consistency = null;
   }
   status.ready_if_consistency_is_skipped = false;
-  if (consistency.valid && consistency.record?.decision === "approved") {
+  if (consistency.valid && (!check || consistency.record?.decision === "approved")) {
     consistency.valid = false;
     consistency.reason = "review_basis_unverified";
   }

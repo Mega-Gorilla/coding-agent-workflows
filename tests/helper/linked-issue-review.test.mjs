@@ -136,7 +136,9 @@ test("a check cannot move to an earlier approval if the one it checked disappear
     };
     stale(await run(await request("consistency"), "consistency"), "after_post");
     const seen = await read();
-    assert.deepEqual([seen.review.latest.event, seen.consistency.valid, seen.next], [first.comment.id, false, "consistency"]);
+    assert.deepEqual([seen.review.latest.event, seen.consistency.valid, seen.next], [first.comment.id, false, "review"]);
+    assert.ok(seen.review.unverified_answers.includes(first.comment.id));
+    assert.equal(seen.request.consistency, null);
   });
 });
 

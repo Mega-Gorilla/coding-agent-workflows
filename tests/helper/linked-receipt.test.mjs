@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { readFile, rename } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
+import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { finalReport, followup, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
-import { lab, WORKFLOW } from "./review-lab.mjs";
+import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
 // The report must start out current, with or without a consistency check.
 async function reported(context, check) {
@@ -64,7 +67,8 @@ for (const checked of [true, false]) {
       });
       assert.deepEqual([lost.result, lost.reason, lost.comment.id], ["failed", "post_not_verified", `issue_comment:${context.gh.posted.at(-1).id}`]);
 
-      // The first successful read is after the permission change.
+      // Simulate loss of the per-body logs before the first successful read.
+      await rename(join(context.home, "logs", "attempted"), join(context.home, "old-attempts"));
       reviewer.push = false;
       needsCheck(await read(), report);
       stale(await run(file, "consistency"), "before_review");
@@ -91,14 +95,22 @@ test("a new code approval does not erase a check whose author lost push access",
 
 test("an outsider cannot invalidate an approval by copying a check or posting a different verdict", async () => {
   await lab(async (context) => {
-    const { read, report } = await reported(context, true);
+    const { read, report, request, run } = await reported(context, true);
+    const before = await read();
     const check = context.gh.posted.at(-1).body;
     const forged = check.replace("decision: approved", "decision: changes_requested").replace("finding_statuses: none", "finding_statuses: F1=open");
     for (const body of [check, forged]) {
       context.world.comment(body, { user: { login: "outsider", type: "User" } });
       const seen = await read();
       assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.current], ["final_confirmation", true, [report]]);
+      assert.equal(seen.request.review_basis, before.request.review_basis);
+      assert.equal(seen.request.discussion_changed, false);
     }
+    const file = await request("consistency");
+    const id = requestId({ repository: REPOSITORY, number: 7, ...parseRequest(await readFile(file, "utf8")) });
+    context.world.comment(requestIdLine(id), { user: { login: "outsider", type: "User" } });
+    context.world.beforePost = () => context.world.comment(check, { user: { login: "outsider", type: "User" } });
+    assert.equal((await run(file, "consistency")).result, "posted");
   });
 });
 
@@ -116,6 +128,61 @@ for (const kind of ["code", "consistency"]) {
       assert.deepEqual([seen.next, seen.state_reasons], [kind === "code" ? "review" : "consistency", ["later_answer_unverified"]]);
       assert.deepEqual(seen.request[kind].carried, [{ event: raced.comment.id, id: "F1", workflow_id }]);
       assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+    });
+  });
+}
+
+test("losing the latest proof cannot revive an old receipt", async () => {
+  await lab(async (context) => {
+    const { read, report } = await reported(context, true);
+    await rename(join(context.home, "logs", "latest"), join(context.home, "old-proofs"));
+    const seen = await read();
+    assert.equal(seen.next, "review");
+    assert.deepEqual(seen.final_reports.outdated, [report]);
+    assert.deepEqual(seen.final_reports.current, []);
+  });
+});
+
+for (const kind of ["code", "consistency"]) {
+  const type = kind === "code" ? "review" : "consistency-review";
+  test(`editing a later ${kind} answer cannot revive a final report`, async () => {
+    await lab(async (context) => {
+      const { read, report, request, run } = await reported(context, true);
+      const workflow_id = kind === "code" ? WF2 : WORKFLOW;
+      await context.answers("changes_requested", { workflow_id, finding_statuses: "F1=open" }, type);
+      const later = await run(await request(kind), kind);
+      assert.equal(later.result, "posted");
+      const last = context.world.comments.at(-1);
+      context.world.edited.add(last.node_id);
+      last.body += "\n訂正";
+      const seen = await read();
+      assert.equal(seen.next, kind === "code" ? "review" : "consistency");
+      assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+      assert.equal(seen.ready_if_consistency_is_skipped, false);
+    });
+  });
+
+  test(`losing permission on the latest ${kind} cannot revive a rework agreement`, async () => {
+    await lab(async (context) => {
+      const { read, request, run, reviewer } = await linked(context);
+      if (kind === "consistency") {
+        await context.answers();
+        assert.equal((await run(await request())).result, "posted");
+        clean(context.world);
+      }
+      await context.answers("changes_requested", { finding_statuses: "F1=open" }, type);
+      const first = await run(await request(kind), kind);
+      assert.equal(first.result, "posted");
+      const { head } = context.world;
+      context.world.comment(followup("not_applied", "F1=not_applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
+      context.world.poster = "reviewer";
+      assert.equal((await run(await request(kind), kind)).result, "posted");
+      reviewer.push = false;
+      const seen = await read();
+      const side = kind === "code" ? seen.review : seen.consistency;
+      assert.ok(side.unverified_answers.includes(first.comment.id));
+      assert.equal(side.rework_basis, null);
+      if (kind === "consistency") assert.equal(side.valid, false);
     });
   });
 }

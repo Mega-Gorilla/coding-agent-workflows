@@ -9,7 +9,7 @@
 対象の PR か Issue について、GitHub の記録を読み直し、現在の状態を JSON で返します。読み取りだけを行います。GitHub への書き込みも、Codex の起動もしません。手元には何も保存しません。GitHub に書き込むコマンドは、`review` だけです。
 
 ```text
-node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
+node skills/dev-cycle/scripts/bridge.mjs status <対象> [--conditions-only] [--repo owner/name]
 ```
 
 | 対象の書き方 | 意味 |
@@ -20,7 +20,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 | 終了コード | 意味 |
 | --- | --- |
-| 0 | 実行できた。状態は `state` を読む |
+| 0 | 実行できた。通常は `state`、`--conditions-only` の場合は `target.state` と `state_reasons` を読む |
 | 1 | GitHub を読めなかった（`error.code` は `github`）。Issue で、記録を持つコメントの投稿者の push 権限を確かめられなかった（同じく `github`）。または、読み取りのたびに、PR では `HEAD`、base の先頭、タイトル、本文のどれかが、Issue では開閉の状態とその理由、タイトル、本文、コメントのどれかが変わった（`changed_while_reading`）。時間をおいて実行し直す |
 | 2 | 使い方の誤り（`error.code` は `usage`） |
 
@@ -67,14 +67,14 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 開いている PR の本文に [結び付きの記録](#pr-と-issue-の結び付きの記録) があれば、コードレビューと整合性の確認で、すべての対象 Issue の番号、範囲（`scope`）、版（`issue_version`）を照合します。本文で番号に触れただけの Issue は含めません。
 
-- **停止** — Issue の版が同じでも、必須の依頼が回答待ちか断られていれば、PR の `status` も止まります（`linked_issue_blocked`）。PR を指定し直しても解消しません。該当する Issue の `status` で依頼と回答を確認してください。結び付きの記録が不正・重複している場合や、必要な記録・権限を確認できない場合も保留します。
+- **停止** — Issue の版が同じでも、必須の依頼が回答待ちか断られていれば、PR の `status` も止まります（`linked_issue_blocked`）。PR を指定し直しても解消しません。`status <Issue番号> --conditions-only` で依頼と回答を確認してください。結び付きの記録が不正・重複している場合や、必要な記録・権限を確認できない場合も保留します。
 - **関連コメント** — PR と Issue の信頼できる通常のコメントも `review_basis` に含めます。依頼を作ってから投稿を確認するまでに変われば `stale` です。確認後にコメントだけが変わっても、原則として承認は維持します。ただし、`responds_to` が指す投稿の編集や削除で元の依頼と照合できなくなれば、従来どおり `outdated_request` で再審査に戻り、この場合は `discussion_changed` が `false` でも進めません。`request.discussion_changed` が `true` なら、実装担当が進む前に追加・編集・削除の影響を確認します。
 - **回答の照合** — 必須の拒否があり、元の依頼が見つからないときも保留します。形式を誤った投稿は、同じ依頼の正しい記録を後で投稿すれば照合し直せます。対象 PR を指定済みなら、候補 PR を探すタイムラインの不足だけでは止めません。
-- **判断の後** — 整合性確認の判断依頼に対して、同じ流れ・同じ HEAD の必須の回答が記録されたら、その回答を使います。条件が変わった場合はコードレビューから再開し、その後に整合性確認をやり直します。任意の依頼が回答待ちになっただけなら、内容を読んで未確認事項として扱い、確認済みの承認は維持します。
+- **判断の後** — 整合性確認の判断依頼に対して、同じ流れ・同じ HEAD で該当の整合性確認と依頼を特定できる判断の回答が記録されたら、その回答を使います。条件が変わった場合はコードレビューから再開し、その後に整合性確認をやり直します。任意の確認が回答待ちのときや、すべて未確認のまま断られたときは、内容を読んで未確認事項として扱い、確認済みの承認は維持します。
 - **投稿中の中断** — 送信直前に投稿予定の内容のハッシュを記録します。投稿の確認前に中断し、投稿者の権限も失われた場合に、以前の承認や省略時の資料が有効に戻らないようにするためです。この記録から承認を採用することはありません。
 - **見直しの途中** — 一つの Issue の本文だけが変わり、変更前の投稿を確認できる場合、`review.rework_basis` または `consistency.rework_basis` に元の投稿と Issue の版を示します。これは合意や承認を表しません。実装担当は、提案と合意の原文、版、編集履歴、追加の発言を確認し、合意を反映するための編集だけだと確かめた場合に限って残りの作業を続けます。変更後の条件で改めて審査します。
 - **最終資料** — 整合性確認の投稿者が権限を失った場合や、後続の審査結果を履歴に位置付けられない場合、古い資料を使わず再審査します。
-- **承認と指摘の解消** — 今の条件に合う信頼できる投稿と、ヘルパーが審査の実行と投稿を確認した[ログ](#実行のログ)が必要です。旧版の投稿やログの消失で裏付けが足りないときは、信頼できる指摘と返答、未解決の ID を引き継ぎ、必要な審査をやり直します。理由は `state_reasons` や `consistency.reason` の `review_basis_unverified` です。再開時、最終資料を示す前、マージ直前にも `status` と関連コメントを確かめます。
+- **承認と指摘の解消** — 今の条件に合う信頼できる投稿と、ヘルパーが審査の実行と投稿を確認した[ログ](#実行のログ)が必要です。旧版の投稿やログの消失で裏付けが足りないときは、信頼できる指摘と返答、流れごとの未解決の ID を引き継ぎ、必要な審査をやり直します。裏付けのない承認や解消で見直しや反論の回数をリセットしません。理由は `state_reasons` や `consistency.reason` の `review_basis_unverified` です。再開時、最終資料を示す前、マージ直前にも `status` と関連コメントを確かめます。
 
 ### Skill の文面の版
 
@@ -121,6 +121,8 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 ユーザーの対応を待っていることを残す記録（`coding-agent-user-request`）です。確かめる項目がある依頼と、すべての結果は `v2`、ほかの依頼は `v1` で書きます（package 0.15.4 から）。依頼と結果を別のコメントに書き、`request_id` で結び付けます。書き方は、Skill の [`references/user-request.md`](../skills/dev-cycle/references/user-request.md) にあります。
 
 - 依頼（`state: waiting`）には、`workflow_id`、`request_id`、`head_sha`、`items`（待っている指摘の ID）、`required` を書きます。レビューがまだない PR では、`workflow_id` を `none` とします。
+- 整合性の確認で `needs_user_decision` が出た場合は、その後に PR に投稿する必須の依頼（v1）にだけ、`consistency_event: issue_comment:123` のように `consistency.record.event` を書きます。`workflow_id` と `head_sha` もその確認の値を使います。結果（v2）は同じ `request_id` と `answer_kind: decision` で `answered` または `withdrawn` を記録します。要件の変更による取り下げなら `criteria_change` と `withdrawn` の組も使えます。
+- これで解除するのはその確認の `consistency_needs_user_decision` だけです。別の停止理由があれば停止を続けます。条件の変更でコードの再審査が必要なら `review`、新たな指摘には `followup`、質問には `answer`、整合性を再確認する段階なら `consistency`（`consistency_decision_answered`）に進みます。以前の承認は復活しません。操作や動作確認の結果、対象や回答の種類を特定できない旧記録では解除しません。旧記録は残し、ユーザーに尋ねたセッションで元の回答を確かめてから、不足している依頼や結果を新しいコメントに記録します。
 - 結果の `state` は、`answered`、`declined`、`withdrawn` のどれかです。複数ある場合は、最も新しいものを使います。
 - どのセッションが投稿したかは見ません。信頼の決まり（投稿者の権限、ボットでないこと、編集されていないこと）だけで読みます。専用のセッションで進める場合、結果を投稿するのは、依頼をユーザーに示した元のセッションです。専用のセッションは、`user_requests` の `request_id`、`request_event`、`result_event` を、元のセッションからの合図と照らし合わせてから続けます。元のセッションが投稿した残りの依頼は、依頼の本文の「前の依頼」をたどって、自分の依頼と結び付けます（package 0.17.0 から。ヘルパーは変えていません）。
 - 結果は、依頼と同じ `workflow_id`、`items`、`required` を繰り返します。違う結果（`user_request_result_mismatch`）は使わず、依頼は未回答のままにします。v2 の依頼では、`checks` の番号も同じでなければ使いません。`head_sha` は、違っていてもかまいません。`user_requests` は、結果の `head_sha` を `result_head_sha` に返します（結果がなければ `null`）。
@@ -214,6 +216,10 @@ revision_event: none
 
 ### Issue を対象にした場合
 
+PR が決まっているときは、引き継ぎ、見直し、最終確認、マージ直前の確認で、対象の Issue ごとに `status <Issue番号> --conditions-only` を使います。候補 PR を探すタイムラインも候補 PR 自体も読みません。Issue のコメントと投稿者の権限は通常どおり確かめます。PR にこのオプションを付けると終了コード 2 です。
+
+この場合の出力（`coding-agent-bridge/issue-conditions:v1`）は `schema`、`skill`、`target`、`state_reasons`、`user_requests`、`events`、`diagnostics` です。開閉は `target.state`、版は `target.issue_version` と `target.issue_version_without_body` で確認します。`state_reasons` には候補検索の結果を含めません。`state`、`next`、`pull_requests` は返さないので、Issue から PR を選ぶときや選び直すときは、次の通常の `status` を使います。
+
 対象が Issue の場合は、Issue の状態、版、結び付いた PR、Issue にあるユーザーへの依頼を返します（[#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45)）。Issue から実装と PR の作成に進む手順は、まだ Skill にありません。決まりの全体は、計画の [3.3](plans/2026-12-09-claude-codex-bridge/helper.md#33-状態の考え方) にあります。
 
 | `state` | 意味 | `next` |
@@ -245,7 +251,7 @@ revision_event: none
 - **ユーザーの判断と版** — 採用した判断は、記録したときから版に含まれるので、記録すると版が変わります。以前の判断を置き換える結果も、版を変えます。そこで、`for_current_version` は、どの依頼にも同じ決まりで決めます。依頼に最後に答えた記録（結果。結果がなければ依頼）について、記録の `head_sha` が、その記録より前の記録から計算した版と一致し、その記録までの記録から計算した版が、現在の版と一致するときに `true` です。どちらの版も、タイトル、本文、実装方針は今のものを使います。つまり、「その記録の後に、その記録のほかに版を変えたものがない」ときに `true` です。記録の後に、タイトル、本文、実装方針が変わった場合と、別の判断が加わった、置き換えられた、外れた場合は、`false` になります。版を変えない記録（回答待ちの依頼と、以前の判断も確かめた項目もない依頼の `declined`）だけが後に加わっても、`false` にはなりません。版がない場合（`null`）は、どれも `false` です。
 - **版に含めないもの** — 回答待ちの依頼と、確かめた項目のない依頼の `declined` の結果、ほかのコメント、ラベル、開閉の状態です。
 - **本文を除いた版** — `issue_version_without_body` は、版と同じ計算から、本文だけを除いた値です。タイトル、実装方針、採用した判断のどれかが変わると変わり、本文だけの編集では変わりません。実装方針や判断を数えるかどうかは、版と同じく、いまの push 権限で決まるので、投稿者の権限が変わった場合も変わります。`dev-cycle` の見直しが、自分の本文の編集のほかに何も変わっていないことを確かめるために使います。版の代わりにはなりません。依頼の記録の `head_sha` には書けません。版が `null` のときは、これも `null` です。
-- **見直しでの使い方** — `dev-cycle` の見直し（Rework）は、案に書く Issue の版と、合意の後の照合に、この値を使います（[#64](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/64)）。案を出すとき、直す前、Issue に書き込む直前（反対された案を Issue から戻す編集も含みます）、push の直前に、その Issue を対象に `status` を実行して照らします。案には、版と一緒に、本文を除いた版も書きます。タイトルだけの変更と、実装方針の記録の編集でも版が変わるので、案を出し直します。版が `null` の場合は、合意が続いているとはみなさず、Issue を編集しません。版が同じことは、続けてよいことを意味しません。Issue が閉じている場合（`target.state`）と、必須の依頼が回答待ちか断られた場合（`state_reasons` の `user_request_waiting`、`user_request_declined`）は、版が変わらないことがあるので（一部の項目を確かめた結果が記録された場合などは、変わります）、Skill が状態を別に確かめて止まります。記録のないコメントでも版は変わらないので、Claude が読んで判断します。その投稿を信頼できるかは、`events` の `trusted` で分かります（push 権限のない投稿者、bot、編集された投稿などは、信頼しません）。自分で本文を編集した後に、ほかに何も変わっていないことは、`issue_version_without_body` が案に書いた値のままであることで確かめます。本文は、書いたとおりであることと、編集の履歴に、ほかの編集がないことを、Claude が GitHub で確かめます。`user_requests` の `for_current_version` は、本文の編集だけで `false` に変わるので、この確かめには使いません。ヘルパーは、合意が続いているかも、コメントの意味も決めません。決めるのは Skill です。
+- **見直しでの使い方** — `dev-cycle` の見直し（Rework）は、案に書く Issue の版と、合意の後の照合に、この値を使います（[#64](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/64)）。案を出すとき、直す前、Issue に書き込む直前（反対された案を Issue から戻す編集も含みます）、push の直前に、`status <Issue番号> --conditions-only` を実行して照らします。案には、版と一緒に、本文を除いた版も書きます。タイトルだけの変更と、実装方針の記録の編集でも版が変わるので、案を出し直します。版が `null` の場合は、合意が続いているとはみなさず、Issue を編集しません。版が同じことは、続けてよいことを意味しません。Issue が閉じている場合（`target.state`）と、必須の依頼が回答待ちか断られた場合（`state_reasons` の `user_request_waiting`、`user_request_declined`）は、版が変わらないことがあるので（一部の項目を確かめた結果が記録された場合などは、変わります）、Skill が状態を別に確かめて止まります。記録のないコメントでも版は変わらないので、Claude が読んで判断します。その投稿を信頼できるかは、`events` の `trusted` で分かります（push 権限のない投稿者、bot、編集された投稿などは、信頼しません）。自分で本文を編集した後に、ほかに何も変わっていないことは、`issue_version_without_body` が案に書いた値のままであることで確かめます。本文は、書いたとおりであることと、編集の履歴に、ほかの編集がないことを、Claude が GitHub で確かめます。`user_requests` の `for_current_version` は、本文の編集だけで `false` に変わるので、この確かめには使いません。ヘルパーは、合意が続いているかも、コメントの意味も決めません。決めるのは Skill です。
 - **読み取りの途中の変化** — Issue を最初に読み、コメントとタイムラインを読んだ後に、Issue とコメントの一覧をもう一度読みます。開閉の状態とその理由、タイトル、本文のどれかが変わっていた場合と、コメントが加わった、編集された（`updated_at` が変わった）、消された場合は、最初から読み直します。3 回続けて変わった場合は、エラー（`changed_while_reading`）にします。
 - **結び付いた PR** — Issue のタイムラインにある言及（`cross-referenced`）から、同じリポジトリの PR を候補にします。本文に、この Issue を指す結び付きの記録がある PR だけを、全体を読んで `linked` に入れます。その記録の形が正しくない場合と、同じ Issue の記録が 2 つある場合も、`linked` に入れます（`scope` は `null`。下の「PR の信頼」）。それ以外の言及（親の Epic としての言及、`Refs #23` など）は `mentioned` に入れるだけです。
 - **結び付いた PR が 2 件以上ある場合** — Issue を複数の PR に分けて実装する場合のための決まりです。「マージ済みの一部」は、マージ済みで、結び付きの記録の `scope` が `partial` で、信頼できる PR（下の「PR の信頼」）です。マージ済みの PR は、作った後に本文が編集されていても（`body_edited`）、ほかに信頼できない理由がなければ、マージ済みの一部に数えます。
@@ -707,7 +713,11 @@ Codex を起動した実行は、`~/.coding-agent-bridge/logs/` に、実行ご�
 | `last-message.md` | Codex の最後の答え。答えたチャットの ID は伏せる |
 | `result.json` | ヘルパーが返した結果 |
 
-- Issue が結び付いた PR では、実行と投稿を確認できたときだけ `~/.coding-agent-bridge/logs/verified/<SHA-256>` に `review_basis` の 64 桁だけを書きます。対象、投稿者、投稿の内容と ID、審査の条件を照合するためのもので、判定は保存しません。失った場合は、GitHub から指摘と返答を復元し、必要な審査をやり直せます。古いログは自動では消しません。
+- Issue が結び付いた PR では、`~/.coding-agent-bridge/logs/` に判定の裏付けを残します。判定そのものは GitHub の原文で確かめます。
+  - `attempted/` は送信しようとした本文などのハッシュをファイル名に残します。
+  - `latest/` は PR と審査種別ごとに送信直前のハッシュを置き、確認に成功したら投稿 ID・投稿者・時刻・本文を照合するハッシュに更新します。整合性確認をまだ送っていない場合だけ、その旨を示すハッシュがあります。
+  - `verified/` は実行と投稿を確認できたときに、審査条件を示す `review_basis` と、見直し前後を照合するための Issue の版を別々に保存します。古いログは自動では消しません。
+  - 最新の証拠を失ったときは以前の承認や合意を採用せず、GitHub の指摘と返答から審査をやり直します。別の PC の操作は排他できないため、同じ PR の審査は 1 か所で実行します。
 - 秘密らしい文字列を含む答え（`unsafe_output`）も、手元のログには残ります。ログの内容を、GitHub に貼らないでください。
 - 実行ごとのログを書けなかった場合は、結果の `log` が `null` になります。`verified` への書き込みに失敗した場合は `failed`（`post_not_verified`）です。
 

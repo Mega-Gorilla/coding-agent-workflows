@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkRequest, finalReport, userRequest, WF2 } from "./fixtures.mjs";
+import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { checkRequest, cleanup, consistency, finalReport, OLD, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
@@ -17,11 +18,12 @@ async function checked(context, decision) {
 test("a dedicated session can act on an answered consistency decision without asking the user again", async () => {
   await lab(async (context) => {
     const { read, request, run } = await checked(context, "needs_user_decision");
-    const decision = (state) => userRequest(state, { workflow_id: WORKFLOW, head_sha: context.world.head });
+    const fields = { workflow_id: WORKFLOW, head_sha: context.world.head };
+    const stopped = await read();
+    assert.equal(stopped.next, "user");
+    context.world.comment(userRequest("waiting", { ...fields, consistency_event: stopped.consistency.record.event }));
     assert.equal((await read()).next, "user");
-    context.world.comment(decision("waiting"));
-    assert.equal((await read()).next, "user");
-    context.world.comment(decision("answered"));
+    context.world.comment(userResult("decision", fields));
     const answered = await read();
     assert.equal(answered.user_requests.at(-1).state, "answered");
     assert.equal(answered.next, "review");
@@ -33,6 +35,62 @@ test("a dedicated session can act on an answered consistency decision without as
     assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
     assert.equal((await read()).next, "final_confirmation");
   });
+});
+
+test("an unrelated operation cannot settle a consistency decision on the same workflow and head", async () => {
+  await lab(async (context) => {
+    const { read } = await checked(context, "needs_user_decision");
+    const fields = { workflow_id: WORKFLOW, head_sha: context.world.head };
+    context.world.comment(userRequest("waiting", fields));
+    context.world.comment(userResult("operation", fields));
+    const later = await read();
+    assert.equal(later.next, "user");
+    assert.ok(later.state_reasons.includes("consistency_needs_user_decision"));
+  });
+});
+
+for (const [state, decision, next] of [["answered", "changes_requested", "followup"], ["withdrawn", "commented", "answer"]]) {
+  test(`after a consistency decision is ${state}, a fresh ${decision} goes to ${next}`, async () => {
+    await lab(async (context) => {
+      const { read, request, run } = await checked(context, "needs_user_decision");
+      const fields = { workflow_id: WORKFLOW, head_sha: context.world.head };
+      context.world.comment(userRequest("waiting", { ...fields, consistency_event: (await read()).consistency.record.event }));
+      context.world.comment(userResult("decision", { ...fields, state }));
+      assert.equal((await read()).next, "review");
+      await context.answers(decision, { workflow_id: WF2 });
+      assert.equal((await run(await request())).result, "posted");
+      assert.equal((await read()).next, next);
+    });
+  });
+}
+
+test("only a decision or its withdrawal for this particular check clears its stop", () => {
+  const asked = [review("approved"), cleanup("clean"), consistency("needs_user_decision")];
+  const read = (...records) => computeStatus(snapshot([...asked, ...records]));
+  const link = { consistency_event: "issue_comment:102" };
+  const waiting = userRequest("waiting", link);
+  const answered = userResult("decision");
+  for (const [request, result] of [
+    [userRequest("waiting"), answered], // No link in older records.
+    [userRequest("waiting", { consistency_event: "issue_comment:100" }), answered],
+    [userRequest("waiting", { ...link, workflow_id: WF2 }), userResult("decision", { workflow_id: WF2 })],
+    [userRequest("waiting", { ...link, head_sha: OLD }), answered],
+    [waiting, userRequest("answered")], // No kind in a v1 result.
+    [waiting, userResult("operation")],
+    [waiting, userResult("verification", { verified_sha: "unknown" })],
+    [waiting, userResult("criteria_change")],
+    [waiting, userResult("decision", { state: "declined" })],
+  ]) {
+    const state = read(request, result);
+    assert.equal(state.next, "user");
+    assert.ok(state.state_reasons.includes("consistency_needs_user_decision"));
+  }
+  const withdrawn = read(waiting, userResult("criteria_change", { state: "withdrawn" }));
+  assert.deepEqual([withdrawn.next, withdrawn.state_reasons], ["consistency", ["consistency_decision_answered"]]);
+  assert.equal(read(waiting, userRequest("waiting"), answered).next, "user");
+  assert.equal(read(waiting, answered, userResult("operation")).next, "user");
+  assert.equal(read(waiting, answered, consistency("needs_user_decision")).next, "user");
+  assert.deepEqual(read(waiting, answered, userRequest("waiting", { request_id: WF2 })).state_reasons, ["user_request_waiting"]);
 });
 
 for (const where of ["pr", "issue"]) {
@@ -53,6 +111,17 @@ for (const where of ["pr", "issue"]) {
       assert.deepEqual(pending.final_reports.current, [`issue_comment:${report.id}`]);
       assert.notEqual(pending.request.review_basis, before.request.review_basis);
       assert.equal(pending.request.discussion_changed, true);
+
+      const decline = checkRequest("V1=not_checked", { ...fields, required: "no", state: "declined" });
+      if (where === "pr") context.world.comment(decline);
+      else comment(decline);
+      const declined = await read();
+      assert.equal((await read(where === "pr" ? 7 : 45)).user_requests.at(-1).state, "declined");
+      assert.notEqual(declined.request.review_basis, pending.request.review_basis);
+      assert.equal(declined.request.discussion_changed, true);
+      assert.equal(declined.next, "final_confirmation");
+      assert.equal(declined.consistency.valid, true);
+      assert.deepEqual(declined.final_reports.current, [`issue_comment:${report.id}`]);
     });
   });
 }

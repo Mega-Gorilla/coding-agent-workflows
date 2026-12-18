@@ -718,28 +718,28 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
 // open, follow-up answers not_applied, review keeps it open" has completed.
 // This is the shape of the history only; whether the reasons were the same is
 // for the agents to judge.
-function disputeRounds(workflow) {
+function disputeRounds(workflow, verifiedEvents) {
   const rounds = new Map();
-  const state = new Map();
+  const answers = new Map();
   const entries = [
     ...workflow.reviews.map((record) => ({ kind: "review", record })),
     ...workflow.followups.map((record) => ({ kind: "followup", record })),
   ].sort((a, b) => byTime(a.record.event, b.record.event));
   for (const { kind, record } of entries) {
     for (const { id, status } of parseStatusList(record.data.finding_statuses)) {
-      const previous = state.get(id) ?? { open: false, answer: null };
       if (kind === "followup") {
-        state.set(id, { ...previous, answer: status });
+        answers.set(id, status);
       } else if (status === "open") {
-        if (previous.open && previous.answer === "not_applied") {
-          rounds.set(id, (rounds.get(id) ?? 0) + 1);
-        } else if (previous.answer !== null) {
+        if (!rounds.has(id) || (answers.has(id) && answers.get(id) !== "not_applied")) {
           rounds.set(id, 0);
+        } else if (answers.has(id)) {
+          rounds.set(id, rounds.get(id) + 1);
         }
-        state.set(id, { open: true, answer: null });
-      } else {
-        rounds.set(id, 0);
-        state.set(id, { open: false, answer: null });
+        answers.delete(id);
+      } else if (!verifiedEvents || verifiedEvents.has(record.event.id)) {
+        // A finding stays in the map, even at zero rounds, until resolved.
+        rounds.delete(id);
+        answers.delete(id);
       }
     }
   }
@@ -750,16 +750,42 @@ function disputeRounds(workflow) {
 // review that could not go on, and the user's answer to a required request
 // start the count again; a question changes nothing. What follows from the
 // number is for the agents to decide.
-function changesRequestedInARow(reviews, lastDecided) {
+function changesRequestedInARow(reviews, lastDecided, verifiedEvents) {
   let count = 0;
   for (const record of [...reviews].reverse()) {
     const { decision } = record.data;
+    if (decision === "approved" && verifiedEvents && !verifiedEvents.has(record.event.id)) continue;
     if ((lastDecided && !after(record, lastDecided)) || !["changes_requested", "commented"].includes(decision)) {
       break;
     }
     count += decision === "changes_requested" ? 1 : 0;
   }
   return count;
+}
+
+function lastRequiredDecision(requests, records) {
+  const decided = requests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
+  return records.filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
+}
+
+// On a linked PR a trusted request for changes still counts, but approval
+// and resolution only reset the counts once the post has been verified.
+export function updateReviewCounters(snapshot, status, verifiedEvents) {
+  const records = usedRecords(snapshot);
+  const of = (type) => records.filter((record) => record.type === type);
+  const lastDecided = lastRequiredDecision(status.user_requests, of("user-request"));
+  const update = (side, type, workflowId) => {
+    const reviews = of(type);
+    side.changes_requested_in_a_row = changesRequestedInARow(reviews, lastDecided, verifiedEvents);
+    const same = (record) => record.data.workflow_id === workflowId;
+    const rounds = disputeRounds({ reviews: reviews.filter(same), followups: of("followup").filter(same) }, verifiedEvents);
+    for (const finding of side.findings) {
+      if (rounds.has(finding.id)) finding.status = "open";
+      finding.unchanged_dispute_rounds = rounds.get(finding.id) ?? 0;
+    }
+  };
+  update(status.review, "review", status.review.workflow_id);
+  update(status.consistency, "consistency-review", status.consistency.record?.workflow_id);
 }
 
 // Findings of the latest review, with the implementer's latest answer.
@@ -805,7 +831,7 @@ function finalReports(snapshot, reports, { latestReview, consistencyRecord, boun
 }
 
 // Conditions that stop the flow until the user acts.
-function stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests }) {
+function stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests, requestRecords }) {
   const { latestReview, answer, answerIsCurrent } = selection;
   const stops = [];
   if (snapshot.events_truncated) {
@@ -824,8 +850,26 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
   if (cleanupRecord && cleanupRecord.data.status === "blocked") {
     stops.push("cleanup_blocked");
   }
-  if (consistency.valid && ["needs_user_decision", "blocked"].includes(consistencyRecord.data.decision)) {
-    stops.push(`consistency_${consistencyRecord.data.decision}`);
+  if (consistency.valid && consistencyRecord.data.decision === "blocked") {
+    stops.push("consistency_blocked");
+  }
+  if (consistency.valid && consistencyRecord.data.decision === "needs_user_decision") {
+    // Match the request to the check before choosing the next step. Another
+    // operation or decision can concern the very same workflow and head.
+    const origins = new Map();
+    for (const record of requestRecords) {
+      const { state, request_id } = record.data;
+      // A result cannot identify which request it answers if the ID was reused.
+      if (state === "waiting") origins.set(request_id, origins.has(request_id) ? null : record);
+    }
+    const settled = userRequests.some((request) => {
+      const origin = origins.get(request.request_id);
+      if (origin?.data.consistency_event !== consistencyRecord.event.id || !after(origin, consistencyRecord)) return false;
+      if (!request.required || request.workflow_id !== consistencyRecord.data.workflow_id || request.head_sha !== consistencyRecord.data.head_sha) return false;
+      return (request.answer_kind === "decision" && ["answered", "withdrawn"].includes(request.state)) ||
+        (request.answer_kind === "criteria_change" && request.state === "withdrawn");
+    });
+    if (!settled) stops.push("consistency_needs_user_decision");
   }
   if (userRequests.some((request) => request.blocking && WAITING.includes(request.state))) {
     stops.push("user_request_waiting");
@@ -921,7 +965,7 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
   if (consistency.valid && consistencyRecord.data.decision === "approved") {
     return consistency.passed_over.length > 0 ? ["waiting_consistency", "passed_over_findings_answered"] : ["ready", "approved_cleaned_and_consistent"];
   }
-  return ["waiting_consistency", consistency.reason];
+  return ["waiting_consistency", consistency.reason ?? "consistency_decision_answered"];
 }
 
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {
@@ -963,8 +1007,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   const consistency = consistencyState(snapshot, consistencyReviews, of("followup"), unverified.consistency, boundary);
   const userRequests = userRequestStates(of("user-request"), diagnostics, head);
   // The user's latest answer to a required request.
-  const decided = userRequests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
-  const lastDecided = of("user-request").filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
+  const lastDecided = lastRequiredDecision(userRequests, of("user-request"));
   const closing = closingIssues(snapshot);
 
   const result = {
@@ -1021,7 +1064,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     return result;
   }
 
-  const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests });
+  const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests, requestRecords: of("user-request") });
   const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified: unverified.code, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
   if (stops.length > 0) {
     result.state = "stopped";

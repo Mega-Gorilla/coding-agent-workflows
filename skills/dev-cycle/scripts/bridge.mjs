@@ -2,7 +2,7 @@
 // Bridge helper for the Claude-implements / Codex-reviews workflow.
 // Commands print one JSON object on standard output.
 //
-//   node bridge.mjs status <target> [--repo owner/name]
+//   node bridge.mjs status <target> [--conditions-only] [--repo owner/name]
 //   node bridge.mjs check
 //   node bridge.mjs project-chat [<chat-id> | --unregister] [--repo owner/name]
 //   node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]
@@ -37,7 +37,7 @@ import { parseRepository, parseTarget, UsageError } from "./lib/target.mjs";
 export const PROJECT_CHAT_SCHEMA = "coding-agent-bridge/project-chat:v1";
 
 const USAGE = [
-  "usage: node bridge.mjs status <target> [--repo owner/name]",
+  "usage: node bridge.mjs status <target> [--conditions-only] [--repo owner/name]",
   "       node bridge.mjs check",
   "       node bridge.mjs project-chat [<chat-id> | --unregister --revision <revision>] [--repo owner/name]",
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
@@ -50,7 +50,7 @@ const COMMANDS = ["status", "check", "project-chat", "review", "close", "cleanup
 // The options that take a value, and the only command each belongs to.
 const OPTIONS = { "--report": "close", "--kind": "review", "--request": "review", "--revision": "project-chat" };
 // The options that take no value, and the only command each belongs to.
-const FLAGS = { "--unregister": "project-chat" };
+const FLAGS = { "--unregister": "project-chat", "--conditions-only": "status" };
 
 // Splits the arguments after the command into positional values, the
 // `--repo` option, and the options of one command.
@@ -130,7 +130,7 @@ function parseArguments(argv) {
     if (positional.length === 0) {
       throw new UsageError("missing target");
     }
-    return { command, target: parseTarget(positional[0]), repository };
+    return { command, target: parseTarget(positional[0]), repository, conditionsOnly: options["--conditions-only"] === true };
   }
   if (command === "check" || command === "cleanup") {
     if (positional.length > 0 || repository) {
@@ -206,13 +206,27 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
 // after its schema.
 const withSkillVersion = async ({ schema, ...result }, read = readSkillVersion) => ({ schema, skill: await read(), ...result });
 
-export async function status(gh, { target, repository }, { projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion, home } = {}) {
+export async function status(gh, { target, repository, conditionsOnly = false }, { projectChat = readProjectChat, searchChoice = readSearchChoice, skillVersion = readSkillVersion, home } = {}) {
   let { owner, repo } = target;
   if (!owner) {
     ({ owner, repo } = repository ?? parseRepository(await currentRepository(gh)));
   }
   const fixed = { owner, repo, number: target.number };
   const kind = await collectIssueKind(gh, fixed);
+  if (conditionsOnly) {
+    if (kind.is_pull_request) throw new UsageError("--conditions-only requires an Issue");
+    // The caller already has a pull request. A skipped timeline cannot
+    // supply a selection, or any next step based on that selection.
+    const { status: issue } = await readIssue(gh, fixed, { includePullRequests: false });
+    return withSkillVersion({
+      schema: "coding-agent-bridge/issue-conditions:v1",
+      target: issue.target,
+      state_reasons: issue.state_reasons.filter((reason) => reason !== "pull_requests_incomplete"),
+      user_requests: issue.user_requests,
+      events: issue.events,
+      diagnostics: issue.diagnostics,
+    }, skillVersion);
+  }
   if (!kind.is_pull_request) {
     // An Issue: its version, the pull requests linked to it, and the
     // requests to the user on it.
