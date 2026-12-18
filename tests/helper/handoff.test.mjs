@@ -1555,6 +1555,8 @@ for (const kind of ["code", "consistency"]) {
       post.body = post.body.replace("Reviewer: Codex", "~~~\nReviewer: Codex");
       assert.equal((await c.status()).guarded, true);
       post.body += "\n追記";
+      assert.equal((await c.status()).guarded, true);
+      post.body += "\n~~~\n";
       const state = await c.status();
       assert.equal(state.guarded, true);
       assert.equal(state.events.at(-1).used, false);

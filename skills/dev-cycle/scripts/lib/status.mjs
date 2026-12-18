@@ -161,13 +161,28 @@ function readRecords(snapshot) {
     const guardedIds = footers?.ids.size && markers.length === 1 && markers[0].valid
       ? possibleRequestIds(snapshot, markers[0], before, event.body, true) : [];
     const guardedId = guardedIds.includes(posted);
-    if (footers?.guarded || guardedIds.some((id) => footers.ids.has(id))) protectChats = true;
-    // A displaced footer must not turn a helper answer into a manual
-    // decision, even when the edit lookup did not report an edit.
-    if (footers?.displaced && !reasons.length) reasons.push("misplaced_request");
+    const matchesGuard = guardedIds.some((id) => footers.ids.has(id));
+    if (footers?.guarded || matchesGuard) protectChats = true;
+    // A fenced ID could be an example OR an old helper footer. Preserve
+    // outside objections that only open findings. No ambiguous post can
+    // authorize a resolution, an approval or the use of an old chat.
+    const [candidate] = markers;
+    const example = footers?.fencedOnly && !reasons.length && markers.length === 1 && candidate.valid &&
+      candidate.data.decision === "changes_requested" && !matchesGuard &&
+      parseStatusList(candidate.data.finding_statuses).every(({ status }) => status === "open");
+    if (footers?.displaced && !example && !reasons.length) {
+      reasons.push("misplaced_request");
+      if (markers.length === 1 && candidate.valid) {
+        unverified.push({ type: candidate.type, data: candidate.data, event });
+        if (footers.fencedOnly && candidate.data.decision !== "approved") {
+          basis.outside_decision = event.id;
+          decisions.push({ event: event.id, by_helper: false, used: false });
+        }
+      }
+    }
     // A failed permission lookup must not unprotect the PR. The decision
     // itself still needs all trust and request checks below.
-    if (footers?.guarded && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
+    if (footers?.guarded && !example && event.author && event.author_type !== "Bot" && snapshot.permissions[event.author] !== false) {
       protectedPost = true;
     }
     if (reasons.length === 0 && !isReport(markers)) {

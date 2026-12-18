@@ -397,14 +397,30 @@ test("only the final line identifies a decision, while intact protected footers 
 });
 
 test("examples in fences cannot hide an external decision or mark the PR as guarded", () => {
-  const initial = [review("approved"), cleanup("clean"), consistency("approved")];
+  const initial = [
+    review("approved") + "\n" + requestIdLine(idOf(code)),
+    cleanup("clean"),
+    consistency("approved") + "\n" + requestIdLine(idOf({ kind: "consistency", base_sha: BASE, workflow_id: WF, previous_review: "none", responds_to: "issue_comment:101" })),
+  ];
+  assert.equal(computeStatus(snapshot(initial)).next, "final_confirmation");
   const change = review("changes_requested", "F1=open", { workflow_id: WF2 });
   const check = (body) => computeStatus(snapshot([...initial, { body, author: "second" }], { permissions: { maintainer: true, second: true } }));
   const baseline = check(change);
   assert.equal(baseline.next, "followup");
+  assert.deepEqual(baseline.unexpected_decisions, ["issue_comment:103"]);
   for (const fence of ["```", "~~~"]) {
     const example = fence + "md\n" + requestIdLine("a".repeat(32), true) + "\n" + fence;
-    for (const body of [example + "\n" + change, change + "\n" + example]) {
+    const open = example.slice(0, -fence.length);
+    for (const tail of [open, example]) {
+      const mixed = check(change.replace("F1=open", "F1=resolved,F2=open") + "\n" + tail);
+      assert.deepEqual(mixed.unexpected_decisions, baseline.unexpected_decisions);
+      assert.equal(mixed.events.at(-1).used, false);
+      assert.notEqual(mixed.next, "final_confirmation");
+      const second = check(consistency("changes_requested", { finding_statuses: "F1=open" }) + "\n" + tail);
+      assert.equal(second.next, "followup");
+      assert.deepEqual(second.unexpected_decisions, baseline.unexpected_decisions);
+    }
+    for (const body of [example + "\n" + change, change + "\n" + example, change + "\n" + open + "note", change + "\n" + open]) {
       const status = check(body);
       assert.equal(status.next, "followup");
       assert.deepEqual(status.unexpected_decisions, baseline.unexpected_decisions);
@@ -424,5 +440,26 @@ test("a displaced request advances the previous event without authorizing its de
     assert.equal(state.review.latest, null);
     assert.equal(state.request.outside_decision, "none");
     assert.equal(hasPostedCodeReview(snapshot([{ body, author: "outsider" }])), false);
+  }
+});
+
+test("a fenced ID cannot turn a possible helper answer into a manual approval", () => {
+  const pair = requestIdLine("a".repeat(32), true);
+  for (const fence of ["```", "~~~"]) {
+    const old = "\n" + fence + "\nReviewer: Codex (test)\n\n" + pair;
+    for (const extra of ["\ntext", "\n" + fence, " note\n" + fence + "\ntext"]) {
+      for (const edited of [true, false]) {
+        const entry = (body) => ({ body: body + old + extra, edited });
+        const code = computeStatus(snapshot([entry(review("approved"))]));
+        assert.equal(code.guarded, true);
+        assert.equal(code.review.latest, null);
+        assert.equal(code.request.code.previous_review, "issue_comment:100");
+        const state = computeStatus(snapshot([review("approved"), cleanup("clean"), entry(consistency("approved"))]));
+        assert.equal(state.guarded, true);
+        assert.equal(state.consistency.record, null);
+        assert.equal(state.request.consistency.previous_review, "issue_comment:102");
+        assert.notEqual(state.next, "final_confirmation");
+      }
+    }
   }
 });

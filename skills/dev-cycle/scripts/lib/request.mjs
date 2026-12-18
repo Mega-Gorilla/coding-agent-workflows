@@ -192,24 +192,26 @@ export function postedRequest(body) {
   return { id: match[2], guarded: match[1] === "2" || lines.at(-2) === GUARD_LINE };
 }
 
-// Earlier IDs can only restrict chat use and track previous posts. Ignore
-// fenced examples. withoutFences preserves the position of the last line.
+// A fence can be closed by a later edit. Keep all candidate IDs for
+// restrictions, but never treat an example as an authenticated receipt.
 export function requestFooters(body) {
-  const receipt = postedRequest(body);
-  const ids = new Set(receipt ? [receipt.id] : []);
-  let guarded = receipt?.guarded ?? false;
-  let displaced = false;
   const text = String(body ?? "").replace(/\r\n?/g, "\n").trimEnd();
-  const lines = withoutFences(text, { keepUnclosed: true }).split("\n");
-  if (receipt) lines.pop();
+  const lines = text.split("\n");
+  const visible = withoutFences(text).split("\n");
+  const receipt = visible.at(-1) ? postedRequest(text) : null;
+  const ids = new Set();
+  let guarded = false;
+  let displaced = false;
+  let outside = false;
   for (const [i, line] of lines.entries()) {
     const match = ID_PREFIX.exec(line);
     if (!match) continue;
     ids.add(match[2]);
     guarded ||= match[1] === "2" || lines[i - 1] === GUARD_LINE;
-    displaced = true;
+    outside ||= Boolean(visible[i]);
+    displaced ||= !receipt || i !== lines.length - 1;
   }
-  return { receipt, ids, guarded, displaced };
+  return { receipt, ids, guarded, displaced, fencedOnly: ids.size > 0 && !outside };
 }
 
 export const postedRequestId = (body) => postedRequest(body)?.id ?? null;
