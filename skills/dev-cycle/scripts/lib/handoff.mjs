@@ -89,7 +89,13 @@ export async function chatEvidence(snapshot, home) {
   const verified = new Map();
   const pending = new Set();
   const unreadable = new Set();
-  if (!home) return { protectChats, races, verified, pending, unreadable };
+  function result() {
+    // A missing post cannot revoke an unrelated verdict. It still puts
+    // chat reuse and deletion on hold, regardless of copies of its ID.
+    const requireProof = protectChats || unreadable.size > 0 || races.size > 0;
+    return { protectChats: requireProof || pending.size > 0, requireProof, races, verified, pending, unreadable };
+  }
+  if (!home) return result();
   const logs = join(home, "logs");
   // An installation without logs is ordinary. A failed lookup, including
   // an incomplete result inside a known log directory, can hide a race.
@@ -98,13 +104,8 @@ export async function chatEvidence(snapshot, home) {
     entries = await readdir(logs, { withFileTypes: true });
   } catch (error) {
     if (error.code !== "ENOENT") unreadable.add("*");
-    return { protectChats: protectChats || unreadable.size > 0, races, verified, pending, unreadable };
+    return result();
   }
-  const visible = new Set();
-  for (const { ids } of receipts.values()) {
-    for (const id of ids) visible.add(id);
-  }
-  let unlisted = false;
   for (const entry of entries) {
     const [, kind, number, prefix] = entry.name.split("-");
     if (number !== String(snapshot.number) || !["code", "consistency"].includes(kind) || !/^[a-f0-9]{8}$/.test(prefix)) continue;
@@ -132,7 +133,6 @@ export async function chatEvidence(snapshot, home) {
       if (unverified || (run.result === "stale" && run.stage === "after_post" && changed)) {
         pending.add(run.request_id);
         if (matches) races.add(event);
-        else if (!visible.has(run.request_id)) unlisted = true;
       }
       if (!matches) continue;
       // Success additionally needs one intact answer and the exact versions.
@@ -145,14 +145,14 @@ export async function chatEvidence(snapshot, home) {
       unreadable.add(prefix);
     }
   }
-  return { protectChats: protectChats || unlisted || unreadable.size > 0 || races.size > 0, races, verified, pending, unreadable };
+  return result();
 }
 
 // A request can settle some findings while opening others. Use the
 // same proof for all helper verdicts, both on restart and on replay.
 export function confirmedDecision({ status, evidence }, event, guarded) {
   if (!evidence || evidence.races.has(event)) return false;
-  if (!guarded && !evidence.protectChats) return true;
+  if (!guarded && !evidence.requireProof) return true;
   return evidence.verified.has(event) &&
     (!guarded || (status.handoff && evidence.verified.get(event) === status.handoff.sha));
 }
@@ -160,7 +160,7 @@ export function confirmedDecision({ status, evidence }, event, guarded) {
 function witnessed(read, record, kind) {
   if (!record?.request_id) return true;
   if (!confirmedDecision(read, record.event, record.guarded)) return false;
-  if (record.decision !== "approved" || !(record.guarded || read.evidence.protectChats)) return true;
+  if (record.decision !== "approved" || !(record.guarded || read.evidence.requireProof)) return true;
   const { status } = read;
   return record.head_sha === status.target.head_sha &&
     (kind === "code" ? status.review.merge_base_sha === status.target.merge_base_sha : record.base_sha === status.target.base_sha);

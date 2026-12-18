@@ -1579,7 +1579,7 @@ for (const kind of ["code", "consistency"]) {
       }));
   }
 
-  for (const scenario of ["missing", "missing after conflict", "no push permission", "protected without permission"]) {
+  for (const scenario of ["missing", "missing after conflict", "missing with copy", "missing with example", "no push permission", "protected without permission"]) {
     test(kind + " holds an unverified request before retry, " + scenario, () =>
       lab(async (c) => {
         const missing = scenario.startsWith("missing");
@@ -1588,7 +1588,7 @@ for (const kind of ["code", "consistency"]) {
         if (!missing && !protect) await removeProjectChat(REPOSITORY, options(c));
         if (!missing) c.world.poster = "outsider";
         let incoming;
-        if (scenario === "missing after conflict") {
+        if (missing && scenario !== "missing") {
           c.world.onPost = () => {
             incoming = c.world.comment(review("approved", "none", { workflow_id: WF2, head_sha: c.world.head }) +
               "\n~~~\n" + requestIdLine("a".repeat(32), true) + "\n~~~");
@@ -1603,6 +1603,11 @@ for (const kind of ["code", "consistency"]) {
         const first = await c.run(file, kind, launch);
         assert.deepEqual([first.result, first.reason], ["failed", "post_not_verified"]);
         if (incoming) c.world.comments.splice(c.world.comments.indexOf(incoming), 1);
+        if (scenario === "missing with copy") c.world.comment(c.gh.posted[0].body, outside);
+        if (scenario === "missing with example") {
+          const other = kind === "code" ? consistency("approved") : review("approved");
+          c.world.comment(other + "\n~~~\n" + requestIdLine(first.request_id) + "\n~~~", outside);
+        }
         if (kind === "code") await c.answers("approved", { workflow_id: WF2 });
         const before = (await c.calls()).length;
         if (scenario === "missing") {
