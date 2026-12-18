@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { projectChat } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
-import { readProjectChatId, readPullRequestChat, removeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { readProjectChatId, readPullRequestChat, removeProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { cleanup, review } from "./fixtures.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY } from "./review-lab.mjs";
 
@@ -50,13 +50,13 @@ function changeRegistration({ home, source }, ...args) {
   assert.equal(JSON.parse(out).changed, true);
 }
 
-// Interleave one operation on this test's history hash with a second
-// user of the chat. Restore the built-in before running the next test.
-async function duringHash(home, method, interrupt, action) {
+// Interrupt one operation on a test file. Restore the built-in before
+// running the next test.
+async function duringFile(method, matches, interrupt, action) {
   const original = fs[method];
   let intercepted = false;
   fs[method] = async (path, ...args) => {
-    if (!intercepted && typeof path === "string" && dirname(path) === join(home, "logs", "project-history")) {
+    if (!intercepted && typeof path === "string" && matches(path)) {
       intercepted = true;
       await interrupt();
     }
@@ -71,6 +71,10 @@ async function duringHash(home, method, interrupt, action) {
     fs[method] = original;
     syncBuiltinESMExports();
   }
+}
+
+function duringHash(home, method, interrupt, action) {
+  return duringFile(method, (path) => dirname(path) === join(home, "logs", "project-history"), interrupt, action);
 }
 
 for (const send of [check, report]) {
@@ -153,6 +157,49 @@ test("registering and removing a chat during preparation still prevents a first 
     assert.deepEqual([outcome.result, outcome.reason], ["failed", "registration_changed"]);
     assert.equal((await context.calls()).length, 0);
     assert.equal(context.gh.posted.length, 0);
+  });
+});
+
+test("a failed first history write gives the revision for removing only the newly registered chat", async () => {
+  await lab(async (context) => {
+    const { gh, home } = context;
+    await removeProjectChat(REPOSITORY, { home });
+    await writeProjectChat("example/other", PROJECT_CHAT, { home });
+    const other = await readProjectChatId("example/other", { home });
+    const fail = () => { throw new Error("cannot write the first history hash"); };
+    const outcome = await duringHash(home, "writeFile", fail, () => check(context));
+    const saved = await readProjectChatId(REPOSITORY, { home });
+    assert.deepEqual([outcome.result, outcome.reason, outcome.project_chat_registered], ["no_project_chat", "chat_history_unverified", true]);
+    assert.equal(gh.posted.length, 0);
+    assert.equal((await context.calls()).length, 1);
+    assert.ok(saved.chatId && !JSON.stringify(outcome).includes(saved.chatId));
+    assert.equal(outcome.project_chat_revision, saved.revision);
+
+    const remove = () => projectChat(gh, { unregister: true, revision: outcome.project_chat_revision }, { home });
+    assert.equal((await remove()).changed, true);
+    assert.equal((await readProjectChatId(REPOSITORY, { home })).chatId, null);
+    assert.deepEqual(await readProjectChatId("example/other", { home }), other);
+
+    // The same chat registered again is a different registration.
+    await writeProjectChat(REPOSITORY, saved.chatId, { home });
+    const current = await readProjectChatId(REPOSITORY, { home });
+    const stale = await remove();
+    assert.deepEqual([stale.changed, stale.reason], [false, "registration_changed"]);
+    assert.deepEqual(await readProjectChatId(REPOSITORY, { home }), current);
+  });
+});
+
+test("a replacement before reading back a new registration never supplies its revision", async () => {
+  await lab(async (context) => {
+    const { home, gh } = context;
+    await removeProjectChat(REPOSITORY, { home });
+    const saved = (path) => path === join(home, "project-chats.json") && JSON.parse(readFileSync(path, "utf8")).repositories[REPOSITORY];
+    const replace = () => writeProjectChat(REPOSITORY, PROJECT_CHAT, { home });
+    const outcome = await duringFile("readFile", saved, replace, () => check(context));
+    assert.deepEqual([outcome.result, outcome.reason, outcome.project_chat_registered], ["no_project_chat", "chat_history_unverified", false]);
+    assert.equal(outcome.project_chat_revision, undefined);
+    assert.equal((await readProjectChatId(REPOSITORY, { home })).chatId, PROJECT_CHAT);
+    assert.equal(gh.posted.length, 0);
   });
 });
 

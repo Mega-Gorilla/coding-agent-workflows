@@ -382,7 +382,7 @@ node skills/dev-cycle/scripts/bridge.mjs project-chat [<チャットの ID> | --
 - 制限の外で動く道具が使われたチャットは、登録できません（`chat_saw_outside_tool`）。
 - 前の実行が最後まで進んだと確かめられない場合は、`chat_unsettled` で再開を止めます。ID を登録し直しても、履歴の確認は省きません。
 - `--unregister` は、このリポジトリの登録だけを外します。Codex のチャットは削除しません。出力は、`registered: false` と、外したかどうか（`changed`）です。ユーザーが同意した場合だけ使います。次の整合性の確認では、GitHub の記録を基に新しいチャットで始められます。
-- `--revision` は、`--unregister` に必須です。ユーザーが同意したときの結果にあった、登録の識別（`project-chat` の `revision`、`review` の `project_chat_revision`）を渡します。控えのロックの中で、いまの識別を求め直して比べ、変わっていれば外さずに、`registered`（いまの登録の有無）、`changed: false`、`reason: registration_changed` を返します。同意を待つ間に、別のセッションで登録し直したチャットを外さないためです。識別が出ない場合は、控えを読めないので、控えを直すか、取り除いてから、確かめ直します。
+- `--revision` は、`--unregister` に必須です。ユーザーが同意したときの結果にあった、登録の識別（`project-chat` の `revision`、`review` の `project_chat_revision`）を渡します。控えのロックの中で、いまの識別を求め直して比べ、変わっていれば外さずに、`registered`（いまの登録の有無）、`changed: false`、`reason: registration_changed` を返します。同意を待つ間に、別のセッションで登録し直したチャットを外さないためです。初回の登録に成功し、履歴の控えの保存だけが失敗した場合も、登録を照合できれば `project_chat_revision` を返します。`review` に識別が出ない場合は、対象のリポジトリを指定して `project-chat` で読み直し、表示された登録について改めて同意を得ます。識別が取得できなければ停止します。他のリポジトリの登録もあるため、控えのファイル全体は取り除きません。
 - 引数を省くと、モデルを使わずに登録と再開の可否を確かめます。`result` が `ok` なら確認時点で再開できます。`will_create`（`reason` は `not_registered`）は未登録のときだけです。登録先が存在しないとき（`chat_not_found`）と、[履歴を確認できないとき](#プロジェクトのチャットを再開する)（`chat_history_unverified`）は `no_project_chat` です。ほかの失敗や中断では、`review` と同じ `result` と `reason` を返します。登録の識別を求められた場合は、再開の可否にかかわらず `revision` も返します。`dev-cycle` は開始時と整合性の確認の前にこのコマンドを使います。
 - ID の登録時の `registered` は、登録の有無です。登録後は引数を省いて再開の可否を確かめてください。
 

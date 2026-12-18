@@ -595,8 +595,11 @@ export async function askProjectChat({ repository, request, search, read = [], h
         const options = { home, now, replacing: null, revision: current.revision };
         if (!(await written(writeProjectChat(repository, outcome.chat_id, options)))) return { ...value, registered: false };
         const saved = await readProjectChatId(repository, { home });
-        if (saved.chatId !== outcome.chat_id || !(await rememberProject({ ...project, ...saved }, outcome.digest))) {
-          return { result: "failed", ...UNVERIFIED, project_chat: "new", registered: saved.chatId === outcome.chat_id };
+        if (saved.chatId !== outcome.chat_id) {
+          return { result: "failed", ...UNVERIFIED, project_chat: "new", registered: false };
+        }
+        if (!(await rememberProject({ ...project, ...saved }, outcome.digest))) {
+          return { result: "failed", ...UNVERIFIED, project_chat: "new", registered: true, revision: saved.revision };
         }
         return { ...value, registered: true };
       }, waiting);
