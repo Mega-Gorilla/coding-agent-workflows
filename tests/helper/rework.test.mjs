@@ -362,8 +362,13 @@ async function carryOut(context, setting, { named, checkout, asks = [], meanwhil
     if (!review.for_current_head || !target.merge_base_sha || review.merge_base_sha !== target.merge_base_sha) return false;
     if (!verifiedForRework(review, review.latest.event, setting.proposed, editedLink)) return false;
     if (review.latest.event === agreed) return true;
-    return consistency.record?.event === agreed && consistency.valid &&
-      verifiedForRework(consistency, agreed, setting.proposed, editedLink);
+    const check = consistency.record;
+    if (check?.event !== agreed || !verifiedForRework(consistency, agreed, setting.proposed, editedLink)) return false;
+    if (consistency.valid) return true;
+    // An explicit agreement survives our own edit even if the reviewer also
+    // approved by mistake. The approval itself cannot be used.
+    return editedLink && check.decision === "approved" && consistency.reason === "review_basis_unverified" &&
+      check.head_sha === target.head_sha && target.base_sha !== null && check.base_sha === target.base_sha;
   };
 
   // See first what an interrupted run already did: its commit and the Issue
@@ -634,7 +639,7 @@ test("83: with the head still A, or with the agreement given again on B, the rew
   });
 });
 
-test("83: a linked Issue edit can finish the agreed consistency fix but cannot keep the code approval", async () => {
+async function agreedConsistencyFix(decision) {
   await linkedRework(async (context, setting) => {
     await context.answers();
     const code = await context.run(await context.request());
@@ -644,26 +649,52 @@ test("83: a linked Issue edit can finish the agreed consistency fix but cannot k
     await context.answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
     assert.equal((await check()).result, "posted");
     const named = await propose(context, setting, context.world.head);
+    if (decision === "approved") await context.answers("approved", { finding_statuses: "F1=resolved" }, "consistency-review");
     const { answer } = await context.state();
     await context.setState({ answer: answer.replace("本文です。", "### 見直しの案への答え\n\n合意。案のとおりに進めてください。") });
     const agreed = await check();
     assert.equal(agreed.result, "posted", agreed.reason);
     assert.equal(agreement(context), agreed.comment.id);
-    await carryOut(context, setting, {
-      named,
-      checkout: setting.checkouts.one,
-      afterEdit: async () => {
-        const now = await context.status();
-        assert.equal(now.review.rework_basis.event, code.comment.id);
-        assert.equal(now.consistency.rework_basis.event, agreed.comment.id);
-        assert.equal(now.request.consistency, null);
-        assert.equal(now.ready_if_consistency_is_skipped, false);
-      },
-    });
+    const options = { named, checkout: setting.checkouts.one };
+    const afterEdit = async () => {
+      const now = await context.status();
+      assert.equal(now.review.rework_basis.event, code.comment.id);
+      assert.equal(now.consistency.rework_basis.event, agreed.comment.id);
+      assert.equal(now.request.consistency, null);
+      assert.equal(now.ready_if_consistency_is_skipped, false);
+      if (decision === "approved") {
+        assert.equal(now.consistency.valid, false);
+        assert.equal(now.consistency.reason, "review_basis_unverified");
+        assert.equal(now.next, "review");
+        throw new Error("the session ended");
+      }
+    };
+    if (decision === "approved") {
+      await assert.rejects(carryOut(context, setting, { ...options, afterEdit }), /the session ended/);
+      assert.deepEqual(operations(setting), EDIT_ONLY);
+
+      // A different tip of the base branch stops this check even when the
+      // head and the merge base the code reviewer saw have not moved.
+      const base = context.world.base;
+      context.world.base = setting.git(setting.remote, "commit-tree", `${base}^{tree}`, "-p", base, "-m", "advance base");
+      const moved = await context.status();
+      assert.equal(moved.target.merge_base_sha, base);
+      assert.equal(moved.consistency.rework_basis, null);
+      await carryOut(context, setting, options);
+      assert.deepEqual(operations(setting), EDIT_ONLY);
+
+      context.world.base = base;
+      await carryOut(context, setting, options);
+    } else {
+      await carryOut(context, setting, { ...options, afterEdit });
+    }
     assert.deepEqual(operations(setting), ONCE);
     assert.equal((await context.status()).next, "review");
   });
-});
+}
+
+test("83: a linked Issue edit can finish the agreed consistency fix but cannot keep the code approval", () => agreedConsistencyFix("changes_requested"));
+test("83: an agreement marked approved in a consistency check resumes only the rework", () => agreedConsistencyFix("approved"));
 
 test("83: an Issue whose body changed since the version the proposal named is not edited", async () => {
   await linkedRework(async (context, setting) => {

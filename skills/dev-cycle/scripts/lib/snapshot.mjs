@@ -120,14 +120,17 @@ async function markEdits(gh, events, pulls = []) {
 // and the pull requests of the same repository that mention it, from its
 // timeline. A pull request whose body names this Issue in a link record is
 // read in full, because the timeline does not say where its head comes from.
-export async function collectIssueSnapshot(gh, { owner, repo, number }) {
+export async function collectIssueSnapshot(gh, { owner, repo, number }, { includePullRequests = true } = {}) {
   const repository = `${owner}/${repo}`;
   const issue = await api(gh, `repos/${repository}/issues/${number}`);
   if (issue.pull_request) {
     throw new GhError(`${repository}#${number} is a pull request, expected an Issue`);
   }
   const comments = await eventList(gh, `repos/${repository}/issues/${number}/comments`, "issue_comment");
-  const timeline = await apiList(gh, `repos/${repository}/issues/${number}/timeline`);
+  // A skipped timeline cannot establish that there are no candidates.
+  const timeline = includePullRequests
+    ? await apiList(gh, `repos/${repository}/issues/${number}/timeline`)
+    : { items: [], truncated: true };
   const events = comments.events;
 
   const sources = new Map();

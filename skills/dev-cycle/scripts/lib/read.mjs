@@ -26,7 +26,9 @@ export async function readPullRequest(gh, fixed, { projectChat = { registered: f
     }
     delete status.needs;
     const read = { snapshot, status };
-    await checkLinkedIssues(read, (number) => readIssue(gh, { ...fixed, number }), home);
+    // The pull request is already fixed. Its linked Issues supply the
+    // requirements and decisions, so no candidate lookup is needed.
+    await checkLinkedIssues(read, (number) => readIssue(gh, { ...fixed, number }, { includePullRequests: false }), home);
     // The head, the base tip, the title, and the body were read first and
     // everything else after. Read them once more: an answer is returned only
     // when it was computed for the versions that are still current at the
@@ -43,12 +45,12 @@ export async function readPullRequest(gh, fixed, { projectChat = { registered: f
 // the end, the Issue is still in the same state with the same title and
 // body, and its comments are the same ones, none of them edited: the state
 // and the version it gives are those of the records it read.
-export async function readIssue(gh, fixed) {
+export async function readIssue(gh, fixed, options) {
   const path = `repos/${fixed.owner}/${fixed.repo}/issues/${fixed.number}`;
   const same = (a, b) => Object.keys(a).every((key) => a[key] === b[key]);
   const comments = (items) => items.map((item) => `${item.rest_id ?? item.id} ${item.updated_at}`).join("\n");
   for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
-    const snapshot = await collectIssueSnapshot(gh, fixed);
+    const snapshot = await collectIssueSnapshot(gh, fixed, options);
     const status = computeIssueStatus(snapshot);
     const { url: _url, ...read } = snapshot.issue;
     if (same(read, issueFields(await api(gh, path)))) {

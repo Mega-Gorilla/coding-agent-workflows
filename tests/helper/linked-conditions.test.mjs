@@ -130,3 +130,38 @@ test("an explicit pull request needs the Issue comments in full but not the time
     assert.deepEqual([missing.status.next, missing.status.request.review_basis], ["user", null]);
   });
 });
+
+for (const unavailable of ["issues/45/timeline", "pulls/8"]) {
+  test(`an outage at ${unavailable} stops Issue selection but not verification of the explicit PR after POST`, async () => {
+    await lab(async (context) => {
+      const project = await linked(context);
+      const selection = [];
+      let outage = true;
+      const through = async (args, options) => {
+        const path = args.at(-1).split("?")[0];
+        if (path.endsWith("/issues/45/timeline") || path.endsWith("/pulls/8")) selection.push(path);
+        if (outage && path.endsWith(`/${unavailable}`)) return { code: 1, stderr: "gh: unavailable (HTTP 503)" };
+        if (path.endsWith("/issues/45/timeline")) {
+          const reply = await project.through(args, options);
+          const entries = JSON.parse(reply.stdout);
+          entries[0].source.issue.number = 8;
+          return { ...reply, stdout: JSON.stringify(entries) };
+        }
+        if (path.endsWith("/pulls/8")) return { code: 0, stdout: JSON.stringify({ state: "open" }) };
+        return project.through(args, options);
+      };
+      const issue = { owner: "example", repo: "project", number: 45 };
+      await assert.rejects(readIssue(through, issue), { code: "github", status: 503 });
+
+      selection.length = 0;
+      outage = false;
+      context.world.onPost = () => { outage = true; };
+      await context.answers();
+      const file = await project.request();
+      assert.equal((await project.run(file, "code", { through })).result, "posted");
+      assert.equal((await project.run(file, "code", { through })).result, "duplicate");
+      assert.deepEqual(selection, []);
+      assert.deepEqual([await project.starts(), context.gh.posted.length], [1, 1]);
+    });
+  });
+}

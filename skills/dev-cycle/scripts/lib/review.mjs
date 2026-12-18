@@ -7,7 +7,7 @@
 // again from GitHub, so a run can be repeated safely after any failure.
 
 import { randomBytes } from "node:crypto";
-import { noteVerified, verified } from "./basis.mjs";
+import { noteAttempt, noteVerified, verified } from "./basis.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -557,6 +557,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
 
     const basis = request.review_basis ? `<!-- coding-agent-review-basis:v1 ${request.review_basis} -->\n` : "";
     const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${basis}${requestIdLine(id)}\n`;
+    if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body))) {
+      return done("failed", { reason: "post_not_verified", detail: "could not record the attempt, nothing was posted" });
+    }
     let posted;
     try {
       posted = await postComment(gh, name, target.number, body);
