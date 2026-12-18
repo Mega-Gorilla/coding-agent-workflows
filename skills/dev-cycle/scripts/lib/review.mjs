@@ -113,15 +113,20 @@ const REQUIRED_SECTIONS = ["### 確認した範囲", "### 未確認事項", "###
 // open in the latest record of the request's workflow, and those the request
 // carries from other records under the IDs it gave them. Otherwise a review
 // that looked only at part of the change could leave one out, and a later
-// approval would pass over it.
+// approval would pass over it. Keep each original event and ID as well,
+// since a request can rename findings brought in from another workflow.
 function findingsToName(status, kind, request) {
-  const side = kind === "code" ? { workflow: status.review.workflow_id, findings: status.review.findings } : { workflow: status.consistency.record?.workflow_id ?? null, findings: status.consistency.findings };
-  const open = request.workflow_id === "new" || side.workflow !== request.workflow_id ? [] : side.findings.filter((finding) => finding.status === "open").map((finding) => finding.id);
-  return [...new Set([...open, ...request.carried.map((item) => item.id)])];
+  const side = kind === "code" ? status.review : status.consistency;
+  const latest = kind === "code" ? side.latest : side.record;
+  const open = latest?.workflow_id === request.workflow_id ? side.findings.filter((item) => item.status === "open") : [];
+  return {
+    mustName: [...new Set([...open, ...request.carried].map((item) => item.id))],
+    sources: new Set([...open.map(({ id }) => `${latest.event}/${id}`), ...carriedKeys(request.carried)]),
+  };
 }
 
 // The findings the request carries, as "<event>/<id>", in one order.
-const carriedKeys = (list) => list.map(({ event, id }) => `${event}/${id}`).sort();
+const carriedKeys = (list) => list.map(({ event, id, from }) => `${event}/${from ?? id}`).sort();
 
 // The finding IDs that the records of one workflow use: its reviews, its
 // consistency checks, and the answers to them. Nothing for a new workflow.
@@ -338,7 +343,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // The findings it carries are the ones `status` names now. One left out
     // would not be asked about, and the answer could not be checked for it.
     const carried = carriedKeys(expected.carried);
-    if (carriedKeys(request.carried.map(({ event, from }) => ({ event, id: from }))).join(",") !== carried.join(",")) {
+    if (carriedKeys(request.carried).join(",") !== carried.join(",")) {
       return ["stale", { reason: "carried_findings_changed", stage, current: { ...current, carried } }];
     }
     const conflicts = carriedConflicts(request.carried, expected.carried, idsInWorkflow(usedRecords(snapshot), request.workflow_id), request.workflow_id);
@@ -375,14 +380,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
+      finished = await run({ snapshot, search, model, source, root: scratch.path, read, ...findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, model, source, root, read, mustName }) => {
+  const run = async ({ snapshot, search, model, source, root, read, mustName, sources }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -614,7 +619,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // one, and an answer that a trusted post overtook is set aside.
     const outcome = { ...described({ event: { id: mine.id }, data: checked.record }), comment: mine };
     if (request.review_basis !== again.status.request.review_basis ||
-        (approvedEvent && (again.status.review.latest?.event !== approvedEvent || !again.status.request.consistency))) {
+        (request.review_basis && !again.status.request[kind]) ||
+        (approvedEvent && again.status.review.latest?.event !== approvedEvent)) {
       return done("stale", { reason: "review_basis_changed", stage: "after_post", current: latest, ...outcome });
     }
     if (outside) {
@@ -643,8 +649,17 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (moved) {
       return done("stale", { reason: moved, stage: "after_post", current: latest, ...outcome });
     }
-    if (request.review_basis && !(await noteVerified(home, again, stored, kind, request.review_basis))) {
-      return done("failed", { reason: "post_not_verified", comment: mine });
+    if (request.review_basis) {
+      // Before this answer is confirmed, the reread still carries earlier
+      // open findings. Losing proof of a partial resolution during POST
+      // can bring back a finding the request never asked the reviewer about.
+      const carried = carriedKeys(again.status.request[kind].carried.filter((item) => item.event !== mine.id));
+      if (carried.some((key) => !sources.has(key))) {
+        return done("stale", { reason: "carried_findings_changed", stage: "after_post", current: { ...latest, carried }, ...outcome });
+      }
+      if (!(await noteVerified(home, again, stored, kind, request.review_basis))) {
+        return done("failed", { reason: "post_not_verified", comment: mine });
+      }
     }
     return done("posted", outcome);
   };

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
-import { WF2 } from "./fixtures.mjs";
+import { finalReport, WF2 } from "./fixtures.mjs";
 import { lab } from "./review-lab.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 
@@ -200,7 +200,7 @@ test("a reviewer who lost push permission cannot approve, even with a matching r
   });
 });
 
-test("0.18.0 cannot accept a new approval, and the new reader cannot reuse the older approval", async (t) => {
+async function withOlder(t, exercise) {
   const revision = "09de9a434712c58aa361c3df22d01a2884f6310e";
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -217,13 +217,20 @@ test("0.18.0 cannot accept a new approval, and the new reader cannot reuse the o
     const oldModule = (name) => import(pathToFileURL(join(context.directory, name)).href);
     const { readPullRequest } = await oldModule("read.mjs");
     const { review } = await oldModule("review.mjs");
-    const { read, request, run, through } = await linked(context);
+    const { read, request, run, through, reviewer } = await linked(context);
     const older = async () => (await readPullRequest(through, { owner: "example", repo: "project", number: 7 })).status;
 
+    const oldRun = async (file) => review(through, { target: { number: 7 }, kind: "code", requestFile: file },
+      { home: context.home, tmpRoot: context.tmpRoot, source: context.source, fetchFrom: context.origin.path });
+    await exercise(context, { older, oldRun, read, request, run, reviewer });
+  });
+}
+
+test("0.18.0 cannot accept a new approval, and the new reader cannot reuse the older approval", async (t) => {
+  await withOlder(t, async (context, { older, oldRun, read, request, run }) => {
     // Both helpers see the same linked Issue and the same run logs.
     await context.answers();
-    const previous = await review(through, { target: { number: 7 }, kind: "code", requestFile: await context.request() },
-      { home: context.home, tmpRoot: context.tmpRoot, source: context.source, fetchFrom: context.origin.path });
+    const previous = await oldRun(await context.request());
     assert.equal(previous.result, "posted");
     assert.equal((await older()).next, "cleanup");
     assert.equal((await read()).next, "review");
@@ -236,3 +243,33 @@ test("0.18.0 cannot accept a new approval, and the new reader cannot reuse the o
     assert.deepEqual(mixed.review.unverified_answers, [fresh.comment.id]);
   });
 });
+
+for (const edited of [true, false]) {
+  test(`a subsequent 0.18.0 request cannot resurrect an earlier ${edited ? "approval after editing" : "agreement after revocation"}`, async (t) => {
+    await withOlder(t, async (context, { older, oldRun, read, request, run, reviewer }) => {
+      const { world } = context;
+      await context.answers(edited ? "approved" : "changes_requested");
+      const fresh = await run(await request());
+      assert.equal(fresh.result, "posted");
+      if (edited) {
+        clean(world);
+        const report = world.comment(finalReport((await read()).final_reports.basis));
+        assert.deepEqual((await read()).final_reports.current, [`issue_comment:${report.id}`]);
+      }
+      const fields = (await older()).request;
+      const { workflow_id, previous_review } = fields.code;
+      world.poster = "reviewer";
+      await context.answers("changes_requested", { workflow_id: workflow_id === "new" ? WF2 : workflow_id });
+      const carried_findings = fields.code.carried.map(({ id, event }) => `${id}=${event}/${id}`).join(",") || "none";
+      const last = await oldRun(await context.request("code", { workflow_id, previous_review, carried_findings, responds_to: fields.responds_to }));
+      assert.equal(last.result, "posted", last.reason);
+      assert.equal((await read()).review.latest.event, last.comment.id);
+      if (edited) world.edited.add(world.comments.at(-1).node_id);
+      else reviewer.push = false;
+      const seen = await read();
+      assert.ok(seen.review.unverified_answers.includes(fresh.comment.id));
+      assert.equal(seen.review.rework_basis, null);
+      assert.deepEqual(seen.final_reports.current, []);
+    });
+  });
+}

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { finalReport, followup, WF2 } from "./fixtures.mjs";
+import { finalReport, followup, review, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
@@ -186,6 +187,59 @@ for (const kind of ["code", "consistency"]) {
     });
   });
 }
+
+for (const kind of ["code", "consistency"]) {
+  test(`a new ${kind} request can replace a revoked post after losing the local logs`, async () => {
+    await lab(async (context) => {
+      const { read, request, run, reviewer } = await linked(context);
+      if (kind === "consistency") {
+        await context.answers();
+        assert.equal((await run(await request())).result, "posted");
+        clean(context.world);
+      }
+      context.world.poster = "reviewer";
+      const type = kind === "code" ? "review" : "consistency-review";
+      await context.answers("approved", {}, type);
+      const original = await request(kind);
+      const lost = await run(original, kind);
+      assert.equal(lost.result, "posted");
+      reviewer.push = false;
+      context.world.poster = "maintainer";
+      if (kind === "code") {
+        await rename(join(context.home, "logs"), join(context.home, "previous"));
+      } else {
+        await rename(join(context.home, "logs", "attempted"), join(context.home, "attempted"));
+        // Preserve the preceding code review, lose only the check's latest proof.
+        const key = createHash("sha256").update(JSON.stringify([REPOSITORY, 7, kind])).digest("hex");
+        await rename(join(context.home, "logs", "latest", key), join(context.home, "lost-check"));
+      }
+      const count = context.gh.posted.length;
+      stale(await run(original, kind), "before_review");
+      assert.equal(context.gh.posted.length, count);
+      assert.equal((await read()).next, kind === "code" ? "review" : "consistency");
+      await context.answers("approved", kind === "code" ? { workflow_id: WF2 } : {}, type);
+      const fresh = await run(await request(kind), kind);
+      assert.equal(fresh.result, "posted", fresh.reason);
+      assert.notEqual(fresh.request_id, lost.request_id);
+      assert.equal(context.gh.posted.length, count + 1);
+    });
+  });
+}
+
+test("a copied review from another PR before our first review does not forbid a small skip", async () => {
+  await lab(async (context) => {
+    const { read, request, run } = await linked(context);
+    const file = await request();
+    const fields = parseRequest(await readFile(file, "utf8"));
+    const other = requestId({ repository: REPOSITORY, number: 8, ...fields });
+    const message = context.scope() + review("approved", "none", { workflow_id: WORKFLOW, head_sha: context.world.head });
+    context.world.comment(`${message}\n<!-- coding-agent-review-basis:v1 ${fields.review_basis} -->\n${requestIdLine(other)}`, { user: { login: "outsider", type: "User" } });
+    await context.answers("approved", { workflow_id: WF2 });
+    assert.equal((await run(file)).result, "posted");
+    clean(context.world);
+    assert.equal((await read()).ready_if_consistency_is_skipped, true);
+  });
+});
 
 // F1 and F2 have distinct IDs in this history, also in a new workflow.
 async function carrying(context, read, kind) {

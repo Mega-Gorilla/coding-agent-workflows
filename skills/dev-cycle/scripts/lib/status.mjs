@@ -142,6 +142,7 @@ function readRecords(snapshot) {
   // them give. They are not used, but they were decisions all the same.
   const unverified = [];
   const answered = new Set();
+  const displaced = new Set();
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
   const decisions = [];
@@ -202,6 +203,11 @@ function readRecords(snapshot) {
         diagnostics.push({ event: event.id, problem: "malformed_record", record: marker.type, detail: marker.errors });
       } else if (reasons.length > 0) {
         diagnostics.push({ event: event.id, problem: "untrusted_record", record: marker.type, detail: reasons });
+        // Only negative evidence. An answer can lose its author or be
+        // edited after posting. A pasted answer to another PR or to a
+        // request already accounted for must not displace ours.
+        if ((posted && !answered.has(posted) && possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) ||
+            (decides && reasons.every((reason) => EDIT_REASONS.includes(reason)))) displaced.add(event.id);
       } else {
         // The helper marks each answer it posts with the identifier of the
         // request. When two runs answered the same request, only the first
@@ -237,7 +243,12 @@ function readRecords(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics, decisions, basis, unverified };
+  return { events, records, diagnostics, decisions, basis, unverified, displaced };
+}
+
+// Use this for detecting a superseded decision only, never for approval.
+export function displacedAnswers(snapshot) {
+  return readRecords(snapshot).displaced;
 }
 
 // The records the status is decided from, oldest first: one per trusted post
@@ -771,14 +782,20 @@ function lastRequiredDecision(requests, records) {
 // On a linked PR a trusted request for changes still counts, but approval
 // and resolution only reset the counts once the post has been verified.
 export function updateReviewCounters(snapshot, status, verifiedEvents) {
-  const records = usedRecords(snapshot);
-  const of = (type) => records.filter((record) => record.type === type);
+  // As in reviewHistory, keep trusted findings even when an edit prevents
+  // matching a request. An old receipt cannot validate such a resolution.
+  const { records, unverified } = readRecords(snapshot);
+  const history = [...records, ...unverified].sort((a, b) => byTime(a.event, b.event));
+  const of = (type) => history.filter((record) => record.type === type);
+  const placed = new Set(records.map((record) => record.event.id));
+  const confirmed = new Set([...verifiedEvents].filter((id) => placed.has(id)));
   const lastDecided = lastRequiredDecision(status.user_requests, of("user-request"));
   const update = (side, type, workflowId) => {
     const reviews = of(type);
-    side.changes_requested_in_a_row = changesRequestedInARow(reviews, lastDecided, verifiedEvents);
+    const counted = reviews.filter((record) => placed.has(record.event.id) || record.data.decision === "changes_requested");
+    side.changes_requested_in_a_row = changesRequestedInARow(counted, lastDecided, confirmed);
     const same = (record) => record.data.workflow_id === workflowId;
-    const rounds = disputeRounds({ reviews: reviews.filter(same), followups: of("followup").filter(same) }, verifiedEvents);
+    const rounds = disputeRounds({ reviews: reviews.filter(same), followups: of("followup").filter(same) }, confirmed);
     for (const finding of side.findings) {
       if (rounds.has(finding.id)) finding.status = "open";
       finding.unchanged_dispute_rounds = rounds.get(finding.id) ?? 0;

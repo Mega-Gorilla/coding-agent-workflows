@@ -5,7 +5,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
 import { postedBasis, postedRequestId } from "./request.mjs";
-import { reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
+import { displacedAnswers, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -61,20 +61,26 @@ async function conditions(read, readIssue, home) {
 
   const issues = [];
   const withoutBody = [];
-  // A copied answer (or just a request footer) from an outsider must
-  // not change a request. Only the first occurrence of one of our own
-  // attempts can require a different ID after permission loss.
+  // A later, now untrusted answer cannot authorize anything. It can
+  // displace an older result and let a new request use a distinct ID.
+  const displaced = displacedAnswers(snapshot);
   const prior = [];
   const seen = new Set();
   const byId = new Map(snapshot.events.map((event) => [event.id, event]));
+  const later = new Set();
   for (const item of status.events) {
     const event = byId.get(item.id);
     const id = postedRequestId(event.body);
-    if (!id || !postedBasis(event.body) || seen.has(id)) continue;
     const kind = item.records.includes("review") ? "code" : item.records.includes("consistency-review") ? "consistency" : null;
     if (!kind) continue;
-    if (!item.trusted && await sentBefore(home, snapshot, kind, event)) prior.push(event.id);
-    seen.add(id);
+    const selected = kind === "code" ? status.review.latest : status.consistency.record;
+    if (item.id === selected?.event) later.delete(kind);
+    if (id && seen.has(id)) continue;
+    if (id) seen.add(id);
+    if (!item.trusted && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, event)))) {
+      prior.push(item.id);
+      later.add(kind);
+    }
   }
   const comments = [discussion(read), prior];
   for (const { issue, scope } of links) {
@@ -99,7 +105,7 @@ async function conditions(read, readIssue, home) {
     const rest = withoutBody[index];
     return { issue, version, rest, key: withVersion(["without_body", rest]), withVersion };
   });
-  return { terms, edits, basis: hash([terms, comments]) };
+  return { terms, edits, later, basis: hash([terms, comments]) };
 }
 
 // The newest attempt displaces the previous proof *before* the POST.
@@ -129,10 +135,15 @@ function attempted(home, snapshot, kind, body) {
   return join(home, "logs", "attempted", key);
 }
 
+function hasEarlierReview(snapshot) {
+  if (reviewHistory(snapshot, "review").length || reviewHistory(snapshot, "consistency-review").length) return true;
+  return displacedAnswers(snapshot).size > 0;
+}
+
 export async function noteAttempt(home, snapshot, kind, body) {
   try {
     await mkdir(join(home, "logs", "latest"), { recursive: true });
-    if (kind === "code" && !snapshot.events.some((event) => postedBasis(event.body))) {
+    if (kind === "code" && !hasEarlierReview(snapshot)) {
       // An absent check is eligible for skipping only on a fresh flow.
       try {
         await writeFile(latestPath(home, snapshot, "consistency"), unused, { flag: "wx", mode: 0o600 });
@@ -256,7 +267,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
   const usable = async (record, kind) => {
     const side = kind === "code" ? review : consistency;
     const proof = current ? await latestProof(home, snapshot, kind) : null;
-    const unplaced = current !== undefined && side.unverified_answers.length > 0;
+    const unplaced = current !== undefined && (side.unverified_answers.length > 0 || current?.later.has(kind));
     if (!record) return !unplaced && (!current || kind === "code" || proof === unused);
     const event = snapshot.events.find((item) => item.id === record.event);
     const later = unplaced || (current && proof !== confirmed(event));
