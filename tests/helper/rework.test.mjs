@@ -662,6 +662,7 @@ async function agreedConsistencyFix(decision) {
       assert.equal(now.consistency.rework_basis.event, agreed.comment.id);
       assert.equal(now.request.consistency, null);
       assert.equal(now.ready_if_consistency_is_skipped, false);
+      if (decision === "changes_requested") assert.equal(now.consistency.valid, true);
       if (decision === "approved") {
         assert.equal(now.consistency.valid, false);
         assert.equal(now.consistency.reason, "review_basis_unverified");

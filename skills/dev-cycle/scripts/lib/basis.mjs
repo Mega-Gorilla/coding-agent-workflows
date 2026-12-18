@@ -299,7 +299,9 @@ export async function checkLinkedIssues(read, readIssue, home) {
     status.request.consistency = null;
   }
   status.ready_if_consistency_is_skipped = false;
-  if (consistency.valid && (!check || consistency.record?.decision === "approved")) {
+  // A proved rework may continue across its own Issue edit. The
+  // approval itself, if any, is never usable after the edit.
+  if (consistency.valid && (consistency.record?.decision === "approved" || (!check && !consistency.rework_basis))) {
     consistency.valid = false;
     consistency.reason = "review_basis_unverified";
   }
