@@ -1579,6 +1579,55 @@ for (const kind of ["code", "consistency"]) {
       }));
   }
 
+  for (const failure of ["delayed", "edited", "unavailable"]) {
+    test(kind + " retains a failed post verification after a simultaneous outside approval, " + failure, () =>
+      lab(async (c) => {
+        const file = await prepare(c, false);
+        let incoming;
+        c.world.onPost = () => {
+          incoming = c.world.comment(review("approved", "none", { workflow_id: WF2, head_sha: c.world.head }) +
+            "\n~~~\n" + requestIdLine("a".repeat(32), true) + "\n~~~");
+          if (failure === "edited") c.gh.posted[0].body += "\n追加";
+        };
+        const through = async (args, opts) => {
+          const result = await c.gh(args, opts);
+          if (!incoming || args.includes("POST") || !args.at(-1).split("?")[0].endsWith("/issues/7/comments")) return result;
+          if (failure === "unavailable") return { code: 1, stderr: "offline", stdout: "" };
+          if (failure !== "delayed") return result;
+          return { ...result, stdout: JSON.stringify(JSON.parse(result.stdout).filter(({ id }) => id !== c.gh.posted[0].id)) };
+        };
+        const result = await c.run(file, kind, { through });
+        assert.deepEqual([result.result, result.reason], ["failed", "post_not_verified"]);
+        c.world.comments.splice(c.world.comments.indexOf(incoming), 1);
+        const status = await c.status();
+        assert.equal(status.next, kind === "code" ? "review" : "consistency");
+        assert.equal((await c.run(file, kind)).result, "stale");
+        assert.equal(c.gh.posted.length, 1);
+        const saved = JSON.parse(await readFile(join(result.log, "result.json"), "utf8"));
+        assert.equal(saved.stage, "after_post");
+        if (failure !== "unavailable") assert.equal(saved.handoff_changed, true);
+        if (failure === "delayed") {
+          const path = join(result.log, "result.json");
+          // The same failure from an earlier helper, without the new fields.
+          delete saved.stage;
+          delete saved.handoff_changed;
+          await writeFile(path, JSON.stringify({ ...saved, comment: { id: "issue_comment:1" } }));
+          assert.equal((await c.status()).next, kind === "code" ? "cleanup" : "final_confirmation");
+          await writeFile(path, JSON.stringify(saved));
+          assert.equal((await c.status()).next, status.next);
+          assert.equal((await c.run(file, kind)).result, "stale");
+        }
+        await c.setState({ chats: [PROJECT_CHAT, implementer] });
+        assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
+        const finish = await afterMerge(c);
+        const calls = (await c.calls()).length;
+        const closed = await finish();
+        assert.equal(closed.report.reason, "independence_unverified");
+        assert.equal(closed.temporary_chat.reason, "independence_unverified");
+        assert.equal((await c.calls()).slice(calls).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
+      }));
+  }
+
   test(kind + " keeps a local race after an ordinary footer gains text and the copy is removed", () =>
     lab(async (c) => {
       const file = await prepare(c, false);

@@ -123,7 +123,11 @@ export async function chatEvidence(snapshot, home) {
       if (!receipt?.kinds.has(run.kind) || !receipt.ids.has(run.request_id) ||
           run.target.repository?.toLowerCase() !== snapshot.repository.toLowerCase() || run.target.number !== snapshot.number) continue;
       const changed = run.reason === "handoff_changed" || (run.reason === "outside_decision" && run.handoff_changed === true);
-      if (run.result === "stale" && run.stage === "after_post" && changed) races.add(event);
+      // GitHub gave this run a comment ID, but verification may have
+      // stopped before the guard could even be compared. Older failures
+      // have neither a stage nor a handoff flag. None can prove success.
+      const unverified = run.result === "failed" && run.reason === "post_not_verified";
+      if (unverified || (run.result === "stale" && run.stage === "after_post" && changed)) races.add(event);
       // Success additionally needs one intact answer and the exact versions.
       if (run.result !== "posted" || run.independence_verified !== true || run.request_id !== receipt.posted ||
           run.decision !== receipt.data.decision || run.workflow_id !== receipt.data.workflow_id ||

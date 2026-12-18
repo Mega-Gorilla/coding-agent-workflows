@@ -687,6 +687,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let handoffChanged;
     let overtaken;
     let outside;
+    const unverifiedPost = (detail) => done("failed", {
+      reason: "post_not_verified", stage: "after_post", comment: mine,
+      ...(handoffChanged ? { handoff_changed: true } : {}), ...(detail ? { detail } : {}),
+    });
     try {
       const again = await read();
       first = answerTo(again.snapshot, id);
@@ -710,13 +714,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       overtaken = again.status.diagnostics.some((entry) => entry.event === mine.id && entry.problem === "outdated_request");
     } catch (error) {
       if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
-        return done("failed", { reason: "post_not_verified", detail: error.message, comment: mine });
+        return unverifiedPost(error.message);
       }
       throw error;
     }
-    if (!stored || comparable(stored.body) !== comparable(body)) {
-      return done("failed", { reason: "post_not_verified", comment: mine });
-    }
+    if (!stored || comparable(stored.body) !== comparable(body)) return unverifiedPost();
     // GitHub cannot be told to accept a comment only for one commit or one
     // state of the records, so a push or a post can still arrive between
     // the last check and the post. The comment stays, and `status` does not
@@ -735,9 +737,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (overtaken) {
       return done("stale", { reason: "records_changed", stage: "after_post", current: latest, ...outcome });
     }
-    if (!first) {
-      return done("failed", { reason: "post_not_verified", comment: mine });
-    }
+    if (!first) return unverifiedPost();
     // As before posting, a version that cannot be read now is not called a
     // change.
     const moved =
