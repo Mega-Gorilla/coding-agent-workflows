@@ -311,6 +311,21 @@ test("a review that continues a workflow must carry its id, and a new one must n
   });
 });
 
+test("an invalid UTF-8 or NUL-containing diff stops before the reviewer starts", async () => {
+  // The two CP932 characters あ and い both become �� under lossy UTF-8 decoding.
+  for (const [before, after] of [[[0x82, 0xa0], [0x82, 0xa2]], [[0, 1], [0, 2]]]) {
+    await lab(async (context) => {
+      const label = (bytes) => Buffer.concat([Buffer.from('const label = "'), Buffer.from(bytes), Buffer.from('";\n')]);
+      context.world.base = await context.origin.commit("feature", "labels.js", label(before));
+      context.world.head = await context.origin.commit("feature", "labels.js", label(after));
+      await context.answers();
+      const result = await context.run(await context.request());
+      assert.deepEqual([result.result, result.reason], ["failed", "diff_failed"]);
+      assert.deepEqual([await starts(context), context.gh.posted, await leftovers(context)], [[], [], []]);
+    });
+  }
+});
+
 test("a code review is posted only when the log shows the whole diff was read", async () => {
   await lab(async (context) => {
     await context.answers();

@@ -9,6 +9,7 @@
 //   <root>/input/gitconfig   an empty Git configuration for Codex to point at
 //   <root>/work              the only folder Codex may write to
 
+import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -59,8 +60,8 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   // hook, or alias of the user is applied to files a pull request controls.
   const quiet = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "echo", SSH_ASKPASS: "echo", GIT_LFS_SKIP_SMUDGE: "1" };
   const isolated = { ...env, ...quiet, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
-  const git = async (args, { environment = isolated, timeoutMs = GIT_TIMEOUT_MS } = {}) => {
-    const result = await run("git", ["-C", checkout, ...args], { env: environment, timeoutMs });
+  const git = async (args, { environment = isolated, timeoutMs = GIT_TIMEOUT_MS, rawStdout = false } = {}) => {
+    const result = await run("git", ["-C", checkout, ...args], { env: environment, timeoutMs, rawStdout });
     if (result.cancelled) {
       throw new InputError("cancelled", "git was stopped because the run was cancelled");
     }
@@ -105,9 +106,13 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   if (!mergeBases.includes(mergeBase)) {
     throw new InputError("merge_base_mismatch", `GitHub starts the diff at ${mergeBase}, which Git does not find to be a merge base of the base branch and the head`);
   }
-  // Git ending normally is what says the diff is whole: a diff that was cut
-  // short comes with a failure.
-  const text = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-M", mergeBase, headSha]);
+  // A PR can set -diff on source files. Ask for the actual lines, then
+  // reject data we cannot deliver as text before decoding loses any bytes.
+  const bytes = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "-M", mergeBase, headSha], { rawStdout: true });
+  if (!Buffer.isBuffer(bytes) || bytes.includes(0) || !isUtf8(bytes)) {
+    throw new InputError("diff_failed", "the full diff must be UTF-8 text without NUL bytes");
+  }
+  const text = bytes.toString("utf8");
   await mkdir(diffDirectory, { recursive: true });
   prepared.mergeBase = mergeBase;
   prepared.full = buildParts({ name: "full", token, from: mergeBase, head: headSha, text }).map((part) => ({ ...part, path: join(diffDirectory, part.file) }));

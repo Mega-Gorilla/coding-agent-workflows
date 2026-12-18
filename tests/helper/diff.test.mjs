@@ -181,6 +181,19 @@ test("prepares a checkout at the head and the diff from the merge base", async (
   });
 });
 
+test("a -diff attribute added by the PR cannot hide UTF-8 code from the full diff", async () => {
+  await scratch(async (directory, repo) => {
+    // A literal replacement character is valid UTF-8, not evidence of a decoding error.
+    const baseSha = await repo.commit("labels.js", 'const label = "あ"; // \uFFFD\n');
+    await writeFile(join(repo.path, ".gitattributes"), "labels.js -diff\n");
+    const headSha = await repo.commit("labels.js", 'const label = "い"; // \uFFFD\n');
+    const prepared = await prepareInput({ root: join(directory, "run"), source: repo.path, headSha, baseSha, withDiff: true });
+    const lines = prepared.full.flatMap((part) => part.lines);
+    assert.ok(lines.includes('-const label = "あ"; // \uFFFD'));
+    assert.ok(lines.includes('+const label = "い"; // \uFFFD'));
+  });
+});
+
 test("consistency checks prepare a checkout without a diff", async () => {
   await scratch(async (directory, repo) => {
     const common = { source: repo.path, headSha: repo.head, baseSha: repo.base };
