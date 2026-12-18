@@ -89,12 +89,28 @@ export async function chatEvidence(snapshot, home) {
   const verified = new Map();
   if (!home || !receipts.size) return { protectChats, races, verified };
   const logs = join(home, "logs");
-  const entries = await readdir(logs, { withFileTypes: true }).catch(() => []);
+  // An installation without logs is ordinary. A failed lookup, including
+  // an incomplete result inside a known log directory, can hide a race.
+  let entries;
+  try {
+    entries = await readdir(logs, { withFileTypes: true });
+  } catch (error) {
+    return { protectChats: protectChats || error.code !== "ENOENT", races, verified };
+  }
+  let incomplete = false;
   const suffixes = new Set([...receipts.values()].map(({ kind, id }) => kind + "-" + snapshot.number + "-" + id.slice(0, 8)));
   for (const entry of entries) {
-    if (!entry.isDirectory() || !suffixes.has(entry.name.split("-").slice(1, 4).join("-"))) continue;
+    if (!suffixes.has(entry.name.split("-").slice(1, 4).join("-"))) continue;
+    if (!entry.isDirectory()) {
+      incomplete = true;
+      continue;
+    }
     try {
       const run = JSON.parse(await readFile(join(logs, entry.name, "result.json"), "utf8"));
+      if (!run?.result || !run.request_id || !run.target) {
+        incomplete = true;
+        continue;
+      }
       const event = run.comment?.id;
       const receipt = receipts.get(event);
       if (!receipt || run.kind !== receipt.kind || run.request_id !== receipt.id ||
@@ -105,20 +121,28 @@ export async function chatEvidence(snapshot, home) {
       if (run.result === "stale" && run.stage === "after_post" && run.reason === "handoff_changed") races.add(event);
       if (run.result === "posted" && run.independence_verified === true) verified.set(event, run.handoff_sha ?? null);
     } catch {
-      // A partial or unreadable result proves nothing.
+      incomplete = true;
     }
   }
-  return { protectChats: protectChats || races.size > 0, races, verified };
+  return { protectChats: protectChats || incomplete || races.size > 0, races, verified };
 }
 
-function witnessed({ status, evidence }, record, kind) {
+// A request can settle some findings while opening others. Use the
+// same proof for all helper verdicts, both on restart and on replay.
+export function confirmedDecision({ status, evidence }, event, guarded) {
+  if (!evidence || evidence.races.has(event)) return false;
+  if (!guarded && !evidence.protectChats) return true;
+  return evidence.verified.has(event) &&
+    (!guarded || (status.handoff && evidence.verified.get(event) === status.handoff.sha));
+}
+
+function witnessed(read, record, kind) {
   if (!record?.request_id) return true;
-  if (evidence.races.has(record.event)) return false;
-  if (record.decision !== "approved" || !(record.guarded || evidence.protectChats)) return true;
-  const { target, handoff } = status;
-  return evidence.verified.has(record.event) && record.head_sha === target.head_sha &&
-    (!record.guarded || (handoff && evidence.verified.get(record.event) === handoff.sha)) &&
-    (kind === "code" ? status.review.merge_base_sha === target.merge_base_sha : record.base_sha === target.base_sha);
+  if (!confirmedDecision(read, record.event, record.guarded)) return false;
+  if (record.decision !== "approved" || !(record.guarded || read.evidence.protectChats)) return true;
+  const { status } = read;
+  return record.head_sha === status.target.head_sha &&
+    (kind === "code" ? status.review.merge_base_sha === status.target.merge_base_sha : record.base_sha === status.target.base_sha);
 }
 
 // Apply to both CLI status and review admission. Do not use this to verify

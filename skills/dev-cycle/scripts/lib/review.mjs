@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { askNotedChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
-import { chatEvidence, checkHandoff, handoffState } from "./handoff.mjs";
+import { chatEvidence, checkHandoff, confirmedDecision, handoffState } from "./handoff.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { CARRIED_LINE, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedMergeBase, statedValue } from "./markers.mjs";
 import { readIssue, readPullRequest } from "./read.mjs";
@@ -305,10 +305,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return answer("no_project_chat", { reason: projectChat.problem });
   }
 
-  // A replay is not another way to accept an approval that status
-  // rejected. Only the currently verified answer can authorize progress.
+  // A replay cannot authorize resolutions that status rejected.
   const duplicate = (existing, { status, evidence }, stage) => {
-    if (evidence.races.has(existing.event.id)) return ["stale", { reason: "handoff_changed", stage }];
+    if (!confirmedDecision({ status, evidence }, existing.event.id, existing.guarded)) {
+      return ["stale", { reason: "handoff_changed", stage }];
+    }
     if (existing.data.decision === "approved") {
       const verified = kind === "code"
         ? status.request.consistency && status.review.latest?.event

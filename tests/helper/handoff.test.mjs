@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
+import fs, { appendFile, readFile, readdir, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { test } from "node:test";
 import { askPullRequestChat, askProjectChat, deletePullRequestChat, keepInNote, whyNoProjectChat } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
@@ -1195,6 +1196,30 @@ for (const kind of ["code", "consistency"]) {
     }));
 }
 
+// Inject a transient failure for this test's log paths only. Windows
+// permissions and the on-disk records themselves stay unchanged.
+async function failLogIO(c, method, operation) {
+  const logs = join(c.home, "logs");
+  const original = fs[method];
+  let hit = false;
+  fs[method] = async (path, ...args) => {
+    if (path === logs || (String(path).startsWith(logs) && String(path).endsWith("result.json"))) {
+      hit = true;
+      throw Object.assign(new Error("cannot access log"), { code: "EACCES" });
+    }
+    return original(path, ...args);
+  };
+  syncBuiltinESMExports();
+  try {
+    const result = await operation();
+    assert.ok(hit, method);
+    return result;
+  } finally {
+    fs[method] = original;
+    syncBuiltinESMExports();
+  }
+}
+
 for (const kind of ["code", "consistency"]) {
   test(kind + " cannot revive a stale approval through status or duplicate detection after a chat protection race", () =>
     lab(async (c) => {
@@ -1241,7 +1266,11 @@ for (const kind of ["code", "consistency"]) {
       await writeFile(log, JSON.stringify(other));
       assert.equal((await c.status()).next, kind === "code" ? "cleanup" : "final_confirmation");
       await writeFile(log, raw);
-      assert.deepEqual([(await c.status()).next, (await c.run(file, kind)).result], [retry, "stale"]);
+      const retryState = async () => [(await c.status()).next, (await c.run(file, kind)).result];
+      for (const method of ["readdir", "readFile"]) {
+        assert.deepEqual(await failLogIO(c, method, retryState), [retry, "stale"]);
+      }
+      assert.deepEqual(await retryState(), [retry, "stale"]);
       // With the copy still edited, keep the old registration for the retry.
       const calls = (await c.calls()).length;
       if (kind === "consistency") {
@@ -1276,8 +1305,8 @@ for (const kind of ["code", "consistency"]) {
 }
 
 for (const kind of ["code", "consistency"]) {
-  for (const verdict of ["approved", "changes_requested"]) {
-    test(kind + " restores findings after a chat protection race on " + verdict, () =>
+  for (const scenario of ["approved", "changes_requested", "log write failure"]) {
+    test(kind + " restores findings after a chat protection race on " + scenario, () =>
       lab(async (c) => {
         const head = c.world.head;
         const type = kind === "code" ? "review" : "consistency-review";
@@ -1290,30 +1319,34 @@ for (const kind of ["code", "consistency"]) {
         assert.equal(first.result, "posted", JSON.stringify(first));
         const reply = c.world.comment(followup("applied", "F1=applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
         const input = { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id };
-        const mixed = verdict === "changes_requested";
-        await c.answers(verdict, { finding_statuses: mixed ? "F1=resolved,F2=open" : "F1=resolved" }, type);
+        const mixed = scenario !== "approved";
+        const lost = scenario === "log write failure";
+        await c.answers(mixed ? "changes_requested" : "approved", { finding_statuses: mixed ? "F1=resolved,F2=open" : "F1=resolved" }, type);
         c.world.beforePost = () => {
           c.world.beforePost = null;
           c.world.comment(review("approved", "none", { workflow_id: WF2 }) + "\n\n" + requestIdLine("a".repeat(32), true), outside);
         };
         const original = await c.request(kind, input);
-        const late = await c.run(original, kind);
+        const late = lost ? await failLogIO(c, "writeFile", () => c.run(original, kind)) : await c.run(original, kind);
+        if (lost) assert.equal(late.log, null);
         assert.deepEqual([late.result, late.reason, late.stage], ["stale", "handoff_changed", "after_post"]);
         const copy = c.world.comments.at(-2);
         if (mixed) c.world.comment(followup("applied", "F2=applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
         const responds_to = (await c.status()).request.responds_to;
         await removeProjectChat(REPOSITORY, options(c));
-        for (const removeCopy of [false, true]) {
-          if (removeCopy) c.world.comments.splice(c.world.comments.indexOf(copy), 1);
-          assert.equal((await c.run(original, kind)).result, "stale");
-          const status = await c.status();
+        const other = { home: join(c.directory, "another-installation") };
+        for (const second of [false, true]) {
+          if (second && !lost) c.world.comments.splice(c.world.comments.indexOf(copy), 1);
+          const options = second && lost ? other : {};
+          assert.equal((await c.run(original, kind, options)).result, "stale");
+          const status = await c.status(options);
           assert.equal(status.guarded, undefined);
           const side = kind === "code" ? status.review : status.consistency;
           const next = status.request[kind];
           assert.deepEqual(next.carried, [{ workflow_id: WORKFLOW, id: "F1", event: first.comment.id }]);
           assert.equal(side.recheck[0].followup, input.responds_to);
           const retry = await c.request(kind, { responds_to, workflow_id: next.workflow_id });
-          assert.equal((await c.run(retry, kind)).reason, "carried_findings_changed");
+          assert.equal((await c.run(retry, kind, options)).reason, "carried_findings_changed");
         }
         const next = (await c.status()).request[kind];
         const mapping = "F1=" + first.comment.id + "/F1";
@@ -1346,8 +1379,8 @@ test("close keeps both legacy registrations after a local race and removal of th
     assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
     const finish = await afterMerge(c);
     const calls = (await c.calls()).length;
-    for (let i = 0; i < 2; i++) {
-      const result = await finish();
+    for (const method of [null, "readdir", "readFile", null]) {
+      const result = method ? await failLogIO(c, method, finish) : await finish();
       assert.equal(result.report.reason, "independence_unverified");
       assert.equal(result.temporary_chat.reason, "independence_unverified");
       assert.equal((await readProjectChatId(REPOSITORY, options(c))).chatId, PROJECT_CHAT);
