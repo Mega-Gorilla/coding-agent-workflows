@@ -326,6 +326,26 @@ test("an invalid UTF-8 or NUL-containing diff stops before the reviewer starts",
   }
 });
 
+test("losing the only changed space at a split stops the review before posting", async () => {
+  await lab(async (context) => {
+    // With the '+' in the diff, the inserted space is byte 7,999.
+    const left = "a".repeat(7993) + "LEFT";
+    context.world.base = await context.origin.commit("feature", "long.txt", left + "RIGHT\n");
+    context.world.head = await context.origin.commit("feature", "long.txt", left + " RIGHT\n");
+    await context.answers();
+    const file = await context.request();
+    for (const [behavior, reason] of [[{ shown: "trim" }, "diff_not_delivered"], [{ read: "trim" }, "diff_not_read"]]) {
+      await context.setState({ behavior });
+      const result = await context.run(file);
+      assert.deepEqual([result.result, result.reason], ["invalid_output", reason]);
+      assert.equal(context.gh.posted.length, 0);
+    }
+    await context.setState({ behavior: {} });
+    assert.equal((await context.run(file)).result, "posted");
+    assert.equal(context.gh.posted.length, 1);
+  });
+});
+
 test("a code review is posted only when the log shows the whole diff was read", async () => {
   await lab(async (context) => {
     await context.answers();

@@ -117,7 +117,10 @@ const isAnswer = (result) => ["posted", "invalid_output", "unsafe_output"].inclu
 function claimsOfOnlyCleanup(body) {
   const onlyCleanup = /整理の?差分(?:だけ|のみ)(?:を|に絞って)?(?:読みました|読んだ|読んでい(?:る|ます)|(?:読み直し|確認し|確かめ|レビューし)(?:ました|た|てい(?:る|ます)))(?:$|[、,])/;
   const skippedPR = /PR\s*全体(?:の差分)?[はを](?:読みませんでした|読んでい(?:ません|ない)|(?:読み直し|確認し|見直し|確かめ|レビューし)(?:ませんでした|てい(?:ません|ない)))(?!わけでは)/;
-  return body.split(/[\n。]/).map((s) => s.trim()).filter((s) => onlyCleanup.test(s) || skippedPR.test(s));
+  // A reviewer can describe two steps in order. A later denial still counts.
+  const thenFull = /^(?:続いて|次に|その後)[、,]?\s*PR\s*全体(?:の差分)?[もを](?:確認しました|確認した|読みました|読んだ)$/;
+  const sentences = body.split(/[\n。]+/).map((s) => s.trim());
+  return sentences.filter((s, i) => skippedPR.test(s) || (onlyCleanup.test(s) && !thenFull.test(sentences[i + 1] ?? "")));
 }
 
 const part = (body, heading) => new RegExp(`^### ${heading}\\n([\\s\\S]*?)(?=^#{2,3} |^判定:|$(?![\\s\\S]))`, "m").exec(body)?.[1].trim() ?? "";

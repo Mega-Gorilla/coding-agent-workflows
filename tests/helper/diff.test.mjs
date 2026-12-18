@@ -59,6 +59,26 @@ test("a line that is too long for one file is cut, and every file still fits", (
   assert.deepEqual(parts("+[bridge-diff other the line above is cut here and continues on the next line]\n").map((part) => part.cut), [false]);
 });
 
+test("whitespace at an artificial line break is part of the diff in both records", () => {
+  const room = PART_MAX_BYTES - 1;
+  for (const gap of [" ", "\t", "　"]) {
+    for (const end of [room - 1, room, 2 * room]) {
+      const prefix = "+" + "a".repeat(end - 1 - Buffer.byteLength(gap));
+      const all = parts(prefix + gap + "RIGHT  \n");
+      const at = all.findIndex((part) => part.lines.some((line) => line.includes("a" + gap)));
+      const intact = all.map((part) => shown(part).replace("RIGHT  ", "RIGHT"));
+      assert.deepEqual(missingParts(intact, all), []);
+      assert.deepEqual(unreadParts(intact.map((text) => command(text)).join("\n"), all), []);
+      for (const change of ["", gap + gap]) {
+        const altered = [...intact];
+        altered[at] = altered[at].replace("a" + gap, "a" + change);
+        assert.deepEqual(missingParts(altered, all), [all[at]]);
+        assert.deepEqual(unreadParts(altered.map((text) => command(text)).join("\n"), all), [all[at]]);
+      }
+    }
+  }
+});
+
 test("what the model was given is checked apart from what the command printed", () => {
   const all = parts("+const a = 1;\n-const b = 2;\n+const c = 3;\n+const d = 4;\n", { maxLines: 2 });
   const [first, second] = all;

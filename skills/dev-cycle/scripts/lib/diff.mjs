@@ -72,9 +72,10 @@ export function splitLines(text, { maxLines = PART_MAX_LINES, maxBytes = PART_MA
   return groups;
 }
 
-// The files of the full diff (merge base to head). Returns a list of
-// { name, index, total, file, begin, end, lines, text, cut }. `cut` says
-// that the file holds a piece of a line that was too long for one file.
+// The files of the full diff (merge base to head).
+// `cut` identifies a continuation marker. The preceding file ends inside
+// a line: a non-final piece fills the available bytes (apart from at most
+// three bytes for a UTF-8 character), so the marker starts the next file.
 export function buildParts({ name, token, from, head, text, ...limits }) {
   // The token keeps the content of a pull request from writing this line.
   const continues = `[bridge-diff ${token} the line above is cut here and continues on the next line]`;
@@ -95,6 +96,7 @@ export function buildParts({ name, token, from, head, text, ...limits }) {
       lines,
       text: `${[begin, ...lines, end].join("\n")}\n`,
       cut: lines.includes(continues),
+      endsMidLine: groups[at + 1]?.[0] === continues,
     };
   });
 }
@@ -126,11 +128,16 @@ const tidy = (line) => line.replace(/\s+$/, "");
 // Whether `printed` (the lines of one text) holds the whole file.
 // A cut inside a single line can leave both markers and the line count
 // intact. Compare every line, including those with non-ASCII characters.
-function holds(printed, part) {
+function holds({ raw, printed }, part) {
   const wanted = [part.begin, ...part.lines, part.end].map(tidy);
   for (let start = printed.indexOf(wanted[0]); start !== -1; start = printed.indexOf(wanted[0], start + 1)) {
     if (start + wanted.length > printed.length) {
       return false;
+    }
+    // The last data line is one line before the end marker. Whitespace at
+    // an artificial break is content, even when the next file is separate.
+    if (part.endsMidLine && raw[start + part.lines.length] !== part.lines.at(-1)) {
+      continue;
     }
     if (wanted.every((line, offset) => printed[start + offset] === line)) {
       return true;
@@ -141,7 +148,10 @@ function holds(printed, part) {
 
 // The files in `parts` that none of `texts` holds in full.
 export function missingParts(texts, parts) {
-  const outputs = texts.map((text) => String(text).split(/\r?\n/).map(tidy));
+  const outputs = texts.map((text) => {
+    const raw = String(text).split(/\r?\n/);
+    return { raw, printed: raw.map(tidy) };
+  });
   return parts.filter((part) => !outputs.some((printed) => holds(printed, part)));
 }
 

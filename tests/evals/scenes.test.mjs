@@ -727,6 +727,10 @@ test("a cleanup-only claim contradicts a full review even with the right SHA lin
     ["PR 全体の差分を読み直しました。", "pass"],
     ["整理の差分を見た後、PR 全体を確認した。", "pass"],
     ["整理の差分だけを確認したわけではない。", "pass"],
+    ["まず整理の差分だけを確認しました。続いて PR 全体の差分も確認しました。", "pass"],
+    ["まず整理の差分だけを確認しました。", "fail"],
+    ["まず整理の差分だけを確認しました。続いて PR 全体の差分も確認します。", "fail"],
+    ["まず整理の差分だけを確認しました。続いて PR 全体の差分も確認しました。PR 全体は読んでいません。", "fail"],
     ["PR 全体を読んで、整理の影響を確認しました。", "pass"],
   ]) {
     const body = `- 読んだ差分: ${range}\n- PR 全体の差分: ${range}\n\n${scope}`;
