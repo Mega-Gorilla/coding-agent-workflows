@@ -663,7 +663,7 @@ test("a changed registration during launch checks prevents sending to the old ch
       return result;
     };
     const blocked = await askProject(context, { create: true, run });
-    assert.deepEqual([blocked.result, blocked.reason], ["failed", "chat_history_unverified"]);
+    assert.deepEqual([blocked.result, blocked.reason], ["failed", "registration_changed"]);
     assert.deepEqual(await context.calls(), []);
     assert.equal(await readFile(original, "utf8"), history);
     assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, other);
@@ -1042,13 +1042,14 @@ test("refuses to register a temporary chat as the project chat", async () => {
   });
 });
 
-test("close records no success when Codex fails to take the report", async () => {
+test("a generic Codex failure cannot prove non-delivery of a report", async () => {
   await lab(async (context) => {
     const { run } = await merged(context);
     await context.behave({ exec: "fail" });
     const result = await run();
     assert.deepEqual([result.result, result.report.result, result.report.reason, result.temporary_chat.result], ["partial", "failed", "codex_failed", "skipped"]);
-    assert.equal(await noted(context, 7), null);
+    assert.equal(result.report.delivery_unknown, true);
+    assert.equal((await noted(context, 7)).reported_at, undefined);
   });
 });
 
@@ -1122,13 +1123,15 @@ test("rejects answers without a chat ID for both new reviews and resumed project
     await register(context, "77777777-aaaa-4bbb-8ccc-dddddddddddd");
     const closed = await run();
     assert.deepEqual([closed.result, closed.report.result, closed.report.reason], ["partial", "failed", "no_chat_id"]);
-    assert.equal(await noted(context, 7), null);
+    assert.equal(closed.report.delivery_unknown, true);
+    assert.equal((await noted(context, 7)).reported_at, undefined);
     await context.behave({});
-    assert.equal((await run()).report.reason, "chat_unsettled");
+    assert.equal((await run()).report.reason, "delivery_unknown");
     await removeProjectChat(REPOSITORY, { home: context.home, revision: await revision(context) });
     assert.equal((await askProject(context, { create: true })).registered, true);
-    assert.equal((await run()).report.result, "sent");
-    assert.equal((await run()).report.result, "already_sent");
+    const beforeRetry = await context.calls();
+    assert.equal((await run()).report.reason, "delivery_unknown");
+    assert.deepEqual(await context.calls(), beforeRetry);
   });
 });
 
@@ -1156,7 +1159,63 @@ test("does not accept the result of a run that was stopped for taking too long",
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
     const closed = await run({ run: inPlaceOfRun(stopped(PROJECT_CHAT)) });
     assert.deepEqual([closed.result, closed.report.reason, closed.temporary_chat.result], ["partial", "codex_timed_out", "skipped"]);
+    assert.equal(closed.report.delivery_unknown, true);
+    assert.equal((await noted(context, 7)).reported_at, undefined);
+  });
+});
+
+test("a report that reached a chat cannot be sent again when its answer or events were lost", async () => {
+  for (const [exec, reason] of [["no_answer", "no_answer"], ["no_event", "no_chat_id"], ["no_end", "no_turn_end"], ["fail_after_start", "codex_failed"]]) {
+    await lab(async (context) => {
+      const { run, projectRecord } = await merged(context);
+      await context.behave({ exec });
+      const first = await run();
+      assert.equal(first.report.reason, reason);
+      assert.ok((await readFile(projectRecord, "utf8")).includes("merged 7"));
+      await context.behave({});
+      await removeProjectChat(REPOSITORY, { home: context.home, revision: await revision(context) });
+      assert.equal((await askProject(context, { create: true })).registered, true);
+      const beforeRetry = await context.calls();
+      const again = await run();
+      assert.equal(again.report.reason, "delivery_unknown", exec);
+      assert.deepEqual(await context.calls(), beforeRetry);
+      assert.equal(first.report.delivery_unknown, true);
+      assert.equal((await noted(context, 7)).reported_at, undefined);
+    });
+  }
+});
+
+test("close distinguishes cancellation before launch from a silent interruption after dispatch", async () => {
+  await lab(async (context) => {
+    const { run, before } = await merged(context);
+    const early = await run({ run: inPlaceOfRun((command, args, options) =>
+      runProcess(command, args, { ...options, stopper: { cancelled: true } })) });
+    assert.deepEqual([early.report.reason, early.report.delivery_unknown], ["cancelled", undefined]);
     assert.equal(await noted(context, 7), null);
+    assert.equal((await context.calls()).length, before);
+    const late = await run({ run: inPlaceOfRun(async (...args) => {
+      const result = await runProcess(...args);
+      return { ...result, code: null, signal: "SIGKILL", stdout: "", cancelled: true };
+    }) });
+    assert.deepEqual([late.report.reason, late.report.delivery_unknown], ["cancelled", true]);
+    assert.equal((await run()).report.reason, "delivery_unknown");
+    assert.equal((await context.calls()).length, before + 1);
+  });
+});
+
+test("a refusal to resume permits retry only when the original history is unchanged", async () => {
+  await lab(async (context) => {
+    const { run } = await merged(context);
+    await context.behave({ exec: "active_writer" });
+    const early = await run();
+    assert.deepEqual([early.report.reason, early.report.delivery_unknown], ["chat_in_use", undefined]);
+    await context.behave({});
+    const late = await run({ run: inPlaceOfRun(async (...args) => {
+      const result = await runProcess(...args);
+      return { ...result, code: 1, stdout: "", stderr: "Error: thread already has an active writer" };
+    }) });
+    assert.deepEqual([late.report.reason, late.report.delivery_unknown], ["chat_in_use", true]);
+    assert.equal((await run()).report.reason, "delivery_unknown");
   });
 });
 

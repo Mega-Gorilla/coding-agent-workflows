@@ -9,7 +9,7 @@ import { join, relative } from "node:path";
 import { askAppServer, whyNotEnded } from "./appserver.mjs";
 import { CodexError, PERMISSION_PROFILE, permissionOptions, prepareCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
-import { completedProjectTurn, knownProject, rememberProject } from "./project-history.mjs";
+import { completedProjectTurn, knownProject, registrationUnchanged, rememberProject } from "./project-history.mjs";
 import { outsideTools } from "./outside.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
@@ -262,7 +262,7 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
   if (resumeId === null) {
     return chatId !== null && !whole && !(await written(noteAsking(chatId, { home, now })));
   }
-  if (whole && (chatId === resumeId.toLowerCase() || result.stdout.trim() === "")) {
+  if (result.not_started || (whole && (chatId === resumeId.toLowerCase() || result.stdout.trim() === ""))) {
     await written(noteSettled(resumeId, { home }));
   }
   return false;
@@ -298,20 +298,24 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
       return notStarted(refusal.reason, refusal.detail);
     }
     const start = await prepareCodex(args, { source, extra: environment, cwd, input, timeoutMs, platform, run });
-    if (resumeId === null) {
+    if (!project) {
       result = await start();
     } else {
-      if (!(await written(noteAsking(resumeId, { home, now })))) {
+      if (resumeId !== null && !(await written(noteAsking(resumeId, { home, now })))) {
         return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
       }
       // Resolve the executable first and exclude registration changes
       // between checking the project and starting the process.
       const launched = await startWhileRegistered(home, async () => {
+        if (resumeId === null) return registrationUnchanged(project);
         prior = await knownProject(project);
         return prior !== null;
       }, start);
       if (!launched) {
-        await written(noteSettled(resumeId, { home }));
+        if (resumeId !== null) await written(noteSettled(resumeId, { home }));
+        if (resumeId === null || !(await registrationUnchanged(project))) {
+          return notStarted("registration_changed", "the project chat registration changed before launch");
+        }
         return unverified();
       }
       result = await launched.pending;
@@ -327,42 +331,54 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   const outside = outsideTool(result.stdout);
   const whole = ranToItsEnd(result);
   const unnoted = await noteAfterRun({ result, resumeId, chatId, outside, whole }, { home, now });
+  // A report can reach the chat even if we never get the answer, the id,
+  // or any events. Only a known refusal before delivery permits a retry.
+  const failedRun = (reason, detail) => ({
+    ok: false, chat_id: chatId, reason, detail, events, ...(project ? { delivery_unknown: true } : {}),
+  });
   if (resumeId !== null && chatId !== null && chatId !== resumeId.toLowerCase()) {
     // Codex answered in another chat than the one that was asked for.
-    return { ok: false, chat_id: chatId, reason: "unexpected_chat", detail: "Codex did not resume the noted chat", events };
+    return failedRun("unexpected_chat", "Codex did not resume the noted chat");
   }
   if (outside !== null) {
     // The permission settings did not hold for that tool, so the answer may
     // contain something no reviewer was meant to see.
     const detail = `Codex used a tool outside its limits: ${outside.slice(0, 200)}${unnoted ? " (this could not be noted: do not register the chat again)" : ""}`;
-    return { ok: false, chat_id: chatId, reason: "outside_tool_used", detail, events };
+    return failedRun("outside_tool_used", detail);
   }
   if (result.cancelled || result.timed_out || result.code !== 0) {
     // A run that was stopped, for taking too long or on request, failed,
     // however it ended and whatever it left behind.
-    return { ok: false, chat_id: chatId, reason: failureReason(result), detail: detail(result), events };
+    const reason = failureReason(result);
+    if (resumeId !== null && !result.stdout.trim()) {
+      const notLaunched = reason === "codex_not_started" || result.not_started;
+      const refused = whole && ["chat_not_found", "chat_archived", "chat_in_use"].includes(reason) &&
+        await knownProject(project) === prior;
+      if (notLaunched || refused) return notStarted(reason, detail(result));
+    }
+    return failedRun(reason, detail(result));
   }
   if (chatId === null) {
     // Without the id there is no telling which chat answered. For a resumed
     // chat, the answer counts only when Codex names the chat that was asked.
     const what = resumeId === null ? "the id of the new chat" : "which chat it resumed";
-    return { ok: false, chat_id: null, reason: "no_chat_id", detail: `Codex did not report ${what}`, events };
+    return failedRun("no_chat_id", `Codex did not report ${what}`);
   }
   if (!whole) {
     // What the log does not show may be a tool outside the limits.
-    return { ok: false, chat_id: chatId, reason: "no_turn_end", detail: "Codex did not report the end of its turn", events };
+    return failedRun("no_turn_end", "Codex did not report the end of its turn");
   }
   let lastMessage;
   try {
     lastMessage = await readFile(outputFile, "utf8");
   } catch {
-    return { ok: false, chat_id: chatId, reason: "no_answer", detail: "Codex did not write its last message", events };
+    return failedRun("no_answer", "Codex did not write its last message");
   }
   let digest;
   if (project) {
     digest = await completedProjectTurn({ chatId, source }, prior, input);
     if (!digest || (resumeId !== null && !(await rememberProject(project, digest)))) {
-      return { ...unverified(), chat_id: chatId, events, delivery_unknown: true };
+      return failedRun(UNVERIFIED.reason, UNVERIFIED.detail);
     }
   }
   const loggedMessage = hideChatId(lastMessage, chatId);
@@ -567,28 +583,27 @@ export async function askProjectChat({ repository, request, search, read = [], h
   };
   // What this run does in its turn, with `ask` to run Codex in it.
   const askInTurn = async (current, ask) => {
-    // A new chat, registered in place of what was read: `replacing` (an id,
-    // or null for none) as it stood at `revision`.
-    const start = async ({ chatId: replacing, revision }, mode) => {
-      const outcome = await ask({ project: { repository, home } });
+    const project = { home, repository, source: launch.source, ...current };
+    if (current.chatId === null) {
+      const outcome = await ask({ project });
       if (!outcome.ok) {
         // Only a chat that Codex said it started was created.
-        return failed(outcome, { project_chat: outcome.chat_id === null ? "none" : mode, registered: false });
+        return failed(outcome, { project_chat: outcome.chat_id === null ? "none" : "new", registered: false });
       }
-      const value = answered(outcome, { project_chat: mode });
-      const registered = (await accept(value)) && (await written(writeProjectChat(repository, outcome.chat_id, { home, now, replacing, revision })));
-      if (registered) {
+      const value = answered(outcome, { project_chat: "new" });
+      if (!(await accept(value))) return { ...value, registered: false };
+      // A preflight check must see a busy chat until its first hash is saved.
+      const created = await withLock(home, lockName("project-chat", outcome.chat_id), async () => {
+        const options = { home, now, replacing: null, revision: current.revision };
+        if (!(await written(writeProjectChat(repository, outcome.chat_id, options)))) return { ...value, registered: false };
         const saved = await readProjectChatId(repository, { home });
-        if (saved.chatId !== outcome.chat_id || !(await rememberProject({ home, repository, source: launch.source, ...saved }, outcome.digest))) {
-          return { result: "failed", ...UNVERIFIED, project_chat: mode, registered: saved.chatId === outcome.chat_id };
+        if (saved.chatId !== outcome.chat_id || !(await rememberProject({ ...project, ...saved }, outcome.digest))) {
+          return { result: "failed", ...UNVERIFIED, project_chat: "new", registered: saved.chatId === outcome.chat_id };
         }
-      }
-      return { ...value, registered };
-    };
-    if (current.chatId === null) {
-      return start(current, "new");
+        return { ...value, registered: true };
+      }, waiting);
+      return created.busy ? PROJECT_CHAT_BUSY : created.value;
     }
-    const project = { home, repository, source: launch.source, ...current };
     const resumed = await withLock(home, lockName("project-chat", current.chatId), () => ask({ resumeId: current.chatId, project }), waiting);
     if (resumed.busy) {
       return PROJECT_CHAT_BUSY;

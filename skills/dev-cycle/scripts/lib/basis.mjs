@@ -88,12 +88,12 @@ async function conditions(read, readIssue) {
 // Lookup is by exact GitHub post, its author, content and the requirements
 // it covered. Neither an old receipt nor a copied request ID can authorize
 // a different post. A check also depends on the code review it followed.
-function receipt(home, read, event, kind, terms = read.conditions.terms) {
+function receipt(home, read, event, kind, terms = read.conditions.terms, legacy = false) {
   const { snapshot, status } = read;
   const review = kind === "consistency" ? status.review.latest?.event : null;
   // Pre-history-check receipts establish neither the origin of the
   // project chat nor which history the check actually used.
-  const proof = kind === "consistency" ? "project-history-v1" : kind;
+  const proof = !legacy && kind === "consistency" ? "project-history-v1" : kind;
   const key = hash([snapshot.repository.toLowerCase(), snapshot.number, proof, review, terms,
     event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd()]);
   return join(home, "logs", "verified", key);
@@ -112,11 +112,15 @@ export async function noteVerified(home, read, event, kind, basis) {
   }
 }
 
-export async function verified(home, read, event, kind) {
+export function verified(home, read, event, kind) {
+  return matchesReceipt(home, read, event, kind, false);
+}
+
+async function matchesReceipt(home, read, event, kind, legacy) {
   const basis = postedBasis(event.body);
   if (!basis || !read.conditions) return false;
   try {
-    return await readFile(receipt(home, read, event, kind), "utf8") === basis;
+    return await readFile(receipt(home, read, event, kind, read.conditions.terms, legacy), "utf8") === basis;
   } catch {
     return false;
   }
@@ -189,7 +193,10 @@ export async function checkLinkedIssues(read, readIssue, home) {
         if (item.id === record?.event) break;
         if (!item.trusted && item.records.includes(type)) {
           const event = snapshot.events.find((entry) => entry.id === item.id);
-          if (await verified(home, read, event, kind)) return false;
+          // A legacy check is evidence against skipping, never permission
+          // to accept a decision made before project history was checked.
+          if (await verified(home, read, event, kind) ||
+              (kind === "consistency" && await matchesReceipt(home, read, event, kind, true))) return false;
         }
       }
     }

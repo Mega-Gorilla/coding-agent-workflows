@@ -205,7 +205,8 @@ export function createStopper() {
 // the reason in stderr. After the time limit the program is stopped with
 // everything it started, and the call returns even when something keeps the
 // output open. With a `stopper`, the same happens when the run is cancelled,
-// and the result has `cancelled: true`; after that, nothing is started.
+// and the result has `cancelled: true`. A cancellation before dispatch also
+// returns `not_started: true`, so a report is known not to have been sent.
 // The input ends once it is written. With `endInputWhen`, a function of the
 // output so far, it ends when that returns true: some programs leave what
 // they were asked unanswered when their input ends before they answer.
@@ -213,7 +214,7 @@ export function createStopper() {
 export function runProcess(command, args, { env, cwd, input = "", endInputWhen = null, timeoutMs, graceMs = STOP_GRACE_MS, platform = process.platform, stopper = null, rawStdout = false } = {}) {
   return new Promise((resolve) => {
     if (stopper?.cancelled) {
-      resolve({ code: null, signal: null, stdout: "", stderr: "not started: the run was cancelled", timed_out: false, cancelled: true });
+      resolve({ code: null, signal: null, stdout: "", stderr: "not started: the run was cancelled", timed_out: false, cancelled: true, not_started: true });
       return;
     }
     let child;

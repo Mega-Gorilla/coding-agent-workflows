@@ -12,17 +12,19 @@ const directory = (home) => join(home, "logs", "project-history");
 const file = ({ home, repository, chatId, revision }) =>
   join(directory(home), hash(JSON.stringify(["project", repository.toLowerCase(), chatId, revision])));
 
-async function unchanged({ home, repository, chatId, revision }) {
+export async function registrationUnchanged({ home, repository, chatId, revision }) {
   const current = await readProjectChatId(repository, { home });
-  return current.chatId === chatId && current.revision === revision;
+  return !current.problem && current.chatId === chatId && current.revision === revision;
 }
 
 // A missing or unreadable record can never create its own baseline.
+// Read the conversation last so no file lookup follows it before dispatch.
 export async function knownProject(options) {
   try {
+    if (!(await registrationUnchanged(options))) return null;
+    const saved = await readFile(file(options), "utf8");
     const { text } = await readRollout(options.chatId, { home: codexHome(options.source) });
-    if (!text || hash(text) !== await readFile(file(options), "utf8") || !(await unchanged(options))) return null;
-    return text;
+    return text && hash(text) === saved ? text : null;
   } catch {
     return null;
   }
@@ -115,7 +117,7 @@ export async function completedProjectTurn({ chatId, source }, previous, input) 
 export async function rememberProject(options, digest) {
   try {
     const checked = digest ?? await completedProjectTurn(options, "");
-    if (!checked || !(await unchanged(options))) return false;
+    if (!checked || !(await registrationUnchanged(options))) return false;
     await mkdir(directory(options.home), { recursive: true });
     await writeFile(file(options), checked, { mode: 0o600 });
     return true;
