@@ -915,7 +915,7 @@ test("the merge waits for the user's approval of the material, and is pinned to 
   const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
   assert.ok(line(confirm, "| 7 | 確認点 |").includes("a consistency check skipped because the size is 小 and why"));
   // A run of close repeats a step it could not note.
-  assert.ok(section(skill, "The helper").includes("except a step that returned `noted: false`"));
+  assert.ok(section(skill, "The helper").includes("A send with `noted: false` will repeat on retry"));
   // Nothing else is merged on the authority of the invocation.
   const authorization = section(skill, "Authorization");
   assert.ok(authorization.includes("once the user approves the merge of one full SHA in this conversation (see Finish): that merge, pinned to that SHA"));
