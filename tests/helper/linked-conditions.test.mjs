@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readIssue, readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
+import { finalReport, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { clean, linked, stale } from "./linked-lab.mjs";
+import { lab } from "./review-lab.mjs";
+
+async function prepareCheck(context, project) {
+  await context.answers();
+  assert.equal((await project.run(await project.request())).result, "posted");
+  clean(context.world);
+  await context.answers("approved", {}, "consistency-review");
+  return project.request("consistency");
+}
+
+test("losing the request for a required refusal cannot restore a verified approval or its report", async () => {
+  await lab(async (context) => {
+    const project = await linked(context);
+    const { comments, read, record, reviewer, run } = project;
+    const check = await prepareCheck(context, project);
+    assert.equal((await run(check, "consistency")).result, "posted");
+    const ready = await read();
+    const report = context.world.comment(finalReport(ready.final_reports.basis));
+    assert.equal(ready.next, "final_confirmation");
+    assert.deepEqual((await read()).final_reports.current, [`issue_comment:${report.id}`]);
+
+    record("waiting");
+    record("declined");
+    const request = comments[0];
+    request.user.login = "reviewer";
+    for (const change of ["deleted", "edited", "lost permission"]) {
+      if (change === "deleted") comments.shift();
+      if (change === "edited") context.world.edited.add(request.node_id);
+      if (change === "lost permission") reviewer.push = false;
+      const issue = await read(45);
+      assert.ok(issue.diagnostics.some((item) => item.problem === "user_request_result_without_request"), change);
+      const resumed = await read();
+      assert.deepEqual([resumed.next, resumed.request.review_basis, resumed.final_reports.current], ["user", null, []], change);
+      assert.ok(resumed.state_reasons.includes("linked_issue_blocked"), change);
+      if (change === "deleted") comments.unshift(request);
+      context.world.edited.delete(request.node_id);
+      reviewer.push = true;
+    }
+    record("withdrawn");
+    assert.equal((await read()).next, "review");
+  });
+});
+
+test("an unmatched required refusal at POST stops the check and its retry", async () => {
+  await lab(async (context) => {
+    const project = await linked(context);
+    const check = await prepareCheck(context, project);
+    context.world.onPost = () => project.record("declined");
+    stale(await project.run(check, "consistency"), "after_post");
+    stale(await project.run(check, "consistency"), "before_review");
+    assert.deepEqual([await project.starts(), context.gh.posted.length], [2, 2]);
+  });
+});
+
+test("unmatched required results stay on hold, and an optional result does not stop the pull request", async () => {
+  await lab(async (context) => {
+    const { comment, comments, read, record } = await linked(context);
+    const version = (await read(45)).target.issue_version;
+    for (const state of ["answered", "withdrawn", "declined"]) {
+      record(state);
+      assert.equal((await read()).next, "user", state);
+      comments.length = 0;
+      comment(userRequest(state, { head_sha: version, workflow_id: "none", required: "no" }));
+      assert.equal((await read()).next, "review", state);
+      comments.length = 0;
+    }
+  });
+});
+
+test("a malformed result is cleared only by a later accepted result for the same request", async () => {
+  await lab(async (context) => {
+    const { comment, read, record } = await linked(context);
+    const target = { workflow_id: "none", head_sha: (await read(45)).target.issue_version };
+    const correct = userResult("decision", target);
+    record("waiting");
+    comment(`\n${correct}`);
+    assert.equal((await read()).request.review_basis, null);
+    comment(correct);
+    assert.equal((await read(45)).user_requests[0].state, "answered");
+    assert.equal((await read()).next, "review");
+    // Neither a prior answer nor a later one with another id can clear it.
+    comment(`\n${correct}`);
+    comment(userRequest("waiting", { ...target, request_id: WF2 }));
+    comment(userResult("decision", { ...target, request_id: WF2 }));
+    assert.equal((await read()).request.review_basis, null);
+    comment(correct);
+    assert.equal((await read()).next, "review");
+  });
+});
+
+test("a malformed report posted after the check is ordinary feedback and changes the basis", async () => {
+  await lab(async (context) => {
+    const project = await linked(context);
+    const check = await prepareCheck(context, project);
+    const original = (await project.read()).request.review_basis;
+    context.world.comment(finalReport());
+    assert.equal((await project.read()).request.review_basis, original);
+    context.world.onPost = () => context.world.comment(`追加で確認してください。\n${finalReport()}`);
+    stale(await project.run(check, "consistency"), "after_post");
+    const after = await project.read();
+    assert.deepEqual(after.later_feedback, [`issue_comment:${context.world.comments.at(-1).id}`]);
+    assert.notEqual(after.request.review_basis, original);
+    stale(await project.run(check, "consistency"), "before_review");
+    assert.deepEqual([await project.starts(), context.gh.posted.length], [2, 2]);
+  });
+});
+
+test("an explicit pull request needs the Issue comments in full but not the timeline for choosing a pull request", async () => {
+  await lab(async (context) => {
+    const { through, read } = await linked(context);
+    const fixed = { owner: "example", repo: "project", number: 7 };
+    const capped = (list) => async (args, options) => {
+      const [path, query] = args.at(-1).split("?");
+      if (!path.endsWith(`/issues/45/${list}`)) return through(args, options);
+      const page = Number(new URLSearchParams(query).get("page"));
+      const rows = Array.from({ length: 100 }, (_, index) => list === "timeline" ? { event: "labeled" } : { id: page * 100 + index, updated_at: null });
+      return { code: 0, stdout: JSON.stringify(rows), stderr: "" };
+    };
+    const timeline = capped("timeline");
+    const issue = await readIssue(timeline, { ...fixed, number: 45 });
+    assert.deepEqual(issue.status.state_reasons, ["pull_requests_incomplete"]);
+    const pr = await readPullRequest(timeline, fixed, { home: context.home });
+    assert.equal(pr.status.request.review_basis, (await read()).request.review_basis);
+    const missing = await readPullRequest(capped("comments"), fixed, { home: context.home });
+    assert.deepEqual([missing.status.next, missing.status.request.review_basis], ["user", null]);
+  });
+});

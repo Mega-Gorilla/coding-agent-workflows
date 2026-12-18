@@ -90,7 +90,7 @@ function isReport(markers) {
 
 // Whether a post is read as one without a record: it holds none, or only
 // report records that make no report.
-function withoutRecord(markers) {
+export function withoutRecord(markers) {
   return markers.every((marker) => marker.type === REPORT) && !isReport(markers);
 }
 

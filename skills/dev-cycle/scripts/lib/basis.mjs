@@ -3,20 +3,38 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseStatusList } from "./markers.mjs";
+import { parseMarkers, parseStatusList } from "./markers.mjs";
 import { postedBasis, postedRequestId } from "./request.mjs";
-import { reviewHistory } from "./status.mjs";
+import { reviewHistory, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // An explicit PR settles the selection among several PRs. It never
 // settles a required question, even on a closed Issue.
 function incomplete({ status, snapshot }) {
-  return snapshot.events_truncated || snapshot.mentions_truncated ||
-    status.user_requests.some((item) => item.blocking) ||
-    status.events.some((item) =>
-      (item.reasons.includes("permission_unverified") && !item.reasons.includes("bot")) ||
-      (item.trusted && !item.used && item.records.includes("user-request")));
+  if (snapshot.events_truncated || status.user_requests.some((item) => item.blocking)) return true;
+
+  // A well-formed result can still lack the request it answers. In that
+  // case it is marked used, but cannot appear in user_requests.
+  const unmatched = new Set(status.diagnostics
+    .filter(({ problem }) => problem === "user_request_result_without_request" || problem === "user_request_result_mismatch")
+    .map(({ event }) => event));
+  const requests = new Map(status.user_requests.map((item) => [item.request_id, item]));
+  const order = new Map(status.events.map((event, index) => [event.id, index]));
+  const bodies = new Map(snapshot.events.map((event) => [event.id, event.body]));
+  return status.events.some((event, index) => {
+    if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) return true;
+    if (!event.trusted || !event.records.includes("user-request") || (event.used && !unmatched.has(event.id))) return false;
+    return parseMarkers(bodies.get(event.id)).some(({ type, data }) => {
+      if (type !== "user-request" || (event.used && data.required !== "yes")) return false;
+      // A correction is a new comment. Only a later accepted record for
+      // this request, on the same side of the exchange, can replace it.
+      const request = requests.get(data.request_id);
+      if (!request || (data.required === "yes" && !request.required)) return true;
+      const accepted = data.state === "waiting" ? request.request_event : request.result_event;
+      return !(order.get(accepted) > index);
+    });
+  });
 }
 
 // A late edit to an earlier post can be invisible to responds_to. Include
@@ -24,7 +42,7 @@ function incomplete({ status, snapshot }) {
 // approval for a greeting. Show changed discussions for the agent to read.
 function discussion({ status, snapshot }) {
   const bodies = new Map(snapshot.events.map((event) => [event.id, event.body]));
-  return status.events.filter((event) => event.trusted && !event.records.length)
+  return status.events.filter((event) => event.trusted && withoutRecord(event.records.length ? parseMarkers(bodies.get(event.id)) : []))
     .map(({ id, author, review_state, commit_id }) => [id, author, review_state, commit_id, bodies.get(id)]);
 }
 
@@ -36,6 +54,7 @@ async function conditions(read, readIssue) {
   if (badLink || !status.pr_trust.trusted || incomplete(read)) return null;
 
   const issues = [];
+  const withoutBody = [];
   // A visible but untrusted answer cannot approve or be reposted.
   // Give a fresh request its own ID even when the old reviewer lost push.
   const rejected = new Set(status.events.filter((event) => !event.trusted).map((event) => event.id));
@@ -45,22 +64,34 @@ async function conditions(read, readIssue) {
     const linked = await readIssue(issue);
     const { target, user_requests } = linked.status;
     if (!target.issue_version || incomplete(linked)) return null;
-    issues.push([issue, scope, target.state, target.issue_version, user_requests]);
+    // The current-version flag derives from the version we already bind
+    // and changes on the very edit a rework needs to recognize.
+    const requests = user_requests.map(({ for_current_version, ...request }) => request);
+    issues.push([issue, scope, target.state, target.issue_version, requests]);
+    withoutBody.push(target.issue_version_without_body);
     comments.push(discussion(linked));
   }
   const { title, body } = snapshot.pr;
-  const terms = hash([repository.toLowerCase(), number, base_ref, head_ref, title, body, status.user_requests, issues]);
-  return { terms, basis: hash([terms, comments]) };
+  const termsFor = (values) => hash([repository.toLowerCase(), number, base_ref, head_ref, title, body, status.user_requests, values]);
+  const terms = termsFor(issues);
+  // The rework procedure edits one Issue body after agreement. Identify
+  // everything else separately. Only a full match can approve the PR.
+  const edits = issues.map(([issue, , , version], index) => {
+    const withVersion = (value) => termsFor(issues.map((row, i) => i === index ? row.with(3, value) : row));
+    const rest = withoutBody[index];
+    return { issue, version, rest, key: withVersion(["without_body", rest]), withVersion };
+  });
+  return { terms, edits, basis: hash([terms, comments]) };
 }
 
 // Positive evidence of a completed round trip, not a cache of decisions.
 // Lookup is by exact GitHub post, its author, content and the requirements
 // it covered. Neither an old receipt nor a copied request ID can authorize
 // a different post. A check also depends on the code review it followed.
-function receipt(home, read, event, kind) {
-  const { snapshot, status, conditions } = read;
+function receipt(home, read, event, kind, terms = read.conditions.terms) {
+  const { snapshot, status } = read;
   const review = kind === "consistency" ? status.review.latest?.event : null;
-  const key = hash([snapshot.repository.toLowerCase(), snapshot.number, kind, review, conditions.terms,
+  const key = hash([snapshot.repository.toLowerCase(), snapshot.number, kind, review, terms,
     event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd()]);
   return join(home, "logs", "verified", key);
 }
@@ -68,6 +99,9 @@ function receipt(home, read, event, kind) {
 export async function noteVerified(home, read, event, kind, basis) {
   try {
     await mkdir(join(home, "logs", "verified"), { recursive: true });
+    for (const edit of read.conditions.edits) {
+      await writeFile(receipt(home, read, event, kind, edit.key), edit.version, { mode: 0o600 });
+    }
     await writeFile(receipt(home, read, event, kind), basis, { mode: 0o600 });
     return true;
   } catch {
@@ -83,6 +117,24 @@ export async function verified(home, read, event, kind) {
   } catch {
     return false;
   }
+}
+
+// Evidence of a past post is not agreement. The implementer must match
+// the proposal and check the actual edit history before carrying it out.
+async function reworkBasis(home, read, event, kind) {
+  for (const { key, rest, issue, version, withVersion } of read.conditions.edits) {
+    try {
+      const prior = await readFile(receipt(home, read, event, kind, key), "utf8");
+      if (!rest || prior === version || !/^sha256:[a-f0-9]{64}$/.test(prior)) continue;
+      const original = await readFile(receipt(home, read, event, kind, withVersion(prior)), "utf8");
+      if (original === postedBasis(event.body)) {
+        return { event: event.id, issue, issue_version: prior, issue_version_without_body: rest };
+      }
+    } catch {
+      // No evidence of an otherwise identical set of conditions.
+    }
+  }
+  return null;
 }
 
 // A verdict that has lost its evidence cannot resolve an older finding.
@@ -119,9 +171,25 @@ export async function checkLinkedIssues(read, readIssue, home) {
     read.conditions = current;
     status.request.review_basis = current?.basis ?? null;
     status.request.discussion_changed = false;
+    status.review.rework_basis = null;
+    status.consistency.rework_basis = null;
   }
   const { review, consistency, final_reports: reports } = status;
   const usable = async (record, kind) => {
+    const side = kind === "code" ? review : consistency;
+    if (current !== undefined && side.unverified_answers.length) return false;
+    // A completed check must not disappear merely because its author
+    // lost push access. Do not accept its decision or an older approval.
+    if (current) {
+      const type = kind === "code" ? "review" : "consistency-review";
+      for (const item of [...status.events].reverse()) {
+        if (item.id === record?.event) break;
+        if (!item.trusted && item.records.includes(type)) {
+          const event = snapshot.events.find((entry) => entry.id === item.id);
+          if (await verified(home, read, event, kind)) return false;
+        }
+      }
+    }
     if (!record) return true;
     const event = snapshot.events.find((item) => item.id === record.event);
     const basis = postedBasis(event.body);
@@ -129,6 +197,13 @@ export async function checkLinkedIssues(read, readIssue, home) {
     if (record.request_id && await verified(home, read, event, kind)) {
       if (basis !== current.basis) status.request.discussion_changed = true;
       return true;
+    }
+    if (current && record.request_id && basis) {
+      const prior = await reworkBasis(home, read, event, kind);
+      if (prior) {
+        side.rework_basis = prior;
+        status.request.discussion_changed = true;
+      }
     }
     await retainOpen(home, read, kind, record);
     return false;

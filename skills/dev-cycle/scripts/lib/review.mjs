@@ -594,6 +594,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       throw error;
     }
     if (first && first.event.id !== mine.id) {
+      // Another machine's answer must pass the same checks as a retry.
+      const match = await mismatch(again, "after_post");
+      if (match && match[0] !== "duplicate") {
+        return done(match[0], { ...match[1], comment: mine });
+      }
       return done("duplicate", { ...described(first), superseded_comment: mine });
     }
     if (!stored || comparable(stored.body) !== comparable(body)) {
