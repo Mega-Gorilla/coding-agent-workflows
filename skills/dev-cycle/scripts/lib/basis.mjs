@@ -91,7 +91,10 @@ async function conditions(read, readIssue) {
 function receipt(home, read, event, kind, terms = read.conditions.terms) {
   const { snapshot, status } = read;
   const review = kind === "consistency" ? status.review.latest?.event : null;
-  const key = hash([snapshot.repository.toLowerCase(), snapshot.number, kind, review, terms,
+  // Pre-history-check receipts establish neither the origin of the
+  // project chat nor which history the check actually used.
+  const proof = kind === "consistency" ? "project-history-v1" : kind;
+  const key = hash([snapshot.repository.toLowerCase(), snapshot.number, proof, review, terms,
     event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd()]);
   return join(home, "logs", "verified", key);
 }

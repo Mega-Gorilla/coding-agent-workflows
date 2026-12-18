@@ -83,6 +83,18 @@ async function changeNotes(home, change) {
   return locked.value;
 }
 
+// Keep registration changes out between the last check and dispatch.
+// Return the completion promise inside an object: only the launch belongs
+// under the notes lock. The project chat lock still covers the whole run.
+export async function startWhileRegistered(home, check, start) {
+  return changeNotes(home, async () => {
+    if (!(await check())) return null;
+    const pending = Promise.resolve(start());
+    pending.catch(() => {}); // The caller awaits it after releasing the lock.
+    return { pending };
+  });
+}
+
 // Writes beside the note and renames, so a stop in the middle leaves the old
 // note intact. On Windows the rename can fail for a moment while another
 // program has the note open, so it is tried a few times.

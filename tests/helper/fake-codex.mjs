@@ -137,6 +137,10 @@ function option(name) {
   return found === undefined ? null : JSON.parse(found.slice(name.length + 1));
 }
 
+function userInput(file, text) {
+  record(file, "response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] });
+}
+
 // A failed or interrupted turn has a start but no task_complete.
 function startTurn(file) {
   const turn_id = randomUUID();
@@ -144,6 +148,7 @@ function startTurn(file) {
   const { model = option("model") ?? "model-by-default" } = state.behavior;
   record(file, "event_msg", { type: "task_started", turn_id });
   record(file, "turn_context", { turn_id, model: model ?? undefined, ...(effort === null ? {} : { effort }), summary: "none" });
+  userInput(file, input);
   record(file, "event_msg", { type: "item_completed", turn_id, item: { type: "UserMessage", content: [{ type: "text", text: input }] } });
   return turn_id;
 }
@@ -309,6 +314,7 @@ if (args[0] === "exec") {
     console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "error", message: `model rerouted: ${option("model")} -> ${state.behavior.moved} (HighRiskCyberActivity)` } }));
   }
   readDiff(state.behavior.read ?? "all", file);
+  if (state.behavior.extraUserInput) userInput(file, state.behavior.extraUserInput);
   if (behavior !== "no_end") {
     record(file, "event_msg", { type: "task_complete", turn_id });
     console.log(JSON.stringify({ type: "turn.completed" }));

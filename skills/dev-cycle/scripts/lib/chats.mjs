@@ -7,13 +7,13 @@ import { readFile, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { askAppServer, whyNotEnded } from "./appserver.mjs";
-import { CodexError, PERMISSION_PROFILE, permissionOptions, runCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
+import { CodexError, PERMISSION_PROFILE, permissionOptions, prepareCodex, tomlString, withoutOutsideTools } from "./codex.mjs";
 import { withLock } from "./lock.mjs";
 import { completedProjectTurn, knownProject, rememberProject } from "./project-history.mjs";
 import { outsideTools } from "./outside.mjs";
 import { codexHome, readChatRecord } from "./record.mjs";
 import { makeScratch } from "./scratch.mjs";
-import { bridgeHome, isChatId, noteCodeReview, noteAsking, noteSettled, readProjectChatId, stopChat, updatePullRequestChat, whyNotToAsk, writeProjectChat } from "./registry.mjs";
+import { bridgeHome, isChatId, noteCodeReview, noteAsking, noteSettled, readProjectChatId, startWhileRegistered, stopChat, updatePullRequestChat, whyNotToAsk, writeProjectChat } from "./registry.mjs";
 
 export const SEARCH_SETTINGS = ["live", "disabled"];
 
@@ -297,19 +297,25 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
     if (refusal !== null) {
       return notStarted(refusal.reason, refusal.detail);
     }
-    if (resumeId !== null) {
+    const start = await prepareCodex(args, { source, extra: environment, cwd, input, timeoutMs, platform, run });
+    if (resumeId === null) {
+      result = await start();
+    } else {
       if (!(await written(noteAsking(resumeId, { home, now })))) {
         return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");
       }
-      // Updating the note can wait for another writer. Check afterwards,
-      // while the project chat is locked and just before the actual resume.
-      prior = await knownProject(project);
-      if (!prior) {
+      // Resolve the executable first and exclude registration changes
+      // between checking the project and starting the process.
+      const launched = await startWhileRegistered(home, async () => {
+        prior = await knownProject(project);
+        return prior !== null;
+      }, start);
+      if (!launched) {
         await written(noteSettled(resumeId, { home }));
         return unverified();
       }
+      result = await launched.pending;
     }
-    result = await runCodex(args, { source, extra: environment, cwd, input, timeoutMs, platform, run });
   } catch (error) {
     if (error instanceof CodexError) {
       return notStarted(error.code, error.message);
@@ -356,7 +362,7 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
   if (project) {
     digest = await completedProjectTurn({ chatId, source }, prior, input);
     if (!digest || (resumeId !== null && !(await rememberProject(project, digest)))) {
-      return { ...unverified(), chat_id: chatId, events };
+      return { ...unverified(), chat_id: chatId, events, delivery_unknown: true };
     }
   }
   const loggedMessage = hideChatId(lastMessage, chatId);
@@ -384,7 +390,7 @@ async function written(change) {
 // What a run that ended well gives back to the caller of a chat function.
 const answered = (outcome, extra = {}) => ({ result: "ok", ...extra, last_message: outcome.last_message, logged_message: outcome.logged_message, mentions_chat: outcome.mentions_chat, events: outcome.events, ...(outcome.shown ? { shown: outcome.shown, used: outcome.used } : {}) });
 
-const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...extra });
+const failed = (outcome, extra = {}) => ({ result: "failed", reason: outcome.reason, detail: outcome.detail, events: outcome.events, ...(outcome.delivery_unknown ? { delivery_unknown: true } : {}), ...extra });
 
 // Why the project chat `chatId` must not be asked, or null. While a run asks
 // it, the chat has the same note as one whose run was killed. Only that the
@@ -438,8 +444,11 @@ export async function whyNoProjectChat({ repository, cwd, home = bridgeHome(), s
   }
   const why = await whyChatCannotBeAsked(chatId, { cwd, home, source, platform, run });
   if (why) return { ...why, revision };
-  if (checkHistory && !(await knownProject({ repository, home, source, chatId, revision }))) {
-    return { ...UNVERIFIED, revision };
+  if (checkHistory) {
+    const checked = await withLock(home, lockName("project-chat", chatId),
+      async () => Boolean(await knownProject({ repository, home, source, chatId, revision })), { waitMs: 0 });
+    if (checked.busy) return { reason: "chat_busy", detail: PROJECT_CHAT_BUSY.detail, revision };
+    if (!checked.value) return { ...UNVERIFIED, revision };
   }
   return null;
 }

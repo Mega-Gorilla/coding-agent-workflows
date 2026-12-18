@@ -1159,3 +1159,60 @@ test("does not accept the result of a run that was stopped for taking too long",
     assert.equal(await noted(context, 7), null);
   });
 });
+
+test("close retries a refusal before sending, but holds an uncertain delivery even after registration changes", async () => {
+  await lab(async (context) => {
+    const { run, before, projectRecord } = await merged(context);
+    const history = await readFile(projectRecord, "utf8");
+    await writeFile(projectRecord, history + "{}\n");
+    const refused = await run();
+    assert.deepEqual([refused.report.reason, refused.report.delivery_unknown], ["chat_history_unverified", undefined]);
+    assert.equal(await noted(context, 7), null);
+    assert.equal((await context.calls()).length, before);
+
+    // The original history is available again. This time the report reaches
+    // Codex, but the registration is removed before the helper can verify it.
+    await writeFile(projectRecord, history);
+    const sent = await run({ run: inPlaceOfRun(async (...args) => {
+      const result = await runProcess(...args);
+      await removeProjectChat(REPOSITORY, { home: context.home, revision: await revision(context) });
+      return result;
+    }) });
+    await register(context, "77777777-aaaa-4bbb-8ccc-dddddddddddd");
+    const retry = await run();
+    assert.equal((await context.calls()).length, before + 1);
+    assert.deepEqual([sent.result, sent.report.reason, sent.report.delivery_unknown], ["partial", "chat_history_unverified", true]);
+    assert.deepEqual([retry.result, retry.report.reason, retry.report.delivery_unknown], ["partial", "delivery_unknown", true]);
+    const note = await noted(context, 7);
+    assert.ok(note.report_delivery_unknown_at);
+    assert.equal(note.reported_at, undefined);
+    assert.ok(!JSON.stringify([note, sent, retry]).match(UUID));
+  });
+});
+
+test("close reports whether it could hold a retry after the history write failed", async () => {
+  for (const writable of [true, false]) {
+    await lab(async (context) => {
+      const { run, before } = await merged(context);
+      if (!writable) await blockNoteWrites(context);
+      const sent = await run({ run: inPlaceOfRun(async (...args) => {
+        const result = await runProcess(...args);
+        // Make the synthetic chat's digest impossible to update.
+        const directory = join(context.home, "logs", "project-history");
+        const [file] = await readdir(directory);
+        await rm(join(directory, file));
+        await mkdir(join(directory, file));
+        return result;
+      }) });
+      assert.deepEqual([sent.result, sent.report.reason, sent.report.delivery_unknown], ["partial", "chat_history_unverified", true]);
+      if (writable) {
+        assert.equal(sent.report.hold_failed, undefined);
+        assert.equal((await run()).report.reason, "delivery_unknown");
+      } else {
+        assert.equal(sent.report.hold_failed, true);
+        assert.equal(await noted(context, 7), null);
+      }
+      assert.equal((await context.calls()).length, before + 1);
+    });
+  }
+});

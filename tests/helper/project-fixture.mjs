@@ -13,12 +13,14 @@ export async function seedProjectRecord(source, chatId) {
   await mkdir(directory, { recursive: true });
   const file = join(directory, `rollout-2026-01-01T00-00-00-${chatId}.jsonl`);
   const turn_id = randomUUID();
+  const text = "Check the previous change.";
   const entry = (type, payload) => JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type, payload });
   const records = [
     entry("session_meta", { id: chatId, source: "exec", originator: "codex_exec" }),
     entry("event_msg", { type: "task_started", turn_id }),
     entry("turn_context", { turn_id, model: "synthetic" }),
-    entry("event_msg", { type: "item_completed", turn_id, item: { type: "UserMessage", content: [{ type: "text", text: "Check the previous change." }] } }),
+    entry("response_item", { type: "message", role: "user", content: [{ type: "input_text", text }] }),
+    entry("event_msg", { type: "item_completed", turn_id, item: { type: "UserMessage", content: [{ type: "text", text }] } }),
     entry("event_msg", { type: "task_complete", turn_id }),
   ];
   await writeFile(file, `${records.join("\n")}\n`, { flag: "wx" });

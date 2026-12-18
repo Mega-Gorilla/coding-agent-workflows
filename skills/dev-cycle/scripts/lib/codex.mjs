@@ -294,7 +294,12 @@ export function runProcess(command, args, { env, cwd, input = "", endInputWhen =
 // environment; only the listed variables are passed on. `extra` holds
 // variables the helper sets itself, such as the place of the empty Git
 // configuration; nothing from the caller's environment comes in through it.
-export async function runCodex(args, { source = process.env, extra = {}, cwd, input, endInputWhen, timeoutMs, platform = process.platform, run = runProcess } = {}) {
+export async function prepareCodex(args, { source = process.env, extra = {}, cwd, input, endInputWhen, timeoutMs, platform = process.platform, run = runProcess } = {}) {
   const { command, prefix } = await resolveCodex({ env: source, platform });
-  return run(command, [...prefix, ...args], { env: { ...childEnvironment(source, platform), ...extra }, cwd, input, endInputWhen, timeoutMs, platform });
+  const options = { env: { ...childEnvironment(source, platform), ...extra }, cwd, input, endInputWhen, timeoutMs, platform };
+  return () => run(command, [...prefix, ...args], options);
+}
+
+export async function runCodex(args, options) {
+  return (await prepareCodex(args, options))();
 }
