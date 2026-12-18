@@ -68,7 +68,14 @@ function outputTexts(output) {
 // `record_ambiguous` (more than one file carries the id) or
 // `record_unreadable`. A turn is { id, model }, and its `model` is
 // { model, reasoning_effort }. What the record does not say is null.
-export async function readChatRecord(chatId, { home = codexHome() } = {}) {
+export async function readChatRecord(chatId, options) {
+  const record = await readRollout(chatId, options);
+  if (record.problem) return record;
+  return contents(record.text);
+}
+
+// A project chat also needs the exact record, before any item is skipped.
+export async function readRollout(chatId, { home = codexHome() } = {}) {
   if (!isChatId(chatId)) {
     throw new TypeError("a chat record is read only by the id of the chat");
   }
@@ -93,6 +100,10 @@ export async function readChatRecord(chatId, { home = codexHome() } = {}) {
   } catch {
     return { problem: "record_unreadable" };
   }
+  return { text };
+}
+
+function contents(text) {
   const named = (value) => (typeof value === "string" && value !== "" ? value : null);
   const texts = [];
   const turns = [];

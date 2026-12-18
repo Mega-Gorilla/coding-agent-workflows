@@ -5,7 +5,8 @@
 // Whether one is registered is read in the turn of the project chat, so that
 // a report waits for a consistency check that is starting the first one, and
 // then goes to it.
-// Serialize with reviews and other reports and remember a successful send.
+// Serialize with reviews and other reports. Remember both a successful
+// send and a report that may already have reached the project chat.
 
 import { readFile } from "node:fs/promises";
 import { askProjectChat, keepInNote, withPullRequestLock } from "./chats.mjs";
@@ -17,6 +18,12 @@ import { parseRepository, UsageError } from "./target.mjs";
 export const CLOSE_SCHEMA = "coding-agent-bridge/close:v1";
 
 const REPORT_TIMEOUT_MS = 10 * 60_000;
+const UNKNOWN = {
+  result: "failed",
+  reason: "delivery_unknown",
+  delivery_unknown: true,
+  detail: "the report may have arrived. Check the original conversation with the user before retrying",
+};
 
 // The caller holds the lock of the pull request.
 async function report({ name, number, text, home, now, launch, ask }) {
@@ -28,6 +35,8 @@ async function report({ name, number, text, home, now, launch, ask }) {
     // The step could not be kept, so it would be repeated on every run.
     return { result: "failed", reason: problem, detail: "the note of reports exists but cannot be read" };
   }
+  // A new registration cannot tell whether the old one got this report.
+  if (entry?.report_delivery_unknown_at !== undefined) return { ...UNKNOWN };
   const skipped = { result: "skipped", reason: "not_registered" };
   // The project chat keeps to one model: moving it to another one for a
   // report could make Codex shorten what the chat remembers. The choice is
@@ -36,6 +45,10 @@ async function report({ name, number, text, home, now, launch, ask }) {
   // search, whatever the local settings say.
   const choose = () => readModelChoice({ home });
   const outcome = await ask({ ...launch, repository: name, request: text, search: "disabled", choose, home, timeoutMs: REPORT_TIMEOUT_MS });
+  if (outcome.delivery_unknown) {
+    const held = await keepInNote(name, number, (current) => ({ ...current, report_delivery_unknown_at: now().toISOString() }), { home });
+    return { ...UNKNOWN, reason: outcome.reason, ...(held ? {} : { hold_failed: true }) };
+  }
   if (outcome.result !== "ok") {
     return outcome.reason === skipped.reason ? skipped : { result: "failed", reason: outcome.reason, detail: outcome.detail };
   }

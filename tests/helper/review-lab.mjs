@@ -8,12 +8,13 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { readProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { review } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { marker } from "./fixtures.mjs";
+import { registerProject } from "./project-fixture.mjs";
 
 export const REPOSITORY = "example/project";
 export const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
@@ -185,12 +186,8 @@ export async function lab(test) {
     const codexHome = join(directory, "codex-home");
     await mkdir(codexHome);
     await writeFile(join(codexHome, "synthetic-codex-home"), "");
-    // The project chat was started before the test, so its record is there.
-    const records = join(codexHome, "sessions", "2026", "01", "01");
-    await mkdir(records, { recursive: true });
-    await writeFile(join(records, `rollout-2026-01-01T00-00-00-${PROJECT_CHAT}.jsonl`), `${JSON.stringify({ timestamp: "2026-01-01T00:00:00.000Z", type: "session_meta", payload: { id: PROJECT_CHAT } })}\n`);
     const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: script, CODEX_HOME: codexHome, GH_TOKEN: "synthetic", GITHUB_TOKEN: "synthetic" };
-    await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home });
+    const projectRecord = await registerProject({ home, source }, REPOSITORY, PROJECT_CHAT);
     const state = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8").catch(() => '{"chats":[]}'));
     const setState = async (change) => writeFile(join(directory, "state.json"), JSON.stringify({ ...(await state()), ...change }));
     await setState({ chats: [PROJECT_CHAT] });
@@ -237,7 +234,7 @@ export async function lab(test) {
     // decision is for, as one through the helper does: without them, an
     // approval does not count.
     const scope = () => `### 確認した範囲\n\n- PR 全体の差分: ${world.mergeBaseOf(world.base, world.head)}..${world.head}\n\n`;
-    return await test({ directory, home, tmpRoot, codexHome, origin, world, gh, source, state, setState, calls, request, answers, run, status, scope });
+    return await test({ directory, home, tmpRoot, codexHome, projectRecord, origin, world, gh, source, state, setState, calls, request, answers, run, status, scope });
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

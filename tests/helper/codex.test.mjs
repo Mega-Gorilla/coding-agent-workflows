@@ -120,10 +120,14 @@ test("keeps the input open until the output says that it may end", async () => {
 });
 
 test("reports a program that cannot be started instead of throwing", async () => {
-  const result = await runProcess(join(tmpdir(), "bridge-test-no-such-program"), [], { env: process.env });
-  assert.equal(result.code, null);
-  assert.equal(result.timed_out, false);
-  assert.notEqual(result.stderr, "");
+  // Invalid arguments throw synchronously. A missing executable emits an error.
+  for (const command of ["invalid\0command", join(tmpdir(), "bridge-test-no-such-program")]) {
+    const result = await runProcess(command, [], { env: process.env });
+    assert.equal(result.code, null);
+    assert.equal(result.not_started, true);
+    assert.equal(result.timed_out, false);
+    assert.notEqual(result.stderr, "");
+  }
 });
 
 test("returns at the time limit even when something the program started keeps running", async () => {

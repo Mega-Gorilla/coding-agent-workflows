@@ -192,7 +192,7 @@ export async function projectChat(gh, { chatId, unregister = false, revision, re
     }
     const scratch = await makeScratch(tmpRoot, "chat");
     try {
-      const why = await whyNoProjectChat({ ...launch, repository: name, cwd: scratch.path, home });
+      const why = await whyNoProjectChat({ ...launch, repository: name, cwd: scratch.path, home, checkHistory: true });
       return { ...about, ...(why === null ? { result: "ok" } : resultWithoutProjectChat(why)) };
     } finally {
       await scratch.remove();
