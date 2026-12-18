@@ -376,6 +376,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (conflicts.length > 0) {
       return ["stale", { reason: "carried_id_conflict", stage, current: { ...current, conflicts } }];
     }
+    // A recorded failure with a GitHub comment ID blocks another POST
+    // even if the author is not trusted or the list is still behind.
+    if (evidence.pending.has(id) || evidence.unreadable.has("*") || evidence.unreadable.has(id.slice(0, 8))) {
+      return ["failed", { reason: "post_not_verified", stage }];
+    }
     return null;
   };
 

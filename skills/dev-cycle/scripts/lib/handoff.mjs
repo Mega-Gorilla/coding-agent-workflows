@@ -80,14 +80,16 @@ export async function handoffState(read, readIssue) {
   return { sha: digest.digest("hex"), issues };
 }
 
-// Read only results for requests present on this PR. A stale result can
-// restrict chats even after the copied marker disappears, the author loses
-// access or another review takes over. It can never authorize a decision.
+// GitHub may have returned a comment ID before its lists contain the
+// post. Look for failures independently of those lists. Only a matching
+// visible receipt can support a decision.
 export async function chatEvidence(snapshot, home) {
   const { protectChats, receipts } = chatInputs(snapshot);
   const races = new Set();
   const verified = new Map();
-  if (!home || !receipts.size) return { protectChats, races, verified };
+  const pending = new Set();
+  const unreadable = new Set();
+  if (!home) return { protectChats, races, verified, pending, unreadable };
   const logs = join(home, "logs");
   // An installation without logs is ordinary. A failed lookup, including
   // an incomplete result inside a known log directory, can hide a race.
@@ -95,39 +97,44 @@ export async function chatEvidence(snapshot, home) {
   try {
     entries = await readdir(logs, { withFileTypes: true });
   } catch (error) {
-    return { protectChats: protectChats || error.code !== "ENOENT", races, verified };
+    if (error.code !== "ENOENT") unreadable.add("*");
+    return { protectChats: protectChats || unreadable.size > 0, races, verified, pending, unreadable };
   }
-  let incomplete = false;
-  const suffixes = new Set();
-  for (const { kinds, ids } of receipts.values()) {
-    for (const kind of kinds) {
-      for (const id of ids) suffixes.add(kind + "-" + snapshot.number + "-" + id.slice(0, 8));
-    }
+  const visible = new Set();
+  for (const { ids } of receipts.values()) {
+    for (const id of ids) visible.add(id);
   }
+  let unlisted = false;
   for (const entry of entries) {
-    if (!suffixes.has(entry.name.split("-").slice(1, 4).join("-"))) continue;
+    const [, kind, number, prefix] = entry.name.split("-");
+    if (number !== String(snapshot.number) || !["code", "consistency"].includes(kind) || !/^[a-f0-9]{8}$/.test(prefix)) continue;
     if (!entry.isDirectory()) {
-      incomplete = true;
+      unreadable.add(prefix);
       continue;
     }
     try {
       const run = JSON.parse(await readFile(join(logs, entry.name, "result.json"), "utf8"));
       if (!run?.result || !run.request_id || !run.target) {
-        incomplete = true;
+        unreadable.add(prefix);
         continue;
       }
+      if (run.target.repository?.toLowerCase() !== snapshot.repository.toLowerCase() || run.target.number !== snapshot.number ||
+          run.kind !== kind || !/^[a-f0-9]{32}$/.test(run.request_id) || !run.request_id.startsWith(prefix)) continue;
       const event = run.comment?.id;
+      if (!/^issue_comment:[1-9][0-9]*$/.test(event)) continue;
       const receipt = receipts.get(event);
-      // The same PR, GitHub post, kind and full request ID identify the
-      // failed run even if edits make the rest of the post ambiguous.
-      if (!receipt?.kinds.has(run.kind) || !receipt.ids.has(run.request_id) ||
-          run.target.repository?.toLowerCase() !== snapshot.repository.toLowerCase() || run.target.number !== snapshot.number) continue;
+      const matches = receipt?.kinds.has(kind) && receipt.ids.has(run.request_id);
       const changed = run.reason === "handoff_changed" || (run.reason === "outside_decision" && run.handoff_changed === true);
       // GitHub gave this run a comment ID, but verification may have
       // stopped before the guard could even be compared. Older failures
       // have neither a stage nor a handoff flag. None can prove success.
       const unverified = run.result === "failed" && run.reason === "post_not_verified";
-      if (unverified || (run.result === "stale" && run.stage === "after_post" && changed)) races.add(event);
+      if (unverified || (run.result === "stale" && run.stage === "after_post" && changed)) {
+        pending.add(run.request_id);
+        if (matches) races.add(event);
+        else if (!visible.has(run.request_id)) unlisted = true;
+      }
+      if (!matches) continue;
       // Success additionally needs one intact answer and the exact versions.
       if (run.result !== "posted" || run.independence_verified !== true || run.request_id !== receipt.posted ||
           run.decision !== receipt.data.decision || run.workflow_id !== receipt.data.workflow_id ||
@@ -135,10 +142,10 @@ export async function chatEvidence(snapshot, home) {
           (run.kind === "code" ? run.diff?.merge_base !== receipt.mergeBase : run.target.base_sha !== receipt.data.base_sha)) continue;
       verified.set(event, run.handoff_sha ?? null);
     } catch {
-      incomplete = true;
+      unreadable.add(prefix);
     }
   }
-  return { protectChats: protectChats || incomplete || races.size > 0, races, verified };
+  return { protectChats: protectChats || unlisted || unreadable.size > 0 || races.size > 0, races, verified, pending, unreadable };
 }
 
 // A request can settle some findings while opening others. Use the

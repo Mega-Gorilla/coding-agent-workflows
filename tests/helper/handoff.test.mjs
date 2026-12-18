@@ -10,7 +10,7 @@ import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { keepIndependent } from "../../skills/dev-cycle/scripts/lib/independence.mjs";
 import { readProjectChatId, readPullRequestChat, removeProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { checkHandoff, handoffState } from "../../skills/dev-cycle/scripts/lib/handoff.mjs";
+import { chatEvidence, checkHandoff, handoffState } from "../../skills/dev-cycle/scripts/lib/handoff.mjs";
 import { readIssue } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { BASE, HEAD, MERGE_BASE, WF, WF2, checkRequest, cleanup, consistency, review, finalReport, followup, marker, revisionRequest, snapshot, userRequest, userResult } from "./fixtures.mjs";
@@ -1576,6 +1576,66 @@ for (const kind of ["code", "consistency"]) {
           assert.equal(closed.report.reason, "independence_unverified");
           assert.equal(closed.temporary_chat.reason, "independence_unverified");
         }
+      }));
+  }
+
+  for (const scenario of ["missing", "missing after conflict", "no push permission", "protected without permission"]) {
+    test(kind + " holds an unverified request before retry, " + scenario, () =>
+      lab(async (c) => {
+        const missing = scenario.startsWith("missing");
+        const protect = scenario === "protected without permission";
+        const file = await prepare(c, protect);
+        if (!missing && !protect) await removeProjectChat(REPOSITORY, options(c));
+        if (!missing) c.world.poster = "outsider";
+        let incoming;
+        if (scenario === "missing after conflict") {
+          c.world.onPost = () => {
+            incoming = c.world.comment(review("approved", "none", { workflow_id: WF2, head_sha: c.world.head }) +
+              "\n~~~\n" + requestIdLine("a".repeat(32), true) + "\n~~~");
+          };
+        }
+        const through = async (args, opts) => {
+          const response = await c.gh(args, opts);
+          if (!missing || args.includes("POST") || !args.at(-1).split("?")[0].endsWith("/issues/7/comments")) return response;
+          return { ...response, stdout: JSON.stringify(JSON.parse(response.stdout).filter(({ id }) => !c.gh.posted.some((item) => item.id === id))) };
+        };
+        const launch = { through, ...(protect ? { implementer } : {}) };
+        const first = await c.run(file, kind, launch);
+        assert.deepEqual([first.result, first.reason], ["failed", "post_not_verified"]);
+        if (incoming) c.world.comments.splice(c.world.comments.indexOf(incoming), 1);
+        if (kind === "code") await c.answers("approved", { workflow_id: WF2 });
+        const before = (await c.calls()).length;
+        if (scenario === "missing") {
+          const path = join(first.log, "result.json");
+          const record = JSON.parse(await readFile(path, "utf8"));
+          const evidence = () => chatEvidence(snapshot([], { repository: REPOSITORY }), c.home);
+          assert.equal((await evidence()).pending.has(first.request_id), true);
+          for (const changed of [
+            { target: { ...record.target, repository: "other/project" } },
+            { target: { ...record.target, number: 8 } },
+            { kind: kind === "code" ? "consistency" : "code" },
+            { request_id: record.request_id.slice(0, -1) + (record.request_id.endsWith("0") ? "1" : "0") },
+            { comment: null },
+          ]) {
+            await writeFile(path, JSON.stringify({ ...record, ...changed }));
+            assert.equal((await evidence()).pending.has(first.request_id), false);
+          }
+          await writeFile(path, JSON.stringify(record));
+        }
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const retry = await c.run(file, kind, launch);
+          assert.deepEqual([retry.result, retry.reason, retry.stage], ["failed", "post_not_verified", "before_review"]);
+        }
+        assert.equal(c.gh.posted.length, 1);
+        assert.equal((await c.calls()).length, before);
+        if (!missing) return;
+        await c.setState({ chats: [PROJECT_CHAT, implementer] });
+        assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
+        const finish = await afterMerge(c);
+        const closed = await finish(through);
+        assert.equal(closed.report.reason, "independence_unverified");
+        assert.equal(closed.temporary_chat.reason, "independence_unverified");
+        assert.equal((await c.calls()).slice(before).some(({ args }) => args.includes("resume") || args.includes("delete")), false);
       }));
   }
 
