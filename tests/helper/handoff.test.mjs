@@ -1228,6 +1228,22 @@ for (const kind of ["code", "consistency"]) {
       if (kind === "code") assert.equal(state.request.consistency, null);
       assert.equal(c.gh.posted.length, 1);
 
+      const copy = c.world.comments.at(-2);
+      const original = copy.body;
+      copy.body = "edited";
+      c.world.edited.add(copy.node_id);
+      // Only evidence about this exact post can invalidate an otherwise
+      // ordinary approval after the last visible protection marker is gone.
+      const log = join(raced.log, "result.json");
+      const raw = await readFile(log, "utf8");
+      const other = JSON.parse(raw);
+      other.comment.id = "issue_comment:1";
+      await writeFile(log, JSON.stringify(other));
+      assert.equal((await c.status()).next, kind === "code" ? "cleanup" : "final_confirmation");
+      await writeFile(log, raw);
+      assert.deepEqual([(await c.status()).next, (await c.run(file, kind)).result], [retry, "stale"]);
+      copy.body = original;
+
       // A new request with an independent chat can proceed, including on
       // replay. A missing or incomplete receipt cannot authorize the same.
       if (kind === "consistency") await removeProjectChat(REPOSITORY, options(c));
@@ -1246,5 +1262,54 @@ for (const kind of ["code", "consistency"]) {
       assert.equal((await c.status()).next, retry);
       assert.equal((await c.run(freshFile, kind)).result, "stale");
       assert.equal(c.gh.posted.length, 2);
+    }));
+}
+
+for (const kind of ["code", "consistency"]) {
+  test(kind + " restores the original finding and reply after a chat protection race", () =>
+    lab(async (c) => {
+      const head = c.world.head;
+      const type = kind === "code" ? "review" : "consistency-review";
+      if (kind === "consistency") {
+        c.world.comment(c.scope() + review("approved", "none", { workflow_id: WORKFLOW, head_sha: head }, { mergeBase: null }));
+        c.world.comment(marker("cleanup", { status: "clean", before_head_sha: head, after_head_sha: head, cleanup_items: "none" }));
+      }
+      await c.answers("changes_requested", { finding_statuses: "F1=open" }, type);
+      const first = await c.run(await c.request(kind, { responds_to: (await c.status()).request.responds_to }), kind);
+      assert.equal(first.result, "posted", JSON.stringify(first));
+      const reply = c.world.comment(followup("applied", "F1=applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
+      const input = { workflow_id: WORKFLOW, responds_to: "issue_comment:" + reply.id };
+      await c.answers("approved", { finding_statuses: "F1=resolved" }, type);
+      c.world.beforePost = () => {
+        c.world.beforePost = null;
+        c.world.comment(review("approved", "none", { workflow_id: WF2 }) + "\n\n" + requestIdLine("a".repeat(32), true), outside);
+      };
+      const late = await c.run(await c.request(kind, input), kind);
+      assert.deepEqual([late.result, late.reason, late.stage], ["stale", "handoff_changed", "after_post"]);
+      await removeProjectChat(REPOSITORY, options(c));
+      for (const removeCopy of [false, true]) {
+        if (removeCopy) c.world.comments.splice(-2, 1);
+        const status = await c.status();
+        assert.equal(status.guarded, undefined);
+        const side = kind === "code" ? status.review : status.consistency;
+        const next = status.request[kind];
+        assert.deepEqual(next.carried, [{ workflow_id: WORKFLOW, id: "F1", event: first.comment.id }]);
+        assert.equal(side.recheck[0].followup, input.responds_to);
+        const retry = await c.request(kind, { ...input, workflow_id: next.workflow_id });
+        assert.equal((await c.run(retry, kind)).reason, "carried_findings_changed");
+      }
+      const next = (await c.status()).request[kind];
+      const mapping = "F1=" + first.comment.id + "/F1";
+      const file = await c.request(kind, { ...input, workflow_id: next.workflow_id, carried_findings: mapping });
+      const workflow_id = next.workflow_id === "new" ? WF2 : next.workflow_id;
+      await c.answers("approved", { workflow_id }, type);
+      assert.equal((await c.run(file, kind)).reason, "open_finding_not_named");
+      assert.equal(c.gh.posted.length, 2);
+      await c.answers("approved", { workflow_id, finding_statuses: "F1=resolved" }, type);
+      await showMapping(c, mapping);
+      const verified = await c.run(file, kind);
+      assert.equal(verified.result, "posted", JSON.stringify(verified));
+      assert.equal(c.gh.posted.length, 3);
+      assert.equal((await c.status()).next, kind === "code" ? "cleanup" : "final_confirmation");
     }));
 }

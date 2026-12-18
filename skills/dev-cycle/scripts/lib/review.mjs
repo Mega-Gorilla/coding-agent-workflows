@@ -307,8 +307,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
 
   // A replay is not another way to accept an approval that status
   // rejected. Only the currently verified answer can authorize progress.
-  const duplicate = (existing, { snapshot, status }, stage) => {
-    if (existing.data.decision === "approved" && (existing.guarded || requiresIndependentChats(snapshot))) {
+  const duplicate = (existing, { status }, stage) => {
+    if (existing.data.decision === "approved") {
       const verified = kind === "code"
         ? status.request.consistency && status.review.latest?.event
         : status.consistency.valid && status.consistency.record?.event;
@@ -347,7 +347,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
-    if (existing) return duplicate(existing, { snapshot, status }, stage);
+    if (existing) return duplicate(existing, { status }, stage);
     // The header must say what GitHub says now. Otherwise the request was
     // written before something changed: a review arrived, or a trusted post.
     const expected = status.request[kind];

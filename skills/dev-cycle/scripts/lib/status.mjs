@@ -1005,6 +1005,25 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
   return ["waiting_consistency", consistency.reason];
 }
 
+function recheck(records, unplaced, type, side, latest) {
+  if (!side) return [];
+  const history = [...records, ...unplaced].filter((item) => item.type === type).sort((a, b) => byTime(a.event, b.event));
+  const { restored, transferred } = previousFindings(history, records, latest);
+  const remaining = side.carried.filter((entry) => !transferred.has(entry.workflow_id + "/" + entry.id));
+  side.carried = carriedFrom(null, side.workflow_id, [], [...remaining, ...restored]);
+  return restored;
+}
+
+// Even a regular approval can fail the local check after publication.
+// Restore its inputs without turning an untrusted copy into a handoff.
+export function restoreFindings({ snapshot, status }, kind) {
+  const { records, unverified } = readRecords(snapshot);
+  const side = kind === "code" ? status.review : status.consistency;
+  const event = kind === "code" ? side.latest.event : side.record.event;
+  const latest = records.find((item) => item.event.id === event && item.type === KINDS[kind].record);
+  side.recheck = recheck(records, unverified, KINDS[kind].record, status.request[kind], latest);
+}
+
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {}, guarded = false } = {}) {
   const head = snapshot.pr.head_sha;
   const { events, records, diagnostics, decisions, basis, unverified: unplaced, guarded: protectedPR } = readRecords(snapshot);
@@ -1051,16 +1070,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   // Keep the same checks if the other implementation agent takes over.
   guarded ||= protectedPR;
   const request = requestFields({ snapshot, basis, selection, skipped, consistency, approvalCovers, unverified });
-  const recheck = (type, side, latest) => {
-    if (!guarded || !side) return [];
-    const history = [...of(type), ...unplaced.filter((item) => item.type === type)].sort((a, b) => byTime(a.event, b.event));
-    const { restored, transferred } = previousFindings(history, records, latest);
-    const remaining = side.carried.filter((entry) => !transferred.has(entry.workflow_id + "/" + entry.id));
-    side.carried = carriedFrom(null, side.workflow_id, [], [...remaining, ...restored]);
-    return restored;
-  };
-  const codeRecheck = recheck("review", request.code, latestReview);
-  const consistencyRecheck = recheck("consistency-review", request.consistency, consistencyRecord);
+  const codeRecheck = guarded ? recheck(records, unplaced, "review", request.code, latestReview) : [];
+  const consistencyRecheck = guarded ? recheck(records, unplaced, "consistency-review", request.consistency, consistencyRecord) : [];
 
   const result = {
     schema: SCHEMA,
