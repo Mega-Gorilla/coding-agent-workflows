@@ -980,13 +980,13 @@ test("a guarded PR never approves a fresh Claude-initiated review without a chat
     assert.equal((await c.status()).next, "review");
   }));
 
-async function afterMerge(c) {
+async function afterMerge(c, launch = {}) {
   c.world.state = "closed";
   c.world.merged = true;
   const reportFile = join(c.directory, "report.md");
   await writeFile(reportFile, "merged 7\n");
   const { home, source, tmpRoot } = c;
-  return (gh = c.gh) => close(gh, { target: { number: 7 }, reportFile }, { home, source, tmpRoot });
+  return (gh = c.gh) => close(gh, { target: { number: 7 }, reportFile }, { home, source, tmpRoot, ...launch });
 }
 
 test("close refuses a legacy project chat after a guarded PR changes installations", () =>
@@ -1168,6 +1168,51 @@ test("page boundary edits that do not settle leave both steps pending", () =>
     assert.equal((await finish()).report.result, "sent");
     assert.equal((await finish()).report.result, "already_sent");
     assert.equal((await c.calls()).filter(({ args }) => args.includes("resume")).length, 1);
+  }));
+
+for (const agent of ["Claude", "Codex"]) {
+  test(agent + " close waits for stable comments, reviews and inline comments before either step", () =>
+    lab(async (c) => {
+      await removeProjectChat(REPOSITORY, options(c));
+      assert.equal((await askPullRequestChat(options(c))).result, "ok");
+      assert.equal((await askProjectChat({ ...options(c), create: true })).registered, true);
+      const finish = await afterMerge(c, agent === "Codex" ? { implementer } : {});
+      const before = (await c.calls()).length;
+      const items = Array.from({ length: 100 }, () => c.world.comment("note", outside));
+      c.world.comments.length = 0;
+      for (const endpoint of ["issues/7/comments", "pulls/7/reviews", "pulls/7/comments"]) {
+        let reads = 0;
+        const through = async (args, opts) => {
+          if (!args.at(-1).endsWith("/" + endpoint + "?per_page=100&page=1")) return c.gh(args, opts);
+          reads++;
+          const page = items.map((item) => ({ ...item, submitted_at: item.created_at }));
+          page[0].body = "change " + reads;
+          return { code: 0, stdout: JSON.stringify(page), stderr: "" };
+        };
+        await assert.rejects(finish(through), { code: "changed_while_reading" });
+        assert.equal(reads, 3);
+        assert.equal((await c.calls()).length, before);
+      }
+      c.world.comments.push(...items);
+      const first = await finish();
+      assert.deepEqual([first.report.result, first.temporary_chat.result], ["sent", "deleted"]);
+      const second = await finish();
+      assert.deepEqual([second.report.result, second.temporary_chat.result], ["already_sent", "already_deleted"]);
+      const calls = (await c.calls()).slice(before);
+      for (const action of ["resume", "delete"]) {
+        assert.equal(calls.filter(({ args }) => args.includes(action)).length, 1);
+      }
+    }));
+}
+
+test("Codex close still requires independence on a stable PR with no protection marker", () =>
+  lab(async (c) => {
+    assert.ok(await keepInNote(REPOSITORY, 7, () => ({ chat_id: implementer }), options(c)));
+    const finish = await afterMerge(c, { implementer });
+    const result = await finish();
+    assert.equal(result.report.reason, "independence_unverified");
+    assert.equal(result.temporary_chat.reason, "independence_unverified");
+    assert.equal((await c.calls()).length, 0);
   }));
 
 for (const kind of ["code", "consistency"]) {

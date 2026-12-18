@@ -81,8 +81,10 @@ export async function close(gh, { target, repository, reportFile }, { home = bri
   const steps = async () => {
     // Another installation may have only pre-handoff registrations. Read
     // the PR under its lock before either step, including on a retry.
-    const discussion = launch.implementer ? null : await collectDiscussion(gh, name, target.number);
-    const requireIndependent = !discussion || (await chatEvidence(discussion, home)).protectChats;
+    // Even when the implementer already requires independent chats, an
+    // unstable discussion must postpone both operations.
+    const discussion = await collectDiscussion(gh, name, target.number);
+    const requireIndependent = Boolean(launch.implementer) || (await chatEvidence(discussion, home)).protectChats;
     const guardedLaunch = { ...launch, requireIndependent };
     // A failed report does not stop the deletion: the next request to the
     // project chat carries the merged pull requests anyway.
