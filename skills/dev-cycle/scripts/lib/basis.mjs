@@ -97,6 +97,7 @@ async function reviewChanges({ status, snapshot }, home) {
       if (previous.has(affected)) superseded.add(previous.get(affected).id);
     }
   }
+  for (const event of superseded) accepted.delete(event);
   return { prior, later, superseded, accepted };
 }
 
@@ -321,9 +322,7 @@ async function retainOpen(home, read, kind, latest, checked, reviews, changes) {
       status: previous ? { review: { latest: { event: previous } } } : read.status,
       conditions: read.conditions && { terms: read.conditions.termsAt(data.head_sha) },
     };
-    const proved = !changes.superseded.has(event.id) && (read.conditions === undefined
-      ? changes.accepted.has(event.id)
-      : request_id && (!reviews || previous) && await verified(home, atCheck, event, kind));
+    const proved = !changes.superseded.has(event.id) && request_id && (!reviews || previous) && await verified(home, atCheck, event, kind);
     if (proved) {
       checked.add(event.id);
       // Remove only the sources explicitly carried by this verified
@@ -360,7 +359,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
     status.consistency.rework_basis = null;
   }
   const { review, consistency, final_reports: reports } = status;
-  const checked = new Set();
+  const checked = current === undefined ? changes.accepted : new Set();
   const usable = async (record, kind) => {
     const side = kind === "code" ? review : consistency;
     const proof = current ? await latestProof(home, snapshot, kind) : null;
@@ -370,9 +369,10 @@ export async function checkLinkedIssues(read, readIssue, home) {
     const later = unplaced || (current && proof !== confirmed(event));
     const { basis } = readRecords(snapshot).footers.get(event.id);
     const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
-    // Publish the handoff only after checking the complete history. An
-    // earlier lookup cannot tell which older findings were resolved.
-    const { carried, missing } = await retainOpen(home, read, kind, record, checked, reviews, changes);
+    // Only linked reviews persist a handoff map. For other reviews keep
+    // the findings already attributed to their workflows by computeStatus.
+    const { carried, missing } = current === undefined && !basis ? { missing: false }
+      : await retainOpen(home, read, kind, record, checked, reviews, changes);
     if (carried) status.request[kind].carried = carried;
     // A historical handoff can still count after its approval expires.
     const followsCurrent = !reviews || reviews.get(record.event) === review.latest?.event;
@@ -411,7 +411,9 @@ export async function checkLinkedIssues(read, readIssue, home) {
     reports.basis.review_event = null;
     status.request.consistency = null;
   }
-  status.ready_if_consistency_is_skipped = false;
+  if (current !== undefined || status.next === "consistency" || status.next === "final_confirmation") {
+    status.ready_if_consistency_is_skipped = false;
+  }
   // A proved rework may continue across its own Issue edit. The
   // approval itself, if any, is never usable after the edit.
   if (consistency.valid && (consistency.record?.decision === "approved" || (!check && !consistency.rework_basis))) {
