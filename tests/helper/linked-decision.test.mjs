@@ -138,3 +138,44 @@ for (const where of ["pr", "issue"]) {
     });
   });
 }
+
+for (const where of ["pr", "issue"]) {
+  test(`two unanswered checks sharing an ID on the ${where} need separate corrections`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const { comment, comments, read } = await linked(context);
+      const issue = where === "issue";
+      const posts = issue ? comments : world.comments;
+      const post = issue ? comment : world.comment;
+      const start = world.nextId;
+      const fields = { workflow_id: "none", head_sha: issue ? (await read(45)).target.issue_version : world.head };
+      const ask = (action, extra) => checkRequest("V1=not_checked", { ...fields, ...extra }) + "\nV1: " + action;
+      const pass = (extra) => userResult("verification", { ...fields, checks: "V1=passed", verified_sha: world.head, ...extra });
+      const expect = async (next, ...records) => {
+        posts.length = 0;
+        world.nextId = start;
+        for (const body of records) post(body);
+        const seen = await read();
+        assert.deepEqual([seen.next, Boolean(seen.request.review_basis)], [next, next === "review"]);
+      };
+      const both = [ask("login"), ask("logout")];
+      const login = { request_id: WORKFLOW };
+      const logout = { request_id: WF2 };
+      const second = [ask("logout", logout), pass(logout)];
+      const first = [ask("login", login), pass(login)];
+      await expect("user", ...both, pass());
+      await expect("user", ...both, ...first);
+      await expect("user", ...both, ...second);
+      await expect("user", ...both, pass(), ...second);
+      await expect("user", ...both, ...second, ask("signup", login), pass(login));
+      await expect("user", ...both, ...second, ask("login", { ...login, items: "F2" }), pass({ ...login, items: "F2" }));
+      const refused = checkRequest("V1=not_checked", { ...fields, state: "declined" });
+      await expect("user", both[0], refused, both[1], ...second, ...first);
+      await expect("user", ...both, ...second, ask("login", login));
+      await expect("review", ...both, pass(), ...first, ...second);
+      await expect("review", ...both, ...second, ...first);
+      const withdrawn = userResult("criteria_change", { ...fields, ...login, checks: "V1=not_checked", state: "withdrawn" });
+      await expect("review", ...both, ...second, ask("login", login), withdrawn);
+    });
+  });
+}

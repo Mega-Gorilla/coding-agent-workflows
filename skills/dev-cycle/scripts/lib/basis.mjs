@@ -5,7 +5,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
 import { originalFooter, postedBasis, postedCarried, postedRequestId } from "./request.mjs";
-import { displacedAnswers, requestSubject, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
+import { byTime, displacedAnswers, requestSubject, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -52,8 +52,10 @@ function incomplete({ status, snapshot }) {
         return false;
       }
       if (event.used && data.required !== "yes") return false;
-      if (event.used && corrections.has(key)) request = corrections.get(key);
-      else if (request?.subject !== subject) return true;
+      // An orphaned result predates every surviving request with that ID.
+      // A later question with the same numbers cannot identify a lost one.
+      if (event.used) request = corrections.get(key);
+      else if (request?.subject !== subject || (data.state !== "waiting" && order.get(request.request_event) >= index)) return true;
       if (!request) return true;
       const accepted = data.state === "waiting" ? request.request_event : request.result_event;
       return !(order.get(accepted) > index);
@@ -120,6 +122,7 @@ async function conditions(read, readIssue, home) {
     }
   }
   const comments = [discussion(read), prior];
+  const issueEvents = [];
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
     const { target, user_requests } = linked.status;
@@ -130,6 +133,7 @@ async function conditions(read, readIssue, home) {
     issues.push([issue, scope, target.state, target.issue_version, requests]);
     withoutBody.push(target.issue_version_without_body);
     comments.push(discussion(linked));
+    if (editedBasis.size) issueEvents.push(new Map(linked.snapshot.events.map((event) => [event.id, event])));
   }
   const { title, body } = snapshot.pr;
   const requirements = status.user_requests.filter((item) => !optionalWait(item));
@@ -150,12 +154,16 @@ async function conditions(read, readIssue, home) {
   };
   const order = new Map(status.events.map(({ id }, index) => [id, index]));
   if (editedBasis.size) {
-    // Reconstruct the PR discussion before the answer. Neither its own
-    // retry entry nor any later comment was part of the request.
+    // Reconstruct the discussion before the answer on both the PR and
+    // its Issues. Later comments and the answer's own retry entry do
+    // not belong to the original request.
     const basisAt = (id, head) => {
       if (!editedBasis.has(id)) return;
       const posts = comments[0].filter(([event]) => order.get(event) < order.get(id));
-      return hash([termsAt(head), [posts, prior.slice(0, editedBasis.get(id)), ...comments.slice(2)]]);
+      const answer = byId.get(id);
+      const linkedPosts = comments.slice(2).map((rows, index) =>
+        rows.filter(([event]) => byTime(issueEvents[index].get(event), answer) < 0));
+      return hash([termsAt(head), [posts, prior.slice(0, editedBasis.get(id)), ...linkedPosts]]);
     };
     for (const [id, kind] of displacedAnswers(snapshot, basisAt)) displaced.set(id, kind);
   }

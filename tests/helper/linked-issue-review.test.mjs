@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFile, writeFile } from "node:fs/promises";
+import { cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -202,26 +202,38 @@ test("a reviewer who lost push permission cannot approve, even with a matching r
   });
 });
 
-async function reviewInAnotherHome(question) {
+async function reviewInAnotherHome({ kind = "code", question, issueQuestion } = {}) {
   await lab(async (context) => {
     const { world } = context;
-    const { read, request, run } = await linked(context);
+    const { comments, read, request, run } = await linked(context);
+    const code = kind === "code";
+    const next = code ? "review" : "consistency";
+    // Use the same clock and comment IDs on the Issue and the PR.
+    const onIssue = (body) => {
+      world.comment(body);
+      comments.push(world.comments.pop());
+    };
     await context.answers();
     const approved = await run(await request());
     assert.equal(approved.result, "posted");
     clean(world);
     await context.answers("approved", {}, "consistency-review");
-    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    const check = await run(await request("consistency"), "consistency");
+    assert.equal(check.result, "posted");
     const report = `issue_comment:${world.comment(finalReport((await read()).final_reports.basis)).id}`;
     assert.deepEqual((await read()).final_reports.current, [report]);
 
     const home = join(context.directory, "other-home");
+    // The second checker needs the original code review's proof.
+    if (!code) await cp(join(context.home, "logs"), join(home, "logs"), { recursive: true });
     const other = () => read(7, home);
     if (question) world.comment("Please also check error handling.");
-    const { review_basis, responds_to, outside_decision, code: { workflow_id, previous_review } } = (await other()).request;
-    const file = await context.request("code", { review_basis, responds_to, outside_decision, workflow_id, previous_review });
-    await context.answers("changes_requested", { workflow_id: WF2, finding_statuses: "F1=open,F2=open" });
-    const later = await run(file, "code", { home });
+    if (issueQuestion) onIssue("Please check the error message too.");
+    const { review_basis, responds_to, outside_decision, [kind]: { workflow_id, previous_review } } = (await other()).request;
+    const file = await context.request(kind, { review_basis, responds_to, outside_decision, workflow_id, previous_review });
+    await context.answers("changes_requested", { workflow_id: code ? WF2 : WORKFLOW, finding_statuses: "F1=open,F2=open" },
+      code ? "review" : "consistency-review");
+    const later = await run(file, kind, { home });
     assert.equal(later.result, "posted", later.reason);
     assert.deepEqual([(await read()).next, (await other()).next], ["followup", "followup"]);
 
@@ -237,26 +249,45 @@ async function reviewInAnotherHome(question) {
     assert.doesNotMatch(noBasis, /coding-agent-review-basis/);
     const fields = parseRequest(await readFile(file, "utf8"));
     const otherId = requestId({ repository: REPOSITORY, number: 8, ...fields });
+    if (question) {
+      answer.body = noBasis;
+      assert.equal((await read()).next, next);
+      onIssue("Thanks for the review.");
+      if (issueQuestion) {
+        // Both Issue comments have the answer's timestamp. Their IDs
+        // place one on each side of it.
+        for (const item of comments) Object.assign(item, { created_at: answer.created_at, updated_at: answer.created_at });
+      }
+      assert.equal((await read()).next, next);
+    }
     for (const body of [noBasis, changedBasis]) {
       answer.body = body.replace(requestIdLine(later.request_id), requestIdLine(otherId));
       assert.deepEqual((await read()).final_reports.current, [report]);
     }
-    for (const body of [noRange, noRanges, editedApproval, noBasis, changedBasis]) {
+    const edits = code ? [noRange, noRanges, editedApproval, noBasis, changedBasis] : [editedApproval, noBasis, changedBasis];
+    for (const body of edits) {
       answer.body = body;
       for (const seen of [await read(), await other()]) {
-        assert.deepEqual([seen.next, seen.consistency.valid, seen.request.consistency], ["review", false, null]);
+        assert.deepEqual([seen.next, seen.consistency.valid], [next, false]);
+        if (code) assert.equal(seen.request.consistency, null);
         assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
-        assert.ok(seen.review.unverified_answers.includes(approved.comment.id));
+        const side = code ? seen.review : seen.consistency;
+        assert.ok(side.unverified_answers.includes((code ? approved : check).comment.id));
         assert.equal(seen.events.find((item) => item.id === later.comment.id).used, false);
       }
     }
     world.comment("Please review the changes again.");
-    assert.equal((await read()).next, "review");
+    assert.equal((await read()).next, next);
   });
 }
 
-test("removing the ranges or basis from a later review in another home cannot revive a final report", () => reviewInAnotherHome(false));
-test("an edited basis in another home cannot revive a report even with a question between reviews", () => reviewInAnotherHome(true));
+test("removing the ranges or basis from a later review in another home cannot revive a final report", () => reviewInAnotherHome());
+for (const kind of ["code", "consistency"]) {
+  test(`an Issue comment after a ${kind} answer with a missing basis cannot revive a final report`,
+    () => reviewInAnotherHome({ kind, question: true }));
+  test(`only the preceding PR and Issue comments identify an edited ${kind} answer in another home`,
+    () => reviewInAnotherHome({ kind, question: true, issueQuestion: true }));
+}
 
 async function withOlder(t, exercise) {
   const revision = "09de9a434712c58aa361c3df22d01a2884f6310e";

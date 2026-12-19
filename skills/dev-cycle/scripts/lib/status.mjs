@@ -25,7 +25,7 @@ const NEXT = {
   waiting_start: "start",
 };
 
-function byTime(a, b) {
+export function byTime(a, b) {
   if (a.created_at !== b.created_at) {
     return String(a.created_at) < String(b.created_at) ? -1 : 1;
   }
@@ -752,15 +752,20 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
   }
   // Only the first accepted request under another ID can correct a collision.
   // Use the same evidence for the consistency stop and the review basis.
+  const entries = [...requests.values()];
   for (const { diagnostic, record, target } of collisions) {
-    for (const { request } of requests.values()) {
-      if (after(request, record) && requestTarget(request.data, request.event.body) === target) {
-        diagnostic.corrected_by = request.data.request_id;
-        break;
-      }
+    const replacement = (wanted) => entries.find(({ request, ambiguous }) =>
+      !ambiguous && after(request, record) && requestTarget(request.data, request.event.body) === wanted);
+    const second = replacement(target);
+    if (!second) continue;
+    diagnostic.corrected_by = second.request.data.request_id;
+    const first = requests.get(record.data.request_id);
+    if (first.ambiguous) {
+      const original = first.request;
+      first.reissued = replacement(requestTarget(original.data, original.event.body));
     }
   }
-  return [...requests.values()].map((entry) => {
+  return entries.map((entry) => {
     const { request, result, checked } = entry;
     const recorded = result ? result.data.state : "waiting";
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
@@ -778,6 +783,11 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
       request_event: request.event.id,
       ...recordedAt(result, head),
     };
+  }).filter((item) => {
+    // After two distinct reissues, the new requests own the pending work.
+    // Never transfer an earlier refusal or mark the ambiguous ID answered.
+    const replacement = requests.get(item.request_id).reissued;
+    return !replacement || !WAITING.includes(item.state);
   });
 }
 

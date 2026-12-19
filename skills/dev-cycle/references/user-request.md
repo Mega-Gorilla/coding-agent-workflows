@@ -105,7 +105,9 @@ Implementer: <agent> (<model>)
 
 If a post may have succeeded, read it back first. Reuse an ID only to resend the same request, including its text, version, items and checks. If two requests used one ID, post the second request again with a new ID, keeping the same text and target. Record its answer under the new ID only after matching the user's answer to that exact request. If the match is unclear, stop and ask. An answer to another item cannot lift a refusal.
 
-If both requests used the same check numbers for different instructions, the first keeps its last unambiguous result. Confirm that result and the corrected request in `status`. For a formatting mistake such as a space after a comma, post a valid result for the same request, findings and checks.
+If both requests used the same check numbers for different instructions, the first keeps its last unambiguous result. If it was still waiting, reissue **both** requests with distinct fresh IDs, preserving each original text and target. Check for existing reissues before posting. Match the user's answer or explicit withdrawal to each new ID. Confirm both results in `status`. A prior refusal still blocks. For a formatting mistake such as a space after a comma, post a valid result for the same request, findings and checks.
+
+For a required result without its request, find the earlier post and check its visibility, permissions and edit history. Repeat `status` after correcting a read failure. If the original cannot be verified, show the user the remaining evidence and stop. A new question with the same ID and check numbers cannot identify the lost instructions.
 
 Post a new comment, in this form for both requests. Never edit a record: `status` does not use an edited one.
 
