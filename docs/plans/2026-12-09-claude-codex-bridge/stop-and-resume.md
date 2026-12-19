@@ -77,4 +77,6 @@ flowchart TD
 
 ## 参考にした設計
 
-[GitHub Squad の改善提案の処理](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/docs/src/content/docs/guide/gh-aw.md#L1297-L1330) は、対象を限定した文書の下書き PR を作る直前に、承認コメントと提案の版・範囲、現在の権限、撤回を[照合する](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/shared/squad-improvement-gate.mjs#L337-L420)。ここでは、操作ごとに必要な根拠を確かめ直す考え方を採用する。判断を受ける場所は [Claude Code の親セッション](chats-and-sessions.md#105-claude-側のセッション) と [Codex の実装用チャット](chats-and-sessions.md#106-codex-による実装) の決まりを保つ。
+[GitHub Squad の改善提案ワーカー](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/squad-improvement-worker.md#L127-L168) は、対象を絞った Markdown の下書き PR を作る。作業の開始前と、PR 作成を含む [`safe outputs` の実行直前](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/shared/squad-improvement-gate.mjs#L455-L474) に、指定の承認コメント、提案の版と対象パス、承認者の現在の権限、有効な撤回の有無を[照合する](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/shared/squad-improvement-gate.mjs#L337-L424)。[公開後の撤回は追跡しない](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/docs/src/content/docs/guide/gh-aw.md#L1327-L1330)。
+
+ここでは、操作ごとに必要な根拠を確かめ直す考え方を採用する。判断を受ける場所は [Claude Code の親セッション](chats-and-sessions.md#105-claude-側のセッション) と [Codex の実装用チャット](chats-and-sessions.md#106-codex-による実装) の決まりを保つ。
