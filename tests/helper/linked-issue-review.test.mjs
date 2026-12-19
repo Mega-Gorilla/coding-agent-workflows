@@ -230,14 +230,18 @@ async function reviewInAnotherHome(question) {
     const noRange = answer.body.replace(/^- PR 全体の差分: .*\n/m, "");
     const noRanges = noRange.replace(/^- 読んだ差分: .*\n/m, "");
     const noBasis = answer.body.replace(/^<!-- coding-agent-review-basis:.*\n/m, "");
+    const changedBasis = answer.body.replace(review_basis, "f".repeat(64));
+    assert.notEqual(changedBasis, answer.body);
     const editedApproval = noBasis.replace("changes_requested", "approved").replace("F1=open,F2=open", "F1=resolved,F2=resolved");
     assert.doesNotMatch(noRanges, /PR 全体の差分|読んだ差分/);
     assert.doesNotMatch(noBasis, /coding-agent-review-basis/);
     const fields = parseRequest(await readFile(file, "utf8"));
     const otherId = requestId({ repository: REPOSITORY, number: 8, ...fields });
-    answer.body = noBasis.replace(requestIdLine(later.request_id), requestIdLine(otherId));
-    assert.deepEqual((await read()).final_reports.current, [report]);
-    for (const body of [noRange, noRanges, editedApproval, noBasis]) {
+    for (const body of [noBasis, changedBasis]) {
+      answer.body = body.replace(requestIdLine(later.request_id), requestIdLine(otherId));
+      assert.deepEqual((await read()).final_reports.current, [report]);
+    }
+    for (const body of [noRange, noRanges, editedApproval, noBasis, changedBasis]) {
       answer.body = body;
       for (const seen of [await read(), await other()]) {
         assert.deepEqual([seen.next, seen.consistency.valid, seen.request.consistency], ["review", false, null]);
@@ -252,7 +256,7 @@ async function reviewInAnotherHome(question) {
 }
 
 test("removing the ranges or basis from a later review in another home cannot revive a final report", () => reviewInAnotherHome(false));
-test("a missing basis in another home cannot revive a report even with a question between reviews", () => reviewInAnotherHome(true));
+test("an edited basis in another home cannot revive a report even with a question between reviews", () => reviewInAnotherHome(true));
 
 async function withOlder(t, exercise) {
   const revision = "09de9a434712c58aa361c3df22d01a2884f6310e";

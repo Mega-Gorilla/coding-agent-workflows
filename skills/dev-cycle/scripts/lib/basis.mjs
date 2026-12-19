@@ -97,7 +97,7 @@ async function conditions(read, readIssue, home) {
   // displace an older result and let a new request use a distinct ID.
   const displaced = displacedAnswers(snapshot);
   const prior = [];
-  const missingBasis = new Map();
+  const editedBasis = new Map();
   const seen = new Set();
   const byId = new Map(snapshot.events.map((event) => [event.id, event]));
   for (const item of status.events) {
@@ -112,10 +112,10 @@ async function conditions(read, readIssue, home) {
     if (kind && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, original)))) {
       prior.push(item.id);
       displaced.set(item.id, kind);
-    } else if (id && sentRequestId(event) && (!kind || !postedBasis(event.body))) {
-      // Separate retry identity from displacing a decision. An incomplete
-      // answer is not enough to attribute the post to a particular review.
-      if (kind) missingBasis.set(item.id, prior.length);
+    } else if (id && sentRequestId(event) && (!kind || event.edited !== false)) {
+      // An edit can replace the basis as well as remove it. The surviving
+      // ID prevents retries, but only a full match can displace a decision.
+      if (kind) editedBasis.set(item.id, prior.length);
       prior.push(item.id);
     }
   }
@@ -149,13 +149,13 @@ async function conditions(read, readIssue, home) {
     })));
   };
   const order = new Map(status.events.map(({ id }, index) => [id, index]));
-  if (missingBasis.size) {
+  if (editedBasis.size) {
     // Reconstruct the PR discussion before the answer. Neither its own
     // retry entry nor any later comment was part of the request.
     const basisAt = (id, head) => {
-      if (!missingBasis.has(id)) return;
+      if (!editedBasis.has(id)) return;
       const posts = comments[0].filter(([event]) => order.get(event) < order.get(id));
-      return hash([termsAt(head), [posts, prior.slice(0, missingBasis.get(id)), ...comments.slice(2)]]);
+      return hash([termsAt(head), [posts, prior.slice(0, editedBasis.get(id)), ...comments.slice(2)]]);
     };
     for (const [id, kind] of displacedAnswers(snapshot, basisAt)) displaced.set(id, kind);
   }
