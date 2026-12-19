@@ -276,7 +276,9 @@ async function reviewInAnotherHome(t, kind, race) {
     for (const edit of edits) {
       assert.notEqual(edit, body);
       answer.body = edit;
-      await held(code || !race);
+      // Neither a damaged basis nor an edited verdict alone proves
+      // which review this was. Require code and consistency again.
+      await held(true);
     }
     if (!race) {
       const quoted = `~~~\n${requestIdLine((code ? approved : check).request_id)}\n~~~\n${body}`;
@@ -284,7 +286,7 @@ async function reviewInAnotherHome(t, kind, race) {
       await t.test("a quoted approval ID cannot hide the later answer", () => held());
       reviewer.push = false;
       answer.body = body.replace(requestIdLine(later.request_id), "");
-      await t.test("revoked reviewer and missing ID", () => held());
+      await t.test("revoked reviewer and missing ID", () => held(true));
       answer.body = answer.body.slice(answer.body.indexOf("<!-- coding-agent-review-basis:"));
       await t.test("revoked reviewer and only the basis left", () => held(true));
       await t.test("a quoted approval ID cannot allow a retry after access is lost", async () => {

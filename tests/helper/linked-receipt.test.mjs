@@ -4,7 +4,7 @@ import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { checkRequest, finalReport, followup, review, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, consistency, finalReport, followup, review, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
@@ -33,6 +33,29 @@ async function reported(context, check, withIssue = true) {
 }
 
 for (const withIssue of [true, false]) {
+  test(`a later outside verdict loses permission without reviving a report (linked: ${withIssue})`, async () => {
+    await lab(async (context) => {
+      const { read, report, reviewer } = await reported(context, true, withIssue);
+      const { world } = context;
+      const fields = { workflow_id: WORKFLOW, head_sha: world.head };
+      for (const code of [false, true]) {
+        const body = code ? review("changes_requested", "F1=open", fields, { mergeBase: world.mergeBaseOf(world.base, world.head) })
+          : consistency("changes_requested", { ...fields, base_sha: world.base, finding_statuses: "F1=open" });
+        if (reviewer) reviewer.push = true;
+        const later = world.comment(body);
+        if (reviewer) later.user.login = "reviewer";
+        assert.equal((await read()).next, "followup");
+        if (reviewer) reviewer.push = false;
+        else later.user.login = "outsider";
+        const held = await read();
+        assert.equal(held.next, code ? "review" : "consistency");
+        assert.equal(held.consistency.valid, false);
+        assert.deepEqual(held.final_reports.outdated, [report]);
+        world.comments.pop();
+      }
+    });
+  });
+
   test(`declining a reissued optional check cannot erase a measured failure (linked: ${withIssue})`, async () => {
     await lab(async (context) => {
       const { read } = await reported(context, true, withIssue);
@@ -57,6 +80,44 @@ function needsCheck(seen, report) {
   assert.notEqual(seen.consistency.valid, true);
   assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
 }
+
+test("neither passing nor withdrawing a later mandatory check restores the stale report", async () => {
+  await lab(async (context) => {
+    const { read, report } = await reported(context, true, false);
+    const { world } = context;
+    const head_sha = world.head;
+    world.comment(checkRequest("V1=not_checked", { head_sha }));
+    assert.equal((await read()).next, "user");
+    for (const result of [
+      { checks: "V1=passed", verified_sha: head_sha },
+      { checks: "V1=not_checked", state: "withdrawn" },
+    ]) {
+      world.comment(userResult("verification", { head_sha, ...result }));
+      const seen = await read();
+      assert.equal(seen.user_requests[0].state, result.state ?? "answered");
+      assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.outdated], ["review", false, [report]]);
+      world.comments.pop();
+    }
+  });
+});
+
+test("pending decisions prevent later checks from resolving findings or validating reports", async () => {
+  await lab(async ({ world, status }) => {
+    const fields = { workflow_id: WORKFLOW, head_sha: world.head, base_sha: world.base };
+    world.comment(review("approved", "none", { workflow_id: WORKFLOW, head_sha: world.head },
+      { mergeBase: world.mergeBaseOf(world.base, world.head) }));
+    clean(world);
+    world.comment(consistency("needs_user_decision", { ...fields, finding_statuses: "F1=open" }));
+    world.comment(consistency("approved", { ...fields, finding_statuses: "F1=resolved" }));
+    const report = world.comment(finalReport({ head_sha: world.head, base_sha: world.base, review_event: `issue_comment:${world.comments[0].id}`,
+      consistency_event: `issue_comment:${world.comments.at(-1).id}` }));
+    const held = await status();
+    assert.equal(held.next, "user");
+    assert.equal(held.consistency.valid, false);
+    assert.equal(held.consistency.findings[0].status, "open");
+    assert.deepEqual(held.final_reports.outdated, [`issue_comment:${report.id}`]);
+  });
+});
 
 test("a changed requirement cannot validate an unlinked check that raced a mandatory wait", async () => {
   await lab(async (context) => {

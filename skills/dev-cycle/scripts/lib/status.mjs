@@ -104,11 +104,11 @@ export function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, { body, basis: reviewBasis }, { priorTargets = [], alternateBase } = {}) {
+function possibleRequestIds(snapshot, marker, before, reviewBasis, reviewedFrom, { priorTargets = [], alternateBase } = {}) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBases = kind === "code"
-    ? [...new Set([statedMergeBase(body, marker.data.head_sha), alternateBase].filter(Boolean))]
+    ? [...new Set([reviewedFrom, alternateBase].filter(Boolean))]
     : [null];
   const idsFor = (responds_to) => workflows.flatMap((workflow) => {
     const fields = {
@@ -169,6 +169,8 @@ function parseHistory(snapshot) {
     const markers = markersIn(plain);
     const footer = requestFooter(body, plain, event.edited !== false);
     footers.set(event.id, footer);
+    // Use the very same scope to place a helper answer and to assess its approval.
+    const scopeOf = (marker) => marker.type === "review" ? statedMergeBase(footer.body, marker.data.head_sha) : null;
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
     // An edited ID can prevent a duplicate send. A bare ID pasted into a
     // new comment is not evidence of a post.
@@ -241,10 +243,8 @@ function parseHistory(snapshot) {
         // Older request formats do not bind a review basis.
         const candidates = footer.basis ? priorTargets : priorTargets.slice(sinceTarget);
         const match = markers.find((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
-          possibleRequestIds(snapshot, marker, before, footer, { priorTargets: candidates, alternateBase }).includes(id));
+          possibleRequestIds(snapshot, marker, before, footer.basis, scopeOf(marker), { priorTargets: candidates, alternateBase }).includes(id));
         if (match) displaced.set(event.id, KIND_OF_RECORD[match.type]);
-      } else if (id === null && markers.length === 1 && markers[0].valid && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
-        displaced.set(event.id, KIND_OF_RECORD[markers[0].type]);
       }
     }
     if (markers.length > 1) {
@@ -267,9 +267,10 @@ function parseHistory(snapshot) {
         // before the answer, the answer was written without it and must not
         // become the latest decision: it is not used, and the post stays
         // unanswered.
+        const reviewedFrom = scopeOf(marker);
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, footer).includes(posted)) {
+        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, footer.basis, reviewedFrom).includes(posted)) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
           lastReview.delete(marker.data.workflow_id);
           unverified.push({ type: marker.type, data: marker.data, event });
@@ -277,6 +278,7 @@ function parseHistory(snapshot) {
           if (posted !== null) answered.add(posted);
           summary.used = true;
           const record = { type: marker.type, data: marker.data, event, request_id: posted };
+          if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
           if (decides) lastReview.set(marker.data.workflow_id, record);
           if (marker.type === "followup") {
@@ -307,7 +309,17 @@ function parseHistory(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics, decisions, basis, unverified, displaced, sentIds, footers };
+  const history = { events, records, diagnostics, decisions, basis, unverified, displaced, sentIds, footers };
+  // The accepted answers determine the Issue version as they are matched.
+  // On a PR, keep their diagnostics separate until workflow selection.
+  if (snapshot.issue) {
+    history.questions = issueQuestions(snapshot, records, events, diagnostics);
+  } else if (snapshot.pr) {
+    history.questionDiagnostics = [];
+    history.questions = userRequestStates(records.filter(({ type }) => type === "user-request"), history.questionDiagnostics, snapshot.pr.head_sha, events);
+    history.cleanup = currentCleanup(snapshot, records);
+  }
+  return history;
 }
 
 // Map a superseding event to its review kind. Never use this for approval.
@@ -611,9 +623,11 @@ function blockingFormalReview(later, head) {
     .at(-1) ?? null;
 }
 
-// Whether this round's cleanup is done. `compare` lists the SHAs whose place
-// in the history of the head still has to be looked up.
-function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
+// Only a cleanup after the latest revision request belongs to this round.
+// Find the one commit, if any, to compare before deciding the PR state.
+function currentCleanup(snapshot, records) {
+  const boundary = records.findLast(({ type }) => type === "revision-request") ?? null;
+  const cleanupRecord = records.findLast((record) => record.type === "cleanup" && (!boundary || after(record, boundary))) ?? null;
   const head = snapshot.pr.head_sha;
   const paths = snapshot.files.paths;
   const docsOnly = paths.length > 0 && snapshot.files.complete === true && paths.every(isDocument);
@@ -625,7 +639,7 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
     pending_items: [],
     round_started_by: boundary ? boundary.event.id : null,
   };
-  const compare = [];
+  let compare = null;
   if (cleanupRecord) {
     cleanup.pending_items = parseStatusList(cleanupRecord.data.cleanup_items)
       .filter((item) => item.status === "deferred" || item.status === "needs_decision" || item.status === "blocked");
@@ -636,21 +650,20 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
     cleanup.reason = "no_record";
   } else if (cleanupRecord.data.status === "blocked") {
     cleanup.reason = "blocked";
+  } else if (cleanupRecord.data.after_head_sha === head) {
+    cleanup.done = true;
   } else {
-    const sha = cleanupRecord.data.after_head_sha;
-    const relation = sha === head ? "identical" : ancestry[sha];
-    if (relation === undefined) {
-      compare.push(sha);
-      cleanup.reason = "history_not_checked";
-    } else if (relation === "identical" || relation === "ahead") {
-      cleanup.done = true;
-    } else if (relation === "unknown") {
-      cleanup.reason = "history_unverified";
-    } else {
-      cleanup.reason = "not_in_current_history";
-    }
+    compare = cleanupRecord.data.after_head_sha;
   }
-  return { cleanup, compare };
+  return { boundary, cleanupRecord, cleanup, compare };
+}
+
+function cleanupState({ cleanup, compare }, ancestry) {
+  if (!compare) return cleanup;
+  const relation = ancestry[compare];
+  if (relation === "identical" || relation === "ahead") return { ...cleanup, done: true };
+  const reason = relation === undefined ? "history_not_checked" : relation === "unknown" ? "history_unverified" : "not_in_current_history";
+  return { ...cleanup, reason };
 }
 
 // The consistency check by the project chat is valid only for this head and
@@ -793,6 +806,12 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   const unmatched = [];
   let lastFailure = null;
   for (const record of requestRecords) {
+    // A PR answer can name a different commit, never an Issue version.
+    if (head !== null && isIssueVersion(record.data.head_sha)) {
+      diagnostics.push({ event: record.event.id, problem: "not_a_pull_request_sha", record: record.type });
+      events.find(({ event }) => event === record.event).summary.used = false;
+      continue;
+    }
     const id = record.data.request_id;
     const first = requests.get(id);
     const ambiguous = record.lost?.some(({ target }) => !target || target !== first?.request.target);
@@ -834,7 +853,11 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     !ambiguous && request.target === original.target && after(request, since));
   for (const collision of collisions) {
     const { first, record, diagnostic } = collision;
-    collision.corrections = replacements(record, record);
+    // A resend can arrive after the correction. Keep every post for
+    // diagnostics, but look for corrections from the first copy onward.
+    first.corrections ??= new Map();
+    if (!first.corrections.has(record.target)) first.corrections.set(record.target, replacements(record, record));
+    collision.corrections = first.corrections.get(record.target);
     const [second] = collision.corrections;
     const required = record.data.required === "yes" || first.request.data.required === "yes";
     if (!required) optional.push(record.event.id);
@@ -858,7 +881,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     // Only requests already present at the time of this answer compete.
     const matches = collisions.filter((other) => other.first === first && other.record.subject === subject && after(record, other.record));
     const original = first?.request.subject === subject;
-    const candidates = matches.flatMap((other) => other.corrections);
+    const candidates = [...new Set(matches.flatMap((other) => other.corrections))];
     if (original) candidates.push(...(first.reissues ?? []));
     if (original && (!first.reissues?.length || first.result)) candidates.push(first);
     const correctedAll = !ambiguous && matches.length && matches.every((other) => other.corrections.length);
@@ -878,8 +901,8 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
         ...(record.lost ?? []).map((other) => other.event),
       ];
       if (data.required === "yes" || candidates.some((entry) => entry.result)) unresolved.push(event.id);
-    } else if (data.required === "yes" && (!first || first.request.data.workflow_id === data.workflow_id)) {
-      // A different item in the same workflow cannot replace a lost question.
+    } else if (data.required === "yes" && (!first || data.state === "declined" || first.request.data.workflow_id === data.workflow_id)) {
+      // A valid answer in another workflow cannot discharge a lost refusal.
       missing.push(event.id);
     }
   }
@@ -1171,7 +1194,7 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
 
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {
   const head = snapshot.pr.head_sha;
-  const { events, records, diagnostics: initial, decisions, basis, unverified: unplaced } = readRecords(snapshot);
+  const { events, records, diagnostics: initial, decisions, basis, unverified: unplaced, questions, questionDiagnostics, cleanup: round } = readRecords(snapshot);
   const diagnostics = [...initial];
   const of = (type) => records.filter((record) => record.type === type);
   // Answers that cannot be placed and came after the record in effect.
@@ -1188,7 +1211,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   // The merge base the latest code review says it was about, and whether
   // that is the whole diff there is now.
   const mergeBase = snapshot.merge_base_sha ?? null;
-  const reviewedFrom = latestReview ? statedMergeBase(latestReview.event.body, latestReview.data.head_sha) : null;
+  const reviewedFrom = latestReview?.reviewedFrom ?? null;
   const unverified = { code: unverifiedAfter("review", latestReview) };
   const approvalCovers = Boolean(latestReview && latestReview.data.head_sha === head && mergeBase && reviewedFrom === mergeBase && unverified.code.length === 0);
 
@@ -1199,16 +1222,13 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     .filter(({ event, summary, markers }) => summary.trusted && withoutRecord(markers) && (!anchor || byTime(event, anchor.event) > 0));
   const blockingReview = blockingFormalReview(later, head);
 
-  // Cleanup. Only records after the user's latest revision request count.
-  const boundary = of("revision-request").at(-1) ?? null;
-  const cleanupRecord = of("cleanup").filter((record) => !boundary || after(record, boundary)).at(-1) ?? null;
-  const { cleanup, compare } = cleanupState(snapshot, cleanupRecord, boundary, ancestry);
+  const { boundary, cleanupRecord, compare } = round;
+  const cleanup = cleanupState(round, ancestry);
 
   const consistencyRecord = consistencyReviews.at(-1) ?? null;
   unverified.consistency = unverifiedAfter("consistency-review", consistencyRecord);
   const consistency = consistencyState(snapshot, consistencyReviews, of("followup"), unverified.consistency, boundary);
-  const questions = userRequestStates(of("user-request"), diagnostics, head, events);
-  readRecords(snapshot).questions = questions;
+  diagnostics.push(...questionDiagnostics);
   const { states: userRequests, unresolved } = questions;
   // The user's latest answer to a required request.
   const lastDecided = lastRequiredDecision(userRequests, of("user-request"));
@@ -1292,8 +1312,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     // placed: what it raised is not known.
     result.ready_if_consistency_is_skipped = !consistencyRecord && consistency.passed_over.length === 0 && consistency.unverified_answers.length === 0;
   }
-  if (compare.length > 0) {
-    result.needs = { compare };
+  if (compare && ancestry[compare] === undefined) {
+    result.needs = { compare: [compare] };
   }
   return result;
 }
@@ -1303,8 +1323,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
 // (`coding-agent-issue-plan:v1`) and nothing else, by an author who can push
 // and is not a bot, so that nobody outside changes the version. An edited
 // plan stays in: its text changed, and so does the version.
-function planComments(snapshot) {
-  return readRecords(snapshot).events
+function planComments(snapshot, events) {
+  return events
     .filter(({ event, markers }) => event.author_type !== "Bot" && event.author && snapshot.permissions[event.author] === true &&
       markers.length === 1 && markers[0].type === "issue-plan" && markers[0].valid)
     .map(({ event }) => ({ id: event.rest_id, body: event.body }));
@@ -1358,12 +1378,7 @@ function isMergedPart(pull) {
   return pull.state === "merged" && pull.scope === "partial" && pull.reasons.every((reason) => REASONS_A_MERGED_PART_MAY_HAVE.has(reason));
 }
 
-// The state of an Issue: whether it is open, its version, the pull requests
-// linked to it, and the requests to the user posted on it. The helper decides
-// neither the size nor the plan; that is for the Skill.
-export function computeIssueStatus(snapshot) {
-  const { events, records, diagnostics: initial } = readRecords(snapshot);
-  const diagnostics = [...initial];
+function issueQuestions(snapshot, records, events, diagnostics) {
   const unused = (record, problem) => {
     diagnostics.push({ event: record.event.id, problem, record: record.type });
     events.find(({ event }) => event.id === record.event.id).summary.used = false;
@@ -1386,7 +1401,7 @@ export function computeIssueStatus(snapshot) {
   // result replaces the previous one, retaining the event of each checked
   // item, once, even if the rest was declined. A refusal alone takes no
   // decision. Never replay a prefix of the history to infer an answer.
-  const plans = planComments(snapshot);
+  const plans = planComments(snapshot, events);
   const taken = new Map();
   const decisions = () => [...taken.values()].flat().sort(byTime).map((event) => ({ id: event.rest_id, body: event.body }));
   let version = snapshot.events_truncated ? null : versionOf(snapshot.issue, plans, []);
@@ -1404,11 +1419,20 @@ export function computeIssueStatus(snapshot) {
     // since may have changed the version that includes that decision.
     givenFor.set(data.request_id, data.head_sha === before ? version : null);
   });
-  readRecords(snapshot).questions = questions;
   const withoutBody = version && versionWithoutBody(snapshot.issue, plans, decisions());
   const userRequests = questions.states.map((request) => ({
     ...request, for_current_version: version !== null && givenFor.get(request.request_id) === version,
   }));
+  return { ...questions, states: userRequests, version, withoutBody };
+}
+
+// The state of an Issue: whether it is open, its version, the pull requests
+// linked to it, and the requests to the user posted on it. The helper decides
+// neither the size nor the plan; that is for the Skill.
+export function computeIssueStatus(snapshot) {
+  const { events, diagnostics: initial, questions } = readRecords(snapshot);
+  const diagnostics = [...initial];
+  const { states: userRequests, version, withoutBody } = questions;
 
   // A pull request is linked only when its body has a link record for this
   // Issue. Any other mention, as of a parent Epic, is listed and not used.

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 import { whyNotToAsk } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
-import { userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, PROJECT_CHAT, WORKFLOW } from "./review-lab.mjs";
 
@@ -46,6 +46,8 @@ test("an unlinked check cannot be sent twice after the reviewer loses permission
     const last = world.comments.at(-1);
     last.body += "\n訂正";
     world.edited.add(last.node_id);
+    stale(await send(), "before_review");
+    last.body += "\n" + last.body.split("\n").find(line => line.startsWith("<!-- coding-agent-request-id:"));
     stale(await send(), "before_review");
     assert.deepEqual([(await calls()).filter(c => c.args[0] === "exec").length, gh.posted.length], [2, 2]);
   });
@@ -163,5 +165,37 @@ test("a blocked review may resume its named workflow only", async () => {
     stale(await run(await request()), "before_review");
     await answers();
     assert.equal((await run(await request("code", { workflow_id: WORKFLOW }))).result, "posted");
+  });
+});
+
+test("a blocked check resumes only in its workflow, including when the code proof was lost", async () => {
+  await lab(async ({ answers, request, run, status, world, gh }) => {
+    await answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(world);
+    const ask = async (kind, workflow_id = WORKFLOW) => request(kind, { responds_to: (await status()).request.responds_to, workflow_id });
+    await answers("blocked", {}, "consistency-review");
+    const file = await ask("consistency");
+    assert.equal((await run(file, "consistency")).result, "posted");
+    assert.equal((await run(file, "consistency")).result, "duplicate");
+    stale(await run(await ask("consistency", WF2), "consistency"), "before_review");
+    assert.equal((await run(await ask("consistency"), "consistency")).result, "posted");
+
+    const fields = { head_sha: world.head };
+    world.comment(checkRequest("V1=not_checked", fields));
+    stale(await run(await ask("code")), "before_review");
+    world.comment(userResult("verification", { ...fields, checks: "V1=passed", verified_sha: world.head }));
+    const stopped = await status();
+    assert.equal(stopped.next, "user");
+    assert.equal(stopped.request.consistency, null);
+    assert.equal(stopped.request.code.resumable_workflow_id, WORKFLOW);
+    stale(await run(await ask("code", "new")), "before_review");
+    await answers();
+    const again = await run(await ask("code"));
+    assert.equal(again.result, "posted", JSON.stringify(again));
+    await answers("approved", {}, "consistency-review");
+    assert.equal((await run(await ask("consistency"), "consistency")).result, "posted");
+    assert.equal((await status()).next, "final_confirmation");
+    assert.equal(gh.posted.length, 5);
   });
 });

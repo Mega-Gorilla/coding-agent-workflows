@@ -289,11 +289,15 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
 
   // A stop raised by this answer applies to the next operation. Another
   // outstanding stop still applies to this one, even on a PR without links.
+  let resumingCheck;
   const stopped = (status, posted = null) => status.next === "user" && status.state_reasons.some((reason) => {
     if (reason === "review_blocked" && kind === "code") {
       return posted ? status.review.latest?.event !== posted : request.workflow_id !== status.request.code?.resumable_workflow_id;
     }
-    if (posted && reason === "consistency_blocked") return status.consistency.record?.event !== posted;
+    if (reason === "consistency_blocked") {
+      const event = status.consistency.record?.event;
+      return event !== posted && event !== resumingCheck;
+    }
     if (posted && reason === "consistency_needs_user_decision") {
       const pending = status.consistency.pending_decisions;
       return pending?.length !== 1 || pending[0] !== posted;
@@ -375,6 +379,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const read = () => readPullRequest(gh, fixed, { projectChat, search: choice, home });
     const initial = await read();
     const { snapshot, status } = initial;
+    // The Skill obtains explicit consent. Bind this retry to one stop,
+    // including when a lost code approval has to be obtained first.
+    const check = status.consistency.record;
+    if (status.state_reasons.includes("consistency_blocked") && request.workflow_id === check.workflow_id &&
+        (kind === "consistency" ? request.previous_review === check.event
+          : status.request.code?.resumable_workflow_id === check.workflow_id)) {
+      resumingCheck = check.event;
+    }
     if (kind === "consistency" && request.review_basis) approvedEvent = status.review.latest?.event;
     const early = await mismatch(initial, "before_review");
     if (early) {

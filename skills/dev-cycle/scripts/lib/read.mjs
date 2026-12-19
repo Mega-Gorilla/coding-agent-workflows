@@ -6,7 +6,7 @@ import { api, apiList } from "./gh.mjs";
 import { checkLinkedIssues } from "./basis.mjs";
 import { bridgeHome } from "./registry.mjs";
 import { ChangedWhileReadingError, collectAncestry, collectIssueSnapshot, collectSnapshot, collectVersion, issueFields, sameVersion } from "./snapshot.mjs";
-import { computeIssueStatus, computeStatus } from "./status.mjs";
+import { computeIssueStatus, computeStatus, readRecords } from "./status.mjs";
 
 // How many times the records are read again when the head, the base tip, or
 // the title or the body of the pull request changed during a read.
@@ -16,15 +16,12 @@ const READ_ATTEMPTS = 3;
 export async function readPullRequest(gh, fixed, { projectChat = { registered: false }, search = {}, home = bridgeHome() } = {}) {
   for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
     const snapshot = await collectSnapshot(gh, fixed);
-    const options = { ancestry: {}, projectChat, search };
-    let status = computeStatus(snapshot, options);
-    if (status.needs) {
-      for (const sha of status.needs.compare) {
-        options.ancestry[sha] = await collectAncestry(gh, snapshot, sha);
-      }
-      status = computeStatus(snapshot, options);
+    const { compare } = readRecords(snapshot).cleanup;
+    const ancestry = {};
+    if (snapshot.pr.state === "open" && compare) {
+      ancestry[compare] = await collectAncestry(gh, snapshot, compare);
     }
-    delete status.needs;
+    const status = computeStatus(snapshot, { ancestry, projectChat, search });
     const read = { snapshot, status };
     // The pull request is already fixed. Its linked Issues supply the
     // requirements and decisions, so no candidate lookup is needed.

@@ -186,21 +186,21 @@ export function requestFooter(body, plain, edited) {
   const lines = plain.split("\n");
   let end = body.trimEnd().split("\n").length - 1;
   if (edited) {
-    end = lines.findIndex((line) => ID_LINE.test(line.trimEnd()));
-    if (lines.slice(end + 1).some((line) => ID_LINE.test(line.trimEnd()))) end = -1;
+    const ids = lines.map((line) => ID_LINE.exec(line.trimEnd())?.[1]);
+    end = new Set(ids.filter(Boolean)).size === 1 ? ids.findIndex(Boolean) : -1;
     if (end >= 0) body = body.split("\n").slice(0, end + 1).join("\n");
   }
   const id = ID_LINE.exec(lines[end]?.trimEnd() ?? "")?.[1] ?? null;
   const basis = id && (/^<!-- coding-agent-review-basis:v1 ([a-f0-9]{64}) -->$/.exec(lines[end - 1])?.[1] ?? null);
-  const mapping = basis && /^<!-- coding-agent-reviewed-findings:v1 (.+) -->$/.exec(lines[end - 2]);
+  const mapping = id && /^<!-- coding-agent-reviewed-findings:v1 (.+) -->$/.exec(lines[end - (basis ? 2 : 1)]);
   const fragment = /^<!--[ \t]*coding-agent-(?:request-id|review-basis)\b/im.test(plain);
   return { id, basis, body, fragment, carried: mapping && carriedFindings(mapping[1]) || [] };
 }
 
-// Retain the mapping checked when a linked review carried findings into
-// another workflow. The following basis and ID lines stay in place.
+// Keep the checked mapping even without a linked Issue. The ID assigned
+// in another workflow does not identify the original finding on its own.
 export function carriedLine(request) {
-  if (!request.review_basis || !request.carried.length) return "";
+  if (!request.carried.length) return "";
   const fields = request.carried.map(({ id, event, from }) => `${id}=${event}/${from}`);
   return `<!-- coding-agent-reviewed-findings:v1 ${fields.join(",")} -->\n`;
 }

@@ -35,7 +35,7 @@ For either kind, when `status.request.review_basis` is present, add the line `re
 | ユーザーが確認した結果 | The results in `user_requests`, and the comments they name. One row for each thing in `verified` that the user checked, with the commit in `verified_sha`, or 「不明」 when it is `null`. Compare it with the HEAD of this request, also when the commit was never pushed: the reviewer may not have it. Then what you judged (What an answer covers, in the Skill). Name what was asked for and is not checked too. Leave the table out when the user checked nothing |
 | actual use | Facts only: where it runs, who uses it, what it is given, and your answers to the questions of earlier reviews. The reviewer needs them to tell a finding from a suggestion. Do not conclude from them yourself that a problem cannot happen |
 
-When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
+When the user explicitly resumes a `blocked` review, use `request.code.resumable_workflow_id` for code. For a blocked consistency check, use the same workflow and its latest `previous_review` from `request.consistency`. If code approval must be obtained again, use the resumable code workflow first. Do not reuse the original request.
 
 `target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.previous_review` names the newest code review on the pull request, or `none`, and `request.consistency.previous_review` the newest consistency check; copy them as they are.
 

@@ -49,10 +49,15 @@ async function reviewChanges({ status, snapshot }, home) {
   const accepted = new Set();
   // Resolving a wait allows a new review. It does not let the previous
   // review cover a decision made after it, even when there is no Issue.
-  const decisions = new Set(status.user_requests.filter((item) =>
-    (item.answer_kind === "criteria_change" || (item.required && !["verification", "operation"].includes(item.answer_kind))) &&
-    ["answered", "withdrawn"].includes(item.state)
-  ).map((item) => item.result_event));
+  const decisions = new Set();
+  for (const item of status.user_requests) {
+    if (item.required) decisions.add(item.request_event);
+    if (item.state === "withdrawn" || (item.state === "answered" &&
+        (item.answer_kind === "criteria_change" || (item.required && !["verification", "operation"].includes(item.answer_kind))))) {
+      decisions.add(item.result_event);
+    }
+  }
+  let awaitingDecision = false;
   const unplaced = new Set(unverified.map(({ event }) => event.id));
   for (const { event, summary, markers } of events) {
     if (decisions.has(event.id)) {
@@ -63,10 +68,11 @@ async function reviewChanges({ status, snapshot }, home) {
     const { id, body, basis, fragment } = footers.get(event.id);
     const code = summary.records.includes("review");
     const check = summary.records.includes("consistency-review");
-    // A malformed header alone cannot establish which review it displaced.
-    const single = markers.length === 1 && markers[0].valid;
+    // Only the original request can establish the kind after an edit.
+    const single = event.edited === false && markers.length === 1 && markers[0].valid;
     const kind = displaced.get(event.id) ?? (!single || code === check ? null : code ? "code" : "consistency");
     if (summary.used && kind) {
+      if (awaitingDecision) superseded.add(event.id);
       // A different code review already retired its predecessor's check.
       // Its verified handoff remains part of that earlier history.
       if (kind === "code") previous.delete("consistency");
@@ -74,16 +80,22 @@ async function reviewChanges({ status, snapshot }, home) {
       later.delete(kind);
       if (!basis) accepted.add(event.id);
     }
+    if (status.consistency.pending_decisions?.includes(event.id)) awaitingDecision = true;
     if (id && seen.has(id)) continue;
     if (id && (summary.used || displaced.has(event.id))) seen.add(id);
     if (!summary.trusted) {
       // Before the first review there is no approval to displace. After
       // it, an unmatched ID may have lost its target, on old clients too.
       // Only a known replay can be ruled out by its ID alone.
-      const edited = event.edited !== false && (code || check || fragment);
+      // Before the first review, an unmatched ID may just be a copy
+      // from another PR. There is no decision to invalidate yet.
+      const edited = previous.size > 0 && event.edited !== false && (code || check || fragment);
       const answer = id && (code || check || basis) && (previous.size > 0 ||
         (basis && kind && await sentBefore(home, snapshot, kind, { ...event, body })));
-      if (!edited && !answer && !displaced.has(event.id)) {
+      // Outside decisions have no helper ID. Lost permission makes one
+      // unusable, not evidence that it never displaced an earlier approval.
+      const outside = !id && single && (code || check) && !summary.reasons.includes("bot") && previous.size;
+      if (!edited && !answer && !outside && !displaced.has(event.id)) {
         // An unplaced complete footer can still prevent a duplicate send.
         if (id && basis && !kind) prior.push(event.id);
         continue;
@@ -308,9 +320,13 @@ function reviewsForChecks(events, checked) {
 
 // A later approval can omit findings resolved earlier. Replay the evidence
 // for each one so losing an intermediate resolution restores its source.
-async function retainOpen(home, read, kind, latest, checked, reviews, changes) {
+async function retainOpen(home, read, kind, latestEvent, checked, reviews, changes, unlinked) {
+  // Older unlinked answers did not record renumbering. Keep computeStatus's
+  // attribution and add only sources whose resolution has lost effect.
+  if (unlinked && !changes.superseded.size) return { missing: false };
   const type = kind === "code" ? "review" : "consistency-review";
   const open = new Map();
+  const restored = new Set();
   for (const { data, event, request_id, carried: mapping } of reviewHistory(read.snapshot, type).reverse()) {
     const { workflow_id } = data;
     const findings = parseStatusList(data.finding_statuses);
@@ -322,28 +338,36 @@ async function retainOpen(home, read, kind, latest, checked, reviews, changes) {
       status: previous ? { review: { latest: { event: previous } } } : read.status,
       conditions: read.conditions && { terms: read.conditions.termsAt(data.head_sha) },
     };
-    const proved = !changes.superseded.has(event.id) && request_id && (!reviews || previous) && await verified(home, atCheck, event, kind);
-    if (proved) {
-      checked.add(event.id);
-      // Remove only the sources explicitly carried by this verified
-      // answer. Its own open findings are added below under their new IDs.
-      const carried = new Set(mapping?.map((item) => item.event + "/" + item.from));
+    const superseded = changes.superseded.has(event.id);
+    const proved = unlinked ? checked.has(event.id)
+      : !superseded && request_id && (!reviews || previous) && await verified(home, atCheck, event, kind);
+    if (proved) checked.add(event.id);
+    if (mapping?.length && (proved || superseded)) {
+      // Only a confirmed answer can replace these sources with its own IDs.
+      const named = new Set(findings.map((item) => item.id));
+      const carried = new Set(mapping.filter((item) => named.has(item.id)).map((item) => item.event + "/" + item.from));
       for (const [source, item] of open) {
-        if (carried.has(item.event + "/" + item.id)) open.delete(source);
+        if (!carried.has(item.event + "/" + item.id)) continue;
+        if (proved) open.delete(source);
+        else restored.add(item);
       }
     }
     for (const { id, status } of findings) {
       if (status === "open") open.set(key(id), { id, event: event.id, workflow_id });
       else if (proved) open.delete(key(id));
+      else if (superseded && open.has(key(id))) restored.add(open.get(key(id)));
     }
   }
   const fields = read.status.request[kind];
   if (!fields) return { missing: false };
   const carried = new Map(fields.carried.map((item) => [item.workflow_id + "/" + item.id, item]));
+  let missing = false;
   for (const [key, item] of open) {
-    if (item.event !== latest.event || item.workflow_id !== fields.workflow_id) carried.set(key, item);
+    if (unlinked && !restored.has(item)) continue;
+    if (item.event !== latestEvent) missing = true;
+    if (item.event !== latestEvent || item.workflow_id !== fields.workflow_id) carried.set(key, item);
   }
-  return { carried: [...carried.values()], missing: [...open.values()].some((item) => item.event !== latest.event) };
+  return { carried: [...carried.values()], missing };
 }
 
 export async function checkLinkedIssues(read, readIssue, home) {
@@ -364,16 +388,15 @@ export async function checkLinkedIssues(read, readIssue, home) {
     const side = kind === "code" ? review : consistency;
     const proof = current ? await latestProof(home, snapshot, kind) : null;
     const unplaced = side.unverified_answers.length > 0 || changes.later.has(kind);
-    if (!record) return !unplaced && (!current || kind === "code" || proof === unused);
+    // A trusted reply can select a workflow whose review lost permission.
+    // Its next request still has to carry findings from earlier workflows.
+    const basis = record && readRecords(snapshot).footers.get(record.event).basis;
+    const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
+    const { carried, missing } = await retainOpen(home, read, kind, record?.event, checked, reviews, changes, current === undefined && !basis);
+    if (carried) status.request[kind].carried = carried;
+    if (!record) return !unplaced && !missing && (!current || kind === "code" || proof === unused);
     const event = snapshot.events.find((item) => item.id === record.event);
     const later = unplaced || (current && proof !== confirmed(event));
-    const { basis } = readRecords(snapshot).footers.get(event.id);
-    const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
-    // Only linked reviews persist a handoff map. For other reviews keep
-    // the findings already attributed to their workflows by computeStatus.
-    const { carried, missing } = current === undefined && !basis ? { missing: false }
-      : await retainOpen(home, read, kind, record, checked, reviews, changes);
-    if (carried) status.request[kind].carried = carried;
     // A historical handoff can still count after its approval expires.
     const followsCurrent = !reviews || reviews.get(record.event) === review.latest?.event;
     if (!later && !missing && followsCurrent && checked.has(record.event) && (!current || current.termsAt(record.head_sha) === current.terms)) {
@@ -402,7 +425,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
   // historical evidence as the open findings.
   if (current !== undefined || changes.superseded.size) updateReviewCounters(snapshot, status, checked);
   const blocked = status.blocked_targets;
-  if (!blocked && code && check) return;
+  if (!blocked && code && check && !consistency.pending_decisions?.length) return;
 
   reports.outdated.push(...reports.current);
   reports.current = [];
@@ -410,6 +433,10 @@ export async function checkLinkedIssues(read, readIssue, home) {
   if (!code || blocked) {
     reports.basis.review_event = null;
     status.request.consistency = null;
+  }
+  if (!status.request.consistency && status.request.code && status.state_reasons.includes("consistency_blocked") &&
+      review.latest?.workflow_id === consistency.record.workflow_id) {
+    status.request.code.resumable_workflow_id = consistency.record.workflow_id;
   }
   if (current !== undefined || status.next === "consistency" || status.next === "final_confirmation") {
     status.ready_if_consistency_is_skipped = false;

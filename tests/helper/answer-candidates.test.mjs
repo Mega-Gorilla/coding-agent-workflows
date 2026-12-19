@@ -18,6 +18,37 @@ async function statusOf(comments, withIssue, issueComments = []) {
 }
 
 for (const withIssue of [false, true]) {
+  test(`a missing request in another workflow leaves its refusal separate from the answer (linked: ${withIssue})`, async () => {
+    const ask = userRequest("waiting");
+    const answer = userResult("decision");
+    const refusal = userResult("decision", { workflow_id: WF2, state: "declined" });
+    for (const history of [[ask, answer, refusal], [ask, refusal, answer]]) {
+      const held = await statusOf(history, withIssue);
+      assert.equal(held.next, "user");
+      assert.deepEqual(held.user_requests.map(({ state, result_event }) => [state, result_event]),
+        [["answered", `issue_comment:${100 + history.indexOf(answer)}`]]);
+      assert.deepEqual(held.blocked_targets[0].events, [`issue_comment:${100 + history.indexOf(refusal)}`]);
+    }
+    const optional = userResult("decision", { workflow_id: WF2, state: "declined", required: "no" });
+    assert.equal((await statusOf([ask, answer, optional], withIssue)).next, "review");
+  });
+
+  test(`an Issue version cannot release a refusal on a PR, but a different commit can (linked: ${withIssue})`, async () => {
+    const wrong = { head_sha: "sha256:" + "0".repeat(64) };
+    const posts = [userRequest("waiting"), userResult("decision", { state: "declined" })];
+    for (const state of ["answered", "withdrawn"]) {
+      const history = [...posts, userResult("decision", { ...wrong, state })];
+      const held = await statusOf(history, withIssue);
+      assert.deepEqual([held.next, held.user_requests[0].state, held.user_requests[0].result_event],
+        ["user", "declined", "issue_comment:101"]);
+      assert.equal(held.events[2].used, false);
+      const resumed = await statusOf([...history, userResult("decision", { head_sha: OLD })], withIssue);
+      assert.deepEqual([resumed.next, resumed.user_requests[0].result_head_sha], ["review", OLD]);
+    }
+    const misplaced = await statusOf([userRequest("waiting", wrong), userResult("decision")], withIssue);
+    assert.deepEqual([misplaced.next, misplaced.user_requests], ["user", []]);
+  });
+
   test(`revoking the optional F2 requester leaves F1 declined until it is answered (linked: ${withIssue})`, async () => {
     const required = { items: "F1" };
     const other = { workflow_id: WF2, required: "no", items: "F2" };
@@ -56,6 +87,26 @@ for (const withIssue of [false, true]) {
     }
   });
 }
+
+test("replaying a conflicting request before or after its correction still leaves one correction", async () => {
+  for (const where of ["unlinked", "linked", "issue"]) {
+    const read = (history) => where === "issue" ? statusOf([], true, history) : statusOf(history, where === "linked");
+    const fields = where === "issue" ? { head_sha: "sha256:" + "0".repeat(64), workflow_id: "none" } : {};
+    const first = { ...fields, items: "F1" };
+    const second = { ...fields, items: "F2" };
+    const repeat = userRequest("waiting", second);
+    const fix = (request_id) => [userRequest("waiting", { ...second, request_id }), userResult("decision", { ...second, request_id })];
+    const history = [userRequest("waiting", first), userResult("decision", first), repeat,
+      userResult("decision", { ...second, state: "declined" }), ...fix(WF2)];
+    assert.equal((await read(history.slice(0, -1))).next, "user");
+    for (const at of [3, 4, 5, 6]) {
+      const replay = history.toSpliced(at, 0, repeat);
+      assert.equal((await read(replay)).next, "review", `${where} at ${at}`);
+    }
+    assert.equal((await read([...history, repeat, ...fix(WF)])).next, "user");
+    assert.equal((await read([...history, repeat + "\nOther instructions"])).next, "user");
+  }
+});
 
 test("a malformed question can be corrected in place of the same operation only", async () => {
   const ask = (action) => checkRequest("V1=not_checked") + "\nV1: " + action;

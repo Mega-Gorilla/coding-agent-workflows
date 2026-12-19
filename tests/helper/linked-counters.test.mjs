@@ -1,10 +1,63 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { computeStatus, updateReviewCounters } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { carriedLine, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { BASE, checkRequest, consistency, followup, HEAD, MERGE_BASE, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
+
+test("a reply to a revoked review can select a workflow without a review of its own", async () => {
+  const data = snapshot([
+    review("changes_requested", "F1=open"),
+    followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }),
+    review("approved", "F1=resolved"),
+    { author: "outsider", body: review("changes_requested", "F2=open", { workflow_id: WF2 }) },
+    followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD, workflow_id: WF2 }),
+  ]);
+  const status = computeStatus(data);
+  await checkLinkedIssues({ snapshot: data, status });
+  assert.deepEqual([status.next, status.review.latest, status.request.code.workflow_id], ["review", null, WF2]);
+  assert.deepEqual(status.request.code.carried, [{ id: "F1", event: "issue_comment:100", workflow_id: WORKFLOW }]);
+});
+
+test("an unlinked review must carry a reopened finding from its original post until an explicit handoff", async () => {
+  await lab(async ({ world, status, calls, gh, request, answers, run }) => {
+    const decide = (decision, findings, workflow_id = WORKFLOW) =>
+      world.comment(review(decision, findings, { workflow_id, head_sha: world.head }, { mergeBase: world.base }));
+    const first = decide("changes_requested", "F1=open");
+    world.comment(followup("not_applied", "F1=not_applied", { reviewed_head_sha: world.head, result_head_sha: world.head }));
+    decide("approved", "F1=resolved");
+    assert.deepEqual((await status()).request.code.carried, []);
+    const damaged = decide("changes_requested", "F2=open", "44444444-4444-4444-8444-444444444444");
+    world.edited.add(damaged.node_id);
+    const source = { id: "F1", event: `issue_comment:${first.id}`, workflow_id: WORKFLOW };
+    const seen = await status();
+    assert.deepEqual([seen.next, seen.review.findings[0].status, seen.review.findings[0].followup], ["review", "open", "not_applied"]);
+    assert.deepEqual(seen.request.code.carried, [source]);
+    const fields = { responds_to: seen.request.responds_to, outside_decision: seen.request.outside_decision };
+    const missing = await run(await request("code", fields));
+    assert.deepEqual([missing.result, missing.reason, missing.stage], ["stale", "carried_findings_changed", "before_review"]);
+    assert.deepEqual([await calls(), gh.posted], [[], []]);
+
+    // The same number in another workflow cannot stand in for this source.
+    decide("approved", "F1=resolved", "33333333-3333-4333-8333-333333333333");
+    const later = await status();
+    assert.deepEqual([later.next, later.request.code.carried], ["review", [source]]);
+    const file = await request("code", { responds_to: later.request.responds_to, carried_findings: `F7=${source.event}/F1` });
+    await answers("approved", { workflow_id: WF2 });
+    const omitted = await run(file);
+    assert.deepEqual([omitted.result, omitted.reason, gh.posted.length], ["invalid_output", "open_finding_not_named", 0], omitted.detail);
+    await answers("changes_requested", { workflow_id: WF2, finding_statuses: "F7=open" });
+    assert.equal((await run(file)).result, "posted");
+    const fresh = await status();
+    assert.deepEqual([fresh.request.code.carried, fresh.review.findings[0].unchanged_dispute_rounds], [[], 1]);
+    await answers("approved", { workflow_id: WF2, finding_statuses: "F7=resolved" });
+    assert.equal((await run(await request("code", { workflow_id: WF2, responds_to: fresh.request.responds_to }))).result, "posted");
+    const resolved = await status();
+    assert.deepEqual([resolved.next, resolved.request.code.carried, gh.posted.length], ["cleanup", [], 2]);
+  });
+});
 
 test("a historical resolution in a request for changes ends the dispute only when verified", () => {
   const open = review("changes_requested", "F1=open");

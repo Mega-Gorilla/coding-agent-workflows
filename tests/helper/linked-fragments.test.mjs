@@ -3,7 +3,7 @@ import { cp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { finalReport, followup, WF2 } from "./fixtures.mjs";
+import { finalReport, followup, review, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
@@ -112,7 +112,7 @@ for (const kind of ["code", "consistency"]) {
   });
 }
 
-for (const damage of ["footer only", "wrong kind"]) {
+for (const damage of ["footer only", "wrong kind", "valid code record"]) {
   test(`a damaged check from another home cannot be skipped after a new code approval (${damage})`, async () => {
     await lab(async (context) => {
       const { world } = context;
@@ -132,9 +132,13 @@ for (const damage of ["footer only", "wrong kind"]) {
       assert.equal((await run(await request("consistency"), "consistency", { home })).result, "posted");
       const event = world.comments.at(-1);
       world.edited.add(event.node_id);
-      event.body = damage === "footer only"
-        ? event.body.slice(event.body.indexOf("<!-- coding-agent-review-basis:"))
-        : event.body.replace("coding-agent-consistency-review:", "coding-agent-review:");
+      const footer = event.body.slice(event.body.indexOf("<!-- coding-agent-review-basis:"));
+      if (damage === "footer only") event.body = footer;
+      if (damage === "wrong kind") event.body = event.body.replace("coding-agent-consistency-review:", "coding-agent-review:");
+      if (damage === "valid code record") {
+        event.body = review("changes_requested", "F1=open", { head_sha: world.head, workflow_id: WORKFLOW },
+          { mergeBase: world.mergeBaseOf(world.base, world.head) }) + "\n" + footer;
+      }
       assert.equal((await read()).next, "review");
 
       await context.answers("approved", { workflow_id: WF2 });
@@ -182,7 +186,9 @@ for (const kind of ["code", "consistency"]) {
         const before = [await starts(), context.gh.posted.length];
         stale(await run(original, kind), "before_review");
         assert.deepEqual([await starts(), context.gh.posted.length], before);
-        const unknown = loss === "record" || loss === "both";
+        // A trailing note preserves the verifiable ID and its original
+        // basis. Removing that basis leaves only an editable kind.
+        const unknown = loss !== "trailing correction";
         assert.equal((await read()).next, code || unknown ? "review" : "consistency");
         if (!code && unknown) {
           await context.answers("approved", { workflow_id: WF2 });

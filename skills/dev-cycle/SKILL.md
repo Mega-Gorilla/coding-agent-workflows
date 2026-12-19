@@ -335,6 +335,10 @@ When a choice comes up on the way, such as how to fix a finding, find out before
 
 ## Stop
 
+Keep each unresolved reason separate. A valid answer in one workflow does not discharge a missing mandatory refusal in another. A later required check invalidates an earlier approval even when it passes or is withdrawn. Keep the result and verified SHA, then request the affected reviews again. A pending consistency decision also prevents using later resolutions and final material.
+
+After explicit permission to resume a blocked consistency check, use the latest `request.consistency` in that workflow. If the code approval lost its proof, first use `request.code.resumable_workflow_id` for the new code review in that workflow. Check the latest stop and all other reasons again. Never apply this retry to `needs_user_decision`.
+
 Stop on any of the conditions above, when a decision belongs to the user, or after 30 reviews, code and consistency together, in one invocation. Report the state, the reason, what the user needs to decide, and that `/dev-cycle <target>` resumes from the GitHub records.
 
 Open that report with what the user has to decide or do and what you recommend, and close it with one short question. Do not explain the choices twice, and do not ask the user for anything you can check yourself. In a dedicated session, when the stop waits for a request that has a record, ask nothing: close with the link to the request, which the session that started it puts to the user (Who asks).
