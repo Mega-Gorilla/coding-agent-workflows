@@ -3,7 +3,7 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
+import { isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, requestText, statedMergeBase } from "./markers.mjs";
 import { KINDS, originalFooter, postedBasis, postedCarried, postedRequestId, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
@@ -104,10 +104,12 @@ export function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body, priorTargets = []) {
+function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [], alternateBase } = {}) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
-  const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
+  const mergeBases = kind === "code"
+    ? [...new Set([statedMergeBase(body, marker.data.head_sha), alternateBase].filter(Boolean))]
+    : [null];
   const reviewBasis = postedBasis(body);
   const idsFor = (responds_to) => workflows.flatMap((workflow) => {
     const fields = {
@@ -119,16 +121,10 @@ function possibleRequestIds(snapshot, marker, before, body, priorTargets = []) {
       workflow_id: workflow,
       responds_to,
     };
-    if (reviewBasis) {
-      if (kind === "code" && mergeBase === null) return [];
-      return [requestId({ ...fields, review_basis: reviewBasis, outside_decision: before.outside_decision,
-        merge_base_sha: mergeBase, previous_review: kind === "code" ? before.previous_review : before.previous_check })];
-    }
-    const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
-    if (kind === "consistency") {
-      return [requestId({ ...fields, outside_decision: before.outside_decision, previous_review: before.previous_check }), ...ids];
-    }
-    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
+    const ids = mergeBases.map((merge_base_sha) => requestId({ ...fields, review_basis: reviewBasis,
+      outside_decision: before.outside_decision, merge_base_sha,
+      previous_review: kind === "code" ? before.previous_review : before.previous_check }));
+    return reviewBasis ? ids : [...ids, requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
   });
   return [before.responds_to, ...priorTargets].flatMap(idsFor);
 }
@@ -207,8 +203,11 @@ function readRecords(snapshot) {
       const original = event.edited === false ? event.body : originalFooter(event.body);
       const id = postedRequestId(original);
       if (id !== null && !answered.has(id)) {
+        // An edit can remove or replace the range. Try today's merge base
+        // only here, and only if the entire request ID still matches.
+        const alternateBase = event.edited === false ? null : snapshot.merge_base_sha;
         const match = markers.find((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
-          possibleRequestIds(snapshot, marker, before, original, priorTargets).includes(id));
+          possibleRequestIds(snapshot, marker, before, original, { priorTargets, alternateBase }).includes(id));
         if (match) displaced.set(event.id, KIND_OF_RECORD[match.type]);
       } else if (id === null && markers.length === 1 && markers[0].valid && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
         displaced.set(event.id, KIND_OF_RECORD[markers[0].type]);
@@ -691,6 +690,17 @@ function verifiedBy({ request, result, checked }, head) {
   return answered ? [entry(null, null, result)] : [];
 }
 
+// These fields are repeated by the answer, even after a change of head.
+export function requestSubject(data) {
+  return JSON.stringify([data.workflow_id, data.required, data.items?.split(",").sort(), checksOf({ data }).map(({ id }) => id).sort()]);
+}
+
+// Check numbers start over in every request. For a retransmission or a
+// correction with a new ID the instructions themselves must also match.
+export function requestTarget(data, body) {
+  return JSON.stringify([requestSubject(data), data.head_sha, data.consistency_event, requestText(body)]);
+}
+
 // Requests to the user. A result is a later record with the same request id
 // that repeats what was asked: a result about something else answers
 // nothing. The head may have moved on since, which `head_moved_since_result`
@@ -698,7 +708,6 @@ function verifiedBy({ request, result, checked }, head) {
 // something the request names, the request is `partial`, and goes on waiting
 // for the rest. `head` is null on an Issue.
 function userRequestStates(requestRecords, diagnostics, head = null) {
-  const subject = (record) => [record.data.workflow_id, record.data.required, ...record.data.items.split(",").sort(), ...checksOf(record).map(({ id }) => id).sort()].join(" ");
   const requests = new Map();
   for (const record of requestRecords) {
     const id = record.data.request_id;
@@ -710,7 +719,7 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
       }
     } else if (!requests.has(id)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_without_request" });
-    } else if (subject(record) !== subject(requests.get(id).request)) {
+    } else if (requestSubject(record.data) !== requestSubject(requests.get(id).request.data)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_mismatch" });
     } else {
       const entry = requests.get(id);
@@ -900,8 +909,12 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
     const origins = new Map();
     for (const record of requestRecords) {
       const { state, request_id } = record.data;
-      // A result cannot identify which request it answers if the ID was reused.
-      if (state === "waiting") origins.set(request_id, origins.has(request_id) ? null : record);
+      if (state !== "waiting") continue;
+      const first = origins.get(request_id);
+      if (first === undefined) origins.set(request_id, record);
+      else if (first && requestTarget(first.data, first.event.body) !== requestTarget(record.data, record.event.body)) {
+        origins.set(request_id, null);
+      }
     }
     const settled = userRequests.some((request) => {
       const origin = origins.get(request.request_id);

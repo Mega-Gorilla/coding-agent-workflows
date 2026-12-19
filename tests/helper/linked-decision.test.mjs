@@ -86,6 +86,10 @@ test("only a decision or its withdrawal for this particular check clears its sto
     assert.ok(state.state_reasons.includes("consistency_needs_user_decision"));
   }
   const withdrawn = read(waiting, userResult("criteria_change", { state: "withdrawn" }));
+  const original = "Keep the API?\n" + waiting;
+  assert.equal(read(original, original, answered).next, "consistency");
+  assert.equal(read(original, "Change the API?\n" + waiting, answered).next, "user");
+  assert.equal(read(original, "Change the API?\n" + waiting, original, answered).next, "user");
   assert.deepEqual([withdrawn.next, withdrawn.state_reasons], ["consistency", ["consistency_decision_answered"]]);
   assert.equal(read(waiting, userRequest("waiting"), answered).next, "user");
   assert.equal(read(waiting, answered, userResult("operation")).next, "user");

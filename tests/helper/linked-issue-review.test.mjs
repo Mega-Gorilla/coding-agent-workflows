@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { displacedAnswers } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { displacedAnswers, usedRecords } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { BASE, consistency, finalReport, HEAD, MERGE_BASE, review, snapshot, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
@@ -202,6 +202,45 @@ test("a reviewer who lost push permission cannot approve, even with a matching r
   });
 });
 
+test("removing the ranges from a later review in another home cannot revive a final report", async () => {
+  await lab(async (context) => {
+    const { world } = context;
+    const { read, request, run } = await linked(context);
+    await context.answers();
+    const approved = await run(await request());
+    assert.equal(approved.result, "posted");
+    clean(world);
+    await context.answers("approved", {}, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    const report = `issue_comment:${world.comment(finalReport((await read()).final_reports.basis)).id}`;
+    assert.deepEqual((await read()).final_reports.current, [report]);
+
+    const home = join(context.directory, "other-home");
+    const other = () => read(7, home);
+    const { review_basis, responds_to, outside_decision, code: { workflow_id, previous_review } } = (await other()).request;
+    const file = await context.request("code", { review_basis, responds_to, outside_decision, workflow_id, previous_review });
+    await context.answers("changes_requested", { workflow_id: WF2, finding_statuses: "F1=open,F2=open" });
+    const later = await run(file, "code", { home });
+    assert.equal(later.result, "posted", later.reason);
+    assert.deepEqual([(await read()).next, (await other()).next], ["followup", "followup"]);
+
+    const answer = world.comments.at(-1);
+    world.edited.add(answer.node_id);
+    for (const line of [/^- PR 全体の差分: .*\n/m, /^- 読んだ差分: .*\n/m]) {
+      assert.match(answer.body, line);
+      answer.body = answer.body.replace(line, "");
+      for (const seen of [await read(), await other()]) {
+        assert.deepEqual([seen.next, seen.consistency.valid, seen.request.consistency], ["review", false, null]);
+        assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+        assert.ok(seen.review.unverified_answers.includes(approved.comment.id));
+        assert.equal(seen.events.find((item) => item.id === later.comment.id).used, false);
+      }
+    }
+    world.comment("Please review the changes again.");
+    assert.equal((await read()).next, "review");
+  });
+});
+
 async function withOlder(t, exercise) {
   const revision = "09de9a434712c58aa361c3df22d01a2884f6310e";
   const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -248,6 +287,7 @@ test("0.18.0 cannot accept a new approval, and the new reader cannot reuse the o
 
 for (const [change, approval] of [
   ["edited answer", true],
+  ["missing PR range", true],
   ["malformed answer", true],
   ["second marker", true],
   ["revoked author", false],
@@ -280,6 +320,7 @@ for (const [change, approval] of [
       assert.equal((await read()).review.latest.event, last.comment.id);
       if (approval && !both) {
         const answer = world.comments.at(-1);
+        if (change === "missing PR range") answer.body = answer.body.replace(/^- PR 全体の差分: .*\n/m, "");
         if (change === "malformed answer") answer.body = answer.body.replace("F1=open,F2=open", "F1=open, F2=open");
         if (change === "second marker") {
           const footer = requestIdLine(last.request_id);
@@ -319,6 +360,27 @@ for (const [change, approval] of [
     });
   });
 }
+
+test("a missing range can only invalidate a decision for a matching PR, version and history", () => {
+  const fields = {
+    repository: REPOSITORY, number: 7, kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE,
+    workflow_id: "new", responds_to: "none", previous_review: "none", outside_decision: "none", review_basis: "1".repeat(64),
+  };
+  const answer = (changes, mergeBase = null) => {
+    const approval = review("approved", "F1=resolved", {}, { mergeBase });
+    const id = requestId({ ...fields, ...changes });
+    return `${approval}\n<!-- coding-agent-review-basis:v1 ${fields.review_basis} -->\n${requestIdLine(id)}`;
+  };
+  assert.equal(usedRecords(snapshot([answer({}, MERGE_BASE)])).length, 1);
+  for (const body of [answer({}), answer({}, BASE)]) {
+    assert.deepEqual(usedRecords(snapshot([body])), []);
+    assert.equal(displacedAnswers(snapshot([{ body, edited: true }])).get("issue_comment:100"), "code");
+    assert.equal(displacedAnswers(snapshot([{ body, edited: true }], { merge_base_sha: null })).size, 0);
+  }
+  for (const change of [{ number: 8 }, { head_sha: BASE }, { merge_base_sha: BASE }, { previous_review: "issue_comment:99" }]) {
+    assert.equal(displacedAnswers(snapshot([{ body: answer(change), edited: true }])).size, 0);
+  }
+});
 
 test("an edited or revoked target stops being a candidate at the next trusted request", () => {
   const id = requestId({

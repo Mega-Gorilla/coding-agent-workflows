@@ -40,6 +40,8 @@ test("reusing an answered Issue request ID for a different finding suspends the 
     stale(await run(check, "consistency"), "before_review");
     assert.deepEqual([await starts(), context.gh.posted.length], [2, 2]);
 
+    comment(userResult("decision", second));
+    assert.equal((await read()).next, "user");
     const corrected = { ...second, request_id: WF2 };
     comment(userRequest("waiting", corrected));
     assert.equal((await read()).next, "user");
@@ -81,6 +83,55 @@ test("a repeated request must refer to the same target, requirement and checks",
     world.comment(userRequest("waiting", { ...first, request_id: WF2, required: "no" }));
     assert.ok((await read()).request.review_basis);
     world.comment(userRequest("waiting", { ...first, request_id: WF2 }));
+    assert.equal((await read()).request.review_basis, null);
+  });
+});
+
+test("repeating a check number with new instructions cannot reuse a verified report", async () => {
+  await lab(async (context) => {
+    const project = await linked(context);
+    const { world } = context;
+    const { read, run } = project;
+    const fields = { head_sha: world.head, workflow_id: "none" };
+    const check = (text, extra) => checkRequest("V1=not_checked", { ...fields, ...extra }) + "\nV1: " + text;
+    const answer = (extra) => userResult("verification", { ...fields, checks: "V1=passed", verified_sha: world.head, ...extra });
+    world.comment(check("login"));
+    world.comment(answer());
+    const file = await prepareCheck(context, project);
+    assert.equal((await run(file, "consistency")).result, "posted");
+    const report = world.comment(finalReport((await read()).final_reports.basis));
+    world.comment(check("login"));
+    assert.deepEqual((await read()).final_reports.current, [`issue_comment:${report.id}`]);
+    world.comment(check("logout"));
+    const held = await read();
+    assert.deepEqual([held.next, held.request.review_basis, held.final_reports.current], ["user", null, []]);
+    world.comment(check("logout", { request_id: WF2 }));
+    assert.equal((await read()).next, "user");
+    world.comment(answer({ request_id: WF2 }));
+    assert.equal((await read()).next, "review");
+  });
+});
+
+test("only the corrected request and answer for the same collision can clear an unmatched refusal", async () => {
+  await lab(async (context) => {
+    const { read, comment, comments } = await linked(context);
+    const first = { workflow_id: "none", head_sha: (await read(45)).target.issue_version, items: "F1" };
+    const other = { ...first, items: "F2" };
+    comment(userRequest("waiting", first));
+    comment(userRequest("waiting", other));
+    comment(userResult("decision", { ...other, state: "declined" }));
+    comment(userResult("decision", first));
+    const lost = comments[1].node_id;
+    context.world.edited.add(lost);
+    assert.equal((await read()).request.review_basis, null);
+    context.world.edited.delete(lost);
+    assert.equal((await read()).request.review_basis, null);
+    const corrected = { ...other, request_id: WF2 };
+    comment(userRequest("waiting", corrected));
+    assert.equal((await read()).request.review_basis, null);
+    comment(userResult("decision", corrected));
+    assert.equal((await read()).next, "review");
+    context.world.edited.add(lost);
     assert.equal((await read()).request.review_basis, null);
   });
 });

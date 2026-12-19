@@ -491,6 +491,16 @@ export function statedMergeBase(body, headSha) {
 
 const MARKER =/^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n-->[ \t]*$/gm;
 
+// For a valid request, compare the instructions outside its marker, including
+// any fenced examples. withoutFences preserves line numbers, not offsets.
+export function requestText(body) {
+  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  const plain = withoutFences(lines.join("\n"));
+  const [marker] = plain.matchAll(MARKER);
+  lines.splice(plain.slice(0, marker.index).split("\n").length - 1, marker[0].split("\n").length);
+  return lines.join("\n").trim();
+}
+
 // Returns every record found in a comment body:
 // { type, version, known, valid, errors, data }.
 export function parseMarkers(body) {

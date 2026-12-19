@@ -5,14 +5,9 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
 import { originalFooter, postedBasis, postedCarried, postedRequestId } from "./request.mjs";
-import { displacedAnswers, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
+import { displacedAnswers, requestSubject, requestTarget, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-
-// Compare waiting records only. A result may be posted on another head.
-function requestTarget({ workflow_id, head_sha, consistency_event, required, items, checks = "none" }) {
-  return JSON.stringify([workflow_id, head_sha, consistency_event, required, items.split(",").sort(), checks.split(",").sort()]);
-}
 
 // An explicit PR settles the selection among several PRs. It never
 // settles a required question, even on a closed Issue.
@@ -24,27 +19,36 @@ function incomplete({ status, snapshot }) {
   const unmatched = new Set(status.diagnostics
     .filter(({ problem }) => ["repeated_user_request", "user_request_result_without_request", "user_request_result_mismatch"].includes(problem))
     .map(({ event }) => event));
-  const requests = new Map(status.user_requests.map((item) => [item.request_id, item]));
   const order = new Map(status.events.map((event, index) => [event.id, index]));
   const bodies = new Map(snapshot.events.map((event) => [event.id, event.body]));
+  const requests = new Map(status.user_requests.map((item) => {
+    const body = bodies.get(item.request_event);
+    const { data } = parseMarkers(body)[0];
+    return [item.request_id, { ...item, subject: requestSubject(data), target: requestTarget(data, body) }];
+  }));
+  const corrections = new Map();
   return status.events.some((event, index) => {
     if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) return true;
     if (!event.trusted || !event.records.includes("user-request") || (event.used && !unmatched.has(event.id))) return false;
     return parseMarkers(bodies.get(event.id)).some(({ type, data }) => {
       if (type !== "user-request") return false;
+      let request = requests.get(data.request_id);
+      const subject = requestSubject(data);
+      const key = JSON.stringify([data.request_id, subject]);
       if (event.used && data.state === "waiting") {
-        // Ignore a retransmission. A different target needs a later,
-        // accepted request under its own ID, subject to the usual stop.
-        const target = requestTarget(data);
-        return !status.user_requests.some(({ request_id, request_event }) =>
-          (request_id === data.request_id || order.get(request_event) > index) &&
-          requestTarget(parseMarkers(bodies.get(request_event))[0].data) === target);
+        const target = requestTarget(data, bodies.get(event.id));
+        if (request?.target === target) return false;
+        // Only a proven collision can connect an unmatched result to a
+        // different ID. A lost question leaves no such evidence.
+        const replacement = [...requests.values()].find((item) =>
+          item.request_id !== data.request_id && order.get(item.request_event) > index && item.target === target);
+        if (!replacement) return true;
+        corrections.set(key, replacement);
+        return false;
       }
       if (event.used && data.required !== "yes") return false;
-      // A correction is a new comment. Only a later accepted record for
-      // this request, on the same side of the exchange, can replace it.
-      const request = requests.get(data.request_id);
-      if (!request || (data.required === "yes" && !request.required)) return true;
+      if (request?.subject !== subject) request = event.used ? corrections.get(key) : null;
+      if (!request) return true;
       const accepted = data.state === "waiting" ? request.request_event : request.result_event;
       return !(order.get(accepted) > index);
     });
@@ -263,16 +267,33 @@ async function reworkBasis(home, read, event, kind) {
   return null;
 }
 
+// Replay each handoff against the verified code review that preceded the
+// check. The receipt binds both posts, even across a later code approval.
+function reviewsForChecks(events, checked) {
+  const reviews = new Map();
+  let previous;
+  for (const { id, used, records } of events) {
+    if (!used) continue;
+    if (records.includes("review")) previous = id;
+    if (records.includes("consistency-review") && checked.has(previous)) reviews.set(id, previous);
+  }
+  return reviews;
+}
+
 // A later approval can omit findings resolved earlier. Replay the evidence
 // for each one so losing an intermediate resolution restores its source.
-async function retainOpen(home, read, kind, latest, checked = new Set()) {
+async function retainOpen(home, read, kind, latest, checked = new Set(), reviews) {
   const type = kind === "code" ? "review" : "consistency-review";
   const open = new Map();
   for (const { data, event, request_id } of reviewHistory(read.snapshot, type).reverse()) {
     const { workflow_id } = data;
     const findings = parseStatusList(data.finding_statuses);
     const key = (id) => workflow_id + "/" + id;
-    const proved = request_id && await verified(home, read, event, kind);
+    const previous = reviews?.get(event.id);
+    // Only this historical receipt lookup sees the preceding code review.
+    // Keep today's requirements and leave the live approval untouched.
+    const atCheck = previous ? { ...read, status: { review: { latest: { event: previous } } } } : read;
+    const proved = request_id && (!reviews || previous) && await verified(home, atCheck, event, kind);
     if (proved) {
       checked.add(event.id);
       // Remove only the sources explicitly carried by this verified
@@ -319,8 +340,11 @@ export async function checkLinkedIssues(read, readIssue, home) {
     const later = unplaced || (current && proof !== confirmed(event));
     const basis = postedBasis(event.body);
     if (!basis && current === undefined) return true;
-    const missing = await retainOpen(home, read, kind, record, checked);
-    if (!later && !missing && checked.has(record.event)) {
+    const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
+    const missing = await retainOpen(home, read, kind, record, checked, reviews);
+    // A historical handoff can still count after its approval expires.
+    const followsCurrent = !reviews || reviews.get(record.event) === review.latest?.event;
+    if (!later && !missing && followsCurrent && checked.has(record.event)) {
       if (basis !== current.basis) status.request.discussion_changed = true;
       return true;
     }

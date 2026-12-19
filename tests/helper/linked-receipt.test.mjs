@@ -226,6 +226,43 @@ for (const kind of ["code", "consistency"]) {
   });
 }
 
+test("a trusted comment lets a new reviewer replace a revoked approval missing its PR range", async () => {
+  await lab(async (context) => {
+    const { world } = context;
+    const { read, request, reviewer, run, starts } = await linked(context);
+    world.poster = "reviewer";
+    await context.answers();
+    const original = await request();
+    const first = await run(original);
+    assert.equal(first.result, "posted");
+
+    const event = world.comments.at(-1);
+    assert.match(event.body, /^- PR 全体の差分: /m);
+    event.body = event.body.replace(/^- PR 全体の差分: .*\n/m, "");
+    world.edited.add(event.node_id);
+    reviewer.push = false;
+    world.poster = "maintainer";
+    await rename(join(context.home, "logs"), join(context.home, "previous"));
+
+    // Replaying the original request must not send it twice, even if a
+    // newly built request would already have a different ID.
+    const replay = await run(original);
+    assert.ok(["stale", "duplicate"].includes(replay.result), replay.result);
+    assert.deepEqual([await starts(), context.gh.posted.length], [1, 1]);
+    const seen = await read();
+    assert.deepEqual([seen.next, seen.review.latest], ["review", null]);
+
+    const note = world.comment("前の承認が対象とした差分を確認できないため、再審査をお願いします。");
+    assert.equal((await read()).request.responds_to, `issue_comment:${note.id}`);
+    await context.answers("approved", { workflow_id: WF2 });
+    const fresh = await run(await request());
+    assert.equal(fresh.result, "posted", fresh.reason);
+    assert.notEqual(fresh.request_id, first.request_id);
+    const current = await read();
+    assert.deepEqual([current.next, current.review.latest.event], ["cleanup", fresh.comment.id]);
+  });
+});
+
 test("a copied review from another PR before our first review does not forbid a small skip", async () => {
   await lab(async (context) => {
     const { read, request, run } = await linked(context);

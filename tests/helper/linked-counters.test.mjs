@@ -32,6 +32,71 @@ test("an old receipt for a decision that no longer matches its request cannot en
   assert.deepEqual([status.review.changes_requested_in_a_row, status.review.findings[0].unchanged_dispute_rounds], [4, 1]);
 });
 
+test("a renamed consistency dispute survives two pushes and new code approvals", async () => {
+  await lab(async (context) => {
+    const { world, origin } = context;
+    const { read, request, run } = await linked(context);
+    const approve = async (workflow_id) => {
+      await context.answers("approved", { workflow_id });
+      assert.equal((await run(await request())).result, "posted");
+      clean(world);
+    };
+    const check = async (finding_statuses, carried_findings = "none") => {
+      const { review_basis, responds_to, outside_decision, consistency: { workflow_id, previous_review } } = (await read()).request;
+      const file = await context.request("consistency", { review_basis, responds_to, outside_decision, workflow_id, previous_review, carried_findings });
+      await context.answers("changes_requested", { workflow_id, finding_statuses }, "consistency-review");
+      const result = await run(file, "consistency");
+      assert.equal(result.result, "posted");
+      return result.comment.id;
+    };
+    const fixOther = async (workflow_id, disputed, fixed) => {
+      const reviewed_head_sha = world.head;
+      world.head = await origin.commit("feature", "app.js", `// fixed ${fixed}\n`);
+      world.comment(followup("partially_applied", `${disputed}=not_applied,${fixed}=applied`, {
+        workflow_id, reviewed_head_sha, result_head_sha: world.head,
+      }));
+    };
+    await approve(WORKFLOW);
+    const first = await check("F1=open,F2=open");
+    await fixOther(WORKFLOW, "F1", "F2");
+    await approve(WF2);
+    const approval = context.gh.posted.at(-1);
+    const second = await check("F7=open,F2=resolved,F8=open", `F7=${first}/F1,F2=${first}/F2`);
+    assert.equal((await read()).consistency.findings[0].unchanged_dispute_rounds, 1);
+    await fixOther(WF2, "F7", "F8");
+    await approve("33333333-3333-4333-8333-333333333333");
+    const before = await read();
+    assert.equal(before.consistency.findings[0].unchanged_dispute_rounds, 1);
+    assert.deepEqual(before.request.consistency.carried.map(({ id }) => id), ["F7", "F8"]);
+    await check("F9=open,F8=resolved", `F9=${second}/F7,F8=${second}/F8`);
+    assert.equal((await read()).consistency.findings[0].unchanged_dispute_rounds, 2);
+
+    // Without the intervening code approval, its handoff cannot close F1.
+    world.edited.add(approval.node_id);
+    assert.ok((await read()).request.consistency.carried.some(({ event, id }) => event === first && id === "F1"));
+  });
+});
+
+test("a verified consistency approval cannot follow a new code approval even on the same head", async () => {
+  await lab(async (context) => {
+    const { read, request, run } = await linked(context);
+    await context.answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(context.world);
+    await context.answers("approved", {}, "consistency-review");
+    const file = await request("consistency");
+    assert.equal((await run(file, "consistency")).result, "posted");
+    assert.equal((await read()).next, "final_confirmation");
+
+    await context.answers("approved", { workflow_id: WF2 });
+    assert.equal((await run(await request())).result, "posted");
+    clean(context.world);
+    const seen = await read();
+    assert.deepEqual([seen.next, seen.consistency.valid, seen.ready_if_consistency_is_skipped], ["consistency", false, false]);
+    stale(await run(file, "consistency"), "before_review");
+  });
+});
+
 for (const kind of ["code", "consistency"]) {
   test(`a confirmed ${kind} handoff keeps the dispute and its pending reply under the assigned ID`, () => {
     const decision = (value, finding_statuses, workflow_id = WORKFLOW) => kind === "code"

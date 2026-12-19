@@ -103,6 +103,8 @@ Implementer: <agent> (<model>)
 
 ## The result
 
+If a post may have succeeded, read it back first. Reuse an ID only to resend the same request, including its text, version, items and checks. If two requests used one ID, post the second request again with a new ID, keeping the same text and target. Record its answer under the new ID only after matching the user's answer to that exact request. If the match is unclear, stop and ask. An answer to another item cannot lift a refusal.
+
 Post a new comment, in this form for both requests. Never edit a record: `status` does not use an edited one.
 
 ````markdown
