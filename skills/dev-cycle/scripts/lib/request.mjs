@@ -11,7 +11,6 @@
 // request that was already answered.
 
 import { createHash } from "node:crypto";
-import { withoutFences } from "./markers.mjs";
 import { UsageError } from "./target.mjs";
 
 // The kinds of request, and the record that the answer to each must carry.
@@ -180,22 +179,22 @@ export const requestIdLine = (id) => `<!-- coding-agent-request-id:v1 ${id} -->`
 const ID_LINE = /^<!-- coding-agent-request-id:v1 ([0-9a-f]{32}) -->$/;
 const ANY_ID_LINE = /<!--\s*coding-agent-(?:request-id|review-basis)\b/i;
 
-// Only for replay prevention and invalidation. A quoted example cannot
-// identify the post. Conflicting IDs cannot prove a known retransmission.
-export function originalFooter(body) {
-  const text = String(body ?? "").replace(/\r\n?/g, "\n");
-  const lines = withoutFences(text).split("\n");
-  const end = lines.findIndex((line) => ID_LINE.test(line.trimEnd()));
-  if (end < 0 || lines.slice(end + 1).some((line) => ID_LINE.test(line.trimEnd()))) return "";
-  return text.split("\n").slice(0, end + 1).join("\n");
-}
-
-// Reconstruct the original request even when the Issue has since moved.
-// This only identifies a post. It cannot make a decision current.
-export function postedBasis(body) {
-  const lines = String(body ?? "").trimEnd().split(/\r?\n/);
-  if (!ID_LINE.test(lines.at(-1))) return null;
-  return /^<!-- coding-agent-review-basis:v1 ([a-f0-9]{64}) -->$/.exec(lines.at(-2))?.[1] ?? null;
+// Only an unquoted line at the left margin can be a footer. An edit can
+// append text to the ID or leave only a fragment. Neither can approve a
+// review. Conflicting IDs cannot establish a known retransmission either.
+export function requestFooter(body, plain, edited) {
+  const lines = plain.split("\n");
+  let end = body.trimEnd().split("\n").length - 1;
+  if (edited) {
+    end = lines.findIndex((line) => ID_LINE.test(line.trimEnd()));
+    if (lines.slice(end + 1).some((line) => ID_LINE.test(line.trimEnd()))) end = -1;
+    if (end >= 0) body = body.split("\n").slice(0, end + 1).join("\n");
+  }
+  const id = ID_LINE.exec(lines[end]?.trimEnd() ?? "")?.[1] ?? null;
+  const basis = id && (/^<!-- coding-agent-review-basis:v1 ([a-f0-9]{64}) -->$/.exec(lines[end - 1])?.[1] ?? null);
+  const mapping = basis && /^<!-- coding-agent-reviewed-findings:v1 (.+) -->$/.exec(lines[end - 2]);
+  const fragment = /^<!--[ \t]*coding-agent-(?:request-id|review-basis)\b/im.test(plain);
+  return { id, basis, body, fragment, carried: mapping && carriedFindings(mapping[1]) || [] };
 }
 
 // Retain the mapping checked when a linked review carried findings into
@@ -204,12 +203,6 @@ export function carriedLine(request) {
   if (!request.review_basis || !request.carried.length) return "";
   const fields = request.carried.map(({ id, event, from }) => `${id}=${event}/${from}`);
   return `<!-- coding-agent-reviewed-findings:v1 ${fields.join(",")} -->\n`;
-}
-
-export function postedCarried(body) {
-  const line = body.trimEnd().split(/\r?\n/).at(-3);
-  const match = /^<!-- coding-agent-reviewed-findings:v1 (.+) -->$/.exec(line ?? "");
-  return (match && carriedFindings(match[1])) || [];
 }
 
 // The request identifier of a posted comment: the one on its last line, or

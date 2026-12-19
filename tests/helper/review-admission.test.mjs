@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
+import { whyNotToAsk } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
+import { userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { clean, linked, stale } from "./linked-lab.mjs";
+import { lab, PROJECT_CHAT, WORKFLOW } from "./review-lab.mjs";
+
+test("a consistency decision stops both kinds of review even before the question is posted", async () => {
+  await lab(async (context) => {
+    const { read, request, run, starts } = await linked(context);
+    await context.answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(context.world);
+    await context.answers("needs_user_decision", {}, "consistency-review");
+    const file = await request("consistency");
+    const posted = await run(file, "consistency");
+    assert.equal(posted.result, "posted", JSON.stringify(posted));
+    assert.equal((await run(file, "consistency")).result, "duplicate");
+    assert.deepEqual((await read()).consistency.pending_decisions, [posted.comment.id]);
+    for (const kind of ["code", "consistency"]) {
+      stale(await run(await request(kind), kind), "before_review");
+    }
+    assert.deepEqual([await starts(), context.gh.posted.length], [2, 2]);
+  });
+});
+
+test("on an unlinked PR a required refusal stops even a current request until answered", async () => {
+  await lab(async ({ world, status, request, answers, run, gh, calls }) => {
+    const fields = { head_sha: world.head };
+    world.comment(userRequest("waiting", fields));
+    world.comment(userResult("decision", { ...fields, state: "declined" }));
+    const file = async () => request("code", { responds_to: (await status()).request.responds_to });
+    await answers("approved", { workflow_id: WF2 });
+    const held = await run(await file());
+    stale(held, "before_review");
+    assert.deepEqual(held.current.state_reasons, ["user_request_declined"]);
+    assert.deepEqual([await calls(), gh.posted], [[], []]);
+    world.comment(userResult("decision", fields));
+    const resumed = await run(await file());
+    assert.equal(resumed.result, "posted", JSON.stringify(resumed));
+  });
+});
+
+test("a wait on an unlinked PR prevents submission or leaves the raced comment visible exactly once", async () => {
+  await lab(async (context) => {
+    const { world, gh, run } = context;
+    const wait = () => world.comment(userRequest("waiting", { head_sha: world.head }));
+    const file = await context.request();
+    await context.answers();
+    stale(await run(file, "code", {
+      run: async (command, args, options) => {
+        const result = await runProcess(command, args, options);
+        if (args.includes("exec")) wait();
+        return result;
+      },
+    }), "after_review");
+    assert.equal(gh.posted.length, 0);
+    world.onPost = wait;
+    for (const competing of [false, true]) {
+      world.comments.length = 0;
+      const through = (args, options) => {
+        if (competing && args.includes("POST")) world.comment(JSON.parse(options.input).body);
+        return gh(args, options);
+      };
+      const raced = await run(file, "code", { through });
+      stale(raced, "after_post");
+      assert.deepEqual(raced.current.state_reasons, ["user_request_waiting"]);
+      assert.equal(raced.comment.id, `issue_comment:${gh.posted.at(-1).id}`);
+      const retry = await run(file);
+      assert.deepEqual([retry.result, retry.comment.id], ["duplicate", `issue_comment:${world.comments[0].id}`]);
+    }
+    assert.equal(gh.posted.length, 2);
+  });
+});
+
+test("launch rechecks after input preparation and inside the project chat locks", async () => {
+  await lab(async (context) => {
+    const { comments, record, request, run, starts } = await linked(context);
+    await context.answers();
+    const code = await request();
+    stale(await run(code, "code", {
+      prepare: async (options) => {
+        const input = await prepareInput(options);
+        record("waiting");
+        return input;
+      },
+    }), "before_review");
+    assert.deepEqual([await starts(), context.gh.posted.length], [0, 0]);
+    comments.length = 0;
+    assert.equal((await run(code)).result, "posted");
+    clean(context.world);
+    await context.answers("approved", {}, "consistency-review");
+    const check = await request("consistency");
+    stale(await run(check, "consistency", {
+      run: async (command, args, options) => {
+        // The final tool check runs only once both chat locks are held.
+        if (args.includes("features")) record("waiting");
+        return runProcess(command, args, options);
+      },
+    }), "before_review");
+    assert.deepEqual([await starts(), context.gh.posted.length], [1, 1]);
+    assert.equal(await whyNotToAsk(PROJECT_CHAT, { home: context.home }), null);
+    comments.length = 0;
+    assert.equal((await run(check, "consistency")).result, "posted");
+  });
+});
+
+test("a blocked review may resume its named workflow only", async () => {
+  await lab(async ({ answers, request, run }) => {
+    await answers("blocked");
+    assert.equal((await run(await request())).result, "posted");
+    stale(await run(await request()), "before_review");
+    await answers();
+    assert.equal((await run(await request("code", { workflow_id: WORKFLOW }))).result, "posted");
+  });
+});

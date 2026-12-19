@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
+import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { checkRequest, cleanup, consistency, finalReport, HEAD, marker, OLD, review, snapshot, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
+import { clean, linked } from "./linked-lab.mjs";
+import { lab } from "./review-lab.mjs";
+
+async function statusOf(comments, withIssue) {
+  const data = snapshot(comments);
+  if (withIssue) data.pr.body = marker("issue-link", { issue: 45, scope: "partial" });
+  const status = computeStatus(data);
+  await checkLinkedIssues({ snapshot: data, status }, () => {
+    const issue = { ...snapshot(), number: 45, issue: { title: "T", body: "B", state: "open" }, mentions: [] };
+    return { snapshot: issue, status: computeIssueStatus(issue) };
+  });
+  return status;
+}
+
+for (const withIssue of [false, true]) {
+  test(`revoking the optional F2 requester leaves F1 declined until it is answered (linked: ${withIssue})`, async () => {
+    const required = { items: "F1" };
+    const other = { workflow_id: WF2, required: "no", items: "F2" };
+    const answer = userResult("decision", required);
+    const history = [userRequest("waiting", required), answer,
+      { body: userRequest("waiting", other), author: "outsider" },
+      userResult("decision", { ...required, state: "declined" }), userResult("decision", other)];
+    const held = await statusOf(history, withIssue);
+    assert.equal(held.next, "user");
+    assert.deepEqual(held.user_requests.map(({ state, result_event }) => [state, result_event]), [["declined", "issue_comment:103"]]);
+    const resumed = await statusOf([...history, answer], withIssue);
+    assert.deepEqual([resumed.next, resumed.user_requests[0].result_event], ["review", "issue_comment:105"]);
+  });
+
+  test(`a replay needs the same known result and verified commit for every candidate (linked: ${withIssue})`, async () => {
+    const actions = ["login", "logout", "refresh"];
+    const ids = [WF, WF2, "44444444-4444-4444-8444-444444444444"];
+    const ask = (action, fields) => checkRequest("V1=not_checked", fields) + "\nV1: " + action;
+    const answer = (verified_sha, fields) => userResult("verification", { checks: "V1=passed", verified_sha, ...fields });
+    const run = (order, sha = HEAD, middle) => {
+      const posts = actions.map((action) => ask(action));
+      for (const index of order) {
+        const fields = { request_id: ids[index] };
+        posts.push(ask(actions[index], fields), answer(sha, index === 1 ? { ...fields, ...middle } : fields));
+      }
+      return statusOf([...posts, answer(sha, { head_sha: OLD })], withIssue);
+    };
+    for (const order of [[0, 1, 2], [2, 0, 1]]) {
+      assert.equal((await run(order)).next, "review");
+      assert.equal((await run(order, "unknown")).next, "user");
+      assert.equal((await run(order, HEAD, { verified_sha: OLD })).next, "user");
+      const failed = await run(order, HEAD, { checks: "V1=failed" });
+      assert.equal(failed.next, "user");
+      assert.deepEqual(failed.diagnostics.find((item) => item.candidates)?.candidates, ["issue_comment:100", "issue_comment:101", "issue_comment:102"]);
+      assert.equal(failed.user_requests.find((item) => item.request_id === WF2).verified[0].result, "failed");
+    }
+  });
+}
+
+test("a later failure supersedes an unlinked approval, including when the optional request ID was reused", async () => {
+  const fields = { required: "no" };
+  const ask = (action) => checkRequest("V1=not_checked", fields) + "\nV1: " + action;
+  const failed = userResult("verification", { ...fields, checks: "V1=failed", verified_sha: OLD });
+  const ready = [review("approved"), cleanup("clean"), consistency("approved"), finalReport()];
+  for (const requests of [[ask("login")], [ask("login"), ask("logout")]]) {
+    const history = [...ready, ...requests];
+    assert.deepEqual((await statusOf(history)).final_reports.current, ["issue_comment:103"]);
+    const expired = await statusOf([...history, failed]);
+    assert.deepEqual([expired.next, expired.final_reports.current], ["review", []]);
+    assert.equal((await statusOf([...history, failed, ...ready.slice(0, 3)])).next, "final_confirmation");
+  }
+});
+
+test("two unanswered optional checks leave the approval and report intact until an actual failure arrives", async () => {
+  await lab(async (context) => {
+    const { read, request, run } = await linked(context);
+    const { world } = context;
+    await context.answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(world);
+    await context.answers("approved", {}, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    const report = world.comment(finalReport((await read()).final_reports.basis));
+    const fields = { required: "no", head_sha: world.head };
+    for (const action of ["login", "logout"]) world.comment(checkRequest("V1=not_checked", fields) + "\nV1: " + action);
+    const pending = await read();
+    assert.deepEqual([pending.next, pending.final_reports.current], ["final_confirmation", [`issue_comment:${report.id}`]]);
+    assert.ok(pending.diagnostics.some(({ problem }) => problem === "repeated_user_request"));
+    const failure = world.comment(userResult("verification", { ...fields, checks: "V1=failed", verified_sha: world.base }));
+    const failed = await read();
+    assert.deepEqual([failed.next, failed.final_reports.current], ["review", []]);
+    assert.deepEqual(failed.diagnostics.find(({ event }) => event === `issue_comment:${failure.id}`).failed, [{ check: "V1", verified_sha: world.base }]);
+  });
+});

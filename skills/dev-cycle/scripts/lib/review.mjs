@@ -7,7 +7,7 @@
 // again from GitHub, so a run can be repeated safely after any failure.
 
 import { randomBytes } from "node:crypto";
-import { noteAttempt, noteVerified, sentRequestId, verified } from "./basis.mjs";
+import { noteAttempt, noteVerified, verified } from "./basis.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,7 +24,7 @@ import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, knownWorkflowIds, usedRecords } from "./status.mjs";
+import { answerTo, knownWorkflowIds, readRecords, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -287,11 +287,22 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return answer("no_project_chat", { reason: projectChat.problem });
   }
 
-  // Compares the request with what GitHub says now: the versions, and the
-  // records the request was written from. Returns null while the request
-  // still fits, or the result to give instead. It is asked twice, before
-  // Codex is started and again before its answer is posted, because a push
-  // or a trusted post can arrive while Codex is working.
+  // A stop raised by this answer applies to the next operation. Another
+  // outstanding stop still applies to this one, even on a PR without links.
+  const stopped = (status, posted = null) => status.next === "user" && status.state_reasons.some((reason) => {
+    if (reason === "review_blocked" && kind === "code") {
+      return posted ? status.review.latest?.event !== posted : request.workflow_id !== status.request.code?.resumable_workflow_id;
+    }
+    if (posted && reason === "consistency_blocked") return status.consistency.record?.event !== posted;
+    if (posted && reason === "consistency_needs_user_decision") {
+      const pending = status.consistency.pending_decisions;
+      return pending?.length !== 1 || pending[0] !== posted;
+    }
+    return true;
+  });
+
+  // Check before preparing input, again at launch and before posting.
+  // An existing answer can be reported even when a new run is forbidden.
   let approvedEvent;
   const mismatch = async (read, stage) => {
     const { snapshot, status } = read;
@@ -322,11 +333,15 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // Losing push access must never turn a visible answer into a retry.
     if (request.review_basis !== status.request.review_basis ||
         (approvedEvent && status.review.latest?.event !== approvedEvent) ||
-        (request.review_basis && !existing && snapshot.events.some((event) => sentRequestId(event) === id)) ||
+        (request.review_basis && !existing && readRecords(snapshot).sentIds.has(id)) ||
         (existing && request.review_basis &&
           ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
            !(await verified(home, read, existing.event, kind))))) {
       return ["stale", { reason: "review_basis_changed", stage, current }];
+    }
+    if ((!existing || stage === "after_post") && stopped(status, existing?.event.id)) {
+      const reason = status.state_reasons.includes("ambiguous_workflow") ? "workflow_unclear" : "review_basis_changed";
+      return ["stale", { reason, stage, current: { ...current, state_reasons: status.state_reasons } }];
     }
     if (existing) {
       return ["duplicate", described(existing)];
@@ -416,7 +431,25 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       throw error;
     }
     const environment = { GIT_CONFIG_GLOBAL: prepared.gitConfig };
-    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
+    const recheck = async (stage) => {
+      try {
+        return await mismatch(await read(), stage);
+      } catch (error) {
+        if (error instanceof GhError && error.code === "cancelled") {
+          return ["cancelled", { detail: error.message }];
+        }
+        if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
+          return ["failed", { reason: "versions_not_confirmed", detail: error.message }];
+        }
+        throw error;
+      }
+    };
+    let before;
+    const canStart = async () => {
+      before = await recheck("before_review");
+      return !before;
+    };
+    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true, canStart };
     let asked;
     let chat;
     const scope = kind === "code"
@@ -512,6 +545,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       });
       chat = PROJECT_CHATS[asked.project_chat] ?? "project";
     }
+    if (before) return answer(...before);
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
     const about = { chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used } };
@@ -546,18 +580,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // is no longer current, or when a trusted post arrived that the request
     // did not know about: the answer would become the newest decision
     // without having seen it.
-    let late;
-    try {
-      late = await mismatch(await read(), "after_review");
-    } catch (error) {
-      if (error instanceof GhError && error.code === "cancelled") {
-        return done("cancelled", { detail: error.message });
-      }
-      if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
-        return done("failed", { reason: "versions_not_confirmed", detail: error.message });
-      }
-      throw error;
-    }
+    const late = await recheck("after_review");
     if (late) {
       return done(...late);
     }
@@ -596,7 +619,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // A trusted post that the request did not know about was made before
       // this answer. `status` sees that from the records alone, and does
       // not use the answer.
-      overtaken = again.status.diagnostics.some((entry) => entry.event === mine.id && entry.problem === "outdated_request");
+      overtaken = readRecords(again.snapshot).unverified.some(({ event }) => event.id === mine.id);
     } catch (error) {
       if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
         return done("failed", { reason: "post_not_verified", detail: error.message, comment: mine });
@@ -630,6 +653,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     if (overtaken) {
       return done("stale", { reason: "records_changed", stage: "after_post", current: latest, ...outcome });
+    }
+    if (stopped(again.status, mine.id)) {
+      return done("stale", { reason: "review_basis_changed", stage: "after_post", current: { ...latest, state_reasons: again.status.state_reasons }, ...outcome });
     }
     if (!first) {
       return done("failed", { reason: "post_not_verified", comment: mine });

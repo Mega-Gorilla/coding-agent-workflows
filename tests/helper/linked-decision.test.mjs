@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { checkRequest, cleanup, consistency, finalReport, OLD, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, cleanup, consistency, finalReport, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
@@ -15,95 +15,46 @@ async function checked(context, decision) {
   return pr;
 }
 
-test("a dedicated session can act on an answered consistency decision without asking the user again", async () => {
-  await lab(async (context) => {
-    const { read, request, run } = await checked(context, "needs_user_decision");
-    const fields = { workflow_id: WORKFLOW, head_sha: context.world.head };
-    const stopped = await read();
-    assert.equal(stopped.next, "user");
-    context.world.comment(userRequest("waiting", { ...fields, consistency_event: stopped.consistency.record.event }));
-    assert.equal((await read()).next, "user");
-    context.world.comment(userResult("decision", fields));
-    const answered = await read();
-    assert.equal(answered.user_requests.at(-1).state, "answered");
-    assert.equal(answered.next, "review");
-    assert.equal(answered.request.consistency, null);
-    const other = { ...fields, items: "F2" };
-    context.world.comment(userRequest("waiting", other));
-    context.world.comment(userResult("decision", other));
-    assert.equal((await read()).next, "user");
-    const corrected = { ...other, request_id: WF2 };
-    context.world.comment(userRequest("waiting", corrected));
-    assert.equal((await read()).next, "user");
-    context.world.comment(userResult("decision", corrected));
-    assert.equal((await read()).next, "review");
-    await context.answers("approved", { workflow_id: WF2 });
-    assert.equal((await run(await request())).result, "posted");
-    assert.equal((await read()).next, "consistency");
-    await context.answers("approved", { workflow_id: WF2 }, "consistency-review");
-    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
-    assert.equal((await read()).next, "final_confirmation");
-  });
-});
-
-test("an unrelated operation cannot settle a consistency decision on the same workflow and head", async () => {
+test("a required v1 request stays readable without an extension and a v2 result cannot identify the check", async () => {
   await lab(async (context) => {
     const { read } = await checked(context, "needs_user_decision");
     const fields = { workflow_id: WORKFLOW, head_sha: context.world.head };
+    const stopped = await read();
+    const event = stopped.consistency.record.event;
     context.world.comment(userRequest("waiting", fields));
-    context.world.comment(userResult("operation", fields));
-    const later = await read();
-    assert.equal(later.next, "user");
-    assert.ok(later.state_reasons.includes("consistency_needs_user_decision"));
+    const waiting = await read();
+    assert.equal(waiting.user_requests[0].state, "waiting");
+    assert.deepEqual(waiting.consistency.pending_decisions, [event]);
+    context.world.comment(userResult("decision", fields));
+    const answered = await read();
+    assert.equal(answered.user_requests[0].state, "answered");
+    assert.deepEqual(answered.consistency.pending_decisions, [event]);
+    assert.equal(answered.next, "user");
+    assert.deepEqual(answered.final_reports.current, []);
   });
 });
 
-for (const [state, decision, next] of [["answered", "changes_requested", "followup"], ["withdrawn", "commented", "answer"]]) {
-  test(`after a consistency decision is ${state}, a fresh ${decision} goes to ${next}`, async () => {
-    await lab(async (context) => {
-      const { read, request, run } = await checked(context, "needs_user_decision");
-      const fields = { workflow_id: WORKFLOW, head_sha: context.world.head };
-      context.world.comment(userRequest("waiting", { ...fields, consistency_event: (await read()).consistency.record.event }));
-      context.world.comment(userResult("decision", { ...fields, state }));
-      assert.equal((await read()).next, "review");
-      await context.answers(decision, { workflow_id: WF2 });
-      assert.equal((await run(await request())).result, "posted");
-      assert.equal((await read()).next, next);
-    });
-  });
-}
-
-test("only a decision or its withdrawal for this particular check clears its stop", () => {
+test("a new check, a different operation or an unversioned reference cannot erase a pending decision", () => {
   const asked = [review("approved"), cleanup("clean"), consistency("needs_user_decision")];
   const read = (...records) => computeStatus(snapshot([...asked, ...records]));
-  const link = { consistency_event: "issue_comment:102" };
-  const waiting = userRequest("waiting", link);
-  const answered = userResult("decision");
+  const waiting = userRequest("waiting");
+  const invalid = userRequest("waiting", { consistency_event: "issue_comment:102" });
+  assert.equal(read(invalid).user_requests.length, 0);
   for (const [request, result] of [
-    [userRequest("waiting"), answered], // No link in older records.
-    [userRequest("waiting", { consistency_event: "issue_comment:100" }), answered],
-    [userRequest("waiting", { ...link, workflow_id: WF2 }), userResult("decision", { workflow_id: WF2 })],
-    [userRequest("waiting", { ...link, head_sha: OLD }), answered],
-    [waiting, userRequest("answered")], // No kind in a v1 result.
+    [invalid, userResult("decision")],
+    [waiting, userRequest("answered")],
+    [waiting, userResult("decision")],
     [waiting, userResult("operation")],
     [waiting, userResult("verification", { verified_sha: "unknown" })],
-    [waiting, userResult("criteria_change")],
+    [waiting, userResult("criteria_change", { state: "withdrawn" })],
     [waiting, userResult("decision", { state: "declined" })],
   ]) {
-    const state = read(request, result);
+    const state = read(request, result, consistency("approved"));
     assert.equal(state.next, "user");
-    assert.ok(state.state_reasons.includes("consistency_needs_user_decision"));
+    assert.deepEqual(state.consistency.pending_decisions, ["issue_comment:102"]);
   }
-  const withdrawn = read(waiting, userResult("criteria_change", { state: "withdrawn" }));
-  const original = "Keep the API?\n" + waiting;
-  assert.equal(read(original, original, answered).next, "consistency");
-  assert.equal(read(original, "Change the API?\n" + waiting, answered).next, "user");
-  assert.equal(read(original, "Change the API?\n" + waiting, original, answered).next, "user");
-  assert.deepEqual([withdrawn.next, withdrawn.state_reasons], ["consistency", ["consistency_decision_answered"]]);
-  assert.equal(read(waiting, userRequest("waiting"), answered).next, "user");
-  assert.equal(read(waiting, answered, userResult("operation")).next, "user");
-  assert.equal(read(waiting, answered, consistency("needs_user_decision")).next, "user");
-  assert.deepEqual(read(waiting, answered, userRequest("waiting", { request_id: WF2 })).state_reasons, ["user_request_waiting"]);
+  const two = read(consistency("needs_user_decision"));
+  assert.deepEqual(two.consistency.pending_decisions, ["issue_comment:102", "issue_comment:103"]);
 });
 
 for (const where of ["pr", "issue"]) {

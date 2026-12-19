@@ -3,79 +3,24 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { parseMarkers, parseStatusList } from "./markers.mjs";
-import { mentionsRequestId, originalFooter, postedBasis, postedCarried, postedRequestId } from "./request.mjs";
-import { displacedAnswers, requestSubject, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
+import { parseStatusList } from "./markers.mjs";
+import { displacedAnswers, readRecords, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // An explicit PR settles the selection among several PRs. It never
 // settles a required question, even on a closed Issue.
 function incomplete({ status, snapshot }, orphanFailures) {
-  if (snapshot.events_truncated || status.user_requests.some((item) => item.blocking)) return true;
-
-  // A repeated request or unmatched result can be marked used without
-  // contributing to user_requests.
-  const unmatched = new Map(status.diagnostics
-    .filter(({ problem }) => ["repeated_user_request", "user_request_result_without_request", "user_request_result_mismatch"].includes(problem))
-    .map((item) => [item.event, item]));
-  const order = new Map(status.events.map((event, index) => [event.id, index]));
-  const bodies = new Map(snapshot.events.map((event) => [event.id, event.body]));
-  const requests = new Map(status.user_requests.map((item) => {
-    const body = bodies.get(item.request_event);
-    const { data } = parseMarkers(body)[0];
-    return [item.request_id, { ...item, subject: requestSubject(data) }];
-  }));
-  const corrections = new Map();
-  const sameResult = (item, data) => {
-    // A decision's text cannot be inferred from its "answered" marker.
-    if (data.answer_kind !== "verification" || data.checks === "none" || data.state !== "answered" ||
-        item?.state !== "answered" || item.answer_kind !== "verification" || item.subject !== requestSubject(data)) return false;
-    return parseStatusList(data.checks).every(({ id, status }) => status === "not_checked" ||
-      item.verified.some((v) => v.check === id && v.result === status && (v.verified_sha ?? "unknown") === data.verified_sha));
-  };
-  return status.events.some((event, index) => {
-    if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) return true;
-    if (!event.trusted || !event.records.includes("user-request") || (event.used && !unmatched.has(event.id))) return false;
-    return parseMarkers(bodies.get(event.id)).some(({ type, data }) => {
-      if (type !== "user-request") return false;
-      let request = requests.get(data.request_id);
-      // Ignore separator padding only when looking for a later correction.
-      // This never admits a malformed result as an answer.
-      const subject = requestSubject(event.used ? data : {
-        ...data,
-        checks: data.checks?.replace(/[ \t]*,[ \t]*/g, ","),
-        items: data.items?.replace(/[ \t]*,[ \t]*/g, ","),
-      });
-      const key = JSON.stringify([data.request_id, subject]);
-      if (event.used && data.state === "waiting") {
-        const collision = unmatched.get(event.id);
-        if (!collision.conflicts_with) return false;
-        // Only a proven collision can connect an unmatched result to a
-        // different ID. A lost question leaves no such evidence.
-        if (!collision.corrected_by) return true;
-        corrections.set(key, collision);
-        return false;
-      }
-      if (event.used) {
-        const collision = corrections.get(key);
-        if (collision && (collision.reissued_as || request?.subject === subject)) {
-          // An ambiguous replay must agree with both answers, even if
-          // the first check had already been completed under the old ID.
-          return ![collision.reissued_as ?? data.request_id, collision.corrected_by].every((id) => sameResult(requests.get(id), data));
-        }
-        if (data.required !== "yes") {
-          // Losing the question does not erase an observed failure.
-          if (data.checks?.includes("=failed")) orphanFailures.push(event.id);
-          return false;
-        }
-        request = requests.get(collision?.corrected_by);
-      } else if (request?.subject !== subject || (data.state !== "waiting" && order.get(request.request_event) >= index)) return true;
-      if (!request) return true;
-      const accepted = data.state === "waiting" ? request.request_event : request.result_event;
-      return !(order.get(accepted) > index);
-    });
-  });
+  const { questions } = readRecords(snapshot);
+  const stops = status.user_requests.filter((item) => item.blocking).map((item) => item.result_event ?? item.request_event);
+  for (const event of status.events) {
+    if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) stops.push(event.id);
+  }
+  if (questions) {
+    orphanFailures.push(...questions.failures);
+    stops.push(...questions.missing, ...questions.unresolved);
+  }
+  return stops;
 }
 
 // A late edit to an earlier post can be invisible to responds_to. Include
@@ -86,19 +31,11 @@ const optionalWait = (item) => !item.required && (item.state === "waiting" ||
     item.verified.every((check) => check.result === "not_checked")));
 
 function discussion({ status, snapshot }) {
-  const bodies = new Map(snapshot.events.map((event) => [event.id, event.body]));
+  const { events, questions } = readRecords(snapshot);
   const optional = new Set(status.user_requests.filter(optionalWait).flatMap((item) => [item.request_event, item.result_event]));
-  return status.events.filter((event) => event.trusted &&
-      (optional.has(event.id) || withoutRecord(event.records.length ? parseMarkers(bodies.get(event.id)) : [])))
-    .map(({ id, author, review_state, commit_id }) => [id, author, review_state, commit_id, bodies.get(id)]);
-}
-
-// A complete footer, or the ID left on an edited reply, can stop a
-// duplicate send even if no decision survives. A bare ID pasted into a
-// new comment is not evidence of a post.
-export function sentRequestId(event) {
-  if (event.edited !== false) return postedRequestId(originalFooter(event.body));
-  return postedBasis(event.body) ? postedRequestId(event.body) : null;
+  for (const id of questions?.optional ?? []) optional.add(id);
+  return events.filter(({ summary, markers }) => summary.trusted && (optional.has(summary.id) || withoutRecord(markers)))
+    .map(({ summary: { id, author, review_state, commit_id }, event }) => [id, author, review_state, commit_id, event.body]);
 }
 
 async function conditions(read, readIssue, home) {
@@ -107,53 +44,82 @@ async function conditions(read, readIssue, home) {
   const badLink = status.diagnostics.some((d) => d.problem === "repeated_issue_link" || (!d.event && d.record === "issue-link"));
   if (!links.length && !badLink) return;
   const orphanFailures = [];
-  if (badLink || !status.pr_trust.trusted || incomplete(read, orphanFailures)) return null;
+  // Record every affected target before deciding whether the review may
+  // proceed. A block on the PR does not discharge any of its Issues.
+  const blocked = [];
+  function collectStops(target, unavailable) {
+    const ids = incomplete(target, orphanFailures);
+    if (unavailable || target.snapshot.events_truncated || ids.length) {
+      const { kind, number } = target.status.target;
+      const reasons = target.status.state === "stopped" ? [...target.status.state_reasons] : [];
+      if (unavailable && kind === "pr") reasons.push(badLink ? "invalid_issue_link" : "untrusted_pull_request");
+      if (!reasons.length) reasons.push(ids.length ? "unverified_record" : "events_incomplete");
+      blocked.push({ kind, number, reasons, events: [...new Set(ids)] });
+    }
+  }
+  collectStops(read, badLink || !status.pr_trust.trusted);
 
   const issues = [];
   const withoutBody = [];
   // A later, now untrusted answer cannot authorize anything. It can
   // displace an older result and let a new request use a distinct ID.
-  const displaced = displacedAnswers(snapshot);
+  const { displaced, footers, events, unverified } = readRecords(snapshot);
   const prior = [];
   const later = new Set();
   const seen = new Set();
-  const byId = new Map(snapshot.events.map((event) => [event.id, event]));
-  for (const item of status.events) {
-    // Only damage after the selected answer can put that answer on hold.
-    if (item.id === status.review.latest?.event) later.delete("code");
-    if (item.id === status.consistency.record?.event) later.delete("consistency");
-    const event = byId.get(item.id);
-    const original = event.edited === false ? event : { ...event, body: originalFooter(event.body) };
-    const id = postedRequestId(original.body);
-    const kind = displaced.get(item.id) ?? (item.records.includes("review") ? "code" :
-      item.records.includes("consistency-review") ? "consistency" : null);
+  const previous = new Map();
+  const superseded = new Set();
+  const unplaced = new Set(unverified.map(({ event }) => event.id));
+  for (const { event, summary } of events) {
+    const { id, body, basis, fragment } = footers.get(event.id);
+    const code = summary.records.includes("review");
+    const check = summary.records.includes("consistency-review");
+    const kind = displaced.get(event.id) ?? (code === check ? null : code ? "code" : "consistency");
+    if (summary.used && kind) {
+      // A different code review already retired its predecessor's check.
+      // Its verified handoff remains part of that earlier history.
+      if (kind === "code") previous.delete("consistency");
+      previous.set(kind, event.id);
+      later.delete(kind);
+    }
     if (id && seen.has(id)) continue;
-    if (id) seen.add(id);
-    if (item.trusted) continue;
-    if (kind && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, original)))) {
-      prior.push(item.id);
-      later.add(kind);
-    } else if (event.edited !== false && (kind || mentionsRequestId(event.body))) {
-      // A lost kind can hide either review. Restart with code and do
-      // not skip the project check until it too has been confirmed.
-      if (kind !== "consistency") later.add("code");
-      if (kind !== "code") later.add("consistency");
-      prior.push(item.id);
-    } else if (!kind && sentRequestId(event)) {
-      prior.push(item.id);
+    if (id && (summary.used || displaced.has(event.id))) seen.add(id);
+    if (!summary.trusted) {
+      // Before the first review there is no approval to displace. After
+      // it, an unmatched ID may have lost its target, on old clients too.
+      // Only a known replay can be ruled out by its ID alone.
+      const edited = event.edited !== false && (code || check || fragment);
+      const answer = id && (code || check || basis) && (previous.size > 0 ||
+        (basis && kind && await sentBefore(home, snapshot, kind, { ...event, body })));
+      if (!edited && !answer && !displaced.has(event.id)) {
+        // An unplaced complete footer can still prevent a duplicate send.
+        if (id && basis && !kind) prior.push(event.id);
+        continue;
+      }
+      prior.push(event.id);
+    } else if (!unplaced.has(event.id)) continue;
+    // A fresh review can clear the hold. It must still account for the
+    // findings the displaced answer claimed to resolve.
+    for (const affected of kind ? [kind] : ["code", "consistency"]) {
+      later.add(affected);
+      if (previous.has(affected)) superseded.add(previous.get(affected));
     }
   }
   const comments = [discussion(read), prior];
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
     const { target, user_requests } = linked.status;
-    if (!target.issue_version || incomplete(linked, orphanFailures)) return null;
+    collectStops(linked, !target.issue_version);
     // The current-version flag derives from the version we already bind
     // and changes on the very edit a rework needs to recognize.
     const requests = user_requests.filter((item) => !optionalWait(item)).map(({ for_current_version, ...request }) => request);
     issues.push([issue, scope, target.state, target.issue_version, requests]);
     withoutBody.push(target.issue_version_without_body);
     comments.push(discussion(linked));
+  }
+  if (blocked.length) {
+    status.blocked_targets = blocked;
+    return null;
   }
   const { title, body } = snapshot.pr;
   const requirements = status.user_requests.filter((item) => !optionalWait(item));
@@ -179,7 +145,7 @@ async function conditions(read, readIssue, home) {
     const rest = withoutBody[index];
     return { issue, version, rest, key: withVersion(["without_body", rest]), withVersion };
   });
-  return { terms, termsAt, edits, later, basis: hash([terms, comments]) };
+  return { terms, termsAt, edits, later, superseded, basis: hash([terms, comments]) };
 }
 
 // The newest attempt displaces the previous proof *before* the POST.
@@ -235,7 +201,6 @@ export async function noteAttempt(home, snapshot, kind, body) {
 }
 
 async function sentBefore(home, snapshot, kind, event) {
-  if (!postedBasis(event.body)) return false;
   try {
     const proof = await latestProof(home, snapshot, kind);
     if (proof === pending(event.body) || proof === confirmed(event)) return true;
@@ -280,7 +245,7 @@ export async function noteVerified(home, read, event, kind, basis) {
 }
 
 export async function verified(home, read, event, kind) {
-  const basis = postedBasis(event.body);
+  const { basis } = readRecords(read.snapshot).footers.get(event.id);
   if (!basis || !read.conditions) return false;
   try {
     return await readFile(receipt(home, read, event, kind), "utf8") === basis;
@@ -297,7 +262,7 @@ async function reworkBasis(home, read, event, kind) {
       const prior = await readFile(receipt(home, read, event, kind, key), "utf8");
       if (!rest || prior === version || !/^sha256:[a-f0-9]{64}$/.test(prior)) continue;
       const original = await readFile(receipt(home, read, event, kind, withVersion(prior)), "utf8");
-      if (original === postedBasis(event.body)) {
+      if (original === readRecords(read.snapshot).footers.get(event.id).basis) {
         return { event: event.id, issue, issue_version: prior, issue_version_without_body: rest };
       }
     } catch {
@@ -325,7 +290,7 @@ function reviewsForChecks(events, checked) {
 async function retainOpen(home, read, kind, latest, checked = new Set(), reviews) {
   const type = kind === "code" ? "review" : "consistency-review";
   const open = new Map();
-  for (const { data, event, request_id } of reviewHistory(read.snapshot, type).reverse()) {
+  for (const { data, event, request_id, carried: mapping } of reviewHistory(read.snapshot, type).reverse()) {
     const { workflow_id } = data;
     const findings = parseStatusList(data.finding_statuses);
     const key = (id) => workflow_id + "/" + id;
@@ -336,12 +301,13 @@ async function retainOpen(home, read, kind, latest, checked = new Set(), reviews
       status: previous ? { review: { latest: { event: previous } } } : read.status,
       conditions: read.conditions && { terms: read.conditions.termsAt(data.head_sha) },
     };
-    const proved = request_id && (!reviews || previous) && await verified(home, atCheck, event, kind);
+    const proved = request_id && (!reviews || previous) && !read.conditions?.superseded.has(event.id) &&
+      await verified(home, atCheck, event, kind);
     if (proved) {
       checked.add(event.id);
       // Remove only the sources explicitly carried by this verified
       // answer. Its own open findings are added below under their new IDs.
-      const carried = new Set(postedCarried(event.body).map((item) => item.event + "/" + item.from));
+      const carried = new Set(mapping.map((item) => item.event + "/" + item.from));
       for (const [source, item] of open) {
         if (carried.has(item.event + "/" + item.id)) open.delete(source);
       }
@@ -380,8 +346,12 @@ export async function checkLinkedIssues(read, readIssue, home) {
     if (!record) return !unplaced && (!current || kind === "code" || proof === unused);
     const event = snapshot.events.find((item) => item.id === record.event);
     const later = unplaced || (current && proof !== confirmed(event));
-    const basis = postedBasis(event.body);
-    if (!basis && current === undefined) return true;
+    const { basis } = readRecords(snapshot).footers.get(event.id);
+    if (!basis && current === undefined) {
+      // Without linked Issues there is no terms hash to invalidate.
+      const { questions } = readRecords(snapshot);
+      return record.decision !== "approved" || (!questions.unresolved.length && !questions.failedAfter(event));
+    }
     const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
     // Publish the handoff only after checking the complete history. An
     // earlier lookup cannot tell which older findings were resolved.

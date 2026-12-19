@@ -1,10 +1,116 @@
 import assert from "node:assert/strict";
-import { cp } from "node:fs/promises";
+import { cp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { finalReport, WF2 } from "./fixtures.mjs";
+import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { finalReport, followup, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
-import { lab } from "./review-lab.mjs";
+import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
+
+test("an edited example neither invalidates a report nor counts as a sent request", async () => {
+  await lab(async (context) => {
+    const { world } = context;
+    const { read, request, run } = await linked(context);
+    await context.answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(world);
+    await context.answers("approved", {}, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    const report = world.comment(finalReport((await read()).final_reports.basis));
+    const file = await request("consistency");
+    const fields = parseRequest(await readFile(file, "utf8"));
+    const id = requestIdLine(requestId({ repository: REPOSITORY, number: 7, ...fields }));
+    const basis = `<!-- coding-agent-review-basis:v1 ${fields.review_basis} -->`;
+    const note = world.comment("Example");
+    world.edited.add(note.node_id);
+    const examples = [
+      `~~~\n${id}`, ["```js", basis, id, "```"].join("\n"), `> ${basis}\n> ${id}`,
+      `    ${basis}\n    ${id}`, `~~~\n${basis}\n${id}\n~~~`,
+    ];
+    for (const quote of examples) {
+      note.body = `Example\n\n${quote}`;
+      const seen = await read();
+      assert.equal(seen.next, "final_confirmation");
+      assert.deepEqual(seen.final_reports.current, [`issue_comment:${report.id}`]);
+      assert.equal(seen.request.review_basis, fields.review_basis);
+    }
+    const quoted = note.body;
+    note.body += `\n${basis}`;
+    assert.equal((await read()).next, "review");
+    world.edited.delete(note.node_id);
+    note.user.login = "outsider";
+    note.body += `\n${id}`;
+    assert.equal((await read()).next, "review");
+    note.body = quoted;
+    assert.equal((await run(file, "consistency")).result, "posted");
+  });
+});
+
+for (const kind of ["code", "consistency"]) {
+  test(`a revoked ${kind} answer with a deleted target displaces the approval and its resolution in both homes`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const { read, request, reviewer, run, starts } = await linked(context);
+      const code = kind === "code";
+      const type = code ? "review" : "consistency-review";
+      const approveOther = async () => {
+        await context.answers("approved", {}, code ? "consistency-review" : "review");
+        const other = code ? "consistency" : "code";
+        assert.equal((await run(await request(other), other)).result, "posted");
+      };
+      if (!code) {
+        await approveOther();
+        clean(world);
+      }
+      await context.answers("changes_requested", { finding_statuses: "F1=open" }, type);
+      const first = await run(await request(kind), kind);
+      assert.equal(first.result, "posted");
+      const reply = world.comment(followup("not_applied", "F1=not_applied", {
+        workflow_id: WORKFLOW, reviewed_head_sha: world.head, result_head_sha: world.head,
+      }));
+      await context.answers("approved", { finding_statuses: "F1=resolved" }, type);
+      const approval = await run(await request(kind), kind);
+      assert.equal(approval.result, "posted");
+      if (code) {
+        clean(world);
+        await approveOther();
+      }
+      const report = `issue_comment:${world.comment(finalReport((await read()).final_reports.basis)).id}`;
+      assert.deepEqual((await read()).final_reports.current, [report]);
+      const home = join(context.directory, "other-home");
+      await cp(join(context.home, "logs"), join(home, "logs"), { recursive: true });
+      const target = world.comment("Please review again");
+      world.poster = "reviewer";
+      await context.answers("changes_requested", { workflow_id: code ? WF2 : WORKFLOW, finding_statuses: "F2=open" }, type);
+      const file = await request(kind);
+      assert.equal((await run(file, kind, { home })).result, "posted");
+      reviewer.push = false;
+      world.poster = "maintainer";
+      world.comments = world.comments.filter((comment) => comment !== target);
+      const before = [await starts(), context.gh.posted.length];
+      for (const seen of [await read(), await read(7, home)]) {
+        const side = code ? seen.review : seen.consistency;
+        assert.equal(seen.next, code ? "review" : "consistency");
+        assert.ok(side.unverified_answers.includes(approval.comment.id));
+        assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+        assert.deepEqual([side.findings[0].status, side.findings[0].followup], ["open", "not_applied"]);
+        assert.ok(seen.events.find((event) => event.id === `issue_comment:${reply.id}`).used);
+        assert.deepEqual(seen.request[kind].carried, [{ id: "F1", event: first.comment.id, workflow_id: WORKFLOW }]);
+      }
+      stale(await run(file, kind), "before_review");
+      assert.deepEqual([await starts(), context.gh.posted.length], before);
+      const { review_basis, responds_to, outside_decision, [kind]: { workflow_id, previous_review } } = (await read()).request;
+      const fresh = await context.request(kind, { review_basis, responds_to, outside_decision, workflow_id, previous_review,
+        carried_findings: `F1=${first.comment.id}/F1` });
+      await context.answers("approved", { workflow_id: code ? "33333333-3333-4333-8333-333333333333" : WORKFLOW, finding_statuses: "F1=resolved" }, type);
+      assert.equal((await run(fresh, kind)).result, "posted");
+      const seen = await read();
+      assert.deepEqual(seen.request[kind].carried, []);
+      assert.equal(seen.next, code ? "consistency" : "final_confirmation");
+      assert.deepEqual(seen.final_reports.current, []);
+    });
+  });
+}
 
 test("a damaged check from another home cannot be skipped after a new code approval", async () => {
   await lab(async (context) => {

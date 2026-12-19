@@ -176,15 +176,6 @@ const SCHEMAS = {
       required: oneOf("yes", "no"),
       state: oneOf("waiting", "answered", "declined", "withdrawn"),
     },
-    // A decision requested by one particular consistency check. Its v2
-    // result points back to this request by the usual request_id.
-    optional: { consistency_event: matches(COMMENT, "the id of a comment") },
-    check(data) {
-      if (data.consistency_event && (data.state !== "waiting" || data.required !== "yes" || data.workflow_id === "none" || !SHA.test(data.head_sha))) {
-        return "consistency_event belongs only to a required request on a reviewed pull request";
-      }
-      return null;
-    },
   },
   // In the body of a pull request: the Issue it implements, and how much of
   // it (references/issue-link.md). `status` finds the pull requests of an
@@ -493,9 +484,9 @@ const MARKER =/^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n--
 
 // For a valid request, compare the instructions outside its marker, including
 // any fenced examples. withoutFences preserves line numbers, not offsets.
-export function requestText(body) {
+export function requestText(body, plain) {
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
-  const plain = withoutFences(lines.join("\n"));
+  plain ??= withoutFences(lines.join("\n"));
   const [marker] = plain.matchAll(MARKER);
   lines.splice(plain.slice(0, marker.index).split("\n").length - 1, marker[0].split("\n").length);
   return lines.join("\n").trim();
@@ -504,9 +495,11 @@ export function requestText(body) {
 // Returns every record found in a comment body:
 // { type, version, known, valid, errors, data }.
 export function parseMarkers(body) {
-  // A record that starts the text starts the comment: no code block can
-  // have opened before the first line.
-  const text = withoutFences(String(body ?? "").replace(/\r\n?/g, "\n"));
+  return markersIn(withoutFences(String(body ?? "").replace(/\r\n?/g, "\n")));
+}
+
+// History reads the records and the helper's footer from the same lines.
+export function markersIn(text) {
   const found = [];
   for (const match of text.matchAll(MARKER)) {
     const [, type, versionText, block] = match;
@@ -532,14 +525,13 @@ export function parseMarkers(body) {
         continue;
       }
       const [, key, value] = field;
-      const validate = schema.fields[key] ?? schema.optional?.[key];
-      if (!validate) {
+      if (!Object.hasOwn(schema.fields, key)) {
         marker.errors.push(`unknown field ${key}`);
       } else if (key in marker.data) {
         marker.errors.push(`repeats field ${key}`);
       } else {
         marker.data[key] = value;
-        const problem = validate(value);
+        const problem = schema.fields[key](value);
         if (problem) {
           marker.errors.push(`${key} ${problem}`);
         }

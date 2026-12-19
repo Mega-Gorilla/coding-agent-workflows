@@ -142,7 +142,7 @@ For an open pull request, run `status <issue> --conditions-only` for each Issue 
 
 Use `--conditions-only` for Issue checks once the pull request is fixed. If `target.issue_version` is null, retry once, then stop if it is still null. When choosing or confirming which pull request to follow from an Issue, always use ordinary `status` as in An Issue as the target.
 
-- `linked_issue_blocked` or a null `request.review_basis` stops dependent work. Read the linked records, explain the hold and resolve the missing record or required decision there first.
+- `linked_issue_blocked` or a null `request.review_basis` stops dependent work. Read the linked records, explain the hold and resolve the missing record or required decision there first. Check every entry in `blocked_targets`. Keep unrelated refusals, failures and waits. On `user_request_ambiguous`, show the possible targets and their consequences and ask in the designated conversation. Keep the affected work on hold until the records establish the answer.
 - Copy `request.review_basis` into both request headers when present. If it changes, re-read the discussions and update the request itself. Never just substitute the new value. A stale answer, even one already posted, grants no approval.
 - When `request.discussion_changed` is true, assess the changed comments before going on. Handle any new requirement or change request first. Check again if the basis moves while preparing or presenting the final material. A comment is never merge permission.
 - On `review_basis_unverified`, keep the findings and replies. Check first for unfinished work under Rework, step 3. Follow `next` to repeat the affected review with the carried IDs. A missing record of verified posting, a different implementation agent, or a matching signature cannot establish approval. Never repost a decision yourself.
@@ -339,9 +339,7 @@ Stop on any of the conditions above, when a decision belongs to the user, or aft
 
 Open that report with what the user has to decide or do and what you recommend, and close it with one short question. Do not explain the choices twice, and do not ask the user for anything you can check yourself. In a dedicated session, when the stop waits for a request that has a record, ask nothing: close with the link to the request, which the session that started it puts to the user (Who asks).
 
-For `consistency_needs_user_decision`, link the required request on the pull request to `consistency.record.event` with `consistency_event` ([references/user-request.md](references/user-request.md)). In a dedicated session, post a required request record for that decision first, of version 1. The starting session records the result. In one session, post the same request and record the result here.
-
-Once the user decides or withdraws that request, read both statuses again. Follow `next` for any other stop, a fresh code review, findings to address, or a question to answer. Request the consistency check again when due. Use the answer already on record and do not ask the same question again. If an older record lacks the link or the kind of answer, follow the recovery steps in [references/user-request.md](references/user-request.md). A review that ended in `blocked` may resume its workflow only when the user says so.
+For `consistency_needs_user_decision`, use the ordinary required request on the pull request ([references/user-request.md](references/user-request.md)). In a dedicated session, post a required request record for that decision first, of version 1. The starting session records the result. In one session, post the same request and record the result here. Even after the answer is recorded, the current formats cannot tie it to a particular consistency check. Explain this limitation and stop. Do not infer a link or repeat the question. A review that ended in `blocked` may resume its workflow only when the user says so.
 
 ## Boundaries
 

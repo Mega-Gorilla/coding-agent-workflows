@@ -18,11 +18,9 @@ A record of version 2 is the first thing in its comment, with nothing before it,
 
 ## The request for a decision or an operation
 
-When a consistency check asks for a decision (`needs_user_decision`), post a required request on that pull request. Copy `workflow_id` and `head_sha` from `consistency.record`. In the v1 record below, add one line before `state: waiting`, for example `consistency_event: issue_comment:123`, using that record's exact `event`. Omit this field in all other requests and in every result.
+When a consistency check asks for a decision (`needs_user_decision`), post the ordinary required v1 request on that pull request. Copy the workflow and head of the check. Do not extend v1. A helper on 0.18.0 ignores a request with unknown fields, losing the wait.
 
-Use the same `request_id` in the v2 result and `answer_kind: decision` for the user's choice or withdrawal. When the user expressly withdraws the request because the requirements changed, `criteria_change` with `withdrawn` also counts. An operation, a check, or an answer to another request leaves this decision open.
-
-Older records still stand, but a missing link or unknown answer kind cannot settle this stop. Check the original request and the user's words in the session that asked. If they clearly settle this exact choice, post the linked request if missing and have that session record the result for it. Never edit the old comments. If the answer cannot be established, keep the stop and ask only what remains unresolved.
+Use the same `request_id` in the v2 result and `answer_kind: decision` for the user's choice or withdrawal. Keep the answer. The current formats cannot identify which consistency check it settles. Explain the remaining hold and stop. Never repeat the question or run another review to bypass it.
 
 ````markdown
 ## ユーザーへの依頼
@@ -105,7 +103,7 @@ Implementer: <agent> (<model>)
 
 If a post may have succeeded, read it back first. Reuse an ID only to resend the same request, including its text, version, items and checks. If two requests used one ID, post the second request again with a new ID, keeping the same text and target. Record its answer under the new ID only after matching the user's answer to that exact request. If the match is unclear, stop and ask. An answer to another item cannot lift a refusal.
 
-If both requests used the same check numbers for different instructions, the first keeps its last unambiguous result. If it was still waiting, reissue **both** requests with distinct fresh IDs, preserving each original text and target. Check for existing reissues before posting. Ask only for outstanding checks. Keep the results and verified commits of completed checks, including failures. Match the user's answer or explicit withdrawal to each new ID. Confirm both results in `status`. If a reply to the old ID conflicts with either correction, stop and clarify. A prior refusal still blocks. For a formatting mistake such as a space after a comma, post a valid result for the same request, findings and checks.
+If requests share check numbers but give different instructions, keep every unambiguous result. Reissue outstanding requests under separate fresh IDs, preserving their text and targets. Check for existing reissues first. Keep each failure and the commit actually checked. Compare a reply to the old ID with every candidate for each item. Only known, identical results and verified commits can establish a harmless replay. If the candidates differ or a version is unknown, ask the user which one they meant. Keep affected work on hold while the records cannot prove that association. A new ID or an explanation alone cannot establish it. For a formatting mistake such as a space after a comma, post a valid result for the same request, findings and checks.
 
 For a required result without its request, find the earlier post and check its visibility, permissions and edit history. Repeat `status` after correcting a read failure. If the original cannot be verified, show the user the remaining evidence and stop. A new question with the same ID and check numbers cannot identify the lost instructions.
 

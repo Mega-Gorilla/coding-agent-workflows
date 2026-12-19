@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { displacedAnswers, usedRecords } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { BASE, consistency, finalReport, HEAD, MERGE_BASE, review, snapshot, WF2 } from "./fixtures.mjs";
+import { BASE, consistency, finalReport, HEAD, MERGE_BASE, review, snapshot, userRequest, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 
@@ -333,6 +333,20 @@ async function withOlder(t, exercise) {
   });
 }
 
+test("0.18.0 and the new reader keep a required v1 question after another push", async (t) => {
+  await withOlder(t, async ({ world, origin }, { older, read }) => {
+    const fields = { workflow_id: WORKFLOW, head_sha: world.head };
+    world.comment(consistency("needs_user_decision", { ...fields, base_sha: world.base }));
+    const question = world.comment(userRequest("waiting", fields));
+    world.head = await origin.commit("feature", "app.js", "// new head\n");
+    for (const seen of [await older(), await read()]) {
+      assert.equal(seen.next, "user");
+      assert.equal(seen.user_requests[0].request_event, `issue_comment:${question.id}`);
+      assert.ok(seen.state_reasons.includes("user_request_waiting"));
+    }
+  });
+});
+
 test("0.18.0 cannot accept a new approval, and the new reader cannot reuse the older approval", async (t) => {
   await withOlder(t, async (context, { older, oldRun, read, request, run }) => {
     // Both helpers see the same linked Issue and the same run logs.
@@ -359,6 +373,8 @@ for (const [change, approval] of [
   ["revoked author", false],
   ["edited question and revoked author", false],
   ["revoked author of both question and answer", true],
+  ["deleted target and revoked author", true],
+  ["PR comment during POST and revoked author", true],
 ]) {
   test(`a subsequent 0.18.0 request cannot resurrect an earlier decision (${change})`, async (t) => {
     await withOlder(t, async (context, { older, oldRun, issue, read, request, run, reviewer }) => {
@@ -372,7 +388,9 @@ for (const [change, approval] of [
         assert.deepEqual((await read()).final_reports.current, [`issue_comment:${report.id}`]);
       }
       const both = change === "revoked author of both question and answer";
-      const question = both || change === "edited question and revoked author"
+      const deleted = change === "deleted target and revoked author";
+      const raced = change === "PR comment during POST and revoked author";
+      const question = both || deleted || raced || change === "edited question and revoked author"
         ? world.comment("Please check this again.", { user: { login: both ? "reviewer" : "maintainer", type: "User" } })
         : null;
       const fields = (await older()).request;
@@ -381,10 +399,14 @@ for (const [change, approval] of [
       world.poster = "reviewer";
       await context.answers("changes_requested", { workflow_id: workflow_id === "new" ? WF2 : workflow_id, finding_statuses: "F1=open,F2=open" });
       const carried_findings = fields.code.carried.map(({ id, event }) => `${id}=${event}/${id}`).join(",") || "none";
+      if (raced) world.beforePost = () => world.comment("One more detail.");
       const last = await oldRun(await context.request("code", { workflow_id, previous_review, carried_findings, responds_to: fields.responds_to }));
-      assert.equal(last.result, "posted", last.reason);
-      assert.equal((await read()).review.latest.event, last.comment.id);
-      if (approval && !both) {
+      assert.equal(last.result, raced ? "stale" : "posted", last.reason);
+      if (!raced) assert.equal((await read()).review.latest.event, last.comment.id);
+      if (raced || deleted) {
+        if (deleted) world.comments = world.comments.filter((item) => item !== question);
+        reviewer.push = false;
+      } else if (approval && !both) {
         const answer = world.comments.at(-1);
         if (change === "missing PR range") answer.body = answer.body.replace(/^- PR 全体の差分: .*\n/m, "");
         if (change === "malformed answer") answer.body = answer.body.replace("F1=open,F2=open", "F1=open, F2=open");

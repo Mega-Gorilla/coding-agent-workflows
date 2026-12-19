@@ -33,6 +33,25 @@ test("the second linked Issue can block an explicit PR, and malformed links neve
   assert.equal(repeated.request.review_basis, null);
 });
 
+test("report every blocked target and remove only the waits that have cleared", async () => {
+  const at = (issue, ...states) => linked(issue, states.map((state) => userRequest(state, {
+    head_sha: linked(issue, []).status.target.issue_version, workflow_id: "none",
+  })));
+  const first = at(45, "waiting");
+  const second = at(46, "waiting", "declined");
+  const blocked = await joinIssues([userRequest("waiting")], [first, second]);
+  assert.deepEqual(blocked.blocked_targets, [
+    { kind: "pr", number: 7, reasons: ["user_request_waiting"], events: ["issue_comment:100"] },
+    { kind: "issue", number: 45, reasons: ["user_request_waiting"], events: ["issue_comment:100"] },
+    { kind: "issue", number: 46, reasons: ["user_request_declined"], events: ["issue_comment:101"] },
+  ]);
+  const held = await joinIssues([], [at(45, "waiting", "answered"), second]);
+  assert.deepEqual(held.blocked_targets, blocked.blocked_targets.slice(2));
+  assert.deepEqual([held.next, held.request.review_basis], ["user", null]);
+  const clear = await joinIssues([], [at(45, "waiting", "answered"), at(46, "waiting", "declined", "answered")]);
+  assert.deepEqual([clear.next, clear.blocked_targets], ["review", undefined]);
+});
+
 test("an approval without evidence cannot hide an open finding even if its source request became outdated", async () => {
   const missing = review("changes_requested", "F1=open") + "\n<!-- coding-agent-request-id:v1 " + "a".repeat(32) + " -->";
   const approval = review("approved", "F1=resolved", { workflow_id: WF2 });
