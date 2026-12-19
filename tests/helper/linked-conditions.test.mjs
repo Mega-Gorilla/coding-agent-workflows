@@ -113,27 +113,7 @@ test("repeating a check number with new instructions cannot reuse a verified rep
 });
 
 for (const where of ["pr", "issue"]) {
-  test(`a new use of V1 on the ${where} cannot settle an earlier orphaned refusal`, async () => {
-    await lab(async (context) => {
-      const { world } = context;
-      const { comment, read, comments } = await linked(context);
-      const issue = where === "issue";
-      const post = issue ? comment : (body) => world.comment(body);
-      const fields = { workflow_id: "none", head_sha: issue ? (await read(45)).target.issue_version : world.head };
-      const ask = (action) => checkRequest("V1=not_checked", fields) + "\nV1: " + action;
-      post(ask("login"));
-      post(userResult("verification", { ...fields, checks: "V1=not_checked", state: "declined" }));
-      post(ask("logout"));
-      post(userResult("verification", { ...fields, checks: "V1=passed", verified_sha: world.head }));
-      const records = issue ? comments : world.comments;
-      world.edited.add(records[0].node_id);
-      assert.equal((await read()).next, "user");
-      records.shift();
-      assert.equal((await read()).next, "user");
-    });
-  });
-
-  test(`a corrected check cannot overwrite the first answer before an ID collision on the ${where}`, async () => {
+  test(`editing or correcting a second check on the ${where} cannot overwrite an earlier refusal`, async () => {
     await lab(async (context) => {
       const { world } = context;
       const { comment, read, comments } = await linked(context);
@@ -147,10 +127,20 @@ for (const where of ["pr", "issue"]) {
       post(userResult("verification", { ...fields, checks: "V1=not_checked", state: "declined" }));
       post(ask("logout"));
       post(pass());
-      post(ask("logout", corrected));
-      post(pass(corrected));
       const records = issue ? comments : world.comments;
       const states = async () => (await read(issue ? 45 : undefined)).user_requests.map(({ state, result_event }) => [state, result_event]);
+      for (const question of [records[0], records[2]]) {
+        world.edited.add(question.node_id);
+        assert.equal((await read()).next, "user");
+        if (question === records[2]) assert.deepEqual((await states())[0], ["declined", `issue_comment:${records[1].id}`]);
+        world.edited.delete(question.node_id);
+      }
+      const first = records.shift();
+      assert.equal((await read()).next, "user");
+      records.unshift(first);
+
+      post(ask("logout", corrected));
+      post(pass(corrected));
       assert.deepEqual(await states(), [["declined", `issue_comment:${records[1].id}`], ["answered", `issue_comment:${records[5].id}`]]);
       assert.equal((await read()).next, "user");
       // Replay the same collision with an already confirmed first check.

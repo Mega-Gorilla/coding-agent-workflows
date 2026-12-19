@@ -107,39 +107,51 @@ test("only a decision or its withdrawal for this particular check clears its sto
 });
 
 for (const where of ["pr", "issue"]) {
-  test(`a pending optional verification on the ${where} changes the discussion, not the two confirmed approvals`, async () => {
+  test(`optional checks on the ${where} preserve approvals while pending but cannot hide a failed check`, async () => {
     await lab(async (context) => {
-      const { read, comment } = await checked(context, "approved");
+      const { read, comment, comments } = await checked(context, "approved");
+      const { world } = context;
       const before = await read();
-      const report = context.world.comment(finalReport(before.final_reports.basis));
-      const fields = where === "pr" ? { workflow_id: WORKFLOW, head_sha: context.world.head }
-        : { workflow_id: "none", head_sha: (await read(45)).target.issue_version };
-      const optional = checkRequest("V1=not_checked", { ...fields, required: "no" });
-      if (where === "pr") context.world.comment(optional);
-      else comment(optional);
-      const pending = await read();
-      assert.equal((await read(where === "pr" ? 7 : 45)).user_requests.at(-1).blocking, false);
-      assert.equal(pending.next, "final_confirmation");
-      assert.equal(pending.consistency.valid, true);
-      assert.deepEqual(pending.final_reports.current, [`issue_comment:${report.id}`]);
-      assert.notEqual(pending.request.review_basis, before.request.review_basis);
-      assert.equal(pending.request.discussion_changed, true);
+      const report = world.comment(finalReport(before.final_reports.basis));
+      const issue = where === "issue";
+      const post = issue ? comment : world.comment;
+      const requests = async () => (await read(issue ? 45 : 7)).user_requests;
+      const fields = { required: "no", workflow_id: issue ? "none" : WORKFLOW, head_sha: issue ? (await read(45)).target.issue_version : world.head };
+      const ask = (action, extra) => checkRequest("V1=not_checked,V2=not_checked", { ...fields, ...extra }) + "\nV1: " + action + "\nV2: refresh";
+      let basis = before.request.review_basis;
+      for (const state of ["waiting", "declined"]) {
+        post(ask("login", { state }));
+        const seen = await read();
+        const [item] = await requests();
+        assert.deepEqual([item.state, item.blocking], [state, false]);
+        assert.deepEqual([seen.next, seen.consistency.valid], ["final_confirmation", true]);
+        assert.deepEqual(seen.final_reports.current, [`issue_comment:${report.id}`]);
+        assert.notEqual(seen.request.review_basis, basis);
+        assert.equal(seen.request.discussion_changed, true);
+        basis = seen.request.review_basis;
+      }
 
-      const decline = checkRequest("V1=not_checked", { ...fields, required: "no", state: "declined" });
-      if (where === "pr") context.world.comment(decline);
-      else comment(decline);
-      const declined = await read();
-      assert.equal((await read(where === "pr" ? 7 : 45)).user_requests.at(-1).state, "declined");
-      assert.notEqual(declined.request.review_basis, pending.request.review_basis);
-      assert.equal(declined.request.discussion_changed, true);
-      assert.equal(declined.next, "final_confirmation");
-      assert.equal(declined.consistency.valid, true);
-      assert.deepEqual(declined.final_reports.current, [`issue_comment:${report.id}`]);
+      // Replay with a partial result. Neither reissue has an answer yet.
+      (issue ? comments : world.comments).pop();
+      post(userResult("verification", { ...fields, checks: "V1=failed,V2=not_checked", verified_sha: world.head }));
+      const failed = (await requests())[0].verified[0];
+      assert.deepEqual((await read()).final_reports.current, []);
+      post(ask("logout"));
+      post(ask("login", { request_id: WORKFLOW }));
+      post(ask("logout", { request_id: WF2 }));
+      const after = await read();
+      assert.deepEqual([after.consistency.valid, after.final_reports.current], [false, []]);
+      const [partial] = await requests();
+      assert.deepEqual([partial.state, partial.verified[0].result], ["partial", "failed"]);
+      assert.deepEqual(partial.verified[0], failed);
+      post(userResult("verification", { ...fields, request_id: WORKFLOW, checks: "V1=not_checked,V2=passed", verified_sha: world.head }));
+      const corrected = (await requests()).find((item) => item.request_id === WORKFLOW);
+      assert.equal(corrected.state, "answered");
+      assert.deepEqual(corrected.verified[0], failed);
+      assert.deepEqual((await read()).final_reports.current, []);
     });
   });
-}
 
-for (const where of ["pr", "issue"]) {
   test(`two unanswered checks sharing an ID on the ${where} need separate corrections`, async () => {
     await lab(async (context) => {
       const { world } = context;
@@ -174,6 +186,12 @@ for (const where of ["pr", "issue"]) {
       await expect("user", ...both, ...second, ask("login", login));
       await expect("review", ...both, pass(), ...first, ...second);
       await expect("review", ...both, ...second, ...first);
+      const reissued = [...both, ask("login", login), ask("logout", logout)];
+      await expect("review", ...reissued, pass(logout), pass(), pass(login));
+      await expect("review", ...reissued, pass(login), pass(), pass(logout));
+      await expect("review", ...reissued, pass(login), pass(logout), pass());
+      await expect("user", ...reissued, pass(login), pass({ checks: "V1=failed" }), pass(logout));
+      await expect("user", ...reissued, pass(login), pass(logout), pass({ verified_sha: world.base }));
       const withdrawn = userResult("criteria_change", { ...fields, ...login, checks: "V1=not_checked", state: "withdrawn" });
       await expect("review", ...both, ...second, ask("login", login), withdrawn);
     });

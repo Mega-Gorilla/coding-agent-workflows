@@ -5,7 +5,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
 import { originalFooter, postedBasis, postedCarried, postedRequestId } from "./request.mjs";
-import { byTime, displacedAnswers, requestSubject, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
+import { displacedAnswers, requestSubject, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -27,6 +27,13 @@ function incomplete({ status, snapshot }) {
     return [item.request_id, { ...item, subject: requestSubject(data) }];
   }));
   const corrections = new Map();
+  const sameResult = (item, data) => {
+    // A decision's text cannot be inferred from its "answered" marker.
+    if (!item?.result_event || data.answer_kind !== "verification" || data.checks === "none") return false;
+    const answer = parseMarkers(bodies.get(item.result_event))[0].data;
+    return requestSubject(answer) === requestSubject(data) &&
+      ["state", "head_sha", "answer_kind", "checks", "verified_sha"].every((key) => answer[key] === data[key]);
+  };
   return status.events.some((event, index) => {
     if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) return true;
     if (!event.trusted || !event.records.includes("user-request") || (event.used && !unmatched.has(event.id))) return false;
@@ -46,16 +53,20 @@ function incomplete({ status, snapshot }) {
         if (!collision.conflicts_with) return false;
         // Only a proven collision can connect an unmatched result to a
         // different ID. A lost question leaves no such evidence.
-        const replacement = requests.get(collision.corrected_by);
-        if (!replacement) return true;
-        corrections.set(key, replacement);
+        if (!collision.corrected_by) return true;
+        corrections.set(key, collision);
         return false;
       }
-      if (event.used && data.required !== "yes") return false;
-      // An orphaned result predates every surviving request with that ID.
-      // A later question with the same numbers cannot identify a lost one.
-      if (event.used) request = corrections.get(key);
-      else if (request?.subject !== subject || (data.state !== "waiting" && order.get(request.request_event) >= index)) return true;
+      if (event.used) {
+        const collision = corrections.get(key);
+        if (collision?.reissued_as) {
+          // A replay to a retired ID is harmless only if both answers
+          // agree with it. Arrival order cannot decide which check it was.
+          return ![collision.reissued_as, collision.corrected_by].every((id) => sameResult(requests.get(id), data));
+        }
+        if (data.required !== "yes") return false;
+        request = requests.get(collision?.corrected_by);
+      } else if (request?.subject !== subject || (data.state !== "waiting" && order.get(request.request_event) >= index)) return true;
       if (!request) return true;
       const accepted = data.state === "waiting" ? request.request_event : request.result_event;
       return !(order.get(accepted) > index);
@@ -99,10 +110,13 @@ async function conditions(read, readIssue, home) {
   // displace an older result and let a new request use a distinct ID.
   const displaced = displacedAnswers(snapshot);
   const prior = [];
-  const editedBasis = new Map();
+  const later = new Set();
   const seen = new Set();
   const byId = new Map(snapshot.events.map((event) => [event.id, event]));
   for (const item of status.events) {
+    // Only damage after the selected answer can put that answer on hold.
+    if (item.id === status.review.latest?.event) later.delete("code");
+    if (item.id === status.consistency.record?.event) later.delete("consistency");
     const event = byId.get(item.id);
     const original = event.edited === false ? event : { ...event, body: originalFooter(event.body) };
     const id = postedRequestId(original.body);
@@ -113,16 +127,15 @@ async function conditions(read, readIssue, home) {
     if (item.trusted) continue;
     if (kind && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, original)))) {
       prior.push(item.id);
-      displaced.set(item.id, kind);
+      later.add(kind);
     } else if (id && sentRequestId(event) && (!kind || event.edited !== false)) {
-      // An edit can replace the basis as well as remove it. The surviving
-      // ID prevents retries, but only a full match can displace a decision.
-      if (kind) editedBasis.set(item.id, prior.length);
+      // Don't guess what the discussion looked like at POST. An edited
+      // answer with no identifiable kind needs a new code review.
+      if (event.edited !== false) later.add(kind ?? "code");
       prior.push(item.id);
     }
   }
   const comments = [discussion(read), prior];
-  const issueEvents = [];
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
     const { target, user_requests } = linked.status;
@@ -133,7 +146,6 @@ async function conditions(read, readIssue, home) {
     issues.push([issue, scope, target.state, target.issue_version, requests]);
     withoutBody.push(target.issue_version_without_body);
     comments.push(discussion(linked));
-    if (editedBasis.size) issueEvents.push(new Map(linked.snapshot.events.map((event) => [event.id, event])));
   }
   const { title, body } = snapshot.pr;
   const requirements = status.user_requests.filter((item) => !optionalWait(item));
@@ -152,28 +164,6 @@ async function conditions(read, readIssue, home) {
       })),
     })));
   };
-  const order = new Map(status.events.map(({ id }, index) => [id, index]));
-  if (editedBasis.size) {
-    // Reconstruct the discussion before the answer on both the PR and
-    // its Issues. Later comments and the answer's own retry entry do
-    // not belong to the original request.
-    const basisAt = (id, head) => {
-      if (!editedBasis.has(id)) return;
-      const posts = comments[0].filter(([event]) => order.get(event) < order.get(id));
-      const answer = byId.get(id);
-      const linkedPosts = comments.slice(2).map((rows, index) =>
-        rows.filter(([event]) => byTime(issueEvents[index].get(event), answer) < 0));
-      return hash([termsAt(head), [posts, prior.slice(0, editedBasis.get(id)), ...linkedPosts]]);
-    };
-    for (const [id, kind] of displacedAnswers(snapshot, basisAt)) displaced.set(id, kind);
-  }
-  const later = new Set();
-  for (const id of prior) {
-    const kind = displaced.get(id);
-    if (!kind) continue;
-    const selected = kind === "code" ? status.review.latest : status.consistency.record;
-    if (!selected || order.get(id) > order.get(selected.event)) later.add(kind);
-  }
   // The rework procedure edits one Issue body after agreement. Identify
   // everything else separately. Only a full match can approve the PR.
   const edits = issues.map(([issue, , , version], index) => {

@@ -202,17 +202,10 @@ test("a reviewer who lost push permission cannot approve, even with a matching r
   });
 });
 
-async function reviewInAnotherHome({ kind = "code", question, issueQuestion } = {}) {
+async function reviewInAnotherHome(kind, race) {
   await lab(async (context) => {
     const { world } = context;
     const { comments, read, request, run } = await linked(context);
-    const code = kind === "code";
-    const next = code ? "review" : "consistency";
-    // Use the same clock and comment IDs on the Issue and the PR.
-    const onIssue = (body) => {
-      world.comment(body);
-      comments.push(world.comments.pop());
-    };
     await context.answers();
     const approved = await run(await request());
     assert.equal(approved.result, "posted");
@@ -223,70 +216,66 @@ async function reviewInAnotherHome({ kind = "code", question, issueQuestion } = 
     const report = `issue_comment:${world.comment(finalReport((await read()).final_reports.basis)).id}`;
     assert.deepEqual((await read()).final_reports.current, [report]);
 
+    const code = kind === "code";
     const home = join(context.directory, "other-home");
-    // The second checker needs the original code review's proof.
     if (!code) await cp(join(context.home, "logs"), join(home, "logs"), { recursive: true });
     const other = () => read(7, home);
-    if (question) world.comment("Please also check error handling.");
-    if (issueQuestion) onIssue("Please check the error message too.");
+    if (race) {
+      world.comment("Please also check error handling.");
+      // Use the PR clock for an Issue comment between the last read and POST.
+      world.beforePost = () => {
+        world.comment("Please check the error message too.");
+        comments.push(world.comments.pop());
+      };
+    }
     const { review_basis, responds_to, outside_decision, [kind]: { workflow_id, previous_review } } = (await other()).request;
     const file = await context.request(kind, { review_basis, responds_to, outside_decision, workflow_id, previous_review });
-    await context.answers("changes_requested", { workflow_id: code ? WF2 : WORKFLOW, finding_statuses: "F1=open,F2=open" },
+    await context.answers("changes_requested", { workflow_id: code ? WF2 : WORKFLOW, finding_statuses: "F1=open" },
       code ? "review" : "consistency-review");
     const later = await run(file, kind, { home });
-    assert.equal(later.result, "posted", later.reason);
-    assert.deepEqual([(await read()).next, (await other()).next], ["followup", "followup"]);
+    if (race) stale(later, "after_post");
+    else assert.equal(later.result, "posted", later.reason);
+    assert.equal((await read()).next, "followup");
 
     const answer = world.comments.at(-1);
+    const { body } = answer;
     world.edited.add(answer.node_id);
-    const noRange = answer.body.replace(/^- PR 全体の差分: .*\n/m, "");
-    const noRanges = noRange.replace(/^- 読んだ差分: .*\n/m, "");
-    const noBasis = answer.body.replace(/^<!-- coding-agent-review-basis:.*\n/m, "");
-    const changedBasis = answer.body.replace(review_basis, "f".repeat(64));
-    assert.notEqual(changedBasis, answer.body);
-    const editedApproval = noBasis.replace("changes_requested", "approved").replace("F1=open,F2=open", "F1=resolved,F2=resolved");
-    assert.doesNotMatch(noRanges, /PR 全体の差分|読んだ差分/);
-    assert.doesNotMatch(noBasis, /coding-agent-review-basis/);
-    const fields = parseRequest(await readFile(file, "utf8"));
-    const otherId = requestId({ repository: REPOSITORY, number: 8, ...fields });
-    if (question) {
-      answer.body = noBasis;
-      assert.equal((await read()).next, next);
-      onIssue("Thanks for the review.");
-      if (issueQuestion) {
-        // Both Issue comments have the answer's timestamp. Their IDs
-        // place one on each side of it.
-        for (const item of comments) Object.assign(item, { created_at: answer.created_at, updated_at: answer.created_at });
+    const edits = [];
+    if (race) {
+      const fields = parseRequest(await readFile(file, "utf8"));
+      const otherId = requestId({ repository: REPOSITORY, number: 8, ...fields });
+      // A different ID alone cannot identify a copy once the basis is damaged.
+      const missing = body.replace(/^<!-- coding-agent-review-basis:.*\n/m, "");
+      for (const edit of [missing, body.replace(review_basis, "f".repeat(64))]) {
+        edits.push(edit, edit.replace(requestIdLine(later.request_id), requestIdLine(otherId)));
       }
-      assert.equal((await read()).next, next);
+      edits.push(missing.replace("changes_requested", "approved").replace("F1=open", "F1=resolved"));
+    } else {
+      // With no record left, even a former consistency check needs a code review.
+      edits.push(body.slice(body.indexOf("<!-- coding-agent-review-basis:")));
+      if (code) {
+        const noRange = body.replace(/^- PR 全体の差分: .*\n/m, "");
+        edits.push(noRange, noRange.replace(/^- 読んだ差分: .*\n/m, ""));
+      }
     }
-    for (const body of [noBasis, changedBasis]) {
-      answer.body = body.replace(requestIdLine(later.request_id), requestIdLine(otherId));
-      assert.deepEqual((await read()).final_reports.current, [report]);
-    }
-    const edits = code ? [noRange, noRanges, editedApproval, noBasis, changedBasis] : [editedApproval, noBasis, changedBasis];
-    for (const body of edits) {
-      answer.body = body;
+    const needsCode = code || !race;
+    for (const edit of edits) {
+      assert.notEqual(edit, body);
+      answer.body = edit;
       for (const seen of [await read(), await other()]) {
-        assert.deepEqual([seen.next, seen.consistency.valid], [next, false]);
-        if (code) assert.equal(seen.request.consistency, null);
+        assert.deepEqual([seen.next, seen.consistency.valid], [needsCode ? "review" : "consistency", false]);
         assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
-        const side = code ? seen.review : seen.consistency;
-        assert.ok(side.unverified_answers.includes((code ? approved : check).comment.id));
+        const side = needsCode ? seen.review : seen.consistency;
+        assert.ok(side.unverified_answers.includes((needsCode ? approved : check).comment.id));
         assert.equal(seen.events.find((item) => item.id === later.comment.id).used, false);
       }
     }
-    world.comment("Please review the changes again.");
-    assert.equal((await read()).next, next);
   });
 }
 
-test("removing the ranges or basis from a later review in another home cannot revive a final report", () => reviewInAnotherHome());
 for (const kind of ["code", "consistency"]) {
-  test(`an Issue comment after a ${kind} answer with a missing basis cannot revive a final report`,
-    () => reviewInAnotherHome({ kind, question: true }));
-  test(`only the preceding PR and Issue comments identify an edited ${kind} answer in another home`,
-    () => reviewInAnotherHome({ kind, question: true, issueQuestion: true }));
+  test(`an Issue comment during POST and a damaged ${kind} basis cannot revive a report`, () => reviewInAnotherHome(kind, true));
+  test(`a ${kind} answer reduced to its footer in another home requires a new code review`, () => reviewInAnotherHome(kind, false));
 }
 
 async function withOlder(t, exercise) {

@@ -37,13 +37,20 @@ for (const kind of ["code", "consistency"]) {
         const before = [await starts(), context.gh.posted.length];
         stale(await run(original, kind), "before_review");
         assert.deepEqual([await starts(), context.gh.posted.length], before);
-        const now = await read();
-        assert.equal(now.next, code ? "review" : "consistency");
-        await context.answers("approved", code ? { workflow_id: WF2 } : {}, type);
+        const unknown = loss === "record" || loss === "both";
+        assert.equal((await read()).next, code || unknown ? "review" : "consistency");
+        if (!code && unknown) {
+          await context.answers("approved", { workflow_id: WF2 });
+          assert.equal((await run(await request())).result, "posted");
+          const resumed = await read();
+          assert.equal(resumed.next, "consistency");
+          assert.equal(resumed.ready_if_consistency_is_skipped, false);
+        }
+        await context.answers("approved", code || unknown ? { workflow_id: WF2 } : {}, type);
         const fresh = await run(await request(kind), kind);
         assert.equal(fresh.result, "posted", fresh.reason);
         assert.notEqual(answer.request_id, fresh.request_id);
-        assert.equal(context.gh.posted.length, before[1] + 1);
+        assert.equal(context.gh.posted.length, before[1] + (!code && unknown ? 2 : 1));
         assert.equal((await read()).next, code ? "cleanup" : "final_confirmation");
       });
     });

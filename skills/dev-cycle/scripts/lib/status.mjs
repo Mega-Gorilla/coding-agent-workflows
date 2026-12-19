@@ -25,7 +25,7 @@ const NEXT = {
   waiting_start: "start",
 };
 
-export function byTime(a, b) {
+function byTime(a, b) {
   if (a.created_at !== b.created_at) {
     return String(a.created_at) < String(b.created_at) ? -1 : 1;
   }
@@ -104,7 +104,7 @@ export function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [], alternateBase, alternateBasis } = {}) {
+function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [], alternateBase } = {}) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBases = kind === "code"
@@ -121,11 +121,9 @@ function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [],
       workflow_id: workflow,
       responds_to,
     };
-    const idsForBasis = (review_basis) => mergeBases.map((merge_base_sha) => requestId({ ...fields, review_basis,
+    const ids = mergeBases.map((merge_base_sha) => requestId({ ...fields, review_basis: reviewBasis,
       outside_decision: before.outside_decision, merge_base_sha,
       previous_review: kind === "code" ? before.previous_review : before.previous_check }));
-    const ids = idsForBasis(reviewBasis);
-    if (alternateBasis && alternateBasis !== reviewBasis) ids.push(...idsForBasis(alternateBasis));
     return reviewBasis ? ids : [...ids, requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
   });
   return [before.responds_to, ...priorTargets].flatMap(idsFor);
@@ -134,16 +132,16 @@ function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [],
 // Reads every post in time order. A record is used only when its post is
 // trusted, holds exactly one record, and that record is known and well formed.
 // Everything else is reported in `diagnostics`.
-function readRecords(snapshot, basisAt) {
+function readRecords(snapshot) {
   const diagnostics = [];
   const records = [];
   // Answers the helper posted whose request is not the one the records before
   // them give. They are not used, but they were decisions all the same.
   const unverified = [];
   const answered = new Set();
+  const editedQuestions = new Set();
   const displaced = new Map();
   const priorTargets = [];
-  let lastReviewBasis = null;
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
   const decisions = [];
@@ -156,6 +154,13 @@ function readRecords(snapshot, basisAt) {
   const events = [...snapshot.events].sort(byTime).map((event) => {
     const reasons = distrust(event, snapshot.permissions);
     const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
+    // A changed question cannot supply an answer, but its ID can make
+    // subsequent answers to an earlier question ambiguous.
+    if (event.edited !== false && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
+      for (const { type, data } of markers) {
+        if (type === "user-request" && data.state === "waiting") editedQuestions.add(data.request_id);
+      }
+    }
     const before = { ...basis };
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
     const posted = decides ? postedRequestId(event.body) : null;
@@ -206,17 +211,9 @@ function readRecords(snapshot, basisAt) {
       const original = event.edited === false ? event.body : originalFooter(event.body);
       const id = postedRequestId(original);
       if (id !== null && !answered.has(id)) {
-        // An edit can remove the range or basis. Try the preceding
-        // answer's basis or the conditions reconstructed for this post.
-        // The full ID must still match, including the PR and history.
-        const match = markers.find((marker) => {
-          if (!marker.known || !REVIEW_SIDE.includes(marker.type)) return false;
-          const alternatives = event.edited === false ? {} : {
-            alternateBase: snapshot.merge_base_sha,
-            alternateBasis: basisAt?.(event.id, marker.data.head_sha) ?? lastReviewBasis,
-          };
-          return possibleRequestIds(snapshot, marker, before, original, { priorTargets, ...alternatives }).includes(id);
-        });
+        const alternateBase = event.edited === false ? null : snapshot.merge_base_sha;
+        const match = markers.find((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
+          possibleRequestIds(snapshot, marker, before, original, { priorTargets, alternateBase }).includes(id));
         if (match) displaced.set(event.id, KIND_OF_RECORD[match.type]);
       } else if (id === null && markers.length === 1 && markers[0].valid && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
         displaced.set(event.id, KIND_OF_RECORD[markers[0].type]);
@@ -248,12 +245,11 @@ function readRecords(snapshot, basisAt) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
           unverified.push({ type: marker.type, data: marker.data, event });
         } else {
-          if (posted !== null) {
-            answered.add(posted);
-            lastReviewBasis = postedBasis(event.body);
-          }
+          if (posted !== null) answered.add(posted);
           summary.used = true;
-          records.push({ type: marker.type, data: marker.data, event, request_id: posted });
+          const record = { type: marker.type, data: marker.data, event, request_id: posted };
+          if (marker.type === "user-request" && editedQuestions.has(marker.data.request_id)) record.ambiguous = true;
+          records.push(record);
         }
       }
     }
@@ -272,8 +268,8 @@ function readRecords(snapshot, basisAt) {
 }
 
 // Map a superseding event to its review kind. Never use this for approval.
-export function displacedAnswers(snapshot, basisAt) {
-  return readRecords(snapshot, basisAt).displaced;
+export function displacedAnswers(snapshot) {
+  return readRecords(snapshot).displaced;
 }
 
 // The records the status is decided from, oldest first: one per trusted post
@@ -740,7 +736,7 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
       }
     } else if (!requests.has(id)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_without_request" });
-    } else if (requests.get(id).ambiguous || requestSubject(record.data) !== requestSubject(requests.get(id).request.data)) {
+    } else if (record.ambiguous || requests.get(id).ambiguous || requestSubject(record.data) !== requestSubject(requests.get(id).request.data)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_mismatch" });
     } else {
       const entry = requests.get(id);
@@ -763,9 +759,16 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
     if (first.ambiguous) {
       const original = first.request;
       first.reissued = replacement(requestTarget(original.data, original.event.body));
+      if (!first.reissued) continue;
+      diagnostic.reissued_as = first.reissued.request.data.request_id;
+      if (first.reissued.result?.data.state === "answered" && first.checked.size < checksOf(original).length) {
+        first.reissued.checked = new Map([...first.checked, ...first.reissued.checked]);
+      }
     }
   }
-  return entries.map((entry) => {
+  // Keep prior results, including partial failures. A reissue transfers
+  // only the outstanding work, never a refusal.
+  return entries.filter(({ reissued, result }) => !reissued || result).map((entry) => {
     const { request, result, checked } = entry;
     const recorded = result ? result.data.state : "waiting";
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
@@ -777,17 +780,12 @@ function userRequestStates(requestRecords, diagnostics, head = null) {
       items: request.data.items,
       required,
       state,
-      blocking: required && (WAITING.includes(state) || state === "declined"),
+      blocking: required && ((WAITING.includes(state) && !entry.reissued) || state === "declined"),
       answer_kind: result?.data.answer_kind ?? null,
       verified: verifiedBy(entry, head),
       request_event: request.event.id,
       ...recordedAt(result, head),
     };
-  }).filter((item) => {
-    // After two distinct reissues, the new requests own the pending work.
-    // Never transfer an earlier refusal or mark the ambiguous ID answered.
-    const replacement = requests.get(item.request_id).reissued;
-    return !replacement || !WAITING.includes(item.state);
   });
 }
 
