@@ -130,7 +130,7 @@ sequenceDiagram
         end
     end
     rect rgba(128, 128, 128, 0.12)
-        Note over C,G: 整合性の確認（規模が小では省ける）
+        Note over C,G: 整合性の確認（規模が小で省略条件を満たす場合だけ省ける）
         C->>H: 整合性の確認を依頼
         H->>P: 再開して依頼文を渡す
         P-->>H: Issue の意図とのずれ・ほかの Issue や PR との競合・過去の決定との矛盾
