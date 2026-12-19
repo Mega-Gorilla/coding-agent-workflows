@@ -4,13 +4,19 @@ import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { finalReport, followup, review, WF2 } from "./fixtures.mjs";
+import { checkRequest, finalReport, followup, review, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
 // The report must start out current, with or without a consistency check.
-async function reported(context, check) {
-  const pr = await linked(context);
+async function reported(context, check, withIssue = true) {
+  const pr = withIssue ? await linked(context) : {
+    read: context.status, run: context.run,
+    request: async (kind = "code") => {
+      const { responds_to, [kind]: { workflow_id } } = (await context.status()).request;
+      return context.request(kind, { responds_to, workflow_id });
+    },
+  };
   await context.answers();
   assert.equal((await pr.run(await pr.request())).result, "posted");
   clean(context.world);
@@ -26,11 +32,56 @@ async function reported(context, check) {
   return { ...pr, report };
 }
 
+for (const withIssue of [true, false]) {
+  test(`declining a reissued optional check cannot erase a measured failure (linked: ${withIssue})`, async () => {
+    await lab(async (context) => {
+      const { read } = await reported(context, true, withIssue);
+      const { world } = context;
+      const fields = { items: "F2", required: "no", head_sha: world.head };
+      const ask = (item) => world.comment(checkRequest("V1=not_checked", item) + "\nV1: " + item.items);
+      ask({ ...fields, items: "F1" });
+      ask(fields);
+      world.comment(userResult("verification", { ...fields, checks: "V1=failed", verified_sha: world.head }));
+      assert.equal((await read()).next, "review");
+      const fresh = { ...fields, request_id: WF2 };
+      ask(fresh);
+      world.comment(userResult("verification", { ...fresh, state: "declined", checks: "V1=not_checked" }));
+      const seen = await read();
+      assert.deepEqual([seen.next, seen.final_reports.current], ["review", []]);
+    });
+  });
+}
+
 function needsCheck(seen, report) {
   assert.deepEqual([seen.next, seen.ready_if_consistency_is_skipped], ["consistency", false]);
   assert.notEqual(seen.consistency.valid, true);
   assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
 }
+
+test("a changed requirement cannot validate an unlinked check that raced a mandatory wait", async () => {
+  await lab(async (context) => {
+    const { world, answers, gh } = context;
+    const { run, read, request } = await reported(context, false, false);
+    await answers("approved", {}, "consistency-review");
+    const check = await request("consistency");
+    const fields = { head_sha: world.head };
+    world.onPost = () => world.comment(userRequest("waiting", fields));
+    stale(await run(check, "consistency"), "after_post");
+    world.onPost = null;
+    assert.equal((await read()).next, "user");
+    world.comment(userResult("criteria_change", { ...fields, state: "withdrawn" }));
+    const seen = await read();
+    assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.current], ["review", false, []]);
+    assert.equal((await run(check, "consistency")).result, "duplicate");
+    assert.equal(gh.posted.length, 2);
+    await answers("approved", { workflow_id: WF2 });
+    assert.equal((await run(await request())).result, "posted");
+    assert.equal((await read()).next, "consistency");
+    await answers("approved", { workflow_id: WF2 }, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    assert.equal((await read()).next, "final_confirmation");
+  });
+});
 
 test("losing the checker's push permission does not bring back a report that skipped the check", async () => {
   await lab(async (context) => {
@@ -146,22 +197,25 @@ test("losing the latest proof cannot revive an old receipt", async () => {
 
 for (const kind of ["code", "consistency"]) {
   const type = kind === "code" ? "review" : "consistency-review";
-  test(`editing a later ${kind} answer cannot revive a final report`, async () => {
-    await lab(async (context) => {
-      const { read, report, request, run } = await reported(context, true);
-      const workflow_id = kind === "code" ? WF2 : WORKFLOW;
-      await context.answers("changes_requested", { workflow_id, finding_statuses: "F1=open" }, type);
-      const later = await run(await request(kind), kind);
-      assert.equal(later.result, "posted");
-      const last = context.world.comments.at(-1);
-      context.world.edited.add(last.node_id);
-      last.body += "\n訂正";
-      const seen = await read();
-      assert.equal(seen.next, kind === "code" ? "review" : "consistency");
-      assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
-      assert.equal(seen.ready_if_consistency_is_skipped, false);
+  for (const withIssue of [true, false]) {
+    test(`editing a later ${kind} answer cannot revive a final report (linked: ${withIssue})`, async () => {
+      await lab(async (context) => {
+        const { read, report, request, run } = await reported(context, true, withIssue);
+        context.world.comment("Additional feedback");
+        const workflow_id = kind === "code" ? WF2 : WORKFLOW;
+        await context.answers("changes_requested", { workflow_id, finding_statuses: "F1=open" }, type);
+        const later = await run(await request(kind), kind);
+        assert.equal(later.result, "posted");
+        const last = context.world.comments.at(-1);
+        context.world.edited.add(last.node_id);
+        last.body += "\n訂正";
+        const seen = await read();
+        assert.equal(seen.next, kind === "code" ? "review" : "consistency");
+        assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+        assert.equal(seen.ready_if_consistency_is_skipped, false);
+      });
     });
-  });
+  }
 
   test(`losing permission on the latest ${kind} cannot revive a rework agreement`, async () => {
     await lab(async (context) => {

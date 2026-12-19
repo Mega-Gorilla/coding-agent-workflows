@@ -26,16 +26,51 @@ test("a consistency decision stops both kinds of review even before the question
   });
 });
 
+test("an unlinked check cannot be sent twice after the reviewer loses permission", async () => {
+  await lab(async ({ answers, calls, gh, request, run, world }) => {
+    await answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(world);
+    const file = await request("consistency", { responds_to: `issue_comment:${world.comments.at(-1).id}` });
+    await answers("approved", {}, "consistency-review");
+    world.poster = "reviewer";
+    let push = true;
+    const through = (args, options) => args.at(-1).endsWith("/collaborators/reviewer/permission")
+      ? { code: 0, stdout: JSON.stringify({ user: { permissions: { push } } }) } : gh(args, options);
+    const send = () => run(file, "consistency", { through });
+    assert.equal((await send()).result, "posted");
+    assert.equal((await send()).result, "duplicate");
+    push = false;
+    world.poster = "maintainer";
+    stale(await send(), "before_review");
+    const last = world.comments.at(-1);
+    last.body += "\n訂正";
+    world.edited.add(last.node_id);
+    stale(await send(), "before_review");
+    assert.deepEqual([(await calls()).filter(c => c.args[0] === "exec").length, gh.posted.length], [2, 2]);
+  });
+});
+
 test("a lost request leaves its mandatory refusal in force even without an Issue", async () => {
   await lab(async ({ world, status, request, run, gh, calls }) => {
-    const lost = world.comment(userRequest("waiting", { head_sha: world.head }));
-    world.comment(userResult("decision", { head_sha: world.head, state: "declined" }));
+    const first = { items: "F1", head_sha: world.head };
+    const second = { ...first, items: "F2" };
+    const lost = world.comment(userRequest("waiting", second));
+    world.comment(userResult("decision", { ...second, state: "declined" }));
     assert.equal((await status()).next, "user");
     world.comments.splice(world.comments.indexOf(lost), 1);
     const held = await status();
     assert.equal(held.next, "user");
     assert.ok(held.state_reasons.includes("user_request_ambiguous"));
     stale(await run(await request("code", { responds_to: held.request.responds_to })), "before_review");
+    // An answer on another item with the lost ID cannot release the refusal.
+    const refusal = world.comments.pop();
+    world.comment(userRequest("waiting", first));
+    world.comment(userResult("decision", first));
+    world.comment(refusal.body);
+    const other = await status();
+    assert.equal(other.next, "user");
+    stale(await run(await request("code", { responds_to: other.request.responds_to })), "before_review");
     assert.deepEqual([await calls(), gh.posted], [[], []]);
   });
 });

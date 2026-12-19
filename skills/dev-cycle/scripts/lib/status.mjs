@@ -169,23 +169,26 @@ function parseHistory(snapshot) {
     const markers = markersIn(plain);
     const footer = requestFooter(body, plain, event.edited !== false);
     footers.set(event.id, footer);
+    const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
     // An edited ID can prevent a duplicate send. A bare ID pasted into a
     // new comment is not evidence of a post.
-    if (footer.id && (footer.basis || event.edited !== false)) sentIds.add(footer.id);
-    // A lost permission cannot make a result ambiguous if the answer
-    // itself distinguishes the two requests. An edit can hide that scope.
-    if (reasons.length && !reasons.includes("bot")) {
+    if (footer.id && (decides || footer.basis || event.edited !== false)) sentIds.add(footer.id);
+    // A rejected question cannot authorize an answer, but may be its target.
+    // Only an intact unedited question can rule out a different subject.
+    if (!reasons.includes("bot") && (reasons.length || markers.length !== 1 || !markers[0].valid)) {
       for (const { type, data, valid } of markers) {
         if (type !== "user-request" || data.state?.trim() !== "waiting") continue;
         const id = data.request_id?.trim();
         const lost = untrustedQuestions.get(id) ?? [];
-        const scope = valid && markers.length === 1 && event.edited === false ? requestScope(data, body, plain) : {};
+        const scope = markers.length === 1 && event.edited === false ? requestScope(data, body, plain) : {};
+        // A malformed field cannot rule out a candidate by itself. The full
+        // target still identifies a later, correctly formatted copy.
+        if (!valid) delete scope.subject;
         lost.push({ event: event.id, ...scope });
         untrustedQuestions.set(id, lost);
       }
     }
     const before = { ...basis };
-    const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
     const posted = decides ? footer.id : null;
     if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
@@ -699,6 +702,14 @@ function consistencyState(snapshot, reviews, followups, unverified, boundary) {
 // A request that still waits for an answer, or for the rest of one.
 const WAITING = ["waiting", "partial"];
 
+export function requestStops(requests, unresolved) {
+  const reasons = [];
+  if (unresolved.length) reasons.push("user_request_ambiguous");
+  if (requests.some((item) => item.blocking && WAITING.includes(item.state))) reasons.push("user_request_waiting");
+  if (requests.some((item) => item.blocking && item.state === "declined")) reasons.push("user_request_declined");
+  return reasons;
+}
+
 // The things a request asks the user to check, or a result speaks of, as
 // [{ id, status }]. A record of version 1 names none.
 const checksOf = ({ data }) => parseStatusList(data.checks ?? "none");
@@ -748,11 +759,13 @@ function requestScope(data, body, plain) {
 
 // An answer to a reused ID is harmless only if it repeats facts already
 // known for every candidate. A posting head cannot stand in for a test SHA.
-function repeatsChecks({ result, checked }, record) {
+function repeatsChecks({ result, checked, reissues }, record) {
   const { data } = record;
   if (data.state !== "answered" || data.answer_kind !== "verification" || data.checks === "none" ||
       data.verified_sha === "unknown" || result?.data.state !== "answered" || result.data.answer_kind !== "verification") return false;
-  return checksOf(record).every(({ id, status }) => status === "not_checked" ||
+  // A reissue carries the earlier measurements and covers the remaining
+  // checks. Compare the original only where it actually measured something.
+  return checksOf(record).every(({ id, status }) => status === "not_checked" || (reissues?.length && !checked.has(id)) ||
     (checked.get(id)?.status === status && checked.get(id).record.data.verified_sha === data.verified_sha));
 }
 
@@ -764,7 +777,7 @@ function corrected(data, event, entry) {
     checks: data.checks?.replace(/[ \t]*,[ \t]*/g, ","),
     items: data.items?.replace(/[ \t]*,[ \t]*/g, ","),
   })) return false;
-  return data.state === "waiting" ? after(entry.request, { event }) :
+  return data.state?.trim() === "waiting" ? after(entry.request, { event }) :
     entry.result && after({ event }, entry.request) && after(entry.result, { event });
 }
 
@@ -848,16 +861,16 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     const candidates = matches.flatMap((other) => other.corrections);
     if (original) candidates.push(...(first.reissues ?? []));
     if (original && (!first.reissues?.length || first.result)) candidates.push(first);
-    if (!ambiguous && matches.length && matches.every((other) => other.corrections.length)) {
-      if (candidates.every((entry) => repeatsChecks(entry, record))) continue;
-      if (!original && candidates.length === 1 && candidates[0].result && after(candidates[0].result, record)) continue;
-    }
+    const correctedAll = !ambiguous && matches.length && matches.every((other) => other.corrections.length);
+    if (correctedAll && candidates.every((entry) => repeatsChecks(entry, record))) continue;
     const failed = checksOf(record).filter(({ status }) => status === "failed");
     if (failed.length) {
       failures.push(event.id);
       if (!lastFailure || after(record, lastFailure)) lastFailure = record;
       diagnostic.failed = failed.map(({ id }) => ({ check: id, verified_sha: data.verified_sha }));
     }
+    // Resolving the address of a reply does not erase a measured failure.
+    if (correctedAll && !original && candidates.length === 1 && candidates[0].result && after(candidates[0].result, record)) continue;
     if (matches.length || ambiguous || (!first && data.required === "yes" && data.state === "declined")) {
       diagnostic.candidates = [
         ...(original ? [first.request.event.id] : []),
@@ -865,7 +878,10 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
         ...(record.lost ?? []).map((other) => other.event),
       ];
       if (data.required === "yes" || candidates.some((entry) => entry.result)) unresolved.push(event.id);
-    } else if (data.required === "yes") missing.push(event.id);
+    } else if (data.required === "yes" && (!first || first.request.data.workflow_id === data.workflow_id)) {
+      // A different item in the same workflow cannot replace a lost question.
+      missing.push(event.id);
+    }
   }
   for (const { summary, markers, event } of events) {
     if (!summary.trusted || summary.used) continue;
@@ -1062,14 +1078,7 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
     consistency.pending_decisions = pending.map(({ event }) => event.id);
     stops.push("consistency_needs_user_decision");
   }
-  if (unresolved.length) stops.push("user_request_ambiguous");
-  if (userRequests.some((request) => request.blocking && WAITING.includes(request.state))) {
-    stops.push("user_request_waiting");
-  }
-  if (userRequests.some((request) => request.blocking && request.state === "declined")) {
-    stops.push("user_request_declined");
-  }
-  return stops;
+  return stops.concat(requestStops(userRequests, unresolved));
 }
 
 // The state the records lead to when nothing stops the flow, with its reason.
@@ -1469,13 +1478,7 @@ export function computeIssueStatus(snapshot) {
   } else if (open.length === 1 && !open[0].trusted) {
     stops.push("untrusted_open_pull_request");
   }
-  if (questions.unresolved.length) stops.push("user_request_ambiguous");
-  if (userRequests.some((request) => request.blocking && WAITING.includes(request.state))) {
-    stops.push("user_request_waiting");
-  }
-  if (userRequests.some((request) => request.blocking && request.state === "declined")) {
-    stops.push("user_request_declined");
-  }
+  stops.push(...requestStops(userRequests, questions.unresolved));
   // Without a pull request that is open, the Issue waits for its start, and
   // the reason says whether the linked ones were merged or closed. Several
   // that do not stop the Issue are merged parts, all of them.

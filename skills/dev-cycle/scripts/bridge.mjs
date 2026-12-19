@@ -18,6 +18,7 @@
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { conditionStops } from "./lib/basis.mjs";
 import { whyNoProjectChat } from "./lib/chats.mjs";
 import { runCheck } from "./lib/check.mjs";
 import { cleanup } from "./lib/cleanup.mjs";
@@ -217,11 +218,12 @@ export async function status(gh, { target, repository, conditionsOnly = false },
     if (kind.is_pull_request) throw new UsageError("--conditions-only requires an Issue");
     // The caller already has a pull request. A skipped timeline cannot
     // supply a selection, or any next step based on that selection.
-    const { status: issue } = await readIssue(gh, fixed, { includePullRequests: false });
+    const read = await readIssue(gh, fixed, { includePullRequests: false });
+    const issue = read.status;
     return withSkillVersion({
       schema: "coding-agent-bridge/issue-conditions:v1",
       target: issue.target,
-      state_reasons: issue.state_reasons.filter((reason) => reason !== "pull_requests_incomplete"),
+      state_reasons: conditionStops(read).reasons,
       user_requests: issue.user_requests,
       events: issue.events,
       diagnostics: issue.diagnostics,

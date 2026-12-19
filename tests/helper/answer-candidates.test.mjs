@@ -6,12 +6,12 @@ import { checkRequest, cleanup, consistency, finalReport, HEAD, marker, OLD, rev
 import { clean, linked } from "./linked-lab.mjs";
 import { lab } from "./review-lab.mjs";
 
-async function statusOf(comments, withIssue) {
+async function statusOf(comments, withIssue, issueComments = []) {
   const data = snapshot(comments);
   if (withIssue) data.pr.body = marker("issue-link", { issue: 45, scope: "partial" });
   const status = computeStatus(data);
   await checkLinkedIssues({ snapshot: data, status }, () => {
-    const issue = { ...snapshot(), number: 45, issue: { title: "T", body: "B", state: "open" }, mentions: [] };
+    const issue = { ...snapshot(issueComments), number: 45, issue: { title: "T", body: "B", state: "open" }, mentions: [] };
     return { snapshot: issue, status: computeIssueStatus(issue) };
   });
   return status;
@@ -56,6 +56,42 @@ for (const withIssue of [false, true]) {
     }
   });
 }
+
+test("a malformed question can be corrected in place of the same operation only", async () => {
+  const ask = (action) => checkRequest("V1=not_checked") + "\nV1: " + action;
+  const bad = ask("login").replace("state: waiting", "state: waiting ");
+  const pass = userResult("verification", { checks: "V1=passed", verified_sha: HEAD });
+  for (const linked of [false, true]) {
+    assert.equal((await statusOf([bad, ask("login"), pass], linked)).next, "review");
+    assert.equal((await statusOf([bad, ask("logout"), pass], linked)).next, "user");
+  }
+});
+
+test("a replay compares all three corrected operations including the measurements before the collision", async () => {
+  for (const where of ["unlinked", "linked", "issue"]) {
+    const fields = where === "issue" ? { head_sha: "sha256:" + "0".repeat(64), workflow_id: "none" } : {};
+    const ask = (action, extra) => checkRequest("V1=not_checked,V2=not_checked", { ...fields, ...extra }) + "\nV1: " + action;
+    const answer = (checks, extra) => userResult("verification", { checks, verified_sha: HEAD, ...fields, ...extra });
+    const all = "V1=passed,V2=passed";
+    for (const order of [[0, 1, 2], [2, 1, 0]]) {
+      const actions = ["login", "logout", "refresh"];
+      const ids = [WF, WF2, "44444444-4444-4444-8444-444444444444"];
+      const [early, later] = order[0] === 0 ? ["V1=passed,V2=not_checked", "V1=not_checked,V2=passed"]
+        : ["V1=not_checked,V2=passed", "V1=passed,V2=not_checked"];
+      const posts = [ask("login"), answer(early), ask("logout"), ask("refresh")];
+      for (const i of order) {
+        const id = { request_id: ids[i] };
+        posts.push(ask(actions[i], id), answer(i === 0 ? later : all, id));
+      }
+      const read = (history) => where === "issue" ? statusOf([], true, history) : statusOf(history, where === "linked");
+      assert.equal((await read([...posts, answer(all)])).next, "review");
+      for (const verified_sha of [OLD, "unknown"]) {
+        posts[1] = answer(early, { verified_sha });
+        assert.equal((await read([...posts, answer(all)])).next, "user");
+      }
+    }
+  }
+});
 
 test("a later failure supersedes an unlinked approval, including when the optional request ID was reused", async () => {
   const fields = { required: "no" };

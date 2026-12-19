@@ -112,38 +112,42 @@ for (const kind of ["code", "consistency"]) {
   });
 }
 
-test("a damaged check from another home cannot be skipped after a new code approval", async () => {
-  await lab(async (context) => {
-    const { world } = context;
-    const { read, request, run } = await linked(context);
-    await context.answers();
-    assert.equal((await run(await request())).result, "posted");
-    clean(world);
-    const ready = await read();
-    assert.equal(ready.ready_if_consistency_is_skipped, true);
-    const report = world.comment(finalReport(ready.final_reports.basis));
-    assert.deepEqual((await read()).final_reports.current, [`issue_comment:${report.id}`]);
+for (const damage of ["footer only", "wrong kind"]) {
+  test(`a damaged check from another home cannot be skipped after a new code approval (${damage})`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const { read, request, run } = await linked(context);
+      await context.answers();
+      assert.equal((await run(await request())).result, "posted");
+      clean(world);
+      const ready = await read();
+      assert.equal(ready.ready_if_consistency_is_skipped, true);
+      const report = world.comment(finalReport(ready.final_reports.basis));
+      assert.deepEqual((await read()).final_reports.current, [`issue_comment:${report.id}`]);
 
-    // The original home keeps its record that no check was sent.
-    const home = join(context.directory, "other-home");
-    await cp(join(context.home, "logs"), join(home, "logs"), { recursive: true });
-    await context.answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
-    assert.equal((await run(await request("consistency"), "consistency", { home })).result, "posted");
-    const event = world.comments.at(-1);
-    world.edited.add(event.node_id);
-    event.body = event.body.slice(event.body.indexOf("<!-- coding-agent-review-basis:"));
-    assert.equal((await read()).next, "review");
+      // The original home keeps its record that no check was sent.
+      const home = join(context.directory, "other-home");
+      await cp(join(context.home, "logs"), join(home, "logs"), { recursive: true });
+      await context.answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
+      assert.equal((await run(await request("consistency"), "consistency", { home })).result, "posted");
+      const event = world.comments.at(-1);
+      world.edited.add(event.node_id);
+      event.body = damage === "footer only"
+        ? event.body.slice(event.body.indexOf("<!-- coding-agent-review-basis:"))
+        : event.body.replace("coding-agent-consistency-review:", "coding-agent-review:");
+      assert.equal((await read()).next, "review");
 
-    await context.answers("approved", { workflow_id: WF2 });
-    assert.equal((await run(await request())).result, "posted");
-    const resumed = await read();
-    assert.equal(resumed.next, "consistency");
-    assert.equal(resumed.ready_if_consistency_is_skipped, false);
-    await context.answers("approved", { workflow_id: WF2 }, "consistency-review");
-    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
-    assert.equal((await read()).next, "final_confirmation");
+      await context.answers("approved", { workflow_id: WF2 });
+      assert.equal((await run(await request())).result, "posted");
+      const resumed = await read();
+      assert.equal(resumed.next, "consistency");
+      assert.equal(resumed.ready_if_consistency_is_skipped, false);
+      await context.answers("approved", { workflow_id: WF2 }, "consistency-review");
+      assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+      assert.equal((await read()).next, "final_confirmation");
+    });
   });
-});
+}
 
 for (const kind of ["code", "consistency"]) {
   for (const loss of ["record", "basis", "both", "trailing correction"]) {

@@ -4,23 +4,22 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseStatusList } from "./markers.mjs";
-import { displacedAnswers, readRecords, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
+import { displacedAnswers, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // An explicit PR settles the selection among several PRs. It never
 // settles a required question, even on a closed Issue.
-function incomplete({ status, snapshot }, orphanFailures) {
-  const { questions } = readRecords(snapshot);
-  const stops = status.user_requests.filter((item) => item.blocking).map((item) => item.result_event ?? item.request_event);
-  for (const event of status.events) {
-    if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) stops.push(event.id);
-  }
-  if (questions) {
-    orphanFailures.push(...questions.failures);
-    stops.push(...questions.missing, ...questions.unresolved);
-  }
-  return stops;
+export function conditionStops({ status, snapshot }) {
+  const { missing = [], unresolved = [], failures = [] } = readRecords(snapshot).questions ?? {};
+  const reasons = requestStops(status.user_requests, unresolved);
+  const events = status.user_requests.filter((item) => item.blocking).map((item) => item.result_event ?? item.request_event);
+  const unknown = status.events.filter((event) => event.reasons.includes("permission_unverified") && !event.reasons.includes("bot"));
+  if (snapshot.events_truncated) reasons.push("events_incomplete");
+  if (unknown.length) reasons.push("permission_unverified");
+  if (missing.length) reasons.push("unverified_record");
+  events.push(...unknown.map((event) => event.id), ...missing, ...unresolved);
+  return { reasons, events: [...new Set(events)], failures };
 }
 
 // A late edit to an earlier post can be invisible to responds_to. Include
@@ -38,29 +37,7 @@ function discussion({ status, snapshot }) {
     .map(({ summary: { id, author, review_state, commit_id }, event }) => [id, author, review_state, commit_id, event.body]);
 }
 
-async function conditions(read, readIssue, home) {
-  const { status, snapshot } = read;
-  const { issue_links: links, repository, number, base_ref, head_ref } = status.target;
-  const badLink = status.diagnostics.some((d) => d.problem === "repeated_issue_link" || (!d.event && d.record === "issue-link"));
-  if (!links.length && !badLink) return;
-  const orphanFailures = [];
-  // Record every affected target before deciding whether the review may
-  // proceed. A block on the PR does not discharge any of its Issues.
-  const blocked = [];
-  function collectStops(target, unavailable) {
-    const ids = incomplete(target, orphanFailures);
-    if (unavailable || target.snapshot.events_truncated || ids.length) {
-      const { kind, number } = target.status.target;
-      const reasons = target.status.state === "stopped" ? [...target.status.state_reasons] : [];
-      if (unavailable && kind === "pr") reasons.push(badLink ? "invalid_issue_link" : "untrusted_pull_request");
-      if (!reasons.length) reasons.push(ids.length ? "unverified_record" : "events_incomplete");
-      blocked.push({ kind, number, reasons, events: [...new Set(ids)] });
-    }
-  }
-  collectStops(read, badLink || !status.pr_trust.trusted);
-
-  const issues = [];
-  const withoutBody = [];
+async function reviewChanges({ status, snapshot }, home) {
   // A later, now untrusted answer cannot authorize anything. It can
   // displace an older result and let a new request use a distinct ID.
   const { displaced, footers, events, unverified } = readRecords(snapshot);
@@ -69,18 +46,33 @@ async function conditions(read, readIssue, home) {
   const seen = new Set();
   const previous = new Map();
   const superseded = new Set();
+  const accepted = new Set();
+  // Resolving a wait allows a new review. It does not let the previous
+  // review cover a decision made after it, even when there is no Issue.
+  const decisions = new Set(status.user_requests.filter((item) =>
+    (item.answer_kind === "criteria_change" || (item.required && !["verification", "operation"].includes(item.answer_kind))) &&
+    ["answered", "withdrawn"].includes(item.state)
+  ).map((item) => item.result_event));
   const unplaced = new Set(unverified.map(({ event }) => event.id));
-  for (const { event, summary } of events) {
+  for (const { event, summary, markers } of events) {
+    if (decisions.has(event.id)) {
+      for (const source of previous.values()) {
+        if (source.decision === "approved") superseded.add(source.id);
+      }
+    }
     const { id, body, basis, fragment } = footers.get(event.id);
     const code = summary.records.includes("review");
     const check = summary.records.includes("consistency-review");
-    const kind = displaced.get(event.id) ?? (code === check ? null : code ? "code" : "consistency");
+    // A malformed header alone cannot establish which review it displaced.
+    const single = markers.length === 1 && markers[0].valid;
+    const kind = displaced.get(event.id) ?? (!single || code === check ? null : code ? "code" : "consistency");
     if (summary.used && kind) {
       // A different code review already retired its predecessor's check.
       // Its verified handoff remains part of that earlier history.
       if (kind === "code") previous.delete("consistency");
-      previous.set(kind, event.id);
+      previous.set(kind, { id: event.id, decision: markers[0].data.decision });
       later.delete(kind);
+      if (!basis) accepted.add(event.id);
     }
     if (id && seen.has(id)) continue;
     if (id && (summary.used || displaced.has(event.id))) seen.add(id);
@@ -102,9 +94,37 @@ async function conditions(read, readIssue, home) {
     // findings the displaced answer claimed to resolve.
     for (const affected of kind ? [kind] : ["code", "consistency"]) {
       later.add(affected);
-      if (previous.has(affected)) superseded.add(previous.get(affected));
+      if (previous.has(affected)) superseded.add(previous.get(affected).id);
     }
   }
+  return { prior, later, superseded, accepted };
+}
+
+async function conditions(read, readIssue, prior) {
+  const { status, snapshot } = read;
+  const { issue_links: links, repository, number, base_ref, head_ref } = status.target;
+  const badLink = status.diagnostics.some((d) => d.problem === "repeated_issue_link" || (!d.event && d.record === "issue-link"));
+  const orphanFailures = [];
+  // Record every affected target before deciding whether the review may
+  // proceed. A block on the PR does not discharge any of its Issues.
+  const blocked = [];
+  function collectStops(target, unavailable) {
+    const { kind, number } = target.status.target;
+    const { reasons, events, failures } = conditionStops(target);
+    orphanFailures.push(...failures);
+    if (unavailable && kind === "pr") reasons.push(badLink ? "invalid_issue_link" : "untrusted_pull_request");
+    if (unavailable && !reasons.length) reasons.push("events_incomplete");
+    if (reasons.length) blocked.push({ kind, number, reasons, events });
+  }
+  collectStops(read, badLink || (links.length && !status.pr_trust.trusted));
+  // The PR's own holds apply even when there are no Issue terms to bind.
+  if (!links.length && !badLink) {
+    if (blocked.length) status.blocked_targets = blocked;
+    return;
+  }
+
+  const issues = [];
+  const withoutBody = [];
   const comments = [discussion(read), prior];
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
@@ -145,7 +165,7 @@ async function conditions(read, readIssue, home) {
     const rest = withoutBody[index];
     return { issue, version, rest, key: withVersion(["without_body", rest]), withVersion };
   });
-  return { terms, termsAt, edits, later, superseded, basis: hash([terms, comments]) };
+  return { terms, termsAt, edits, basis: hash([terms, comments]) };
 }
 
 // The newest attempt displaces the previous proof *before* the POST.
@@ -287,7 +307,7 @@ function reviewsForChecks(events, checked) {
 
 // A later approval can omit findings resolved earlier. Replay the evidence
 // for each one so losing an intermediate resolution restores its source.
-async function retainOpen(home, read, kind, latest, checked = new Set(), reviews) {
+async function retainOpen(home, read, kind, latest, checked, reviews, changes) {
   const type = kind === "code" ? "review" : "consistency-review";
   const open = new Map();
   for (const { data, event, request_id, carried: mapping } of reviewHistory(read.snapshot, type).reverse()) {
@@ -301,13 +321,14 @@ async function retainOpen(home, read, kind, latest, checked = new Set(), reviews
       status: previous ? { review: { latest: { event: previous } } } : read.status,
       conditions: read.conditions && { terms: read.conditions.termsAt(data.head_sha) },
     };
-    const proved = request_id && (!reviews || previous) && !read.conditions?.superseded.has(event.id) &&
-      await verified(home, atCheck, event, kind);
+    const proved = !changes.superseded.has(event.id) && (read.conditions === undefined
+      ? changes.accepted.has(event.id)
+      : request_id && (!reviews || previous) && await verified(home, atCheck, event, kind));
     if (proved) {
       checked.add(event.id);
       // Remove only the sources explicitly carried by this verified
       // answer. Its own open findings are added below under their new IDs.
-      const carried = new Set(mapping.map((item) => item.event + "/" + item.from));
+      const carried = new Set(mapping?.map((item) => item.event + "/" + item.from));
       for (const [source, item] of open) {
         if (carried.has(item.event + "/" + item.id)) open.delete(source);
       }
@@ -329,7 +350,8 @@ async function retainOpen(home, read, kind, latest, checked = new Set(), reviews
 export async function checkLinkedIssues(read, readIssue, home) {
   const { status, snapshot } = read;
   if (snapshot.pr.state !== "open") return;
-  const current = await conditions(read, readIssue, home);
+  const changes = await reviewChanges(read, home);
+  const current = await conditions(read, readIssue, changes.prior);
   if (current !== undefined) {
     read.conditions = current;
     status.request.review_basis = current?.basis ?? null;
@@ -342,24 +364,23 @@ export async function checkLinkedIssues(read, readIssue, home) {
   const usable = async (record, kind) => {
     const side = kind === "code" ? review : consistency;
     const proof = current ? await latestProof(home, snapshot, kind) : null;
-    const unplaced = current !== undefined && (side.unverified_answers.length > 0 || current?.later.has(kind));
+    const unplaced = side.unverified_answers.length > 0 || changes.later.has(kind);
     if (!record) return !unplaced && (!current || kind === "code" || proof === unused);
     const event = snapshot.events.find((item) => item.id === record.event);
     const later = unplaced || (current && proof !== confirmed(event));
     const { basis } = readRecords(snapshot).footers.get(event.id);
-    if (!basis && current === undefined) {
-      // Without linked Issues there is no terms hash to invalidate.
-      const { questions } = readRecords(snapshot);
-      return record.decision !== "approved" || (!questions.unresolved.length && !questions.failedAfter(event));
-    }
     const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
     // Publish the handoff only after checking the complete history. An
     // earlier lookup cannot tell which older findings were resolved.
-    const { carried, missing } = await retainOpen(home, read, kind, record, checked, reviews);
+    const { carried, missing } = await retainOpen(home, read, kind, record, checked, reviews, changes);
     if (carried) status.request[kind].carried = carried;
     // A historical handoff can still count after its approval expires.
     const followsCurrent = !reviews || reviews.get(record.event) === review.latest?.event;
-    if (!later && !missing && followsCurrent && checked.has(record.event) && current.termsAt(record.head_sha) === current.terms) {
+    if (!later && !missing && followsCurrent && checked.has(record.event) && (!current || current.termsAt(record.head_sha) === current.terms)) {
+      if (current === undefined) {
+        const { questions } = readRecords(snapshot);
+        return record.decision !== "approved" || (!questions.unresolved.length && !questions.failedAfter(event));
+      }
       if (basis !== current.basis) status.request.discussion_changed = true;
       return true;
     }
@@ -370,20 +391,23 @@ export async function checkLinkedIssues(read, readIssue, home) {
         status.request.discussion_changed = true;
       }
     }
-    if (!side.unverified_answers.includes(record.event)) side.unverified_answers.push(record.event);
+    if (!side.unverified_answers.includes(record.event) && (current !== undefined || !side.unverified_answers.length)) {
+      side.unverified_answers.push(record.event);
+    }
     return false;
   };
   const code = await usable(review.latest, "code");
   const check = await usable(consistency.record, "consistency");
   // Recompute the safeguards for long-running reviews with the same
   // historical evidence as the open findings.
-  if (current !== undefined) updateReviewCounters(snapshot, status, checked);
-  if (current !== null && code && check) return;
+  if (current !== undefined || changes.superseded.size) updateReviewCounters(snapshot, status, checked);
+  const blocked = status.blocked_targets;
+  if (!blocked && code && check) return;
 
   reports.outdated.push(...reports.current);
   reports.current = [];
   reports.basis.consistency_event = "none";
-  if (!code || current === null) {
+  if (!code || blocked) {
     reports.basis.review_event = null;
     status.request.consistency = null;
   }
@@ -394,12 +418,13 @@ export async function checkLinkedIssues(read, readIssue, home) {
     consistency.valid = false;
     consistency.reason = "review_basis_unverified";
   }
-  if (current === null) {
+  if (blocked) {
     if (status.state !== "stopped") {
       status.state_without_stop = status.state;
       status.state_reasons = [];
     }
-    status.state_reasons.push("linked_issue_blocked");
+    const reasons = current === null ? ["linked_issue_blocked"] : blocked[0].reasons;
+    status.state_reasons = [...new Set([...status.state_reasons, ...reasons])];
     status.state = "stopped";
     status.next = "user";
   } else if (!code && ["cleanup", "consistency", "final_confirmation"].includes(status.next)) {

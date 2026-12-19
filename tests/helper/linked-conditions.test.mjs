@@ -141,6 +141,8 @@ for (const where of ["pr", "issue"]) {
           const original = question.body;
           question.body = original.replace("state: waiting", "state: waiting ");
           assert.deepEqual((await states())[0], ["declined", `issue_comment:${records[1].id}`]);
+          world.edited.delete(question.node_id);
+          assert.deepEqual((await states())[0], ["declined", `issue_comment:${records[1].id}`]);
           question.body = original;
         }
         world.edited.delete(question.node_id);
@@ -306,6 +308,31 @@ test("a malformed report posted after the check is ordinary feedback and changes
     assert.notEqual(after.request.review_basis, original);
     stale(await project.run(check, "consistency"), "before_review");
     assert.deepEqual([await project.starts(), context.gh.posted.length], [2, 2]);
+  });
+});
+
+test("linked stops and conditions-only explain the same missing, pending and declined requests", async () => {
+  await lab(async (context) => {
+    const { read, record, through, comments, comment, reviewer } = await linked(context);
+    const check = async (reason, event) => {
+      const result = await status(through, { target: { number: 45 }, conditionsOnly: true });
+      assert.deepEqual(result.state_reasons, [reason]);
+      assert.deepEqual((await read()).blocked_targets, [
+        { kind: "issue", number: 45, reasons: [reason], events: [`issue_comment:${event}`] },
+      ]);
+    };
+    record("answered");
+    await check("unverified_record", 400);
+    comments.length = 0;
+    record("waiting");
+    await check("user_request_waiting", 400);
+    record("declined");
+    await check("user_request_declined", 401);
+    comments.length = 0;
+    comment("Additional information");
+    comments[0].user.login = "reviewer";
+    reviewer.push = null;
+    await check("permission_unverified", 400);
   });
 });
 

@@ -333,7 +333,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // Losing push access must never turn a visible answer into a retry.
     if (request.review_basis !== status.request.review_basis ||
         (approvedEvent && status.review.latest?.event !== approvedEvent) ||
-        (request.review_basis && !existing && readRecords(snapshot).sentIds.has(id)) ||
+        (!existing && readRecords(snapshot).sentIds.has(id)) ||
         (existing && request.review_basis &&
           ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
            !(await verified(home, read, existing.event, kind))))) {
