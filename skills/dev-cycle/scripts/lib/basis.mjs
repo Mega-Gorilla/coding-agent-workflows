@@ -309,13 +309,12 @@ async function retainOpen(home, read, kind, latest, checked = new Set(), reviews
     }
   }
   const fields = read.status.request[kind];
-  if (!fields) return false;
+  if (!fields) return { missing: false };
   const carried = new Map(fields.carried.map((item) => [item.workflow_id + "/" + item.id, item]));
   for (const [key, item] of open) {
     if (item.event !== latest.event || item.workflow_id !== fields.workflow_id) carried.set(key, item);
   }
-  fields.carried = [...carried.values()];
-  return [...open.values()].some((item) => item.event !== latest.event);
+  return { carried: [...carried.values()], missing: [...open.values()].some((item) => item.event !== latest.event) };
 }
 
 export async function checkLinkedIssues(read, readIssue, home) {
@@ -341,7 +340,10 @@ export async function checkLinkedIssues(read, readIssue, home) {
     const basis = postedBasis(event.body);
     if (!basis && current === undefined) return true;
     const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
-    const missing = await retainOpen(home, read, kind, record, checked, reviews);
+    // Publish the handoff only after checking the complete history. An
+    // earlier lookup cannot tell which older findings were resolved.
+    const { carried, missing } = await retainOpen(home, read, kind, record, checked, reviews);
+    if (carried) status.request[kind].carried = carried;
     // A historical handoff can still count after its approval expires.
     const followsCurrent = !reviews || reviews.get(record.event) === review.latest?.event;
     if (!later && !missing && followsCurrent && checked.has(record.event)) {

@@ -79,11 +79,17 @@ test("a renamed consistency dispute survives two pushes and new code approvals",
 
 test("a verified consistency approval cannot follow a new code approval even on the same head", async () => {
   await lab(async (context) => {
-    const { read, request, run } = await linked(context);
+    const { read, request, run, reviewer } = await linked(context);
+    const { world } = context;
     await context.answers();
     assert.equal((await run(await request())).result, "posted");
     clean(context.world);
-    await context.answers("approved", {}, "consistency-review");
+    await context.answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    world.comment(followup("not_applied", "F1=not_applied", {
+      workflow_id: WORKFLOW, reviewed_head_sha: world.head, result_head_sha: world.head,
+    }));
+    await context.answers("approved", { finding_statuses: "F1=resolved" }, "consistency-review");
     const file = await request("consistency");
     assert.equal((await run(file, "consistency")).result, "posted");
     assert.equal((await read()).next, "final_confirmation");
@@ -94,6 +100,15 @@ test("a verified consistency approval cannot follow a new code approval even on 
     const seen = await read();
     assert.deepEqual([seen.next, seen.consistency.valid, seen.ready_if_consistency_is_skipped], ["consistency", false, false]);
     stale(await run(file, "consistency"), "before_review");
+
+    // Losing the newest check cannot reopen a finding already resolved
+    // by an earlier verified pair of reviews.
+    world.poster = "reviewer";
+    await context.answers("approved", { workflow_id: WF2 }, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    reviewer.push = false;
+    const lost = await read();
+    assert.deepEqual([lost.next, lost.request.consistency.carried], ["consistency", []]);
   });
 });
 
