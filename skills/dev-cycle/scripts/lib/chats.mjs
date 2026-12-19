@@ -277,7 +277,7 @@ async function noteAfterRun({ result, resumeId, chatId, outside, whole }, { home
 // the model was given as tool output ({ texts } or { problem }), and `used`,
 // the model that answered ({ model, reasoning_effort }, or null when the
 // record does not say so for this run).
-async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, timeoutMs = CHAT_TIMEOUT_MS }) {
+async function runChat({ home, now = () => new Date(), request, read, cwd, search, model = null, reasoningEffort = null, resumeId = null, environment = {}, record = false, source, platform, run, canStart, timeoutMs = CHAT_TIMEOUT_MS }) {
   const notStarted = (reason, why) => ({ ok: false, chat_id: null, reason, detail: why, events: "" });
   const why = resumeId === null ? null : await whyNotToAsk(resumeId, { home });
   if (why !== null) {
@@ -291,6 +291,11 @@ async function runChat({ home, now = () => new Date(), request, read, cwd, searc
     const refusal = await cannotStart({ cwd, source, platform, run });
     if (refusal !== null) {
       return notStarted(refusal.reason, refusal.detail);
+    }
+    // Recheck after the chat locks and tool checks, before marking a
+    // resumed chat in use. A replacement chat gets its own check too.
+    if (canStart && !(await canStart())) {
+      return notStarted("request_changed", "the request can no longer be sent");
     }
     if (resumeId !== null && !(await written(noteAsking(resumeId, { home, now })))) {
       return notStarted("chat_not_noted", "it could not be noted that the chat is being asked, so it was not asked");

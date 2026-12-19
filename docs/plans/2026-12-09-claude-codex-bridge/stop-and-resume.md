@@ -4,7 +4,7 @@
 
 **止めるのは、根拠が足りない操作と、それに依存する作業だけ。再開時は、止めた理由を一つずつ確かめ直す。** たとえば、回答先が分かれば、その回答を使って修正方針を検討できる。別の試験が失敗していれば、失敗は残る。
 
-2026-12-19 更新。 [#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の実装計画。0.18.0 に未実装の条件を含む。PR A（#89）は停止中で、この計画の更新で再開しない。
+2026-12-19 更新。 [#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の実装計画。0.18.0 に未実装の条件を含む。計画を確定した後、[#89 の第 16 回レビュー](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89#issuecomment-7865527405) で段階 A の見直し案に合意した。案への合意だけでは、実装や再開試験を完了としない。
 
 ## 誰が何を決めるか
 

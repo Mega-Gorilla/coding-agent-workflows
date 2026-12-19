@@ -62,6 +62,8 @@ flowchart LR
 
 **複雑な管理サーバーを立てず、実装担当と審査側の橋渡しだけを行う。** モデルが進化しても、このリポジトリが足かせにならないようにする。
 
+通常の再送、中断、担当交代では GitHub の記録から作業を再開する。手元の記録は審査を実行して投稿を確かめた裏付けに使う。記録が壊れ、判断の根拠が足りなければ止まり、失った情報と復旧手順を示す。あらゆる破損の組み合わせを自動で復元する責任はヘルパーに持たせない（[#89 の決定](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89#issuecomment-7860819689)）。
+
 そのために、持つものを 3 つの層に分ける。下の層ほど長く保ち、上の層ほどモデルに任せる。
 
 ```mermaid
@@ -271,7 +273,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 7b | 子 J の、結び付いた PR が 2 件以上あるときの再開を緩める。ヘルパーの `status` だけの小さい PR である。8 の前に行い、7a と並べて進める（2026-12-15 にユーザーが決定） | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 7c | ユーザーの回答が効く範囲を記録し、`HEAD` が動いたら見直す。7d の検討から分けた。7d より先に実装する（2026-12-15 にユーザーが決定） | [#71](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/71) |
 | 7d | `dev-cycle` を、PR ごとの専用のセッションで動かす。子 I から切り出した。10 の前に入れる案で、着手の時期はユーザーが決める（2026-12-15 にユーザーが Issue の作成を決定）。7c の後に実装する（2026-12-15 にユーザーが決定）。PR を 4 つに分ける。PR 1 は、提案と開始、既にある子の利用、Skill の文面の版（package 0.16.0、[10.5](chats-and-sessions.md#pr-1-件を専用のセッションで進める)）。PR 2 は、正式な判断を親で受けること（package 0.17.0） | [#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69) |
-| 7d2 | 既存 PR 1 件を Codex で引き継ぐ。PR 1 は役割と文面の共通化（0.17.2）、続いてレビューを毎回新規・全差分に統一する（0.18.0）。#84 は停止を維持し、明示起動と引き継ぎ、Windows での実証は後続で扱う。#69 の完了は待たない | [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) |
+| 7d2 | 既存 PR 1 件を Codex で引き継ぐ。[#88](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/88)（0.18.0）を基に、審査の有効性、プロジェクト用チャットの保護、明示起動と引き継ぎ、Windows 実機検証の順に進める（[10.6](chats-and-sessions.md#106-codex-による実装)）。#84 は停止を維持し、#69 の完了は待たない | [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) |
 | 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 10 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |

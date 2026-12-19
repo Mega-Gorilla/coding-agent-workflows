@@ -482,12 +482,24 @@ export function statedMergeBase(body, headSha) {
 
 const MARKER =/^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n-->[ \t]*$/gm;
 
+// For a valid request, compare the instructions outside its marker, including
+// any fenced examples. withoutFences preserves line numbers, not offsets.
+export function requestText(body, plain) {
+  const lines = body.replace(/\r\n?/g, "\n").split("\n");
+  plain ??= withoutFences(lines.join("\n"));
+  const [marker] = plain.matchAll(MARKER);
+  lines.splice(plain.slice(0, marker.index).split("\n").length - 1, marker[0].split("\n").length);
+  return lines.join("\n").trim();
+}
+
 // Returns every record found in a comment body:
 // { type, version, known, valid, errors, data }.
 export function parseMarkers(body) {
-  // A record that starts the text starts the comment: no code block can
-  // have opened before the first line.
-  const text = withoutFences(String(body ?? "").replace(/\r\n?/g, "\n"));
+  return markersIn(withoutFences(String(body ?? "").replace(/\r\n?/g, "\n")));
+}
+
+// History reads the records and the helper's footer from the same lines.
+export function markersIn(text) {
   const found = [];
   for (const match of text.matchAll(MARKER)) {
     const [, type, versionText, block] = match;
@@ -513,7 +525,7 @@ export function parseMarkers(body) {
         continue;
       }
       const [, key, value] = field;
-      if (!(key in schema.fields)) {
+      if (!Object.hasOwn(schema.fields, key)) {
         marker.errors.push(`unknown field ${key}`);
       } else if (key in marker.data) {
         marker.errors.push(`repeats field ${key}`);

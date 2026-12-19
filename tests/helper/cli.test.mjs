@@ -70,6 +70,9 @@ function fakeGh(routes, { graphql = "ok", calls = [] } = {}) {
 
 function routes(comments = [], extra = {}) {
   return {
+    [`${REPO}/issues/45`]: { state: "open", title: "Issue", body: "Scope" },
+    [`${REPO}/issues/45/comments`]: [],
+    [`${REPO}/issues/45/timeline`]: [],
     [`${REPO}/issues/7`]: { pull_request: {}, html_url: "https://github.com/example/project/pull/7", state: "open" },
     [`${REPO}/pulls/7`]: {
       html_url: "https://github.com/example/project/pull/7",
@@ -320,6 +323,32 @@ test("an Issue target gives its version, its linked pull request, and its reques
   assert.ok(calls.every((call) => !call.includes("--method")));
 });
 
+test("status --conditions-only checks an Issue without selecting a pull request", async () => {
+  const table = issueRoutes({ comments: [comment(1, "追加条件")] });
+  const full = await run(fakeGh(table));
+  table[`${REPO}/issues/7/timeline`] = 503;
+  const gh = fakeGh(table);
+  let result;
+  const check = () => main(["status", "7", "--conditions-only", "--repo", "example/project"], { gh, write: (text) => { result = JSON.parse(text); } });
+  assert.equal(await check(), 0);
+  assert.deepEqual(result, {
+    schema: "coding-agent-bridge/issue-conditions:v1", skill: full.skill, target: full.target, state_reasons: [],
+    user_requests: full.user_requests, events: full.events, diagnostics: full.diagnostics,
+  });
+  assert.ok(gh.calls.every((call) => !/\/timeline|\/pulls\//.test(call)));
+  table[`${REPO}/issues/7/comments`] = 503;
+  assert.equal(await check(), 1);
+  assert.deepEqual([result.error.code, result.error.http_status], ["github", 503]);
+});
+
+test("--conditions-only belongs to status and requires an Issue", async () => {
+  for (const args of [["status", "7"], ["status", "7", "--conditions-only"], ["check"]]) {
+    const gh = fakeGh(routes());
+    assert.equal(await main([...args, "--conditions-only"], { gh, write: () => {} }), 2);
+    assert.ok(gh.calls.every((call) => !call.includes("/pulls/")));
+  }
+});
+
 test("an Issue is read again when it or its comments change during the read", async () => {
   // Read 1 tells an Issue from a pull request, read 2 starts the snapshot,
   // and the last read checks that nothing changed.
@@ -454,6 +483,13 @@ test("the status of a pull request gives the link records of its body", async ()
   table[`${REPO}/pulls/7`].body = "- 実装対象: #45\n\n<!-- coding-agent-issue-link:v1\nissue: 45\nscope: full\n-->";
   assert.deepEqual((await run(fakeGh(table))).target.issue_links, [{ issue: 45, scope: "full" }]);
   assert.deepEqual((await run(fakeGh(routes()))).target.issue_links, []);
+});
+
+test("a link naming another pull request does not supply an Issue version", async () => {
+  const table = routes();
+  table[`${REPO}/pulls/7`].body = "<!-- coding-agent-issue-link:v1\nissue: 45\nscope: partial\n-->";
+  table[`${REPO}/issues/45`].pull_request = {};
+  await assert.rejects(run(fakeGh(table)), /expected an Issue/);
 });
 
 test("the status of a pull request gives the Issues its merge may close", async () => {

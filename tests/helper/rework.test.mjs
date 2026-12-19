@@ -24,10 +24,11 @@ import { test } from "node:test";
 import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { marker, userRequest } from "./fixtures.mjs";
+import { clean, linked } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
 const ISSUE_TEXT = "## 受け入れ条件\n\n- [ ] 元の条件\n";
-const ISSUE = 9;
+const ISSUE = 45;
 // How the commit message of a rework starts; the review that agreed follows.
 const REWORK = "rework agreed in";
 // The term that the rework moves out of the Issue, in its original words.
@@ -73,7 +74,7 @@ function withIssue(gh, issue) {
 
 // A bare remote made from the repository of the lab, and two checkouts of its
 // feature branch. The pull request's head is whatever the remote holds.
-async function world(context) {
+async function world(context, link) {
   const config = join(context.directory, "gitconfig-for-checkouts");
   await writeFile(config, "");
   const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
@@ -96,7 +97,7 @@ async function world(context) {
   // without a record is not among them. `created` holds the Issues
   // that the rework opened, and `related` other Issues of the repository
   // that mention this one.
-  const issue = { number: ISSUE, state: "open", title: "見直しの対象", body: ISSUE_TEXT, comments: [], endless: false, endlessTimeline: false, pushers: new Set(["colleague"]), changes: [], created: [], related: [] };
+  const issue = Object.assign(link?.issue ?? {}, { number: ISSUE, state: "open", title: "見直しの対象", body: ISSUE_TEXT, comments: link?.comments ?? [], endless: false, endlessTimeline: false, pushers: new Set(["colleague"]), changes: [], created: [], related: [] });
   // A comment on the Issue, as GitHub would store it.
   let nextComment = 900;
   issue.comment = (body, extra = {}) => {
@@ -122,7 +123,7 @@ async function world(context) {
   // What `status` says about the Issue, read from GitHub anew at every call.
   const gh = withIssue(context.gh, issue);
   const issueStatus = async () => {
-    const now = await readStatus(gh, { target: { number: ISSUE }, repository: null });
+    const now = link ? await link.read(ISSUE) : await readStatus(gh, { target: { number: ISSUE }, repository: null });
     assert.equal(now.target.kind, "issue");
     return now;
   };
@@ -170,6 +171,16 @@ async function world(context) {
     },
   };
   return { remote, checkouts, issue, elsewhere, rewrite, issueStatus, issueVersion, git, commit, push, isAncestor, holds, tried, rework, proposedAt: 0 };
+}
+
+// Use the same Issue for both the rework and the formal link in the PR.
+// The request and each new read use the helper's real basis and local logs.
+async function linkedRework(run) {
+  await lab(async (context) => {
+    const link = await linked(context);
+    const setting = await world(context, link);
+    await run({ ...context, status: link.read, request: link.request, run: link.run }, setting);
+  });
 }
 
 // How many times the rework tried each operation, and what is left of each:
@@ -292,6 +303,16 @@ function issueHolds(about, version, asks) {
   return same && goesOn && !asked;
 }
 
+// A linked Issue edit invalidates the verdict. Only the exact earlier post
+// can still show agreement, and only for the proposal's two original versions.
+function verifiedForRework(side, event, proposed, editedLink) {
+  if (!editedLink) return side.unverified_answers.length === 0;
+  const proof = side.rework_basis;
+  return side.unverified_answers.length === 1 && side.unverified_answers[0] === event &&
+    proof?.event === event && proof.issue === ISSUE && proof.issue_version === proposed.version &&
+    proof.issue_version_without_body === proposed.withoutBody;
+}
+
 // Rework, step 3, of the `dev-cycle` Skill. The agreement holds only while the
 // review that gave it is the newest one, with no later answer that cannot be
 // placed, and about the current head and the merge base there is now, which
@@ -335,8 +356,19 @@ async function carryOut(context, setting, { named, checkout, asks = [], meanwhil
   const stillHolds = async () => {
     const now = await context.status();
     const about = await setting.issueStatus();
-    const agreement = !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && now.review.unverified_answers.length === 0;
-    return agreement && issueHolds(about, version, asks);
+    if (["user", "none"].includes(now.next) || !agreed || !issueHolds(about, version, asks)) return false;
+    const editedLink = version !== named && now.target.issue_links.some(({ issue }) => issue === ISSUE);
+    const { review, consistency, target } = now;
+    if (!review.for_current_head || !target.merge_base_sha || review.merge_base_sha !== target.merge_base_sha) return false;
+    if (!verifiedForRework(review, review.latest.event, setting.proposed, editedLink)) return false;
+    if (review.latest.event === agreed) return true;
+    const check = consistency.record;
+    if (check?.event !== agreed || !verifiedForRework(consistency, agreed, setting.proposed, editedLink)) return false;
+    if (consistency.valid) return true;
+    // An explicit agreement survives our own edit even if the reviewer also
+    // approved by mistake. The approval itself cannot be used.
+    return editedLink && check.decision === "approved" && consistency.reason === "review_basis_unverified" &&
+      check.head_sha === target.head_sha && target.base_sha !== null && check.base_sha === target.base_sha;
   };
 
   // See first what an interrupted run already did: its commit and the Issue
@@ -554,8 +586,7 @@ test("83: a review of B that does not agree lets its finding be handled, and B s
 });
 
 test("83: with the head still A, or with the agreement given again on B, the rework is carried out, once", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
+  await linkedRework(async (context, setting) => {
     const { a, named } = await agreedOnA(context, setting);
     await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(operations(setting), ONCE);
@@ -608,14 +639,77 @@ test("83: with the head still A, or with the agreement given again on B, the rew
   });
 });
 
+async function agreedConsistencyFix(decision) {
+  await linkedRework(async (context, setting) => {
+    await context.answers();
+    const code = await context.run(await context.request());
+    assert.equal(code.result, "posted");
+    clean(context.world);
+    const check = async () => context.run(await context.request("consistency"), "consistency");
+    await context.answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
+    assert.equal((await check()).result, "posted");
+    const named = await propose(context, setting, context.world.head);
+    if (decision === "approved") await context.answers("approved", { finding_statuses: "F1=resolved" }, "consistency-review");
+    const { answer } = await context.state();
+    await context.setState({ answer: answer.replace("本文です。", "### 見直しの案への答え\n\n合意。案のとおりに進めてください。") });
+    const agreed = await check();
+    assert.equal(agreed.result, "posted", agreed.reason);
+    assert.equal(agreement(context), agreed.comment.id);
+    const options = { named, checkout: setting.checkouts.one };
+    const afterEdit = async () => {
+      const now = await context.status();
+      assert.equal(now.review.rework_basis.event, code.comment.id);
+      assert.equal(now.consistency.rework_basis.event, agreed.comment.id);
+      assert.equal(now.request.consistency, null);
+      assert.equal(now.ready_if_consistency_is_skipped, false);
+      if (decision === "changes_requested") assert.equal(now.consistency.valid, true);
+      if (decision === "approved") {
+        assert.equal(now.consistency.valid, false);
+        assert.equal(now.consistency.reason, "review_basis_unverified");
+        assert.equal(now.next, "review");
+        throw new Error("the session ended");
+      }
+    };
+    if (decision === "approved") {
+      await assert.rejects(carryOut(context, setting, { ...options, afterEdit }), /the session ended/);
+      assert.deepEqual(operations(setting), EDIT_ONLY);
+
+      // A different tip of the base branch stops this check even when the
+      // head and the merge base the code reviewer saw have not moved.
+      const base = context.world.base;
+      context.world.base = setting.git(setting.remote, "commit-tree", `${base}^{tree}`, "-p", base, "-m", "advance base");
+      const moved = await context.status();
+      assert.equal(moved.target.merge_base_sha, base);
+      assert.equal(moved.consistency.rework_basis, null);
+      await carryOut(context, setting, options);
+      assert.deepEqual(operations(setting), EDIT_ONLY);
+
+      context.world.base = base;
+      await carryOut(context, setting, options);
+    } else {
+      await carryOut(context, setting, { ...options, afterEdit });
+    }
+    assert.deepEqual(operations(setting), ONCE);
+    assert.equal((await context.status()).next, "review");
+  });
+}
+
+test("83: a linked Issue edit can finish the agreed consistency fix but cannot keep the code approval", () => agreedConsistencyFix("changes_requested"));
+test("83: an agreement marked approved in a consistency check resumes only the rework", () => agreedConsistencyFix("approved"));
+
 test("83: an Issue whose body changed since the version the proposal named is not edited", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
+  await linkedRework(async (context, setting) => {
     const { a, named } = await agreedOnA(context, setting);
     setting.elsewhere("body", () => (setting.issue.body = `${ISSUE_TEXT}- [ ] 足した条件\n`));
     assert.notEqual(await setting.issueVersion(), named);
+    assert.equal((await context.status()).review.rework_basis.event, agreement(context));
     await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(operations(setting), NONE);
+    // Even a perfect copy of the expected record proves nothing about who
+    // made the edit. The edit history must back it up too.
+    setting.elsewhere("body", () => (setting.issue.body = ISSUE_TEXT + recordOf(agreement(context))));
+    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(setting.tried, NONE.tried);
     assert.equal(context.world.head, a);
   });
 });
@@ -782,8 +876,7 @@ test("83: a decision of the user taken before the proposal does not stop the rew
   // there was then. The edit of the body alone makes `for_current_version`
   // false; the decision itself is the same, and the rework ends once.
   for (const state of ["answered", "withdrawn"]) {
-    await lab(async (context) => {
-      const setting = await world(context);
+    await linkedRework(async (context, setting) => {
       const asked = await setting.issueVersion();
       setting.issue.comment(userRequest("waiting", { head_sha: asked, workflow_id: "none" }));
       setting.issue.comment(userRequest(state, { head_sha: asked, workflow_id: "none" }));
@@ -819,12 +912,23 @@ test("83: a run that takes up an interrupted one after its edit goes on only whe
 
   // Nothing else changed: the next run edits nothing a second time, opens
   // the Issue, and pushes the commit that the first run made.
-  await lab(async (context) => {
-    const setting = await world(context);
+  await linkedRework(async (context, setting) => {
     const { a, named } = await agreedOnA(context, setting);
     await interrupted(context, setting, named);
     const local = setting.git(setting.checkouts.one, "rev-parse", "HEAD");
+    // A different home sees the identical agreement and edit but lacks the
+    // record that the helper verified the post. It cannot finish the work.
+    const other = { ...context, status: () => context.status(7, join(context.directory, "other-home")) };
+    assert.equal((await other.status()).review.rework_basis, null);
+    await carryOut(other, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(operations(setting), EDIT_ONLY);
+
     setting.issue.comment("ありがとうございます。");
+    const resumed = await context.status();
+    assert.equal(resumed.request.discussion_changed, true);
+    assert.deepEqual(resumed.review.unverified_answers, [agreement(context)]);
+    assert.deepEqual(resumed.review.rework_basis, { event: agreement(context), issue: ISSUE, issue_version: named, issue_version_without_body: setting.proposed.withoutBody });
+    assert.equal(resumed.request.consistency, null);
     await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(operations(setting), ONCE);
     assert.equal(context.world.head, local);
@@ -833,12 +937,12 @@ test("83: a run that takes up an interrupted one after its edit goes on only whe
 
   // A plan changed after the edit, before the next run: no Issue is opened,
   // and nothing is pushed.
-  await lab(async (context) => {
-    const setting = await world(context);
+  await linkedRework(async (context, setting) => {
     const planned = setting.issue.comment(plan("元の方針"));
     const { a, named } = await agreedOnA(context, setting);
     await interrupted(context, setting, named);
     setting.rewrite(planned, plan("変えた方針"));
+    assert.equal((await context.status()).review.rework_basis, null);
     await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(operations(setting), EDIT_ONLY);
     assert.equal(context.world.head, a);
@@ -862,8 +966,7 @@ test("83: a run that takes up an interrupted one after its edit goes on only whe
 
   // The first run ends after it opened the Issue for what moved out: the
   // next run finds that Issue, opens no second one, and pushes.
-  await lab(async (context) => {
-    const setting = await world(context);
+  await linkedRework(async (context, setting) => {
     const { a, named } = await agreedOnA(context, setting);
     await interrupted(context, setting, named, "beforePush");
     const local = setting.git(setting.checkouts.one, "rev-parse", "HEAD");

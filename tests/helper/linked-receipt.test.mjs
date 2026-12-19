@@ -1,0 +1,355 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile, rename } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { finalReport, followup, review, WF2 } from "./fixtures.mjs";
+import { clean, linked, stale } from "./linked-lab.mjs";
+import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
+
+// The report must start out current, with or without a consistency check.
+async function reported(context, check) {
+  const pr = await linked(context);
+  await context.answers();
+  assert.equal((await pr.run(await pr.request())).result, "posted");
+  clean(context.world);
+  if (check) {
+    await context.answers("approved", {}, "consistency-review");
+    assert.equal((await pr.run(await pr.request("consistency"), "consistency")).result, "posted");
+  } else {
+    assert.equal((await pr.read()).ready_if_consistency_is_skipped, true);
+  }
+  const { basis } = (await pr.read()).final_reports;
+  const report = `issue_comment:${context.world.comment(finalReport(basis)).id}`;
+  assert.deepEqual((await pr.read()).final_reports.current, [report]);
+  return { ...pr, report };
+}
+
+function needsCheck(seen, report) {
+  assert.deepEqual([seen.next, seen.ready_if_consistency_is_skipped], ["consistency", false]);
+  assert.notEqual(seen.consistency.valid, true);
+  assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+}
+
+test("losing the checker's push permission does not bring back a report that skipped the check", async () => {
+  await lab(async (context) => {
+    const { read, report, request, reviewer, run } = await reported(context, false);
+    context.world.poster = "reviewer";
+    await context.answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
+    const file = await request("consistency");
+    const check = await run(file, "consistency");
+    assert.equal(check.result, "posted");
+    const before = await read();
+    assert.deepEqual([before.state_reasons, before.consistency.record.event, before.final_reports.current], [["consistency_findings"], check.comment.id, []]);
+
+    reviewer.push = false;
+    needsCheck(await read(), report);
+    stale(await run(file, "consistency"), "before_review");
+    context.world.poster = "maintainer";
+    await context.answers("approved", {}, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    const confirmed = await read();
+    assert.deepEqual([confirmed.next, confirmed.final_reports.current], ["final_confirmation", []]);
+  });
+});
+
+for (const checked of [true, false]) {
+  test(`a check interrupted after POST keeps the earlier ${checked ? "approval" : "skip"} invalid after its author loses push access`, async () => {
+    await lab(async (context) => {
+      const { read, report, request, reviewer, run, through } = await reported(context, checked);
+      context.world.poster = "reviewer";
+      await context.answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
+      const file = await request("consistency");
+      let posted = false;
+      context.world.onPost = () => { posted = true; };
+      const lost = await run(file, "consistency", {
+        through: (args, options) => posted ? { code: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" } : through(args, options),
+      });
+      assert.deepEqual([lost.result, lost.reason, lost.comment.id], ["failed", "post_not_verified", `issue_comment:${context.gh.posted.at(-1).id}`]);
+
+      // Simulate loss of the per-body logs before the first successful read.
+      await rename(join(context.home, "logs", "attempted"), join(context.home, "old-attempts"));
+      reviewer.push = false;
+      needsCheck(await read(), report);
+      stale(await run(file, "consistency"), "before_review");
+    });
+  });
+}
+
+test("a new code approval does not erase a check whose author lost push access", async () => {
+  await lab(async (context) => {
+    const { read, report, request, reviewer, run } = await reported(context, false);
+    context.world.poster = "reviewer";
+    await context.answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    reviewer.push = false;
+    assert.equal((await read()).ready_if_consistency_is_skipped, false);
+
+    context.world.poster = "maintainer";
+    await context.answers("approved", { workflow_id: WF2 });
+    assert.equal((await run(await request())).result, "posted");
+    clean(context.world);
+    needsCheck(await read(), report);
+  });
+});
+
+test("an outsider cannot invalidate an approval by copying a check or posting a different verdict", async () => {
+  await lab(async (context) => {
+    const { read, report, request, run } = await reported(context, true);
+    const before = await read();
+    const check = context.gh.posted.at(-1).body;
+    const forged = check.replace("decision: approved", "decision: changes_requested").replace("finding_statuses: none", "finding_statuses: F1=open");
+    for (const body of [check, forged]) {
+      context.world.comment(body, { user: { login: "outsider", type: "User" } });
+      const seen = await read();
+      assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.current], ["final_confirmation", true, [report]]);
+      assert.equal(seen.request.review_basis, before.request.review_basis);
+      assert.equal(seen.request.discussion_changed, false);
+    }
+    const file = await request("consistency");
+    const id = requestId({ repository: REPOSITORY, number: 7, ...parseRequest(await readFile(file, "utf8")) });
+    context.world.comment(requestIdLine(id), { user: { login: "outsider", type: "User" } });
+    context.world.beforePost = () => context.world.comment(check, { user: { login: "outsider", type: "User" } });
+    assert.equal((await run(file, "consistency")).result, "posted");
+  });
+});
+
+for (const kind of ["code", "consistency"]) {
+  test(`a later ${kind} answer overtaken by a PR comment invalidates the report and carries its finding`, async () => {
+    await lab(async (context) => {
+      const { read, report, request, run } = await reported(context, true);
+      const workflow_id = kind === "code" ? WF2 : WORKFLOW;
+      await context.answers("changes_requested", { workflow_id, finding_statuses: "F1=open" }, kind === "code" ? "review" : "consistency-review");
+      context.world.beforePost = () => context.world.comment("追加の条件も確認してください。");
+      const raced = await run(await request(kind), kind);
+      stale(raced, "after_post");
+      const seen = await read();
+      assert.ok(seen.diagnostics.some((item) => item.event === raced.comment.id && item.problem === "outdated_request"));
+      assert.deepEqual([seen.next, seen.state_reasons], [kind === "code" ? "review" : "consistency", ["later_answer_unverified"]]);
+      assert.deepEqual(seen.request[kind].carried, [{ event: raced.comment.id, id: "F1", workflow_id }]);
+      assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+    });
+  });
+}
+
+test("losing the latest proof cannot revive an old receipt", async () => {
+  await lab(async (context) => {
+    const { read, report } = await reported(context, true);
+    await rename(join(context.home, "logs", "latest"), join(context.home, "old-proofs"));
+    const seen = await read();
+    assert.equal(seen.next, "review");
+    assert.deepEqual(seen.final_reports.outdated, [report]);
+    assert.deepEqual(seen.final_reports.current, []);
+  });
+});
+
+for (const kind of ["code", "consistency"]) {
+  const type = kind === "code" ? "review" : "consistency-review";
+  test(`editing a later ${kind} answer cannot revive a final report`, async () => {
+    await lab(async (context) => {
+      const { read, report, request, run } = await reported(context, true);
+      const workflow_id = kind === "code" ? WF2 : WORKFLOW;
+      await context.answers("changes_requested", { workflow_id, finding_statuses: "F1=open" }, type);
+      const later = await run(await request(kind), kind);
+      assert.equal(later.result, "posted");
+      const last = context.world.comments.at(-1);
+      context.world.edited.add(last.node_id);
+      last.body += "\n訂正";
+      const seen = await read();
+      assert.equal(seen.next, kind === "code" ? "review" : "consistency");
+      assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+      assert.equal(seen.ready_if_consistency_is_skipped, false);
+    });
+  });
+
+  test(`losing permission on the latest ${kind} cannot revive a rework agreement`, async () => {
+    await lab(async (context) => {
+      const { read, request, run, reviewer } = await linked(context);
+      if (kind === "consistency") {
+        await context.answers();
+        assert.equal((await run(await request())).result, "posted");
+        clean(context.world);
+      }
+      await context.answers("changes_requested", { finding_statuses: "F1=open" }, type);
+      const first = await run(await request(kind), kind);
+      assert.equal(first.result, "posted");
+      const { head } = context.world;
+      context.world.comment(followup("not_applied", "F1=not_applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
+      context.world.poster = "reviewer";
+      assert.equal((await run(await request(kind), kind)).result, "posted");
+      reviewer.push = false;
+      const seen = await read();
+      const side = kind === "code" ? seen.review : seen.consistency;
+      assert.ok(side.unverified_answers.includes(first.comment.id));
+      assert.equal(side.rework_basis, null);
+      if (kind === "consistency") assert.equal(side.valid, false);
+    });
+  });
+}
+
+for (const kind of ["code", "consistency"]) {
+  test(`a new ${kind} request can replace a revoked post after losing the local logs`, async () => {
+    await lab(async (context) => {
+      const { read, request, run, reviewer } = await linked(context);
+      if (kind === "consistency") {
+        await context.answers();
+        assert.equal((await run(await request())).result, "posted");
+        clean(context.world);
+      }
+      context.world.poster = "reviewer";
+      const type = kind === "code" ? "review" : "consistency-review";
+      await context.answers("approved", {}, type);
+      const original = await request(kind);
+      const lost = await run(original, kind);
+      assert.equal(lost.result, "posted");
+      reviewer.push = false;
+      context.world.poster = "maintainer";
+      if (kind === "code") {
+        await rename(join(context.home, "logs"), join(context.home, "previous"));
+      } else {
+        await rename(join(context.home, "logs", "attempted"), join(context.home, "attempted"));
+        // Preserve the preceding code review, lose only the check's latest proof.
+        const key = createHash("sha256").update(JSON.stringify([REPOSITORY, 7, kind])).digest("hex");
+        await rename(join(context.home, "logs", "latest", key), join(context.home, "lost-check"));
+      }
+      const count = context.gh.posted.length;
+      stale(await run(original, kind), "before_review");
+      assert.equal(context.gh.posted.length, count);
+      assert.equal((await read()).next, kind === "code" ? "review" : "consistency");
+      await context.answers("approved", kind === "code" ? { workflow_id: WF2 } : {}, type);
+      const fresh = await run(await request(kind), kind);
+      assert.equal(fresh.result, "posted", fresh.reason);
+      assert.notEqual(fresh.request_id, lost.request_id);
+      assert.equal(context.gh.posted.length, count + 1);
+    });
+  });
+}
+
+test("a trusted comment lets a new reviewer replace a revoked approval missing its PR range", async () => {
+  await lab(async (context) => {
+    const { world } = context;
+    const { read, request, reviewer, run, starts } = await linked(context);
+    world.poster = "reviewer";
+    await context.answers();
+    const original = await request();
+    const first = await run(original);
+    assert.equal(first.result, "posted");
+
+    const event = world.comments.at(-1);
+    assert.match(event.body, /^- PR 全体の差分: /m);
+    event.body = event.body.replace(/^- PR 全体の差分: .*\n/m, "");
+    world.edited.add(event.node_id);
+    reviewer.push = false;
+    world.poster = "maintainer";
+    await rename(join(context.home, "logs"), join(context.home, "previous"));
+
+    // Replaying the original request must not send it twice, even if a
+    // newly built request would already have a different ID.
+    const replay = await run(original);
+    assert.ok(["stale", "duplicate"].includes(replay.result), replay.result);
+    assert.deepEqual([await starts(), context.gh.posted.length], [1, 1]);
+    const seen = await read();
+    assert.deepEqual([seen.next, seen.review.latest], ["review", null]);
+
+    const note = world.comment("前の承認が対象とした差分を確認できないため、再審査をお願いします。");
+    assert.equal((await read()).request.responds_to, `issue_comment:${note.id}`);
+    await context.answers("approved", { workflow_id: WF2 });
+    const fresh = await run(await request());
+    assert.equal(fresh.result, "posted", fresh.reason);
+    assert.notEqual(fresh.request_id, first.request_id);
+    const current = await read();
+    assert.deepEqual([current.next, current.review.latest.event], ["cleanup", fresh.comment.id]);
+  });
+});
+
+test("a copied review from another PR before our first review does not forbid a small skip", async () => {
+  await lab(async (context) => {
+    const { read, request, run } = await linked(context);
+    const file = await request();
+    const fields = parseRequest(await readFile(file, "utf8"));
+    const other = requestId({ repository: REPOSITORY, number: 8, ...fields });
+    const message = context.scope() + review("approved", "none", { workflow_id: WORKFLOW, head_sha: context.world.head });
+    context.world.comment(`${message}\n<!-- coding-agent-review-basis:v1 ${fields.review_basis} -->\n${requestIdLine(other)}`, { user: { login: "outsider", type: "User" } });
+    await context.answers("approved", { workflow_id: WF2 });
+    assert.equal((await run(file)).result, "posted");
+    clean(context.world);
+    assert.equal((await read()).ready_if_consistency_is_skipped, true);
+  });
+});
+
+// F1 and F2 have distinct IDs in this history, also in a new workflow.
+async function carrying(context, read, kind) {
+  const { review_basis, responds_to, outside_decision, [kind]: { workflow_id, previous_review, carried } } = (await read()).request;
+  const carried_findings = carried.map(({ id, event }) => `${id}=${event}/${id}`).join(",");
+  return context.request(kind, { review_basis, responds_to, outside_decision, workflow_id, previous_review, carried_findings });
+}
+
+for (const kind of ["code", "consistency"]) {
+  test(`an unverified ${kind} resolution followed by an overtaken answer carries both open findings`, async () => {
+    await lab(async (context) => {
+      const { comment, read, request, run } = await linked(context);
+      if (kind === "consistency") {
+        await context.answers();
+        assert.equal((await run(await request())).result, "posted");
+        clean(context.world);
+      }
+      const type = kind === "code" ? "review" : "consistency-review";
+      await context.answers("changes_requested", { finding_statuses: "F1=open" }, type);
+      const raised = await run(await request(kind), kind);
+      assert.equal(raised.result, "posted");
+      const { head } = context.world;
+      context.world.comment(followup("not_applied", "F1=not_applied", { workflow_id: WORKFLOW, reviewed_head_sha: head, result_head_sha: head }));
+      await context.answers("approved", { finding_statuses: "F1=resolved" }, type);
+      context.world.beforePost = () => comment("Issue の条件も確認してください。");
+      stale(await run(await request(kind), kind), "after_post");
+      const original = { id: "F1", event: raised.comment.id, workflow_id: WORKFLOW };
+      assert.deepEqual((await read()).request[kind].carried, [original]);
+
+      // The next answer also says F1 is resolved, and raises a new F2.
+      // The PR comment prevents that answer from confirming either change.
+      const workflow_id = kind === "code" ? WF2 : WORKFLOW;
+      await context.answers("changes_requested", { workflow_id, finding_statuses: "F1=resolved,F2=open" }, type);
+      context.world.beforePost = () => context.world.comment("追加で確認してください。");
+      const overtaken = await run(await carrying(context, read, kind), kind);
+      stale(overtaken, "after_post");
+      context.world.beforePost = null;
+      const seen = await read();
+      assert.ok(seen.diagnostics.some((item) => item.event === overtaken.comment.id && item.problem === "outdated_request"));
+      const carried = [...seen.request[kind].carried].sort((a, b) => a.id.localeCompare(b.id));
+      assert.deepEqual(carried, [original, { id: "F2", event: overtaken.comment.id, workflow_id }]);
+
+      const count = context.gh.posted.length;
+      const next = kind === "code" ? "33333333-3333-4333-8333-333333333333" : WORKFLOW;
+      await context.answers("approved", { workflow_id: next, finding_statuses: "F2=resolved" }, type);
+      const missing = await run(await carrying(context, read, kind), kind);
+      assert.deepEqual([missing.result, missing.reason, missing.detail], ["invalid_output", "open_finding_not_named", "open findings not named: F1"]);
+      assert.equal(context.gh.posted.length, count);
+    });
+  });
+}
+
+for (const waiting of [true, false]) {
+  test(`a competing answer lacks local proof${waiting ? " and the linked Issue is blocked" : ""} at POST and on retry`, async () => {
+    await lab(async (context) => {
+      const { read, record, request, run, starts, through } = await linked(context);
+      await context.answers();
+      const file = await request();
+      // Another machine answers this very request just before our POST.
+      const raced = await run(file, "code", {
+        through: (args, options) => {
+          if (args.includes("POST")) {
+            context.world.comment(JSON.parse(options.input).body);
+            if (waiting) record("waiting");
+          }
+          return through(args, options);
+        },
+      });
+      stale(raced, "after_post");
+      assert.equal(raced.comment.id, `issue_comment:${context.gh.posted[0].id}`);
+      assert.equal((await read()).next, waiting ? "user" : "review");
+      stale(await run(file), "before_review");
+      assert.deepEqual([await starts(), context.gh.posted.length], [1, 1]);
+    });
+  });
+}

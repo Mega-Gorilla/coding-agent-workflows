@@ -7,6 +7,7 @@
 // again from GitHub, so a run can be repeated safely after any failure.
 
 import { randomBytes } from "node:crypto";
+import { noteAttempt, noteVerified, verified } from "./basis.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,13 +18,13 @@ import { inputIntact, InputError, prepareInput } from "./input.mjs";
 import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedValue } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, readProjectChat } from "./registry.mjs";
-import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
+import { carriedLine, KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, knownWorkflowIds, usedRecords } from "./status.mjs";
+import { answerTo, knownWorkflowIds, readRecords, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -112,15 +113,20 @@ const REQUIRED_SECTIONS = ["### 確認した範囲", "### 未確認事項", "###
 // open in the latest record of the request's workflow, and those the request
 // carries from other records under the IDs it gave them. Otherwise a review
 // that looked only at part of the change could leave one out, and a later
-// approval would pass over it.
+// approval would pass over it. Keep each original event and ID as well,
+// since a request can rename findings brought in from another workflow.
 function findingsToName(status, kind, request) {
-  const side = kind === "code" ? { workflow: status.review.workflow_id, findings: status.review.findings } : { workflow: status.consistency.record?.workflow_id ?? null, findings: status.consistency.findings };
-  const open = request.workflow_id === "new" || side.workflow !== request.workflow_id ? [] : side.findings.filter((finding) => finding.status === "open").map((finding) => finding.id);
-  return [...new Set([...open, ...request.carried.map((item) => item.id)])];
+  const side = kind === "code" ? status.review : status.consistency;
+  const latest = kind === "code" ? side.latest : side.record;
+  const open = latest?.workflow_id === request.workflow_id ? side.findings.filter((item) => item.status === "open") : [];
+  return {
+    mustName: [...new Set([...open, ...request.carried].map((item) => item.id))],
+    sources: new Set([...open.map(({ id }) => `${latest.event}/${id}`), ...carriedKeys(request.carried)]),
+  };
 }
 
 // The findings the request carries, as "<event>/<id>", in one order.
-const carriedKeys = (list) => list.map(({ event, id }) => `${event}/${id}`).sort();
+const carriedKeys = (list) => list.map(({ event, id, from }) => `${event}/${from ?? id}`).sort();
 
 // The finding IDs that the records of one workflow use: its reviews, its
 // consistency checks, and the answers to them. Nothing for a new workflow.
@@ -281,12 +287,25 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return answer("no_project_chat", { reason: projectChat.problem });
   }
 
-  // Compares the request with what GitHub says now: the versions, and the
-  // records the request was written from. Returns null while the request
-  // still fits, or the result to give instead. It is asked twice, before
-  // Codex is started and again before its answer is posted, because a push
-  // or a trusted post can arrive while Codex is working.
-  const mismatch = ({ snapshot, status }, stage) => {
+  // A stop raised by this answer applies to the next operation. Another
+  // outstanding stop still applies to this one, even on a PR without links.
+  const stopped = (status, posted = null) => status.next === "user" && status.state_reasons.some((reason) => {
+    if (reason === "review_blocked" && kind === "code") {
+      return posted ? status.review.latest?.event !== posted : request.workflow_id !== status.request.code?.resumable_workflow_id;
+    }
+    if (posted && reason === "consistency_blocked") return status.consistency.record?.event !== posted;
+    if (posted && reason === "consistency_needs_user_decision") {
+      const pending = status.consistency.pending_decisions;
+      return pending?.length !== 1 || pending[0] !== posted;
+    }
+    return true;
+  });
+
+  // Check before preparing input, again at launch and before posting.
+  // An existing answer can be reported even when a new run is forbidden.
+  let approvedEvent;
+  const mismatch = async (read, stage) => {
+    const { snapshot, status } = read;
     const current = { head_sha: snapshot.pr.head_sha, base_sha: snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: snapshot.merge_base_sha ?? null } : {}) };
     if (snapshot.pr.state !== "open") {
       return ["failed", { reason: "pull_request_not_open", current }];
@@ -311,6 +330,19 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
+    // Losing push access must never turn a visible answer into a retry.
+    if (request.review_basis !== status.request.review_basis ||
+        (approvedEvent && status.review.latest?.event !== approvedEvent) ||
+        (request.review_basis && !existing && readRecords(snapshot).sentIds.has(id)) ||
+        (existing && request.review_basis &&
+          ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
+           !(await verified(home, read, existing.event, kind))))) {
+      return ["stale", { reason: "review_basis_changed", stage, current }];
+    }
+    if ((!existing || stage === "after_post") && stopped(status, existing?.event.id)) {
+      const reason = status.state_reasons.includes("ambiguous_workflow") ? "workflow_unclear" : "review_basis_changed";
+      return ["stale", { reason, stage, current: { ...current, state_reasons: status.state_reasons } }];
+    }
     if (existing) {
       return ["duplicate", described(existing)];
     }
@@ -328,7 +360,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // The findings it carries are the ones `status` names now. One left out
     // would not be asked about, and the answer could not be checked for it.
     const carried = carriedKeys(expected.carried);
-    if (carriedKeys(request.carried.map(({ event, from }) => ({ event, id: from }))).join(",") !== carried.join(",")) {
+    if (carriedKeys(request.carried).join(",") !== carried.join(",")) {
       return ["stale", { reason: "carried_findings_changed", stage, current: { ...current, carried } }];
     }
     const conflicts = carriedConflicts(request.carried, expected.carried, idsInWorkflow(usedRecords(snapshot), request.workflow_id), request.workflow_id);
@@ -340,9 +372,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
 
   const steps = async () => {
     const choice = await readSearchChoice(name, { home });
-    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice });
-    const { snapshot, status } = await read();
-    const early = mismatch({ snapshot, status }, "before_review");
+    const read = () => readPullRequest(gh, fixed, { projectChat, search: choice, home });
+    const initial = await read();
+    const { snapshot, status } = initial;
+    if (kind === "consistency" && request.review_basis) approvedEvent = status.review.latest?.event;
+    const early = await mismatch(initial, "before_review");
     if (early) {
       return answer(...early);
     }
@@ -363,14 +397,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
+      finished = await run({ snapshot, search, model, source, root: scratch.path, read, ...findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, model, source, root, read, mustName }) => {
+  const run = async ({ snapshot, search, model, source, root, read, mustName, sources }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -397,7 +431,25 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       throw error;
     }
     const environment = { GIT_CONFIG_GLOBAL: prepared.gitConfig };
-    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
+    const recheck = async (stage) => {
+      try {
+        return await mismatch(await read(), stage);
+      } catch (error) {
+        if (error instanceof GhError && error.code === "cancelled") {
+          return ["cancelled", { detail: error.message }];
+        }
+        if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
+          return ["failed", { reason: "versions_not_confirmed", detail: error.message }];
+        }
+        throw error;
+      }
+    };
+    let before;
+    const canStart = async () => {
+      before = await recheck("before_review");
+      return !before;
+    };
+    const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true, canStart };
     let asked;
     let chat;
     const scope = kind === "code"
@@ -493,6 +545,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       });
       chat = PROJECT_CHATS[asked.project_chat] ?? "project";
     }
+    if (before) return answer(...before);
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
     const about = { chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used } };
@@ -527,23 +580,16 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // is no longer current, or when a trusted post arrived that the request
     // did not know about: the answer would become the newest decision
     // without having seen it.
-    let late;
-    try {
-      late = mismatch(await read(), "after_review");
-    } catch (error) {
-      if (error instanceof GhError && error.code === "cancelled") {
-        return done("cancelled", { detail: error.message });
-      }
-      if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
-        return done("failed", { reason: "versions_not_confirmed", detail: error.message });
-      }
-      throw error;
-    }
+    const late = await recheck("after_review");
     if (late) {
       return done(...late);
     }
 
-    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${requestIdLine(id)}\n`;
+    const basis = request.review_basis ? `<!-- coding-agent-review-basis:v1 ${request.review_basis} -->\n` : "";
+    const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${carriedLine(request)}${basis}${requestIdLine(id)}\n`;
+    if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body))) {
+      return done("failed", { reason: "post_not_verified", detail: "could not record the attempt, nothing was posted" });
+    }
     let posted;
     try {
       posted = await postComment(gh, name, target.number, body);
@@ -563,8 +609,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let latest;
     let overtaken;
     let outside;
+    let again;
     try {
-      const again = await read();
+      again = await read();
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };
@@ -572,7 +619,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // A trusted post that the request did not know about was made before
       // this answer. `status` sees that from the records alone, and does
       // not use the answer.
-      overtaken = again.status.diagnostics.some((entry) => entry.event === mine.id && entry.problem === "outdated_request");
+      overtaken = readRecords(again.snapshot).unverified.some(({ event }) => event.id === mine.id);
     } catch (error) {
       if (error instanceof GhError || error instanceof ChangedWhileReadingError) {
         return done("failed", { reason: "post_not_verified", detail: error.message, comment: mine });
@@ -580,6 +627,11 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       throw error;
     }
     if (first && first.event.id !== mine.id) {
+      // Another machine's answer must pass the same checks as a retry.
+      const match = await mismatch(again, "after_post");
+      if (match && match[0] !== "duplicate") {
+        return done(match[0], { ...match[1], comment: mine });
+      }
       return done("duplicate", { ...described(first), superseded_comment: mine });
     }
     if (!stored || comparable(stored.body) !== comparable(body)) {
@@ -591,11 +643,19 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // use it: a record for another version is not the decision for this
     // one, and an answer that a trusted post overtook is set aside.
     const outcome = { ...described({ event: { id: mine.id }, data: checked.record }), comment: mine };
+    if (request.review_basis !== again.status.request.review_basis ||
+        (request.review_basis && !again.status.request[kind]) ||
+        (approvedEvent && again.status.review.latest?.event !== approvedEvent)) {
+      return done("stale", { reason: "review_basis_changed", stage: "after_post", current: latest, ...outcome });
+    }
     if (outside) {
       return done("stale", { reason: "outside_decision", stage: "after_post", current: latest, ...outcome });
     }
     if (overtaken) {
       return done("stale", { reason: "records_changed", stage: "after_post", current: latest, ...outcome });
+    }
+    if (stopped(again.status, mine.id)) {
+      return done("stale", { reason: "review_basis_changed", stage: "after_post", current: { ...latest, state_reasons: again.status.state_reasons }, ...outcome });
     }
     if (!first) {
       return done("failed", { reason: "post_not_verified", comment: mine });
@@ -616,6 +676,18 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
             : null;
     if (moved) {
       return done("stale", { reason: moved, stage: "after_post", current: latest, ...outcome });
+    }
+    if (request.review_basis) {
+      // Before this answer is confirmed, the reread still carries earlier
+      // open findings. Losing proof of a partial resolution during POST
+      // can bring back a finding the request never asked the reviewer about.
+      const carried = carriedKeys(again.status.request[kind].carried.filter((item) => item.event !== mine.id));
+      if (carried.some((key) => !sources.has(key))) {
+        return done("stale", { reason: "carried_findings_changed", stage: "after_post", current: { ...latest, carried }, ...outcome });
+      }
+      if (!(await noteVerified(home, again, stored, kind, request.review_basis))) {
+        return done("failed", { reason: "post_not_verified", comment: mine });
+      }
     }
     return done("posted", outcome);
   };
