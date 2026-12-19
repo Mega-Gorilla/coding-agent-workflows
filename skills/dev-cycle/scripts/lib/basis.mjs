@@ -86,20 +86,16 @@ async function reviewChanges({ status, snapshot }, home) {
     if (id && seen.has(id)) continue;
     if (id && (summary.used || displaced.has(event.id))) seen.add(id);
     if (!summary.trusted) {
-      // Before the first review there is no approval to displace. After
-      // it, an unmatched ID may have lost its target, on old clients too.
-      // Only a known replay can be ruled out by its ID alone.
-      // Before the first review, an unmatched ID may just be a copy
-      // from another PR. There is no decision to invalidate yet.
-      const edited = previous.size > 0 && event.edited !== false && (code || check || fragment);
+      // An edit before the first review may be a copy from another PR.
+      // Give the retry a fresh basis without invalidating a nonexistent decision.
+      const edited = event.edited !== false && (code || check || fragment);
       const answer = id && (code || check || basis) && (previous.size > 0 ||
         (basis && kind && await sentBefore(home, snapshot, kind, { ...event, body })));
       // Outside decisions have no helper ID. Lost permission makes one
       // unusable, not evidence that it never displaced an earlier approval.
       const outside = !id && single && (code || check) && !summary.reasons.includes("bot") && previous.size;
-      if (!edited && !answer && !outside && !displaced.has(event.id)) {
-        // An unplaced complete footer can still prevent a duplicate send.
-        if (id && basis && !kind) prior.push(event.id);
+      if (!(edited && previous.size) && !answer && !outside && !displaced.has(event.id)) {
+        if (id && (edited || (basis && !kind))) prior.push(event.id);
         continue;
       }
       prior.push(event.id);
