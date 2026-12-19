@@ -168,6 +168,23 @@ test("a blocked review may resume its named workflow only", async () => {
   });
 });
 
+test("a blocked check preserves the workflow even when its code reviewer loses permission", async () => {
+  await lab(async ({ answers, request, run, status, world }) => {
+    await answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(world);
+    const ask = async (kind) => request(kind, { workflow_id: WORKFLOW, responds_to: (await status()).request.responds_to });
+    await answers("blocked", {}, "consistency-review");
+    assert.equal((await run(await ask("consistency"), "consistency")).result, "posted");
+    world.comments[0].user.login = "outsider";
+    const stopped = await status();
+    assert.deepEqual([stopped.next, stopped.review.latest, stopped.request.consistency], ["user", null, null]);
+    assert.equal(stopped.request.code.resumable_workflow_id, WORKFLOW);
+    await answers();
+    assert.equal((await run(await ask("code"))).result, "posted");
+  });
+});
+
 test("a blocked check resumes only in its workflow, including when the code proof was lost", async () => {
   await lab(async ({ answers, request, run, status, world, gh }) => {
     await answers();

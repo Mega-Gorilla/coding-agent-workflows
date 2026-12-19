@@ -62,7 +62,7 @@ async function reviewChanges({ status, snapshot }, home) {
   for (const { event, summary, markers } of events) {
     if (decisions.has(event.id)) {
       for (const source of previous.values()) {
-        if (source.decision === "approved") superseded.add(source.id);
+        if (source.resolves) superseded.add(source.id);
       }
     }
     const { id, body, basis, fragment } = footers.get(event.id);
@@ -76,7 +76,9 @@ async function reviewChanges({ status, snapshot }, home) {
       // A different code review already retired its predecessor's check.
       // Its verified handoff remains part of that earlier history.
       if (kind === "code") previous.delete("consistency");
-      previous.set(kind, { id: event.id, decision: markers[0].data.decision });
+      const { decision, finding_statuses } = markers[0].data;
+      const resolves = decision === "approved" || parseStatusList(finding_statuses).some((item) => item.status === "resolved");
+      previous.set(kind, { id: event.id, resolves });
       later.delete(kind);
       if (!basis) accepted.add(event.id);
     }
@@ -425,6 +427,12 @@ export async function checkLinkedIssues(read, readIssue, home) {
   // historical evidence as the open findings.
   if (current !== undefined || changes.superseded.size) updateReviewCounters(snapshot, status, checked);
   const blocked = status.blocked_targets;
+  // A blocked check still identifies the workflow when its code
+  // approval (or just the proof behind it) is no longer usable.
+  if ((!code || !status.request.consistency) && status.request.code && status.state_reasons.includes("consistency_blocked") &&
+      (!review.workflow_id || review.workflow_id === consistency.record.workflow_id)) {
+    status.request.code.resumable_workflow_id = consistency.record.workflow_id;
+  }
   if (!blocked && code && check && !consistency.pending_decisions?.length) return;
 
   reports.outdated.push(...reports.current);
@@ -433,10 +441,6 @@ export async function checkLinkedIssues(read, readIssue, home) {
   if (!code || blocked) {
     reports.basis.review_event = null;
     status.request.consistency = null;
-  }
-  if (!status.request.consistency && status.request.code && status.state_reasons.includes("consistency_blocked") &&
-      review.latest?.workflow_id === consistency.record.workflow_id) {
-    status.request.code.resumable_workflow_id = consistency.record.workflow_id;
   }
   if (current !== undefined || status.next === "consistency" || status.next === "final_confirmation") {
     status.ready_if_consistency_is_skipped = false;

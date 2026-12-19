@@ -7,6 +7,21 @@ import { BASE, checkRequest, consistency, followup, HEAD, MERGE_BASE, review, sn
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
+test("a required check invalidates a partial resolution but keeps both findings", async () => {
+  const data = snapshot([
+    review("changes_requested", "F1=open"),
+    followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }),
+    review("changes_requested", "F1=resolved,F2=open"),
+    checkRequest("V1=not_checked"),
+    userResult("verification", { checks: "V1=passed", verified_sha: HEAD }),
+  ]);
+  const status = computeStatus(data);
+  await checkLinkedIssues({ snapshot: data, status });
+  assert.deepEqual(status.review.findings.map(({ status }) => status), ["open", "open"]);
+  assert.equal(status.review.findings[0].followup, "not_applied");
+  assert.deepEqual(status.request.code.carried.map(({ id, event }) => [id, event]), [["F1", "issue_comment:100"]]);
+});
+
 test("a reply to a revoked review can select a workflow without a review of its own", async () => {
   const data = snapshot([
     review("changes_requested", "F1=open"),
