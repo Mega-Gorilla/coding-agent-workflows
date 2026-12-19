@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { computeStatus, updateReviewCounters } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { carriedLine, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { BASE, consistency, followup, HEAD, MERGE_BASE, review, snapshot, WF2 } from "./fixtures.mjs";
+import { BASE, checkRequest, consistency, followup, HEAD, MERGE_BASE, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
@@ -59,17 +59,37 @@ test("a renamed consistency dispute survives two pushes and new code approvals",
     await approve(WORKFLOW);
     const first = await check("F1=open,F2=open");
     await fixOther(WORKFLOW, "F1", "F2");
+    const decision = { head_sha: world.head, items: "F1" };
+    world.comment(userRequest("waiting", decision));
+    world.comment(userResult("decision", decision));
+    const device = { head_sha: world.head, request_id: "44444444-4444-4444-8444-444444444444" };
+    world.comment(checkRequest("V1=not_checked", device));
+    world.comment(userResult("verification", { ...device, checks: "V1=passed", verified_sha: world.head }));
     await approve(WF2);
     const approval = context.gh.posted.at(-1);
     const second = await check("F7=open,F2=resolved,F8=open", `F7=${first}/F1,F2=${first}/F2`);
-    assert.equal((await read()).consistency.findings[0].unchanged_dispute_rounds, 1);
+    const checked = await read();
+    assert.equal(checked.consistency.findings[0].unchanged_dispute_rounds, 1);
+    assert.equal(checked.user_requests[1].verified[0].verified_head, "same");
     await fixOther(WF2, "F7", "F8");
+    const pushed = await read();
+    assert.deepEqual([pushed.next, pushed.consistency.valid], ["review", false]);
+    const [answer, { verified: [checkResult] }] = pushed.user_requests;
+    assert.equal(answer.head_moved_since_result, true);
+    assert.deepEqual([checkResult.verified_sha, checkResult.verified_head, checkResult.head_moved_since_result], [device.head_sha, "different", true]);
     await approve("33333333-3333-4333-8333-333333333333");
     const before = await read();
     assert.equal(before.consistency.findings[0].unchanged_dispute_rounds, 1);
     assert.deepEqual(before.request.consistency.carried.map(({ id }) => id), ["F7", "F8"]);
     await check("F9=open,F8=resolved", `F9=${second}/F7,F8=${second}/F8`);
     assert.equal((await read()).consistency.findings[0].unchanged_dispute_rounds, 2);
+
+    // A new answer is a real change, even when the check still passes.
+    world.comment(userResult("verification", { ...device, head_sha: world.head, checks: "V1=passed", verified_sha: world.head }));
+    const updated = await read();
+    assert.equal(updated.request.consistency, null);
+    assert.equal(updated.consistency.findings[0].unchanged_dispute_rounds, 0);
+    world.comments.pop();
 
     // Without the intervening code approval, its handoff cannot close F1.
     world.edited.add(approval.node_id);

@@ -28,6 +28,15 @@ test("a dedicated session can act on an answered consistency decision without as
     assert.equal(answered.user_requests.at(-1).state, "answered");
     assert.equal(answered.next, "review");
     assert.equal(answered.request.consistency, null);
+    const other = { ...fields, items: "F2" };
+    context.world.comment(userRequest("waiting", other));
+    context.world.comment(userResult("decision", other));
+    assert.equal((await read()).next, "user");
+    const corrected = { ...other, request_id: WF2 };
+    context.world.comment(userRequest("waiting", corrected));
+    assert.equal((await read()).next, "user");
+    context.world.comment(userResult("decision", corrected));
+    assert.equal((await read()).next, "review");
     await context.answers("approved", { workflow_id: WF2 });
     assert.equal((await run(await request())).result, "posted");
     assert.equal((await read()).next, "consistency");

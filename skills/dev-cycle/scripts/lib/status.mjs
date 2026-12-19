@@ -104,7 +104,7 @@ export function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [], alternateBase } = {}) {
+function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [], alternateBase, alternateBasis } = {}) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
   const mergeBases = kind === "code"
@@ -121,9 +121,11 @@ function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [],
       workflow_id: workflow,
       responds_to,
     };
-    const ids = mergeBases.map((merge_base_sha) => requestId({ ...fields, review_basis: reviewBasis,
+    const idsForBasis = (review_basis) => mergeBases.map((merge_base_sha) => requestId({ ...fields, review_basis,
       outside_decision: before.outside_decision, merge_base_sha,
       previous_review: kind === "code" ? before.previous_review : before.previous_check }));
+    const ids = idsForBasis(reviewBasis);
+    if (alternateBasis && alternateBasis !== reviewBasis) ids.push(...idsForBasis(alternateBasis));
     return reviewBasis ? ids : [...ids, requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
   });
   return [before.responds_to, ...priorTargets].flatMap(idsFor);
@@ -132,7 +134,7 @@ function possibleRequestIds(snapshot, marker, before, body, { priorTargets = [],
 // Reads every post in time order. A record is used only when its post is
 // trusted, holds exactly one record, and that record is known and well formed.
 // Everything else is reported in `diagnostics`.
-function readRecords(snapshot) {
+function readRecords(snapshot, basisAt) {
   const diagnostics = [];
   const records = [];
   // Answers the helper posted whose request is not the one the records before
@@ -141,6 +143,7 @@ function readRecords(snapshot) {
   const answered = new Set();
   const displaced = new Map();
   const priorTargets = [];
+  let lastReviewBasis = null;
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
   const decisions = [];
@@ -203,11 +206,17 @@ function readRecords(snapshot) {
       const original = event.edited === false ? event.body : originalFooter(event.body);
       const id = postedRequestId(original);
       if (id !== null && !answered.has(id)) {
-        // An edit can remove or replace the range. Try today's merge base
-        // only here, and only if the entire request ID still matches.
-        const alternateBase = event.edited === false ? null : snapshot.merge_base_sha;
-        const match = markers.find((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
-          possibleRequestIds(snapshot, marker, before, original, { priorTargets, alternateBase }).includes(id));
+        // An edit can remove the range or basis. Try the preceding
+        // answer's basis or the conditions reconstructed for this post.
+        // The full ID must still match, including the PR and history.
+        const match = markers.find((marker) => {
+          if (!marker.known || !REVIEW_SIDE.includes(marker.type)) return false;
+          const alternatives = event.edited === false ? {} : {
+            alternateBase: snapshot.merge_base_sha,
+            alternateBasis: basisAt?.(event.id, marker.data.head_sha) ?? lastReviewBasis,
+          };
+          return possibleRequestIds(snapshot, marker, before, original, { priorTargets, ...alternatives }).includes(id);
+        });
         if (match) displaced.set(event.id, KIND_OF_RECORD[match.type]);
       } else if (id === null && markers.length === 1 && markers[0].valid && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
         displaced.set(event.id, KIND_OF_RECORD[markers[0].type]);
@@ -241,6 +250,7 @@ function readRecords(snapshot) {
         } else {
           if (posted !== null) {
             answered.add(posted);
+            lastReviewBasis = postedBasis(event.body);
           }
           summary.used = true;
           records.push({ type: marker.type, data: marker.data, event, request_id: posted });
@@ -262,8 +272,8 @@ function readRecords(snapshot) {
 }
 
 // Map a superseding event to its review kind. Never use this for approval.
-export function displacedAnswers(snapshot) {
-  return readRecords(snapshot).displaced;
+export function displacedAnswers(snapshot, basisAt) {
+  return readRecords(snapshot, basisAt).displaced;
 }
 
 // The records the status is decided from, oldest first: one per trusted post
@@ -697,7 +707,7 @@ export function requestSubject(data) {
 
 // Check numbers start over in every request. For a retransmission or a
 // correction with a new ID the instructions themselves must also match.
-export function requestTarget(data, body) {
+function requestTarget(data, body) {
   return JSON.stringify([requestSubject(data), data.head_sha, data.consistency_event, requestText(body)]);
 }
 
@@ -709,23 +719,44 @@ export function requestTarget(data, body) {
 // for the rest. `head` is null on an Issue.
 function userRequestStates(requestRecords, diagnostics, head = null) {
   const requests = new Map();
+  const collisions = [];
   for (const record of requestRecords) {
     const id = record.data.request_id;
     if (record.data.state === "waiting") {
-      if (requests.has(id)) {
-        diagnostics.push({ event: record.event.id, problem: "repeated_user_request" });
+      const first = requests.get(id);
+      if (first) {
+        const diagnostic = { event: record.event.id, problem: "repeated_user_request" };
+        diagnostics.push(diagnostic);
+        const target = requestTarget(record.data, record.event.body);
+        if (target !== requestTarget(first.request.data, first.request.event.body)) {
+          diagnostic.conflicts_with = first.request.event.id;
+          collisions.push({ diagnostic, record, target });
+          // Answers do not repeat the instructions. Keep the last identifiable
+          // result if there is no way to tell which question a later one answers.
+          if (requestSubject(record.data) === requestSubject(first.request.data)) first.ambiguous = true;
+        }
       } else {
         requests.set(id, { request: record, result: null, checked: new Map() });
       }
     } else if (!requests.has(id)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_without_request" });
-    } else if (requestSubject(record.data) !== requestSubject(requests.get(id).request.data)) {
+    } else if (requests.get(id).ambiguous || requestSubject(record.data) !== requestSubject(requests.get(id).request.data)) {
       diagnostics.push({ event: record.event.id, problem: "user_request_result_mismatch" });
     } else {
       const entry = requests.get(id);
       entry.result = record;
       for (const { id: check, status } of checksOf(record).filter((item) => item.status !== "not_checked")) {
         entry.checked.set(check, { status, record });
+      }
+    }
+  }
+  // Only the first accepted request under another ID can correct a collision.
+  // Use the same evidence for the consistency stop and the review basis.
+  for (const { diagnostic, record, target } of collisions) {
+    for (const { request } of requests.values()) {
+      if (after(request, record) && requestTarget(request.data, request.event.body) === target) {
+        diagnostic.corrected_by = request.data.request_id;
+        break;
       }
     }
   }
@@ -881,7 +912,7 @@ function finalReports(snapshot, reports, { latestReview, consistencyRecord, boun
 }
 
 // Conditions that stop the flow until the user acts.
-function stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests, requestRecords }) {
+function stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests, requestRecords, diagnostics }) {
   const { latestReview, answer, answerIsCurrent } = selection;
   const stops = [];
   if (snapshot.events_truncated) {
@@ -906,18 +937,10 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
   if (consistency.valid && consistencyRecord.data.decision === "needs_user_decision") {
     // Match the request to the check before choosing the next step. Another
     // operation or decision can concern the very same workflow and head.
-    const origins = new Map();
-    for (const record of requestRecords) {
-      const { state, request_id } = record.data;
-      if (state !== "waiting") continue;
-      const first = origins.get(request_id);
-      if (first === undefined) origins.set(request_id, record);
-      else if (first && requestTarget(first.data, first.event.body) !== requestTarget(record.data, record.event.body)) {
-        origins.set(request_id, null);
-      }
-    }
+    const origins = new Map(requestRecords.map((record) => [record.event.id, record]));
     const settled = userRequests.some((request) => {
-      const origin = origins.get(request.request_id);
+      if (diagnostics.some((item) => item.conflicts_with === request.request_event && !item.corrected_by)) return false;
+      const origin = origins.get(request.request_event);
       if (origin?.data.consistency_event !== consistencyRecord.event.id || !after(origin, consistencyRecord)) return false;
       if (!request.required || request.workflow_id !== consistencyRecord.data.workflow_id || request.head_sha !== consistencyRecord.data.head_sha) return false;
       return (request.answer_kind === "decision" && ["answered", "withdrawn"].includes(request.state)) ||
@@ -1118,7 +1141,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     return result;
   }
 
-  const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests, requestRecords: of("user-request") });
+  const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests, requestRecords: of("user-request"), diagnostics });
   const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified: unverified.code, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
   if (stops.length > 0) {
     result.state = "stopped";

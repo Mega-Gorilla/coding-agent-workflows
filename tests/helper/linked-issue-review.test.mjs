@@ -202,7 +202,7 @@ test("a reviewer who lost push permission cannot approve, even with a matching r
   });
 });
 
-test("removing the ranges from a later review in another home cannot revive a final report", async () => {
+async function reviewInAnotherHome(question) {
   await lab(async (context) => {
     const { world } = context;
     const { read, request, run } = await linked(context);
@@ -217,6 +217,7 @@ test("removing the ranges from a later review in another home cannot revive a fi
 
     const home = join(context.directory, "other-home");
     const other = () => read(7, home);
+    if (question) world.comment("Please also check error handling.");
     const { review_basis, responds_to, outside_decision, code: { workflow_id, previous_review } } = (await other()).request;
     const file = await context.request("code", { review_basis, responds_to, outside_decision, workflow_id, previous_review });
     await context.answers("changes_requested", { workflow_id: WF2, finding_statuses: "F1=open,F2=open" });
@@ -226,9 +227,18 @@ test("removing the ranges from a later review in another home cannot revive a fi
 
     const answer = world.comments.at(-1);
     world.edited.add(answer.node_id);
-    for (const line of [/^- PR 全体の差分: .*\n/m, /^- 読んだ差分: .*\n/m]) {
-      assert.match(answer.body, line);
-      answer.body = answer.body.replace(line, "");
+    const noRange = answer.body.replace(/^- PR 全体の差分: .*\n/m, "");
+    const noRanges = noRange.replace(/^- 読んだ差分: .*\n/m, "");
+    const noBasis = answer.body.replace(/^<!-- coding-agent-review-basis:.*\n/m, "");
+    const editedApproval = noBasis.replace("changes_requested", "approved").replace("F1=open,F2=open", "F1=resolved,F2=resolved");
+    assert.doesNotMatch(noRanges, /PR 全体の差分|読んだ差分/);
+    assert.doesNotMatch(noBasis, /coding-agent-review-basis/);
+    const fields = parseRequest(await readFile(file, "utf8"));
+    const otherId = requestId({ repository: REPOSITORY, number: 8, ...fields });
+    answer.body = noBasis.replace(requestIdLine(later.request_id), requestIdLine(otherId));
+    assert.deepEqual((await read()).final_reports.current, [report]);
+    for (const body of [noRange, noRanges, editedApproval, noBasis]) {
+      answer.body = body;
       for (const seen of [await read(), await other()]) {
         assert.deepEqual([seen.next, seen.consistency.valid, seen.request.consistency], ["review", false, null]);
         assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
@@ -239,7 +249,10 @@ test("removing the ranges from a later review in another home cannot revive a fi
     world.comment("Please review the changes again.");
     assert.equal((await read()).next, "review");
   });
-});
+}
+
+test("removing the ranges or basis from a later review in another home cannot revive a final report", () => reviewInAnotherHome(false));
+test("a missing basis in another home cannot revive a report even with a question between reviews", () => reviewInAnotherHome(true));
 
 async function withOlder(t, exercise) {
   const revision = "09de9a434712c58aa361c3df22d01a2884f6310e";

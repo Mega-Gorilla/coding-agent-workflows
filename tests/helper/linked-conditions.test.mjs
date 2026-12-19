@@ -112,6 +112,57 @@ test("repeating a check number with new instructions cannot reuse a verified rep
   });
 });
 
+for (const where of ["pr", "issue"]) {
+  test(`a corrected check cannot overwrite the first answer before an ID collision on the ${where}`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const { comment, read, comments } = await linked(context);
+      const issue = where === "issue";
+      const post = issue ? comment : (body) => world.comment(body);
+      const fields = { workflow_id: "none", head_sha: issue ? (await read(45)).target.issue_version : world.head };
+      const ask = (action, extra) => checkRequest("V1=not_checked", { ...fields, ...extra }) + "\nV1: " + action;
+      const pass = (extra) => userResult("verification", { ...fields, checks: "V1=passed", verified_sha: world.head, ...extra });
+      const corrected = { request_id: WF2 };
+      post(ask("login"));
+      post(userResult("verification", { ...fields, checks: "V1=not_checked", state: "declined" }));
+      post(ask("logout"));
+      post(pass());
+      post(ask("logout", corrected));
+      post(pass(corrected));
+      const records = issue ? comments : world.comments;
+      const states = async () => (await read(issue ? 45 : undefined)).user_requests.map(({ state, result_event }) => [state, result_event]);
+      assert.deepEqual(await states(), [["declined", `issue_comment:${records[1].id}`], ["answered", `issue_comment:${records[5].id}`]]);
+      assert.equal((await read()).next, "user");
+      // Replay the same collision with an already confirmed first check.
+      records[1].body = pass();
+      assert.equal((await states())[0][1], `issue_comment:${records[1].id}`);
+      assert.equal((await read()).next, "review");
+    });
+  });
+
+  test(`a malformed check list on the ${where} needs a later valid result for the same checks and findings`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const { comment, read, comments } = await linked(context);
+      const issue = where === "issue";
+      const post = issue ? comment : (body) => world.comment(body);
+      const fields = { workflow_id: "none", head_sha: issue ? (await read(45)).target.issue_version : world.head, items: "F1,F2" };
+      const result = (checks, extra) => userResult("verification", { ...fields, checks, verified_sha: world.head, ...extra });
+      post(checkRequest("V1=not_checked,V2=not_checked", fields));
+      post(result("V1=passed, V2=passed"));
+      assert.equal((await read()).next, "user");
+      post(result("V1=passed,V2=passed"));
+      const records = issue ? comments : world.comments;
+      assert.equal((await read(issue ? 45 : undefined)).user_requests[0].result_event, `issue_comment:${records[2].id}`);
+      assert.equal((await read()).next, "review");
+      for (const different of [result("V1=passed, V3=passed"), result("V1=passed, V2=passed", { items: "F1,F3" })]) {
+        records[1].body = different;
+        assert.equal((await read()).next, "user");
+      }
+    });
+  });
+}
+
 test("only the corrected request and answer for the same collision can clear an unmatched refusal", async () => {
   await lab(async (context) => {
     const { read, comment, comments } = await linked(context);
