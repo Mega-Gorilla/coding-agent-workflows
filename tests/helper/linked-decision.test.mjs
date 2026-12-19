@@ -190,6 +190,9 @@ for (const where of ["pr", "issue"]) {
       await expect("review", ...reissued, pass(logout), pass(), pass(login));
       await expect("review", ...reissued, pass(login), pass(), pass(logout));
       await expect("review", ...reissued, pass(login), pass(logout), pass());
+      const passed = { checks: "V1=passed,V2=passed" };
+      await expect("review", ...reissued.map((body) => body.replace("V1=not_checked", "V1=not_checked,V2=not_checked")),
+        pass({ ...login, ...passed }), pass({ ...logout, ...passed }), pass({ checks: "V2=passed,V1=passed" }));
       await expect("user", ...reissued, pass(login), pass({ checks: "V1=failed" }), pass(logout));
       await expect("user", ...reissued, pass(login), pass(logout), pass({ verified_sha: world.base }));
       const withdrawn = userResult("criteria_change", { ...fields, ...login, checks: "V1=not_checked", state: "withdrawn" });

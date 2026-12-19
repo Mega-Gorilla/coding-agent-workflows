@@ -147,6 +147,11 @@ for (const where of ["pr", "issue"]) {
       records[1].body = pass();
       assert.equal((await states())[0][1], `issue_comment:${records[1].id}`);
       assert.equal((await read()).next, "review");
+      records[3].body = pass({ checks: "V1=failed" });
+      assert.equal((await read()).next, "user");
+      records[3].body = pass();
+      post(pass());
+      assert.equal((await read()).next, "review");
     });
   });
 

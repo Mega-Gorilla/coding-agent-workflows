@@ -32,7 +32,8 @@ function incomplete({ status, snapshot }) {
     if (!item?.result_event || data.answer_kind !== "verification" || data.checks === "none") return false;
     const answer = parseMarkers(bodies.get(item.result_event))[0].data;
     return requestSubject(answer) === requestSubject(data) &&
-      ["state", "head_sha", "answer_kind", "checks", "verified_sha"].every((key) => answer[key] === data[key]);
+      ["state", "head_sha", "answer_kind", "verified_sha"].every((key) => answer[key] === data[key]) &&
+      answer.checks?.split(",").sort().join(",") === data.checks.split(",").sort().join(",");
   };
   return status.events.some((event, index) => {
     if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) return true;
@@ -59,10 +60,10 @@ function incomplete({ status, snapshot }) {
       }
       if (event.used) {
         const collision = corrections.get(key);
-        if (collision?.reissued_as) {
-          // A replay to a retired ID is harmless only if both answers
-          // agree with it. Arrival order cannot decide which check it was.
-          return ![collision.reissued_as, collision.corrected_by].every((id) => sameResult(requests.get(id), data));
+        if (collision && (collision.reissued_as || request?.subject === subject)) {
+          // An ambiguous replay must agree with both answers, even if
+          // the first check had already been completed under the old ID.
+          return ![collision.reissued_as ?? data.request_id, collision.corrected_by].every((id) => sameResult(requests.get(id), data));
         }
         if (data.required !== "yes") return false;
         request = requests.get(collision?.corrected_by);
