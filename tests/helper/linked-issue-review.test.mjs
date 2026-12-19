@@ -202,10 +202,10 @@ test("a reviewer who lost push permission cannot approve, even with a matching r
   });
 });
 
-async function reviewInAnotherHome(kind, race) {
+async function reviewInAnotherHome(t, kind, race) {
   await lab(async (context) => {
     const { world } = context;
-    const { comments, read, request, run } = await linked(context);
+    const { comments, read, request, reviewer, run, starts } = await linked(context);
     await context.answers();
     const approved = await run(await request());
     assert.equal(approved.result, "posted");
@@ -222,12 +222,13 @@ async function reviewInAnotherHome(kind, race) {
     const other = () => read(7, home);
     if (race) {
       world.comment("Please also check error handling.");
-      // Use the PR clock for an Issue comment between the last read and POST.
+      // A comment arrives between the last read and POST.
       world.beforePost = () => {
         world.comment("Please check the error message too.");
-        comments.push(world.comments.pop());
+        if (race === "issue") comments.push(world.comments.pop());
       };
     }
+    world.poster = "reviewer";
     const { review_basis, responds_to, outside_decision, [kind]: { workflow_id, previous_review } } = (await other()).request;
     const file = await context.request(kind, { review_basis, responds_to, outside_decision, workflow_id, previous_review });
     await context.answers("changes_requested", { workflow_id: code ? WF2 : WORKFLOW, finding_statuses: "F1=open" },
@@ -235,10 +236,24 @@ async function reviewInAnotherHome(kind, race) {
     const later = await run(file, kind, { home });
     if (race) stale(later, "after_post");
     else assert.equal(later.result, "posted", later.reason);
-    assert.equal((await read()).next, "followup");
 
     const answer = world.comments.at(-1);
     const { body } = answer;
+    const held = async (needsCode = code) => {
+      for (const seen of [await read(), await other()]) {
+        assert.deepEqual([seen.next, seen.consistency.valid], [needsCode ? "review" : "consistency", false]);
+        assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+        const side = needsCode ? seen.review : seen.consistency;
+        assert.ok(side.unverified_answers.includes((needsCode ? approved : check).comment.id));
+        assert.equal(seen.events.find((item) => item.id === later.comment.id).used, false);
+      }
+    };
+    if (race === "pr") {
+      assert.deepEqual((await read()).state_reasons, ["later_answer_unverified"]);
+      reviewer.push = false;
+      return held();
+    }
+    assert.equal((await read()).next, "followup");
     world.edited.add(answer.node_id);
     const edits = [];
     if (race) {
@@ -258,24 +273,38 @@ async function reviewInAnotherHome(kind, race) {
         edits.push(noRange, noRange.replace(/^- 読んだ差分: .*\n/m, ""));
       }
     }
-    const needsCode = code || !race;
     for (const edit of edits) {
       assert.notEqual(edit, body);
       answer.body = edit;
-      for (const seen of [await read(), await other()]) {
-        assert.deepEqual([seen.next, seen.consistency.valid], [needsCode ? "review" : "consistency", false]);
-        assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
-        const side = needsCode ? seen.review : seen.consistency;
-        assert.ok(side.unverified_answers.includes((needsCode ? approved : check).comment.id));
-        assert.equal(seen.events.find((item) => item.id === later.comment.id).used, false);
-      }
+      await held(code || !race);
+    }
+    if (!race) {
+      const quoted = `~~~\n${requestIdLine((code ? approved : check).request_id)}\n~~~\n${body}`;
+      answer.body = quoted;
+      await t.test("a quoted approval ID cannot hide the later answer", () => held());
+      reviewer.push = false;
+      answer.body = body.replace(requestIdLine(later.request_id), "");
+      await t.test("revoked reviewer and missing ID", () => held());
+      answer.body = answer.body.slice(answer.body.indexOf("<!-- coding-agent-review-basis:"));
+      await t.test("revoked reviewer and only the basis left", () => held(true));
+      await t.test("a quoted approval ID cannot allow a retry after access is lost", async () => {
+        answer.body = quoted;
+        world.poster = "maintainer";
+        if (code) await context.answers("approved", { workflow_id: "33333333-3333-4333-8333-333333333333" });
+        const before = [await starts(), context.gh.posted.length];
+        const retried = await run(file, kind, { home });
+        assert.deepEqual([await starts(), context.gh.posted.length], before);
+        stale(retried, "before_review");
+        await held();
+      });
     }
   });
 }
 
 for (const kind of ["code", "consistency"]) {
-  test(`an Issue comment during POST and a damaged ${kind} basis cannot revive a report`, () => reviewInAnotherHome(kind, true));
-  test(`a ${kind} answer reduced to its footer in another home requires a new code review`, () => reviewInAnotherHome(kind, false));
+  test(`an Issue comment during POST and a damaged ${kind} basis cannot revive a report`, (t) => reviewInAnotherHome(t, kind, "issue"));
+  test(`a PR comment during POST and loss of ${kind} reviewer access cannot revive a report`, (t) => reviewInAnotherHome(t, kind, "pr"));
+  test(`a ${kind} answer missing its record or ID after a handoff cannot revive a report`, (t) => reviewInAnotherHome(t, kind));
 }
 
 async function withOlder(t, exercise) {

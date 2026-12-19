@@ -109,7 +109,7 @@ test("only a decision or its withdrawal for this particular check clears its sto
 for (const where of ["pr", "issue"]) {
   test(`optional checks on the ${where} preserve approvals while pending but cannot hide a failed check`, async () => {
     await lab(async (context) => {
-      const { read, comment, comments } = await checked(context, "approved");
+      const { read, comment, comments, run, request } = await checked(context, "approved");
       const { world } = context;
       const before = await read();
       const report = world.comment(finalReport(before.final_reports.basis));
@@ -132,10 +132,13 @@ for (const where of ["pr", "issue"]) {
       }
 
       // Replay with a partial result. Neither reissue has an answer yet.
-      (issue ? comments : world.comments).pop();
+      const posts = issue ? comments : world.comments;
+      posts.pop();
       post(userResult("verification", { ...fields, checks: "V1=failed,V2=not_checked", verified_sha: world.head }));
+      const end = posts.length;
       const failed = (await requests())[0].verified[0];
-      assert.deepEqual((await read()).final_reports.current, []);
+      const partialResult = await read();
+      assert.deepEqual([partialResult.next, partialResult.final_reports.current], ["review", []]);
       post(ask("logout"));
       post(ask("login", { request_id: WORKFLOW }));
       post(ask("logout", { request_id: WF2 }));
@@ -149,6 +152,16 @@ for (const where of ["pr", "issue"]) {
       assert.equal(corrected.state, "answered");
       assert.deepEqual(corrected.verified[0], failed);
       assert.deepEqual((await read()).final_reports.current, []);
+
+      // Editing only the question leaves the failure for a fresh review.
+      posts.length = end;
+      world.edited.add(posts.at(-2).node_id);
+      const edited = await read();
+      assert.deepEqual([edited.next, edited.final_reports.current], ["review", []]);
+      await context.answers("approved", { workflow_id: WF2 });
+      assert.equal((await run(await request())).result, "posted");
+      clean(world);
+      assert.equal((await read()).next, "consistency");
     });
   });
 
@@ -190,9 +203,19 @@ for (const where of ["pr", "issue"]) {
       await expect("review", ...reissued, pass(logout), pass(), pass(login));
       await expect("review", ...reissued, pass(login), pass(), pass(logout));
       await expect("review", ...reissued, pass(login), pass(logout), pass());
+      const head_sha = issue ? "sha256:" + "a".repeat(64) : world.base;
+      await expect("review", ...reissued, pass(), pass(login), pass({ ...logout, head_sha }));
+      await expect("user", ...reissued, pass(), pass(login), pass({ ...logout, head_sha, verified_sha: world.base }));
       const passed = { checks: "V1=passed,V2=passed" };
-      await expect("review", ...reissued.map((body) => body.replace("V1=not_checked", "V1=not_checked,V2=not_checked")),
-        pass({ ...login, ...passed }), pass({ ...logout, ...passed }), pass({ checks: "V2=passed,V1=passed" }));
+      const pair = reissued.map((body) => body.replace("V1=not_checked", "V1=not_checked,V2=not_checked"));
+      pair.push(pass({ ...logout, ...passed }));
+      await expect("review", ...pair, pass({ ...login, ...passed }), pass({ checks: "V2=passed,V1=passed" }));
+      const v1 = { ...login, checks: "V1=passed,V2=not_checked" };
+      const v2 = pass({ ...login, checks: "V1=not_checked,V2=passed" });
+      await expect("user", ...pair, pass({ ...v1, verified_sha: world.base }), v2, pass(passed));
+      await expect("user", ...pair, pass({ ...login, checks: "V1=failed,V2=not_checked" }), v2, pass(passed));
+      await expect("review", ...pair, pass(v1), v2, pass(passed));
+      await expect("review", ...pair, v2, pass(v1), pass(passed));
       await expect("user", ...reissued, pass(login), pass({ checks: "V1=failed" }), pass(logout));
       await expect("user", ...reissued, pass(login), pass(logout), pass({ verified_sha: world.base }));
       const withdrawn = userResult("criteria_change", { ...fields, ...login, checks: "V1=not_checked", state: "withdrawn" });

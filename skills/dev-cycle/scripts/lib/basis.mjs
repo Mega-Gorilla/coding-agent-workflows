@@ -4,14 +4,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseMarkers, parseStatusList } from "./markers.mjs";
-import { originalFooter, postedBasis, postedCarried, postedRequestId } from "./request.mjs";
+import { mentionsRequestId, originalFooter, postedBasis, postedCarried, postedRequestId } from "./request.mjs";
 import { displacedAnswers, requestSubject, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 // An explicit PR settles the selection among several PRs. It never
 // settles a required question, even on a closed Issue.
-function incomplete({ status, snapshot }) {
+function incomplete({ status, snapshot }, orphanFailures) {
   if (snapshot.events_truncated || status.user_requests.some((item) => item.blocking)) return true;
 
   // A repeated request or unmatched result can be marked used without
@@ -29,11 +29,10 @@ function incomplete({ status, snapshot }) {
   const corrections = new Map();
   const sameResult = (item, data) => {
     // A decision's text cannot be inferred from its "answered" marker.
-    if (!item?.result_event || data.answer_kind !== "verification" || data.checks === "none") return false;
-    const answer = parseMarkers(bodies.get(item.result_event))[0].data;
-    return requestSubject(answer) === requestSubject(data) &&
-      ["state", "head_sha", "answer_kind", "verified_sha"].every((key) => answer[key] === data[key]) &&
-      answer.checks?.split(",").sort().join(",") === data.checks.split(",").sort().join(",");
+    if (data.answer_kind !== "verification" || data.checks === "none" || data.state !== "answered" ||
+        item?.state !== "answered" || item.answer_kind !== "verification" || item.subject !== requestSubject(data)) return false;
+    return parseStatusList(data.checks).every(({ id, status }) => status === "not_checked" ||
+      item.verified.some((v) => v.check === id && v.result === status && (v.verified_sha ?? "unknown") === data.verified_sha));
   };
   return status.events.some((event, index) => {
     if (event.reasons.includes("permission_unverified") && !event.reasons.includes("bot")) return true;
@@ -65,7 +64,11 @@ function incomplete({ status, snapshot }) {
           // the first check had already been completed under the old ID.
           return ![collision.reissued_as ?? data.request_id, collision.corrected_by].every((id) => sameResult(requests.get(id), data));
         }
-        if (data.required !== "yes") return false;
+        if (data.required !== "yes") {
+          // Losing the question does not erase an observed failure.
+          if (data.checks?.includes("=failed")) orphanFailures.push(event.id);
+          return false;
+        }
         request = requests.get(collision?.corrected_by);
       } else if (request?.subject !== subject || (data.state !== "waiting" && order.get(request.request_event) >= index)) return true;
       if (!request) return true;
@@ -103,7 +106,8 @@ async function conditions(read, readIssue, home) {
   const { issue_links: links, repository, number, base_ref, head_ref } = status.target;
   const badLink = status.diagnostics.some((d) => d.problem === "repeated_issue_link" || (!d.event && d.record === "issue-link"));
   if (!links.length && !badLink) return;
-  if (badLink || !status.pr_trust.trusted || incomplete(read)) return null;
+  const orphanFailures = [];
+  if (badLink || !status.pr_trust.trusted || incomplete(read, orphanFailures)) return null;
 
   const issues = [];
   const withoutBody = [];
@@ -129,10 +133,13 @@ async function conditions(read, readIssue, home) {
     if (kind && (displaced.has(item.id) || (id && await sentBefore(home, snapshot, kind, original)))) {
       prior.push(item.id);
       later.add(kind);
-    } else if (id && sentRequestId(event) && (!kind || event.edited !== false)) {
-      // Don't guess what the discussion looked like at POST. An edited
-      // answer with no identifiable kind needs a new code review.
-      if (event.edited !== false) later.add(kind ?? "code");
+    } else if (event.edited !== false && (kind || mentionsRequestId(event.body))) {
+      // A lost kind can hide either review. Restart with code and do
+      // not skip the project check until it too has been confirmed.
+      if (kind !== "consistency") later.add("code");
+      if (kind !== "code") later.add("consistency");
+      prior.push(item.id);
+    } else if (!kind && sentRequestId(event)) {
       prior.push(item.id);
     }
   }
@@ -140,7 +147,7 @@ async function conditions(read, readIssue, home) {
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
     const { target, user_requests } = linked.status;
-    if (!target.issue_version || incomplete(linked)) return null;
+    if (!target.issue_version || incomplete(linked, orphanFailures)) return null;
     // The current-version flag derives from the version we already bind
     // and changes on the very edit a rework needs to recognize.
     const requests = user_requests.filter((item) => !optionalWait(item)).map(({ for_current_version, ...request }) => request);
@@ -150,7 +157,7 @@ async function conditions(read, readIssue, home) {
   }
   const { title, body } = snapshot.pr;
   const requirements = status.user_requests.filter((item) => !optionalWait(item));
-  const termsFor = (values, requests = requirements) => hash([repository.toLowerCase(), number, base_ref, head_ref, title, body, requests, values]);
+  const termsFor = (values, requests = requirements) => hash([repository.toLowerCase(), number, base_ref, head_ref, title, body, requests, values, ...orphanFailures]);
   const terms = termsFor(issues);
   // Old receipts include comparisons with the head at review time.
   // Reproduce only those comparisons, keeping every answer and SHA.

@@ -139,9 +139,10 @@ function readRecords(snapshot) {
   // them give. They are not used, but they were decisions all the same.
   const unverified = [];
   const answered = new Set();
-  const editedQuestions = new Set();
+  const untrustedQuestions = new Set();
   const displaced = new Map();
   const priorTargets = [];
+  let sinceTarget = 0;
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
   const decisions = [];
@@ -154,11 +155,11 @@ function readRecords(snapshot) {
   const events = [...snapshot.events].sort(byTime).map((event) => {
     const reasons = distrust(event, snapshot.permissions);
     const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
-    // A changed question cannot supply an answer, but its ID can make
+    // An untrusted question cannot supply an answer, but its ID can make
     // subsequent answers to an earlier question ambiguous.
-    if (event.edited !== false && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
+    if (reasons.length && !reasons.includes("bot")) {
       for (const { type, data } of markers) {
-        if (type === "user-request" && data.state === "waiting") editedQuestions.add(data.request_id);
+        if (type === "user-request" && data.state?.trim() === "waiting") untrustedQuestions.add(data.request_id?.trim());
       }
     }
     const before = { ...basis };
@@ -166,8 +167,10 @@ function readRecords(snapshot) {
     const posted = decides ? postedRequestId(event.body) : null;
     if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
+        // A PR comment can arrive between the last check and POST.
+        // Retain earlier targets only to identify a superseded answer.
+        sinceTarget = priorTargets.push(basis.responds_to);
         basis.responds_to = event.id;
-        priorTargets.length = 0;
       } else if (posted === null) {
         // Also when the record is malformed: a request written before it
         // did not know about it.
@@ -175,7 +178,6 @@ function readRecords(snapshot) {
       }
     } else if (!decides && !isReport(markers) && reasons.some((reason) => reason === "no_push_permission" || EDIT_REASONS.includes(reason))) {
       // An edit or loss of permission can hide the post a request answered.
-      // Only consider candidates since the latest trusted reply target.
       priorTargets.push(event.id);
     }
     // A review asked for after another one of its kind is another request,
@@ -212,8 +214,10 @@ function readRecords(snapshot) {
       const id = postedRequestId(original);
       if (id !== null && !answered.has(id)) {
         const alternateBase = event.edited === false ? null : snapshot.merge_base_sha;
+        // Older request formats do not bind a review basis.
+        const candidates = postedBasis(original) ? priorTargets : priorTargets.slice(sinceTarget);
         const match = markers.find((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
-          possibleRequestIds(snapshot, marker, before, original, { priorTargets, alternateBase }).includes(id));
+          possibleRequestIds(snapshot, marker, before, original, { priorTargets: candidates, alternateBase }).includes(id));
         if (match) displaced.set(event.id, KIND_OF_RECORD[match.type]);
       } else if (id === null && markers.length === 1 && markers[0].valid && reasons.every((reason) => EDIT_REASONS.includes(reason))) {
         displaced.set(event.id, KIND_OF_RECORD[markers[0].type]);
@@ -248,7 +252,7 @@ function readRecords(snapshot) {
           if (posted !== null) answered.add(posted);
           summary.used = true;
           const record = { type: marker.type, data: marker.data, event, request_id: posted };
-          if (marker.type === "user-request" && editedQuestions.has(marker.data.request_id)) record.ambiguous = true;
+          if (marker.type === "user-request" && untrustedQuestions.has(marker.data.request_id)) record.ambiguous = true;
           records.push(record);
         }
       }

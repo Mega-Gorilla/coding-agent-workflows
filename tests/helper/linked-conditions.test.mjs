@@ -116,7 +116,7 @@ for (const where of ["pr", "issue"]) {
   test(`editing or correcting a second check on the ${where} cannot overwrite an earlier refusal`, async () => {
     await lab(async (context) => {
       const { world } = context;
-      const { comment, read, comments } = await linked(context);
+      const { comment, read, comments, reviewer } = await linked(context);
       const issue = where === "issue";
       const post = issue ? comment : (body) => world.comment(body);
       const fields = { workflow_id: "none", head_sha: issue ? (await read(45)).target.issue_version : world.head };
@@ -129,10 +129,20 @@ for (const where of ["pr", "issue"]) {
       post(pass());
       const records = issue ? comments : world.comments;
       const states = async () => (await read(issue ? 45 : undefined)).user_requests.map(({ state, result_event }) => [state, result_event]);
+      records[2].user.login = "reviewer";
+      reviewer.push = false;
+      assert.equal((await read()).next, "user");
+      assert.equal((await states())[0][0], "declined");
+      reviewer.push = true;
       for (const question of [records[0], records[2]]) {
         world.edited.add(question.node_id);
         assert.equal((await read()).next, "user");
-        if (question === records[2]) assert.deepEqual((await states())[0], ["declined", `issue_comment:${records[1].id}`]);
+        if (question === records[2]) {
+          const original = question.body;
+          question.body = original.replace("state: waiting", "state: waiting ");
+          assert.deepEqual((await states())[0], ["declined", `issue_comment:${records[1].id}`]);
+          question.body = original;
+        }
         world.edited.delete(question.node_id);
       }
       const first = records.shift();

@@ -11,6 +11,7 @@
 // request that was already answered.
 
 import { createHash } from "node:crypto";
+import { withoutFences } from "./markers.mjs";
 import { UsageError } from "./target.mjs";
 
 // The kinds of request, and the record that the answer to each must carry.
@@ -179,13 +180,14 @@ export const requestIdLine = (id) => `<!-- coding-agent-request-id:v1 ${id} -->`
 const ID_LINE = /^<!-- coding-agent-request-id:v1 ([0-9a-f]{32}) -->$/;
 const ANY_ID_LINE = /<!--\s*coding-agent-(?:request-id|review-basis)\b/i;
 
-// For replay prevention and invalidation only. The helper never sends
-// model text containing an ID line, so a later correction can be ignored
-// here. A decision still requires the unedited, complete final lines.
+// Only for replay prevention and invalidation. A quoted example cannot
+// identify the post. Conflicting IDs cannot prove a known retransmission.
 export function originalFooter(body) {
-  const lines = String(body ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const text = String(body ?? "").replace(/\r\n?/g, "\n");
+  const lines = withoutFences(text).split("\n");
   const end = lines.findIndex((line) => ID_LINE.test(line.trimEnd()));
-  return end < 0 ? body : lines.slice(0, end + 1).join("\n");
+  if (end < 0 || lines.slice(end + 1).some((line) => ID_LINE.test(line.trimEnd()))) return "";
+  return text.split("\n").slice(0, end + 1).join("\n");
 }
 
 // Reconstruct the original request even when the Issue has since moved.
