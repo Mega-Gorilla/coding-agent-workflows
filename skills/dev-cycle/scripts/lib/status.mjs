@@ -858,7 +858,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       if (!lastFailure || after(record, lastFailure)) lastFailure = record;
       diagnostic.failed = failed.map(({ id }) => ({ check: id, verified_sha: data.verified_sha }));
     }
-    if (matches.length || ambiguous) {
+    if (matches.length || ambiguous || (!first && data.required === "yes" && data.state === "declined")) {
       diagnostic.candidates = [
         ...(original ? [first.request.event.id] : []),
         ...matches.map((other) => other.record.event.id),
@@ -1056,8 +1056,8 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
   }
   // Neither v1 nor v2 identifies the check an answer belongs to. A later
   // review, a push, or an answer in the same workflow cannot settle it.
-  const pending = readRecords(snapshot).records.filter((record) =>
-    record.type === "consistency-review" && record.data.decision === "needs_user_decision");
+  const pending = reviewHistory(snapshot, "consistency-review")
+    .filter(({ data }) => data.decision === "needs_user_decision").reverse();
   if (pending.length) {
     consistency.pending_decisions = pending.map(({ event }) => event.id);
     stops.push("consistency_needs_user_decision");

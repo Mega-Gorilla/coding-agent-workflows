@@ -53,6 +53,13 @@ test("a new check, a different operation or an unversioned reference cannot eras
     assert.equal(state.next, "user");
     assert.deepEqual(state.consistency.pending_decisions, ["issue_comment:102"]);
   }
+  // Losing the earlier reply target invalidates the review as a decision,
+  // but does not establish that the user's answer was ever received.
+  const lost = consistency("needs_user_decision") + "\n<!-- coding-agent-request-id:v1 " + "a".repeat(32) + " -->";
+  const held = computeStatus(snapshot([...asked.slice(0, 2), lost]));
+  assert.deepEqual(held.consistency.unverified_answers, ["issue_comment:102"]);
+  assert.deepEqual(held.consistency.pending_decisions, ["issue_comment:102"]);
+  assert.equal(held.next, "user");
   const two = read(consistency("needs_user_decision"));
   assert.deepEqual(two.consistency.pending_decisions, ["issue_comment:102", "issue_comment:103"]);
 });

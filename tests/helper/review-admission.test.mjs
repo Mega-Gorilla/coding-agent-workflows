@@ -26,6 +26,20 @@ test("a consistency decision stops both kinds of review even before the question
   });
 });
 
+test("a lost request leaves its mandatory refusal in force even without an Issue", async () => {
+  await lab(async ({ world, status, request, run, gh, calls }) => {
+    const lost = world.comment(userRequest("waiting", { head_sha: world.head }));
+    world.comment(userResult("decision", { head_sha: world.head, state: "declined" }));
+    assert.equal((await status()).next, "user");
+    world.comments.splice(world.comments.indexOf(lost), 1);
+    const held = await status();
+    assert.equal(held.next, "user");
+    assert.ok(held.state_reasons.includes("user_request_ambiguous"));
+    stale(await run(await request("code", { responds_to: held.request.responds_to })), "before_review");
+    assert.deepEqual([await calls(), gh.posted], [[], []]);
+  });
+});
+
 test("on an unlinked PR a required refusal stops even a current request until answered", async () => {
   await lab(async ({ world, status, request, answers, run, gh, calls }) => {
     const fields = { head_sha: world.head };
