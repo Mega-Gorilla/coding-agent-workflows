@@ -553,6 +553,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       posted = await postComment(gh, name, target.number, body);
     } catch (error) {
       if (error instanceof GhError) {
+        // Cancellation may have arrived while the pre-send record was saved.
+        if (error.code === "cancelled" && error.beforeStart) return done("cancelled", { detail: error.message });
         // A run cancelled while posting cannot tell whether the comment
         // reached GitHub, so it does not say that nothing was posted.
         return done("failed", { reason: error.code === "cancelled" ? "post_not_verified" : "post_failed", detail: error.message });

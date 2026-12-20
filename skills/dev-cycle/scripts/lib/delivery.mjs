@@ -24,11 +24,25 @@ function references(snapshot, status, request) {
   add("responds_to", request.responds_to);
   add("outside_decision", request.outside_decision);
   add("code_review", status.review.latest?.event);
-  if (request.kind === "consistency") {
-    add("consistency_record", status.consistency.record?.event);
-    add("cleanup", status.cleanup.record?.event);
+  add("cleanup", status.cleanup.record?.event);
+  add("revision_request", status.cleanup.round_started_by);
+  // A newer comment can advance responds_to without answering any finding.
+  const consistency = request.kind === "consistency";
+  if (consistency) add("consistency_record", status.consistency.record?.event);
+  add("followup", consistency ? status.consistency.followup?.event : status.followup.latest?.event);
+  const review = consistency ? status.consistency : status.review;
+  for (const event of review.unverified_answers) add("unverified_answer", event);
+  for (const { event, id, followup } of review.passed_over) {
+    add("carried_followup", followup, { review_event: event, from: id });
   }
   for (const { event, id, from } of request.carried) add("carried", event, { id_in_request: id, from });
+  for (const { request_event, result_event, verified } of status.user_requests) {
+    add("user_request", request_event);
+    add("user_result", result_event, { request_event });
+    for (const item of verified) {
+      add("verification", item.result_event, { request_event, check: item.check });
+    }
+  }
   return used;
 }
 
