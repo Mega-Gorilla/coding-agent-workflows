@@ -681,7 +681,8 @@ test("the Skill names only fields that status returns", async () => {
   const text = (await Promise.all(files.map((file) => read(`skills/dev-cycle/${file}`)))).join("\n");
   const result = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]));
   const { events, permissions, edit_source } = snapshot();
-  const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source });
+  const issueSnapshot = { repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source };
+  const issue = computeIssueStatus(issueSnapshot);
   const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust|pull_requests|final_reports)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
   assert.ok(named.has("consistency.findings") && named.has("review.findings") && named.has("target.issue_version") && named.has("pull_requests.current"));
   assert.ok(named.has("final_reports.basis") && named.has("final_reports.current") && named.has("final_reports.outdated"));
@@ -690,7 +691,7 @@ test("the Skill names only fields that status returns", async () => {
   const linked = snapshot();
   linked.pr.body = "<!-- coding-agent-issue-link:v1\nissue: 45\nscope: partial\n-->";
   const joined = computeStatus(linked);
-  await checkLinkedIssues({ snapshot: linked, status: joined }, () => ({ status: issue, snapshot: { events } }));
+  await checkLinkedIssues({ snapshot: linked, status: joined }, () => ({ status: issue, snapshot: issueSnapshot }));
   assert.match(joined.request.review_basis, /^[a-f0-9]{64}$/);
   assert.equal(joined.request.discussion_changed, false);
   // A field of an Issue is named for an Issue, and every other one for a pull request.

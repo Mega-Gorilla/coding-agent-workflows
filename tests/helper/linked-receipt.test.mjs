@@ -32,6 +32,23 @@ async function reported(context, check, withIssue = true) {
   return { ...pr, report };
 }
 
+test("replaying an Issue verification preserves the Issue version and PR review terms", async () => {
+  await lab(async (context) => {
+    const { read, comment } = await linked(context);
+    const fields = { workflow_id: "none", head_sha: (await read(45)).target.issue_version };
+    const pass = (verified_sha) => userResult("verification", { ...fields, checks: "V1=passed", verified_sha });
+    const terms = async () => [(await read(45)).target.issue_version, (await read()).request.review_basis];
+    comment(checkRequest("V1=not_checked", fields));
+    comment(pass(context.world.head));
+    const original = await terms();
+    assert.match(original[1], /^[a-f0-9]{64}$/);
+    comment(pass(context.world.head));
+    assert.deepEqual(await terms(), original);
+    comment(pass(context.world.base));
+    assert.notDeepEqual(await terms(), original);
+  });
+});
+
 for (const withIssue of [true, false]) {
   test(`only the same verification and commit preserve a confirmed report (linked: ${withIssue})`, async () => {
     await lab(async (context) => {
