@@ -28,12 +28,17 @@ function references(snapshot, status, request) {
   add("revision_request", status.cleanup.round_started_by);
   // A newer comment can advance responds_to without answering any finding.
   for (const event of status.later_feedback) add("later_feedback", event);
+  // A push in response to a consistency finding returns to code review.
+  // Keep both pairs even when the previous verdict no longer covers HEAD.
+  add("consistency_record", status.consistency.record?.event);
   const consistency = request.kind === "consistency";
-  if (consistency) add("consistency_record", status.consistency.record?.event);
-  add("followup", consistency ? status.consistency.followup?.event : status.followup.latest?.event);
+  add(consistency ? "code_followup" : "followup", status.followup.latest?.event);
+  add(consistency ? "followup" : "consistency_followup", status.consistency.followup?.event);
   const review = consistency ? status.consistency : status.review;
   for (const event of review.unverified_answers) add("unverified_answer", event);
-  for (const { event, id, followup } of review.passed_over) {
+  for (const { event, id, followup } of [...status.review.passed_over, ...status.consistency.passed_over]) {
+    if (!followup) continue;
+    add("passed_over", event, { from: id });
     add("carried_followup", followup, { review_event: event, from: id });
   }
   for (const { event, id, from } of request.carried) add("carried", event, { id_in_request: id, from });

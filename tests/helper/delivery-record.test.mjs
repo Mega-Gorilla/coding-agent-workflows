@@ -29,7 +29,14 @@ async function receipt(home, { request_id, delivery_record }) {
   return row;
 }
 
+async function beforePost(home, input) {
+  const dir = folder(home, postedRequestId(JSON.parse(input).body));
+  const [name] = await readdir(dir);
+  return JSON.parse(await readFile(join(dir, name), "utf8"));
+}
+
 function matches(record, post) {
+  assert.ok(record, `missing reference to ${event(post)}`);
   assert.deepEqual([record.id, record.author, record.created_at, record.body_hash],
     [event(post), post.user.login, post.created_at, digest(post.body)]);
 }
@@ -42,9 +49,7 @@ test("a delivery is recorded before POST, read back, and left alone on duplicate
     const through = async (args, options) => {
       if (args.includes("POST")) {
         const { body } = JSON.parse(options.input);
-        const path = folder(home, postedRequestId(body));
-        const [name] = await readdir(path);
-        pending = JSON.parse(await readFile(join(path, name), "utf8"));
+        pending = await beforePost(home, options.input);
         assert.deepEqual([pending.stage, pending.body_hash], ["attempted", digest(body)]);
       }
       return gh(args, options);
@@ -231,9 +236,7 @@ test("a later comment does not replace the follow-up or the separate sources of 
     const { responds_to } = (await status()).request;
     const through = async (args, options) => {
       if (args.includes("POST")) {
-        const dir = folder(home, postedRequestId(JSON.parse(options.input).body));
-        const [name] = await readdir(dir);
-        const { references_used: refs } = JSON.parse(await readFile(join(dir, name), "utf8"));
+        const { references_used: refs } = await beforePost(home, options.input);
         const byRole = (role) => refs.find((ref) => ref.role === role);
         matches(byRole("responds_to"), later);
         matches(byRole("followup"), reply);
@@ -248,6 +251,36 @@ test("a later comment does not replace the follow-up or the separate sources of 
     };
     const file = await request("code", { workflow_id: WORKFLOW, responds_to });
     assert.equal((await run(file, "code", { through })).result, "posted");
+  });
+});
+
+test("code re-review after a push keeps the consistency finding and its reply", async () => {
+  await lab(async ({ home, world, origin, answers, request, run, status, gh }) => {
+    const head = world.head;
+    world.comment(review("approved", "none", { head_sha: head }, { mergeBase: world.base }));
+    const clean = world.comment(cleanup("clean", { before_head_sha: head, after_head_sha: head }));
+    await answers("changes_requested", { finding_statuses: "F3=open" }, "consistency-review");
+    const check = await request("consistency", { responds_to: event(clean) });
+    assert.equal((await run(check, "consistency")).result, "posted");
+    const finding = gh.posted[0];
+    world.head = await origin.commit("feature", "fix.js", "export const fixed = true;\n");
+    const reply = world.comment(followup("applied", "F3=applied", { reviewed_head_sha: head, result_head_sha: world.head }));
+    const later = world.comment("More context");
+    assert.equal((await status()).next, "review");
+    await answers("approved", { workflow_id: WF2 });
+    const file = await request("code", { responds_to: event(later) });
+    let pending;
+    const through = async (args, options) => {
+      if (args.includes("POST")) pending = await beforePost(home, options.input);
+      return gh(args, options);
+    };
+    const saved = await receipt(home, await run(file, "code", { through }));
+    assert.deepEqual([pending.stage, saved.stage], ["attempted", "read_back"]);
+    assert.deepEqual(saved.references_used, pending.references_used);
+    const ref = (role) => pending.references_used.find((item) => item.role === role);
+    matches(ref("responds_to"), later);
+    matches(ref("consistency_record"), finding);
+    matches(ref("consistency_followup"), reply);
   });
 });
 
@@ -289,6 +322,7 @@ test("the answers to a current consistency finding and a carried one keep their 
     const file = await request("consistency", { responds_to, carried_findings: `F2=${event(earlier)}/F1` });
     const saved = await receipt(home, await run(file, "consistency"));
     matches(saved.references_used.find((ref) => ref.role === "followup"), latest);
+    matches(saved.references_used.find((ref) => ref.role === "passed_over"), earlier);
     const other = saved.references_used.find((ref) => ref.role === "carried_followup");
     assert.deepEqual([other.review_event, other.from], [event(earlier), "F1"]);
     matches(other, carried);
