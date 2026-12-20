@@ -3,7 +3,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { postedRequestId } from "./request.mjs";
 
 const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
 
@@ -16,8 +15,9 @@ export const stopFingerprint = (event) => createHash("sha256").update(JSON.strin
 
 // This can only displace an earlier approval. It proves neither delivery
 // nor the validity of the answer. Search just this request, across retries.
-async function hasAttempt(home, snapshot, kind, id, matches) {
-  if (!home || !/^[a-f0-9]{32}$/.test(id)) return false;
+async function attempts(home, snapshot, kind, id) {
+  const rows = [];
+  if (!home || !/^[a-f0-9]{32}$/.test(id)) return rows;
   const directory = join(home, "logs", "records", id);
   for (const file of await readdir(directory).catch(() => [])) {
     if (!/^[a-f0-9]{24}\.json$/.test(file)) continue;
@@ -25,54 +25,58 @@ async function hasAttempt(home, snapshot, kind, id, matches) {
       const row = JSON.parse(await readFile(join(directory, file), "utf8"));
       if (row.version === 1 && row.request_id === id && row.attempt_id + ".json" === file &&
           row.repository.toLowerCase() === snapshot.repository.toLowerCase() && row.pr_number === snapshot.number &&
-          row.kind === kind && ["attempted", "acknowledged", "read_back"].includes(row.stage) && matches(row)) return true;
+          row.kind === kind && ["attempted", "acknowledged", "read_back"].includes(row.stage)) rows.push(row);
     } catch {
       // An unreadable attempt does not rule out another one.
     }
   }
-  return false;
+  return rows;
 }
 
-export function hadAttempt(home, snapshot, kind, id, body) {
+export async function hadAttempt(home, snapshot, kind, id, body) {
   const hash = digest(body);
-  return hasAttempt(home, snapshot, kind, id, (row) => row.body_hash === hash);
+  return (await attempts(home, snapshot, kind, id)).some((row) => row.body_hash === hash);
 }
 
-// A fresh machine has no receipts. It cannot rule out an earlier answer
-// on that ground. Receipts can distinguish a copy from the posted event.
-export async function possibleFirstAnswers(home, snapshot) {
-  const candidates = new Set();
-  for (const event of snapshot.events) {
-    if (event.kind !== "issue_comment" || snapshot.permissions[event.author] === true) continue;
-    const id = postedRequestId(event.body);
-    if (!id) continue;
-    const hash = digest(event.body);
-    let copy = false;
-    for (const kind of ["code", "consistency"]) {
-      const original = await hasAttempt(home, snapshot, kind, id, (row) => {
-        if (row.stage !== "read_back" || row.body_hash !== hash || row.posted?.id !== row.posted_comment_id) return false;
-        if (row.posted.id === event.id && row.posted.author === event.author && row.posted.created_at === event.created_at) return true;
-        copy = true;
-        return false;
-      });
-      if (original) {
-        copy = false;
-        break;
-      }
+function lost(snapshot, row) {
+  if (row.stage === "attempted" || !/^issue_comment:[1-9]\d*$/.test(row.posted_comment_id)) return false;
+  const found = snapshot.events.find((event) => event.id === row.posted_comment_id);
+  return !found || found.edited !== false || digest(found.body) !== row.body_hash ||
+    (row.posted && (row.posted.author !== found.author || row.posted.created_at !== found.created_at));
+}
+
+export async function lostDelivery(home, snapshot, kind, id) {
+  return (await attempts(home, snapshot, kind, id)).some((row) => lost(snapshot, row));
+}
+
+// Use the same parsed footer as history, including on edited posts.
+// A receipt can disprove a match or a resolution, never grant approval.
+export async function checkDeliveries(home, snapshot, posts) {
+  const events = new Map(snapshot.events.map((event) => [event.id, event]));
+  const changed = (ref) => {
+    const event = events.get(ref.id);
+    return !event || event.edited !== false || snapshot.permissions[event.author] !== true ||
+      event.author !== ref.author || event.created_at !== ref.created_at || digest(event.body) !== ref.body_hash;
+  };
+  for (const post of posts) {
+    const { event, kind, footer: { id } } = post;
+    if (!id || !kind) continue;
+    const rows = await attempts(home, snapshot, kind, id);
+    if (post.reasons.length) {
+      const hash = digest(event.body);
+      const copies = rows.filter((row) => row.stage === "read_back" && row.posted && row.posted.id === row.posted_comment_id && row.body_hash === hash);
+      post.possibleFirst = !copies.length || copies.some(({ posted }) => posted.id === event.id &&
+        posted.author === event.author && posted.created_at === event.created_at);
     }
-    if (!copy) candidates.add(event.id);
+    // A verbatim blocked copy still stops the workflow. Its own event
+    // fingerprint cannot satisfy a resumption tied to the missing original.
+    const blocked = post.markers[0]?.data?.decision === "blocked";
+    post.lostFirst = rows.some((row) => lost(snapshot, row) &&
+      Number(row.posted_comment_id.split(":")[1]) < event.rest_id &&
+      !(blocked && row.body_hash === digest(event.body)));
+    post.lostReply = rows.some((row) => row.posted_comment_id === event.id && Array.isArray(row.references_used) &&
+      row.references_used.some((ref) => ["followup", "carried_followup"].includes(ref?.role) && changed(ref)));
   }
-  return candidates;
-}
-
-// A POST receipt can prevent a repeat even after the footer was erased.
-// An attempt alone cannot tell us whether GitHub accepted the comment.
-export function lostDelivery(home, snapshot, kind, id) {
-  return hasAttempt(home, snapshot, kind, id, (row) => {
-    if (row.stage === "attempted" || !/^issue_comment:[1-9]\d*$/.test(row.posted_comment_id)) return false;
-    const found = snapshot.events.find((event) => event.id === row.posted_comment_id);
-    return !found || found.edited !== false || digest(found.body) !== row.body_hash;
-  });
 }
 
 // Preserve the roles from the initial read. In particular the last delivery

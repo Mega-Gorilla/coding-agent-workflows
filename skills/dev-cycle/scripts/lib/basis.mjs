@@ -62,7 +62,7 @@ async function reviewChanges({ status, snapshot }, home) {
   }
   let awaitingDecision = false;
   const unplaced = new Set(unverified.map(({ event }) => event.id));
-  for (const { event, summary, markers, priorTarget } of events) {
+  for (const { event, summary, markers, priorTarget, lostReply } of events) {
     // An answer permits a new review, never a resolution posted while
     // this or another required request was still waiting.
     pending.delete(event.id);
@@ -74,7 +74,7 @@ async function reviewChanges({ status, snapshot }, home) {
     }
     const { id, body, basis, fragment } = footers.get(event.id);
     // A new comment about an erased answer is not itself a new review.
-    if (event.edited && !id && !markers.length) targets.add(priorTarget);
+    targets.add(priorTarget);
     const code = summary.records.includes("review");
     const check = summary.records.includes("consistency-review");
     // Only the original request can establish the kind after an edit.
@@ -90,7 +90,8 @@ async function reviewChanges({ status, snapshot }, home) {
       const resolves = decision === "approved" || parseStatusList(finding_statuses).some((item) => item.status === "resolved");
       previous.set(kind, { id: event.id, resolves });
       later.delete(kind);
-      if (!basis) accepted.add(event.id);
+      if (lostReply) superseded.add(event.id);
+      else if (!basis) accepted.add(event.id);
     }
     if (status.consistency.pending_decisions?.includes(event.id)) awaitingDecision = true;
     // An edit can have replaced a different request ID with a known one.
@@ -122,7 +123,8 @@ async function reviewChanges({ status, snapshot }, home) {
   // without Issue receipts, reconstruct just the requests still at risk.
   if (!status.target.issue_links.length) {
     const { repository, number, head_sha, base_sha, merge_base_sha } = status.target;
-    for (const [kind, source] of previous) {
+    for (const kind of ["code", "consistency"]) {
+      const source = previous.get(kind);
       const fields = status.request[kind];
       if (!fields || later.has(kind)) continue;
       for (const responds_to of targets) {
@@ -130,7 +132,7 @@ async function reviewChanges({ status, snapshot }, home) {
           ...(kind === "code" ? { merge_base_sha } : { base_sha }) });
         if (!await lostDelivery(home, snapshot, kind, id)) continue;
         later.add(kind);
-        superseded.add(source.id);
+        if (source) superseded.add(source.id);
         break;
       }
     }

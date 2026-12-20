@@ -76,7 +76,7 @@ for (const withIssue of [true, false]) {
   }
 }
 
-test("losing the first reviewer's push access cannot promote a second answer to the same unlinked check", async () => {
+test("losing the first answer cannot promote a second answer to the same unlinked check", async (t) => {
   await lab(async (context) => {
     const { world, gh, run } = context;
     let push = true;
@@ -84,7 +84,12 @@ test("losing the first reviewer's push access cannot promote a second answer to 
       ? { code: 0, stdout: JSON.stringify({ user: { permissions: { push } } }) } : gh(args, options);
     // Only the check is posted by the reviewer whose permission changes.
     world.onPost = () => { world.poster = "reviewer"; };
-    const { read } = await checked({ ...context, gh: through, run: (file, kind) => run(file, kind, { through }) }, "blocked", false);
+    let original;
+    const send = (file, kind) => {
+      if (kind === "consistency") original = file;
+      return run(file, kind, { through });
+    };
+    const { read } = await checked({ ...context, gh: through, run: send }, "blocked", false);
     const stop = world.comments.at(-1);
     const copy = world.comment(stop.body.replace("decision: blocked", "decision: approved"));
     const held = await read();
@@ -92,17 +97,40 @@ test("losing the first reviewer's push access cannot promote a second answer to 
     assert.ok(held.diagnostics.some((item) => item.event === `issue_comment:${copy.id}` && item.problem === "repeated_request"));
 
     push = false;
-    const lost = await read();
-    assert.deepEqual(lost.events.at(-2).reasons, ["no_push_permission"]);
-    assert.deepEqual([lost.next, lost.consistency.valid, lost.ready_if_consistency_is_skipped], ["consistency", false, false]);
-    assert.equal(lost.events.at(-1).used, false);
-    const other = await read(7, join(context.directory, "other-home"));
-    assert.deepEqual([other.next, other.consistency.valid, other.events.at(-1).used], ["consistency", false, false]);
+    const away = join(context.directory, "other-home");
+    const heldForReview = (seen) => assert.deepEqual(
+      [seen.next, seen.consistency.valid, seen.events.at(-1).used, seen.ready_if_consistency_is_skipped],
+      ["consistency", false, false, false]);
+    const initial = stop.body;
+    for (const edit of [false, true]) {
+      if (edit) {
+        stop.body += "\n訂正";
+        world.edited.add(stop.node_id);
+      }
+      for (const home of [context.home, away]) await t.test(`permission lost (edited: ${edit}, local: ${home === context.home})`, async () => {
+        const lost = await read(7, home);
+        assert.ok(lost.events.at(-2).reasons.includes("no_push_permission"));
+        heldForReview(lost);
+      });
+    }
+    push = true;
+    stop.body = "訂正";
+    for (const change of ["erased", "deleted"]) await t.test(`original ${change} with a receipt`, async () => {
+      if (change === "deleted") world.comments.splice(world.comments.indexOf(stop), 1);
+      const lost = await read();
+      const retry = await run(original, "consistency", { through });
+      assert.equal(gh.posted.length, 2);
+      heldForReview(lost);
+      assert.equal(retry.result, "stale");
+    });
+    push = false;
+    world.comments.splice(-1, 0, stop);
+    world.edited.delete(stop.node_id);
     // A bare ID or a quotation is no evidence of an earlier answer.
-    const id = stop.body.trimEnd().split("\n").at(-1);
+    const id = initial.trimEnd().split("\n").at(-1);
     for (const body of [id, "> " + id]) {
       stop.body = body;
-      const seen = await read(7, join(context.directory, "other-home"));
+      const seen = await read(7, away);
       assert.deepEqual([seen.next, seen.consistency.record.event], ["final_confirmation", `issue_comment:${copy.id}`]);
     }
   });

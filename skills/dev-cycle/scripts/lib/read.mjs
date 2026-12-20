@@ -4,10 +4,10 @@
 
 import { api, apiList } from "./gh.mjs";
 import { checkLinkedIssues } from "./basis.mjs";
-import { possibleFirstAnswers } from "./delivery.mjs";
+import { checkDeliveries } from "./delivery.mjs";
 import { bridgeHome } from "./registry.mjs";
 import { ChangedWhileReadingError, collectAncestry, collectIssueSnapshot, collectSnapshot, collectVersion, issueFields, sameVersion } from "./snapshot.mjs";
-import { computeIssueStatus, computeStatus, readRecords } from "./status.mjs";
+import { computeIssueStatus, computeStatus, parsePosts, readRecords } from "./status.mjs";
 
 // How many times the records are read again when the head, the base tip, or
 // the title or the body of the pull request changed during a read.
@@ -17,8 +17,9 @@ const READ_ATTEMPTS = 3;
 export async function readPullRequest(gh, fixed, { projectChat = { registered: false }, search = {}, home = bridgeHome() } = {}) {
   for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
     const snapshot = await collectSnapshot(gh, fixed);
-    snapshot.possibleFirstAnswers = await possibleFirstAnswers(home, snapshot);
-    const { compare } = readRecords(snapshot).cleanup;
+    const posts = parsePosts(snapshot);
+    await checkDeliveries(home, snapshot, posts);
+    const { compare } = readRecords(snapshot, posts).cleanup;
     const ancestry = {};
     if (snapshot.pr.state === "open" && compare) {
       ancestry[compare] = await collectAncestry(gh, snapshot, compare);

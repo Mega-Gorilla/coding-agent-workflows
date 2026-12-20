@@ -145,12 +145,24 @@ function possibleRequestIds(snapshot, marker, before, reviewBasis, reviewedFrom,
 // Only share the parsed history for this particular GitHub read. A later
 // read has its own snapshot, including fresh permissions and edited bodies.
 const histories = new WeakMap();
-export function readRecords(snapshot) {
-  if (!histories.has(snapshot)) histories.set(snapshot, parseHistory(snapshot));
+export function readRecords(snapshot, posts) {
+  if (!histories.has(snapshot)) histories.set(snapshot, parseHistory(snapshot, posts));
   return histories.get(snapshot);
 }
 
-function parseHistory(snapshot) {
+export function parsePosts(snapshot) {
+  return [...snapshot.events].sort(byTime).map((event) => {
+    const reasons = distrust(event, snapshot.permissions);
+    const body = event.kind === "issue_comment" ? String(event.body ?? "").replace(/\r\n?/g, "\n") : "";
+    const plain = withoutFences(body);
+    const markers = markersIn(plain);
+    const footer = requestFooter(body, plain, event.edited !== false);
+    const kind = KIND_OF_RECORD[markers.find((marker) => REVIEW_SIDE.includes(marker.type))?.type];
+    return { event, reasons, body, plain, markers, footer, kind };
+  });
+}
+
+function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   const diagnostics = [];
   const records = [];
   // Answers the helper posted whose request is not the one the records before
@@ -176,12 +188,7 @@ function parseHistory(snapshot) {
   // of each kind there is. A final confirmation report is nothing to respond
   // to: it is written for the user, and says nothing to the reviewer.
   const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
-  const events = [...snapshot.events].sort(byTime).map((event) => {
-    const reasons = distrust(event, snapshot.permissions);
-    const body = event.kind === "issue_comment" ? String(event.body ?? "").replace(/\r\n?/g, "\n") : "";
-    const plain = withoutFences(body);
-    const markers = markersIn(plain);
-    const footer = requestFooter(body, plain, event.edited !== false);
+  const events = posts.map(({ event, reasons, body, plain, markers, footer, possibleFirst, lostFirst, lostReply }) => {
     footers.set(event.id, footer);
     // Use the very same scope to place a helper answer and to assess its approval.
     const scopeOf = (marker) => marker.type === "review" ? statedMergeBase(footer.body, marker.data.head_sha) : null;
@@ -262,7 +269,7 @@ function parseHistory(snapshot) {
           displaced.set(event.id, KIND_OF_RECORD[match.type]);
           // Losing permission cannot promote a later answer. A bare ID,
           // quotation or unrelated request cannot reserve this slot.
-          if (snapshot.possibleFirstAnswers?.has(event.id)) answered.add(id);
+          if (possibleFirst) answered.add(id);
         }
       }
     }
@@ -289,7 +296,7 @@ function parseHistory(snapshot) {
         const reviewedFrom = scopeOf(marker);
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, footer.basis, reviewedFrom).includes(posted)) {
+        } else if (posted !== null && (lostFirst || !possibleRequestIds(snapshot, marker, before, footer.basis, reviewedFrom).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
           lastReview.delete(marker.data.workflow_id);
           unverified.push({ type: marker.type, data: marker.data, event });
@@ -333,7 +340,7 @@ function parseHistory(snapshot) {
     if (reasons.length === 0 && decides) {
       decisions.push({ event: event.id, by_helper: posted !== null, used: summary.used });
     }
-    return { event, summary, markers, priorTarget: before.responds_to };
+    return { event, summary, markers, priorTarget: before.responds_to, lostReply };
   });
   if (snapshot.events_truncated) {
     diagnostics.push({ problem: "events_truncated" });

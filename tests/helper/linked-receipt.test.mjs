@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { checkRequest, consistency, finalReport, followup, REQ, review, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
@@ -32,45 +33,63 @@ async function reported(context, check, withIssue = true) {
   return { ...pr, report };
 }
 
-test("a later ordinary comment cannot hide the loss of a follow-up used to resolve a finding", async () => {
-  await lab(async (context) => {
-    const { world } = context;
-    const { read, request, run, reviewer } = await linked(context);
-    await context.answers("changes_requested");
-    const first = await run(await request());
-    assert.equal(first.result, "posted");
-    const body = followup("not_applied", "F1=not_applied", { reviewed_head_sha: world.head, result_head_sha: world.head });
-    const reply = world.comment(body, { user: { login: "reviewer", type: "User" } });
-    const note = world.comment("Thanks for the review.");
-    const file = await request();
-    const { review_basis } = (await read()).request;
-    reviewer.push = false;
-    const changed = (await read()).request;
-    assert.equal(changed.responds_to, `issue_comment:${note.id}`);
-    assert.notEqual(changed.review_basis, review_basis);
-    stale(await run(file), "before_review");
-    reviewer.push = true;
-    await context.answers("approved", { finding_statuses: "F1=resolved" });
-    assert.equal((await run(file)).result, "posted");
-    clean(world);
-    await context.answers("approved", {}, "consistency-review");
-    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
-    const report = `issue_comment:${world.comment(finalReport((await read()).final_reports.basis)).id}`;
-    const ready = await read();
-    assert.deepEqual([ready.next, ready.review.findings[0].status, ready.final_reports.current], ["final_confirmation", "resolved", [report]]);
-    for (const change of ["edit", "delete", "revoke"]) {
-      if (change === "edit") world.edited.add(reply.node_id);
-      if (change === "delete") world.comments.splice(world.comments.indexOf(reply), 1);
-      reviewer.push = change !== "revoke";
-      const held = await read();
-      assert.deepEqual([held.next, held.review.findings[0].status, held.consistency.valid], ["review", "open", false], change);
-      assert.deepEqual([held.final_reports.current, held.final_reports.outdated], [[], [report]], change);
-      assert.deepEqual(held.request.code.carried, [{ id: "F1", event: first.comment.id, workflow_id: WORKFLOW }], change);
-      world.edited.delete(reply.node_id);
-      if (change === "delete") world.comments.splice(world.comments.indexOf(note), 0, reply);
-    }
+function unlinkedFollowup(context) {
+  const reviewer = { push: true };
+  const through = (args, options) => args.at(-1).endsWith("/collaborators/reviewer/permission")
+    ? { code: 0, stdout: JSON.stringify({ user: { permissions: reviewer } }) } : context.gh(args, options);
+  const read = async () => (await readPullRequest(through, { owner: "example", repo: "project", number: 7 }, { home: context.home })).status;
+  const request = async (kind = "code") => {
+    const { responds_to, [kind]: { workflow_id } } = (await read()).request;
+    return context.request(kind, { responds_to, workflow_id });
+  };
+  return { read, request, reviewer, run: (file, kind) => context.run(file, kind, { through }) };
+}
+
+for (const withIssue of [true, false]) {
+  test(`a later ordinary comment cannot hide the loss of a follow-up used to resolve a finding (linked: ${withIssue})`, async (t) => {
+    await lab(async (context) => {
+      const { world } = context;
+      const { read, request, run, reviewer } = withIssue ? await linked(context) : unlinkedFollowup(context);
+      await context.answers("changes_requested");
+      const first = await run(await request());
+      assert.equal(first.result, "posted");
+      const body = followup("not_applied", "F1=not_applied", { reviewed_head_sha: world.head, result_head_sha: world.head });
+      const reply = world.comment(body, { user: { login: "reviewer", type: "User" } });
+      const note = world.comment("Thanks for the review.");
+      const file = await request();
+      if (withIssue) {
+        const { review_basis } = (await read()).request;
+        reviewer.push = false;
+        const changed = (await read()).request;
+        assert.equal(changed.responds_to, `issue_comment:${note.id}`);
+        assert.notEqual(changed.review_basis, review_basis);
+        stale(await run(file), "before_review");
+        reviewer.push = true;
+      }
+      await context.answers("approved", { finding_statuses: "F1=resolved" });
+      assert.equal((await run(file)).result, "posted");
+      clean(world);
+      await context.answers("approved", {}, "consistency-review");
+      assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+      const report = `issue_comment:${world.comment(finalReport((await read()).final_reports.basis)).id}`;
+      const ready = await read();
+      assert.deepEqual([ready.next, ready.review.findings[0].status, ready.final_reports.current], ["final_confirmation", "resolved", [report]]);
+      for (const change of ["edit", "delete", "revoke"]) {
+        if (change === "edit") world.edited.add(reply.node_id);
+        if (change === "delete") world.comments.splice(world.comments.indexOf(reply), 1);
+        reviewer.push = change !== "revoke";
+        const held = await read();
+        await t.test(change, () => {
+          assert.deepEqual([held.next, held.review.findings[0].status, held.consistency.valid], ["review", "open", false]);
+          assert.deepEqual([held.final_reports.current, held.final_reports.outdated], [[], [report]]);
+          assert.deepEqual(held.request.code.carried, [{ id: "F1", event: first.comment.id, workflow_id: WORKFLOW }]);
+        });
+        world.edited.delete(reply.node_id);
+        if (change === "delete") world.comments.splice(world.comments.indexOf(note), 0, reply);
+      }
+    });
   });
-});
+}
 
 test("replaying an Issue verification preserves the Issue version and PR review terms", async () => {
   await lab(async (context) => {
