@@ -1,0 +1,400 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { test } from "node:test";
+import { projectChat } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { cleanup as cleanScratch } from "../../skills/dev-cycle/scripts/lib/cleanup.mjs";
+import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { beginDelivery } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
+import { createGh } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
+import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { checkRequest, cleanup, consistency, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
+import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
+
+const folder = (home, id) => join(home, "logs", "records", id);
+const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
+const event = (post) => "issue_comment:" + post.id;
+
+async function receipt(home, { request_id, delivery_record }) {
+  assert.equal(delivery_record.saved, true);
+  assert.match(delivery_record.attempt_id, /^[a-f0-9]{24}$/);
+  const text = await readFile(join(folder(home, request_id), delivery_record.attempt_id + ".json"), "utf8");
+  assert.doesNotMatch(text, /本文です|レビュー結果|coding-agent-review:v1|https?:|"(decision|body|findings)"\s*:/);
+  const row = JSON.parse(text);
+  assert.deepEqual([row.version, row.repository, row.pr_number], [1, REPOSITORY, 7]);
+  assert.deepEqual([row.request_id, row.attempt_id], [request_id, delivery_record.attempt_id]);
+  assert.ok(Number.isFinite(Date.parse(row.attempted_at)));
+  return row;
+}
+
+async function beforePost(home, input) {
+  const dir = folder(home, postedRequestId(JSON.parse(input).body));
+  const [name] = await readdir(dir);
+  return JSON.parse(await readFile(join(dir, name), "utf8"));
+}
+
+function matches(record, post) {
+  assert.ok(record, `missing reference to ${event(post)}`);
+  assert.deepEqual([record.id, record.author, record.created_at, record.body_hash],
+    [event(post), post.user.login, post.created_at, digest(post.body)]);
+}
+
+test("a delivery is recorded before POST, read back, and left alone on duplicate and status", async () => {
+  await lab(async ({ home, answers, request, run, gh, world, status }) => {
+    await answers();
+    const file = await request();
+    let pending;
+    const through = async (args, options) => {
+      if (args.includes("POST")) {
+        const { body } = JSON.parse(options.input);
+        pending = await beforePost(home, options.input);
+        assert.deepEqual([pending.stage, pending.body_hash], ["attempted", digest(body)]);
+      }
+      return gh(args, options);
+    };
+    const first = await run(file, "code", { through });
+    assert.equal(first.result, "posted");
+    const saved = await receipt(home, first);
+    assert.deepEqual([saved.kind, saved.head_sha, saved.merge_base_sha], ["code", world.head, world.base]);
+    assert.deepEqual([saved.stage, saved.posted_comment_id, saved.attempt_id], ["read_back", first.comment.id, pending.attempt_id]);
+    assert.equal(saved.body_hash, digest(gh.posted[0].body));
+    matches(saved.posted, gh.posted[0]);
+    await status();
+    assert.equal((await run(file)).result, "duplicate");
+    assert.equal(gh.posted.length, 1);
+    assert.deepEqual(await readdir(folder(home, first.request_id)), [saved.attempt_id + ".json"]);
+    assert.deepEqual(await receipt(home, first), saved);
+  });
+});
+
+test("a retry of the same request preserves the first attempt", async () => {
+  await lab(async ({ home, answers, request, run, world, gh }) => {
+    await answers();
+    const file = await request();
+    world.postFails = true;
+    const first = await run(file);
+    assert.equal(first.reason, "post_failed");
+    const pending = await receipt(home, first);
+    assert.equal(pending.stage, "attempted");
+    assert.ok(!pending.posted_comment_id && !pending.posted);
+    world.postFails = false;
+    const retry = await run(file);
+    assert.equal(retry.result, "posted");
+    assert.equal(retry.request_id, first.request_id);
+    const saved = await receipt(home, retry);
+    assert.notEqual(saved.attempt_id, pending.attempt_id);
+    assert.equal(saved.stage, "read_back");
+    assert.deepEqual(await receipt(home, first), pending);
+    assert.equal(gh.posted.length, 1);
+  });
+});
+
+test("a missing POST id never counts as an acknowledgement and a retry checks GitHub", async () => {
+  await lab(async ({ home, answers, request, run, gh }) => {
+    await answers();
+    const file = await request();
+    const through = async (args, options) => {
+      const reply = await gh(args, options);
+      return args.includes("POST") ? { ...reply, stdout: "{}" } : reply;
+    };
+    const result = await run(file, "code", { through });
+    assert.equal(result.reason, "post_not_verified");
+    assert.equal((await receipt(home, result)).stage, "attempted");
+    assert.equal((await run(file)).result, "duplicate");
+    assert.equal(gh.posted.length, 1);
+  });
+});
+
+test("unrelated legacy and damaged records survive a review, status and scratch cleanup", async () => {
+  await lab(async ({ home, answers, request, run, status }) => {
+    const old = join(home, "logs", "verified");
+    await mkdir(old, { recursive: true });
+    const previous = join(old, "a".repeat(64));
+    await writeFile(previous, "original");
+    await answers();
+    const result = await run(await request());
+    const saved = await receipt(home, result);
+    const damaged = join(folder(home, result.request_id), "e".repeat(24) + ".json");
+    await writeFile(damaged, "{");
+    await status();
+    await cleanScratch({ tmpRoot: home });
+    assert.deepEqual(await receipt(home, result), saved);
+    assert.equal(await readFile(damaged, "utf8"), "{");
+    assert.equal(await readFile(previous, "utf8"), "original");
+  });
+});
+
+test("the POST response alone is an acknowledgement, not a read back", async () => {
+  await lab(async ({ home, answers, request, run, gh }) => {
+    await answers();
+    const through = (...args) => gh.posted.length ? { code: 1, stdout: "", stderr: "gh: Server Error (HTTP 502)" } : gh(...args);
+    const result = await run(await request(), "code", { through });
+    assert.equal(result.reason, "post_not_verified");
+    const saved = await receipt(home, result);
+    assert.deepEqual([saved.stage, saved.posted_comment_id], ["acknowledged", event(gh.posted[0])]);
+    assert.ok(!saved.posted);
+  });
+});
+
+test("a different body at the same ID leaves only the acknowledgement", async () => {
+  await lab(async ({ home, answers, request, run, world, gh }) => {
+    await answers();
+    world.onPost = () => {
+      world.comments.at(-1).body = "changed";
+    };
+    const result = await run(await request());
+    assert.equal(result.reason, "post_not_verified");
+    const saved = await receipt(home, result);
+    assert.deepEqual([saved.stage, saved.posted_comment_id, gh.posted.length], ["acknowledged", event(gh.posted[0]), 1]);
+    assert.ok(!saved.posted);
+  });
+});
+
+test("a comment read back after a push is still a stale review", async () => {
+  await lab(async ({ home, answers, request, run, world, gh, origin, status }) => {
+    await answers();
+    const moved = await origin.commit("feature", "late.js", "export const late = true;\n");
+    world.onPost = () => (world.head = moved);
+    const result = await run(await request());
+    assert.deepEqual([result.result, result.reason], ["stale", "head_changed"]);
+    const saved = await receipt(home, result);
+    assert.deepEqual([saved.stage, saved.head_sha], ["read_back", origin.head]);
+    matches(saved.posted, gh.posted[0]);
+    assert.equal((await status()).next, "review");
+  });
+});
+
+test("a delivery that cannot be recorded is never sent", async () => {
+  await lab(async ({ home, answers, request, run, gh }) => {
+    await answers();
+    await mkdir(join(home, "logs"), { recursive: true });
+    await writeFile(join(home, "logs", "records"), "already a file");
+    const result = await run(await request());
+    assert.deepEqual([result.result, result.reason], ["failed", "record_not_written"]);
+    assert.equal(gh.posted.length, 0);
+  });
+});
+
+test("losing the record directory after POST does not undo delivery or permit a second post", async () => {
+  await lab(async ({ home, answers, request, run, gh }) => {
+    await answers();
+    const file = await request();
+    const through = async (args, options) => {
+      const response = await gh(args, options);
+      if (args.includes("POST")) {
+        const records = join(home, "logs", "records");
+        await rename(records, join(home, "original-records"));
+        await writeFile(records, "unavailable");
+      }
+      return response;
+    };
+    const result = await run(file, "code", { through });
+    assert.deepEqual([result.result, result.delivery_record.saved], ["posted", false]);
+    assert.equal((await run(file)).result, "duplicate");
+    assert.equal(gh.posted.length, 1);
+  });
+});
+
+test("read-back can save the complete record after only the intermediate write failed", async () => {
+  await lab(async ({ home, answers, request, run, gh }) => {
+    const records = join(home, "logs", "records");
+    const away = join(home, "temporarily-away");
+    let restore = false;
+    const through = async (args, options) => {
+      if (restore) {
+        await rename(away, records);
+        restore = false;
+      }
+      const response = await gh(args, options);
+      if (args.includes("POST")) {
+        await rename(records, away);
+        restore = true;
+      }
+      return response;
+    };
+    await answers();
+    const result = await run(await request(), "code", { through });
+    const saved = await receipt(home, result);
+    assert.deepEqual([result.result, saved.stage, gh.posted.length], ["posted", "read_back", 1]);
+    matches(saved.posted, gh.posted[0]);
+  });
+});
+
+test("a later comment does not replace the follow-up or the separate sources of two checks", async () => {
+  await lab(async ({ home, world, answers, request, run, status, gh }) => {
+    const head_sha = world.head;
+    world.comment(review("changes_requested", "F1=open", { head_sha }, { mergeBase: world.base }));
+    const reply = world.comment(followup("applied", "F1=applied", { reviewed_head_sha: head_sha, result_head_sha: head_sha }));
+    const ask = world.comment(checkRequest("V1=not_checked,V2=not_checked", { head_sha }));
+    const result = (checks) => world.comment(userResult("verification", { head_sha, verified_sha: head_sha, checks }));
+    const first = result("V1=passed,V2=not_checked");
+    const last = result("V1=not_checked,V2=passed");
+    const later = world.comment("A later comment");
+    await answers("approved", { finding_statuses: "F1=resolved" });
+    const { responds_to } = (await status()).request;
+    const through = async (args, options) => {
+      if (args.includes("POST")) {
+        const { references_used: refs } = await beforePost(home, options.input);
+        const byRole = (role) => refs.find((ref) => ref.role === role);
+        matches(byRole("responds_to"), later);
+        matches(byRole("followup"), reply);
+        matches(byRole("user_request"), ask);
+        matches(byRole("user_result"), last);
+        const checks = refs.filter((ref) => ref.role === "verification");
+        assert.deepEqual(checks.map((ref) => [ref.request_event, ref.check]), [[event(ask), "V1"], [event(ask), "V2"]]);
+        matches(checks[0], first);
+        matches(checks[1], last);
+      }
+      return gh(args, options);
+    };
+    const file = await request("code", { workflow_id: WORKFLOW, responds_to });
+    assert.equal((await run(file, "code", { through })).result, "posted");
+  });
+});
+
+test("code re-review after a push keeps the consistency finding and its reply", async () => {
+  await lab(async ({ home, world, origin, answers, request, run, status, gh }) => {
+    const head = world.head;
+    world.comment(review("approved", "none", { head_sha: head }, { mergeBase: world.base }));
+    const clean = world.comment(cleanup("clean", { before_head_sha: head, after_head_sha: head }));
+    await answers("changes_requested", { finding_statuses: "F3=open" }, "consistency-review");
+    const check = await request("consistency", { responds_to: event(clean) });
+    assert.equal((await run(check, "consistency")).result, "posted");
+    const finding = gh.posted[0];
+    world.head = await origin.commit("feature", "fix.js", "export const fixed = true;\n");
+    const reply = world.comment(followup("applied", "F3=applied", { reviewed_head_sha: head, result_head_sha: world.head }));
+    const later = world.comment("More context");
+    assert.equal((await status()).next, "review");
+    await answers("approved", { workflow_id: WF2 });
+    const file = await request("code", { responds_to: event(later) });
+    let pending;
+    const through = async (args, options) => {
+      if (args.includes("POST")) pending = await beforePost(home, options.input);
+      return gh(args, options);
+    };
+    const saved = await receipt(home, await run(file, "code", { through }));
+    assert.deepEqual([pending.stage, saved.stage], ["attempted", "read_back"]);
+    assert.deepEqual(saved.references_used, pending.references_used);
+    const ref = (role) => pending.references_used.find((item) => item.role === role);
+    matches(ref("responds_to"), later);
+    matches(ref("consistency_record"), finding);
+    matches(ref("consistency_followup"), reply);
+  });
+});
+
+test("a plain answer to a reviewer question remains visible after more feedback", async () => {
+  await lab(async ({ home }) => {
+    const question = review("commented");
+    const inline = { id: "review_comment:102", kind: "review_comment", body: "More feedback" };
+    const reply = "The requested explanation";
+    const input = snapshot([question, reply, inline, { author: "outsider", body: "Untrusted" }]);
+    const status = computeStatus(input);
+    assert.deepEqual(computeStatus(snapshot([question, inline])).state_reasons, ["question_open"]);
+    assert.deepEqual(status.state_reasons, ["answer_recorded"]);
+    const { responds_to, code } = status.request;
+    assert.equal(responds_to, inline.id);
+    const request = { ...code, kind: "code", head_sha: input.pr.head_sha, merge_base_sha: input.merge_base_sha, responds_to };
+    const id = "a".repeat(32);
+    const delivery = await beginDelivery(home, { snapshot: input, status, request, id, body: "Answer", now: () => new Date() });
+    const saved = await receipt(home, { request_id: id, delivery_record: delivery.info });
+    assert.equal(saved.stage, "attempted");
+    const refs = saved.references_used.filter((ref) => ref.role === "later_feedback");
+    assert.deepEqual(refs.map((ref) => ref.id), ["issue_comment:101", inline.id]);
+    assert.equal(refs[0].body_hash, digest(reply));
+  });
+});
+
+test("the answers to a current consistency finding and a carried one keep their own sources", async () => {
+  await lab(async ({ home, world, answers, request, run, status }) => {
+    const head_sha = world.head;
+    world.comment(review("approved", "none", { head_sha }, { mergeBase: world.base }));
+    const check = (workflow_id) => world.comment(consistency("changes_requested", { workflow_id, head_sha, base_sha: world.base, finding_statuses: "F1=open" }));
+    const answer = (workflow_id) => world.comment(followup("applied", "F1=applied", { workflow_id, reviewed_head_sha: head_sha, result_head_sha: head_sha }));
+    const earlier = check(WF2);
+    check(WORKFLOW);
+    const carried = answer(WF2);
+    const latest = answer(WORKFLOW);
+    world.comment("A later comment");
+    const { responds_to } = (await status()).request;
+    await answers("approved", { finding_statuses: "F1=resolved,F2=resolved" }, "consistency-review");
+    const file = await request("consistency", { responds_to, carried_findings: `F2=${event(earlier)}/F1` });
+    const saved = await receipt(home, await run(file, "consistency"));
+    matches(saved.references_used.find((ref) => ref.role === "followup"), latest);
+    matches(saved.references_used.find((ref) => ref.role === "passed_over"), earlier);
+    const other = saved.references_used.find((ref) => ref.role === "carried_followup");
+    assert.deepEqual([other.review_event, other.from], [event(earlier), "F1"]);
+    matches(other, carried);
+  });
+});
+
+function cancelBeforePost(home, gh) {
+  const stopper = createStopper();
+  const post = createGh({ command: join(home, "unused"), stopper });
+  return {
+    through: (args, options) => args.includes("POST") ? post(args, options) : gh(args, options),
+    now() {
+      stopper.cancel();
+      return new Date();
+    },
+  };
+}
+
+test("cancellation while recording the attempt prevents starting the POST", async () => {
+  await lab(async ({ home, answers, request, run, gh }) => {
+    await answers();
+    const result = await run(await request(), "code", cancelBeforePost(home, gh));
+    assert.equal(result.result, "cancelled");
+    assert.equal((await receipt(home, result)).stage, "attempted");
+    assert.equal(gh.posted.length, 0);
+  });
+});
+
+for (const chat of ["project_new", "project"]) {
+  test(`cancelling before POST keeps the completed consistency chat usable (${chat})`, async () => {
+    await lab(async ({ home, tmpRoot, source, world, answers, request, run, gh }) => {
+      if (chat === "project_new") {
+        await writeFile(join(home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
+      }
+      world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+      const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+      await answers("approved", {}, "consistency-review");
+      const file = await request("consistency", { responds_to: event(clean) });
+      const stopped = await run(file, "consistency", cancelBeforePost(home, gh));
+      assert.deepEqual([stopped.result, stopped.chat, gh.posted.length], ["cancelled", chat, 0]);
+      assert.equal((await receipt(home, stopped)).stage, "attempted");
+      const current = await projectChat(gh, { chatId: null, repository: null }, { home, tmpRoot, source });
+      assert.deepEqual([current.registered, current.result], [true, "ok"]);
+      if (chat === "project_new") assert.equal(stopped.project_chat_registered, true);
+      else assert.equal(stopped.project_chat_revision, current.revision);
+
+      const retry = await run(file, "consistency");
+      assert.deepEqual([retry.result, retry.chat, retry.project_chat_revision], ["posted", "project", current.revision]);
+      assert.equal((await run(file, "consistency")).result, "duplicate");
+      assert.equal(gh.posted.length, 1);
+    });
+  });
+}
+
+test("the consistency stop and its later duplicate are distinct references", async () => {
+  await lab(async ({ home, answers, request, run, world, status }) => {
+    world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+    world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    const check = async (decision) => {
+      await answers(decision, {}, "consistency-review");
+      const { responds_to } = (await status()).request;
+      const result = await run(await request("consistency", { responds_to }), "consistency");
+      assert.equal(result.result, "posted");
+      return result;
+    };
+    await check("blocked");
+    const stop = world.comments.at(-1);
+    const copy = world.comment(stop.body);
+    assert.equal((await status()).consistency.record.event, event(stop));
+    const saved = await receipt(home, await check("approved"));
+    assert.deepEqual([saved.kind, saved.base_sha], ["consistency", world.base]);
+    matches(saved.references_used.find((ref) => ref.role === "previous_review"), copy);
+    matches(saved.references_used.find((ref) => ref.role === "consistency_record"), stop);
+  });
+});

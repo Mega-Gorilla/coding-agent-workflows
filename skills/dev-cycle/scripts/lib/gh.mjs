@@ -5,11 +5,12 @@
 import { spawn } from "node:child_process";
 
 export class GhError extends Error {
-  constructor(message, { status = null, cancelled = false } = {}) {
+  constructor(message, { status = null, cancelled = false, beforeStart = false } = {}) {
     super(message);
     this.name = "GhError";
     this.code = cancelled ? "cancelled" : "github";
     this.status = status;
+    this.beforeStart = beforeStart;
   }
 }
 
@@ -19,9 +20,9 @@ export class GhError extends Error {
 export function createGh({ command = "gh", cwd = process.cwd(), env = process.env, stopper = null } = {}) {
   return function gh(args, { input } = {}) {
     return new Promise((resolve, reject) => {
-      const cancelled = () => new GhError("the run was cancelled", { cancelled: true });
+      const cancelled = (beforeStart = false) => new GhError("the run was cancelled", { cancelled: true, beforeStart });
       if (stopper?.cancelled) {
-        reject(cancelled());
+        reject(cancelled(true));
         return;
       }
       const child = spawn(command, args, { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });

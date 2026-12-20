@@ -1,0 +1,87 @@
+// A delivery log describes one attempt, never a verdict. Only locally
+// generated identifiers enter its path. A retry gets a new file.
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
+
+function source({ id, author, created_at, body, edited }) {
+  return { id, author, created_at, edited, body_hash: digest(body) };
+}
+
+// Preserve the roles from the initial read. In particular the last delivery
+// may be a duplicate of the earlier record on which a check stopped.
+function references(snapshot, status, request) {
+  const events = new Map(snapshot.events.map((event) => [event.id, event]));
+  const used = [];
+  const add = (role, id, extra = {}) => {
+    if (!id || id === "none") return;
+    const event = events.get(id);
+    used.push({ role, ...extra, ...(event ? source(event) : { id, missing: true }) });
+  };
+  add("previous_review", request.previous_review);
+  add("responds_to", request.responds_to);
+  add("outside_decision", request.outside_decision);
+  add("code_review", status.review.latest?.event);
+  add("cleanup", status.cleanup.record?.event);
+  add("revision_request", status.cleanup.round_started_by);
+  // A newer comment can advance responds_to without answering any finding.
+  for (const event of status.later_feedback) add("later_feedback", event);
+  // A push in response to a consistency finding returns to code review.
+  // Keep both pairs even when the previous verdict no longer covers HEAD.
+  add("consistency_record", status.consistency.record?.event);
+  const consistency = request.kind === "consistency";
+  add(consistency ? "code_followup" : "followup", status.followup.latest?.event);
+  add(consistency ? "followup" : "consistency_followup", status.consistency.followup?.event);
+  const review = consistency ? status.consistency : status.review;
+  for (const event of review.unverified_answers) add("unverified_answer", event);
+  for (const { event, id, followup } of [...status.review.passed_over, ...status.consistency.passed_over]) {
+    if (!followup) continue;
+    add("passed_over", event, { from: id });
+    add("carried_followup", followup, { review_event: event, from: id });
+  }
+  for (const { event, id, from } of request.carried) add("carried", event, { id_in_request: id, from });
+  for (const { request_event, result_event, verified } of status.user_requests) {
+    add("user_request", request_event);
+    add("user_result", result_event, { request_event });
+    for (const item of verified) {
+      add("verification", item.result_event, { request_event, check: item.check });
+    }
+  }
+  return used;
+}
+
+// Publish a complete JSON document at each step. After an interrupted
+// replacement the previous stage is still useful, but proves nothing more.
+export async function beginDelivery(home, { snapshot, status, request, id, body, now }) {
+  const directory = join(home, "logs", "records", id);
+  const attempt_id = randomBytes(12).toString("hex");
+  const file = join(directory, attempt_id + ".json");
+  const record = {
+    version: 1, repository: snapshot.repository, pr_number: snapshot.number,
+    kind: request.kind, request_id: id, attempt_id, attempted_at: now().toISOString(),
+    head_sha: request.head_sha, workflow_id: request.workflow_id,
+    ...(request.kind === "code" ? { merge_base_sha: request.merge_base_sha } : { base_sha: request.base_sha }),
+    body_hash: digest(body), references_used: references(snapshot, status, request),
+  };
+  const info = { attempt_id, saved: false };
+  const save = async (stage, extra = {}) => {
+    const temporary = file + "." + randomBytes(6).toString("hex") + ".tmp";
+    try {
+      if (stage === "attempted") await mkdir(directory, { recursive: true });
+      await writeFile(temporary, JSON.stringify({ ...record, stage, ...extra }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+      await rename(temporary, file);
+      info.saved = true;
+    } catch {
+      info.saved = false;
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  };
+  await save("attempted");
+  return {
+    info,
+    acknowledged: (id) => save("acknowledged", { posted_comment_id: id }),
+    readBack: (event) => save("read_back", { posted_comment_id: event.id, posted: source(event) }),
+  };
+}
