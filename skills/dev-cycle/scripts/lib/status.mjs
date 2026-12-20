@@ -342,7 +342,9 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             basis.stop = marker.data.decision === "blocked"
               ? { head: marker.data.head_sha, base: marker.data.base_sha, fingerprint: stopFingerprint(event) } : null;
           }
-          if (marker.type === "revision-request") basis.codeStop = basis.stop = null;
+          // A revision starts a new cleanup and consistency round. It
+          // cannot lift a code review stop on the same workflow.
+          if (marker.type === "revision-request") basis.stop = null;
           if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
           if (decides) {
@@ -350,10 +352,17 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             // The reviewed findings belong to the accepted post, even
             // when a duplicate advanced previous_review or previous_check.
             const prior = lastReview.get(marker.data.workflow_id);
-            if (replies && prior?.event && (!replySource || prior.event.id === replySource)) {
+            if (replies) {
               const resolved = new Set(parseStatusList(marker.data.finding_statuses).filter((f) => f.status === "resolved").map((f) => f.id));
-              for (const { id, status } of parseStatusList(prior.data.finding_statuses)) {
-                if (status === "open" && resolved.has(id) && !replies.has(prior.answers.get(id))) lostEvidence = true;
+              const previous = marker.type === "review" ? before.previous_review : before.previous_check;
+              if (prior?.event && (!replySource || prior.event.id === replySource)) {
+                for (const { id, status } of parseStatusList(prior.data.finding_statuses)) {
+                  if (status === "open" && resolved.has(id) && !replies.has(prior.answers.get(id))) lostEvidence = true;
+                }
+              } else if (resolved.size && replySource && (!prior?.event || replySource !== previous)) {
+                // An independent handoff may cite another workflow's review.
+                // A copy alone cannot establish the original findings.
+                if (!records.some((row) => row.event.id === replySource)) lostEvidence = true;
               }
             }
             // Only a review that actually used each replacement can resolve

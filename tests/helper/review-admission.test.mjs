@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 import { whyNotToAsk } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
-import { checkRequest, followup, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { history } from "./review-history.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, review, revisionRequest, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, PROJECT_CHAT, WORKFLOW } from "./review-lab.mjs";
 
@@ -170,6 +171,28 @@ test("launch rechecks after input preparation and inside the project chat locks"
 });
 
 for (const withIssue of [false, true]) {
+  for (const first of [true, false]) {
+    test(`a revision preserves a code stop (linked: ${withIssue}, revision first: ${first})`, async (t) => {
+      const { add, post, read } = await history(t, withIssue);
+      await post("code", review("approved"));
+      add(cleanup("clean"));
+      await post("consistency", consistency("approved"));
+      const report = add(finalReport((await read()).final_reports.basis));
+      assert.deepEqual((await read()).final_reports.current, [report.id]);
+      if (first) add(revisionRequest());
+      await post("code", review("blocked", "none", { workflow_id: WF2 }));
+      if (!first) add(revisionRequest());
+      const { request, state_reasons } = await read();
+      assert.ok(state_reasons.includes("review_blocked"));
+      assert.equal(request.code.resumable_workflow_id, WF2);
+      assert.match(request.resume_from, /^[a-f0-9]{64}$/);
+      await post("code", review("approved", "none", { workflow_id: WF2 }), { resume: true });
+      const result = await read();
+      assert.equal(result.next, "cleanup");
+      assert.deepEqual(result.final_reports.current, []);
+    });
+  }
+
   test(`a code review resumes only its original stop (linked: ${withIssue})`, () => lab(async (context) => {
     const { world, request, answers, gh } = context;
     const { read, run } = withIssue ? await linked(context) : { read: context.status, run: context.run };

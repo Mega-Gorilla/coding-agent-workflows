@@ -16,11 +16,11 @@ export const stopFingerprint = (event) => createHash("sha256").update(JSON.strin
 
 // This can only displace an earlier approval. It proves neither delivery
 // nor the validity of the answer. Older unindexed logs need both kinds.
-async function attempts(home, snapshot, kind, id, attempt, strict = false) {
+async function attempts(home, snapshot, kind, id, strict = false) {
   const rows = [];
   if (!home || !/^[a-f0-9]{32}$/.test(id)) return rows;
   const directory = join(home, "logs", "records", id);
-  const files = attempt ? [attempt + ".json"] : await readdir(directory).catch(() => []);
+  const files = await readdir(directory).catch(() => []);
   for (const file of files) {
     if (!/^[a-f0-9]{24}\.json$/.test(file)) continue;
     try {
@@ -54,7 +54,7 @@ function lost(snapshot, row) {
 }
 
 export async function lostDelivery(home, snapshot, kind, id) {
-  const rows = await attempts(home, snapshot, kind, id, undefined, true);
+  const rows = await attempts(home, snapshot, kind, id, true);
   // No matching answer was found. An interrupted POST may have reached
   // GitHub, even when the comment or its request ID has since disappeared.
   return rows.find((row) => row.stage === "attempted" && row.not_sent !== true) ??
@@ -93,43 +93,39 @@ export async function deliveryHistory(home, snapshot, posts, linked = false) {
     missing.set(kind, null);
   };
 
-  const fallback = new Map();
+  // The latest review can be for another head. Even a successful review
+  // there cannot settle an uncertain send when the original head returns.
+  const history = new Map();
   for (const kind of ["code", "consistency"]) {
     const proof = await latestProof(home, snapshot, kind);
     const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
-    if (!id) {
-      // A linked proof already supersedes previous attempts. An unlinked
-      // PR still checks for lost deliveries if its links have changed.
-      const bound = /^[a-f0-9]{64}$/.test(proof);
-      if (!bound && proof !== null) missing.set(kind, null);
-      if (!bound || !linked) fallback.set(kind, { checkAttempts: !bound });
-      continue;
-    }
-    const [row] = await attempts(home, snapshot, kind, id, attempt);
-    // A cancellation before POST cannot displace an earlier delivery.
-    if (row?.stage === "attempted" && row.not_sent === true) {
-      fallback.set(kind, { checkAttempts: true });
-    } else if (!row || row.stage === "attempted" || !commentNumber(row.posted_comment_id)) {
-      missing.set(kind, null);
-      hold(kind, id, attempt, row);
-    } else if (lost(snapshot, row)) missing.set(kind, row);
+    const bound = /^[a-f0-9]{64}$/.test(proof);
+    if (!id && !bound && proof !== null) missing.set(kind, null);
+    history.set(kind, { id, attempt, bound });
   }
-  if (!fallback.size) return { missing, pending };
   // Only acknowledged deliveries have an ordering independent of local
   // clocks. A receipt cannot date an unknown send. Scan both kinds once.
   for (const id of await readdir(join(home, "logs", "records")).catch(() => [])) {
     for (const row of await attempts(home, snapshot, null, id)) {
-      const scan = fallback.get(row.kind);
+      const scan = history.get(row.kind);
       if (!scan) continue;
+      if (scan.id === id && scan.attempt === row.attempt_id) scan.indexed = row;
       if (row.stage === "attempted") {
-        if (scan.checkAttempts && row.not_sent !== true) hold(row.kind, id, row.attempt_id, row);
+        if (row.not_sent !== true) hold(row.kind, id, row.attempt_id, row);
       } else if (commentNumber(row.posted_comment_id) > (scan.latest ? commentNumber(scan.latest.posted_comment_id) : 0)) {
         scan.latest = row;
       }
     }
   }
-  for (const [kind, { latest }] of fallback) {
-    if (latest && !missing.has(kind) && lost(snapshot, latest)) missing.set(kind, latest);
+  for (const [kind, { id, attempt, bound, indexed, latest }] of history) {
+    if (missing.has(kind)) continue;
+    // A cancellation before POST cannot displace an earlier delivery.
+    if (!id || (indexed?.stage === "attempted" && indexed.not_sent === true)) {
+      if (!(bound && linked) && latest && lost(snapshot, latest)) missing.set(kind, latest);
+    } else if (!indexed || indexed.stage === "attempted" || !commentNumber(indexed.posted_comment_id)) {
+      missing.set(kind, null);
+      if (indexed?.stage !== "attempted") hold(kind, id, attempt, indexed);
+    } else if (lost(snapshot, indexed)) missing.set(kind, indexed);
   }
   return { missing, pending };
 }

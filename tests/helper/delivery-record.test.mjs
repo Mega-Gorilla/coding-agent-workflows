@@ -274,6 +274,49 @@ test("a 502 after acceptance cannot cause a second check, even if the answer los
 });
 
 for (const withIssue of [false, true]) {
+  test(`returning to a head with an uncertain POST after reviewing another head (linked: ${withIssue})`, async () => {
+    await lab(async (context) => {
+      const { home, origin, world, answers, run, gh, calls } = context;
+      const pr = withIssue ? await linked(context) : null;
+      const through = pr?.through ?? gh;
+      const read = () => readPR(through, home);
+      const request = async () => pr ? pr.request() : context.request("code", { responds_to: (await read()).request.responds_to });
+      const counts = async () => [(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length];
+
+      world.head = origin.previous;
+      await answers();
+      const file = await request();
+      const first = await run(file, "code", { through: async (args, options) => {
+        const result = await through(args, options);
+        return args.includes("POST") ? { code: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" } : result;
+      } });
+      assert.equal(first.reason, "post_failed");
+      const hidden = world.comments.pop();
+      assert.equal((await read()).pending_deliveries[0].request_id, first.request_id);
+
+      world.head = origin.head;
+      assert.equal((await read()).pending_deliveries, undefined);
+      await answers("approved", { workflow_id: WF2 });
+      assert.equal((await run(await request(), "code", { through })).result, "posted");
+      assert.deepEqual(await counts(), [2, 2]);
+
+      world.head = origin.previous;
+      world.comment("Please review the restored head.");
+      const state = await read();
+      assert.deepEqual([state.next, state.pending_deliveries?.[0].request_id], ["user", first.request_id]);
+      const retry = await run(await request(), "code", { through });
+      assert.notEqual(retry.request_id, first.request_id);
+      assert.deepEqual([retry.result, retry.reason, ...await counts()], ["failed", "post_not_verified", 2, 2]);
+
+      // Seeing the original post confirms this delivery. A new review may start.
+      world.comments.unshift(hidden);
+      assert.equal((await read()).pending_deliveries, undefined);
+      await answers("approved", { workflow_id: "44444444-4444-4444-8444-444444444444" });
+      assert.equal((await run(await request(), "code", { through })).result, "posted");
+      assert.deepEqual(await counts(), [3, 3]);
+    });
+  });
+
   test(`a new request cannot bypass an uncertain POST, including a damaged record (linked: ${withIssue})`, async () => {
     await lab(async (context) => {
       const { home, answers, run, world, gh, calls } = context;

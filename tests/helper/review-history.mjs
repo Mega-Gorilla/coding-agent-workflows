@@ -34,13 +34,14 @@ export async function history(t, linked = false) {
     }, dir);
     return input;
   }
-  async function post(kind, answer, { author, dir = home, stage = "read_back" } = {}) {
+  async function post(kind, answer, { author, dir = home, stage = "read_back", resume = false } = {}) {
     const input = await read(dir);
     const { target, request: fields } = input.status;
     const { repository, number, head_sha, base_sha, merge_base_sha } = target;
     assert.ok(fields[kind]);
     const request = { repository, number, head_sha, kind, ...fields, ...fields[kind],
       ...(kind === "code" ? { merge_base_sha } : { base_sha }) };
+    if (resume) request.workflow_id = fields.code.resumable_workflow_id;
     const id = requestId(request);
     const footer = (request.review_basis ? "\n<!-- coding-agent-review-basis:v1 " + request.review_basis + " -->" : "") + "\n" + requestIdLine(id);
     const body = answer + footer;

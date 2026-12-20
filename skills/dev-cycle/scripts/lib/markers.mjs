@@ -489,7 +489,10 @@ const MARKER =/^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n--
 // For a valid request, compare the instructions outside its marker, including
 // any fenced examples. withoutFences preserves line numbers, not offsets.
 export function requestText(body, plain) {
-  const lines = body.split("\n");
+  const lines = body.trimEnd().split("\n");
+  // Only the template's final, unfenced attribution is outside the instructions.
+  const signature = /^Implementer: [\w.-]+(?: [\w.-]+)* \([^()\s][^()]*\)$/;
+  if (signature.test(lines.at(-1)) && plain.split("\n")[lines.length - 1]) lines.pop();
   const [marker] = plain.matchAll(MARKER);
   lines.splice(plain.slice(0, marker.index).split("\n").length - 1, marker[0].split("\n").length);
   return lines.join("\n").trim();

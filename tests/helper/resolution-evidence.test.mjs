@@ -103,6 +103,36 @@ for (const withIssue of [false, true]) {
     }
   });
 
+  for (const kind of ["code", "consistency"]) {
+    test(`a duplicate cannot replace the lost ${kind} review behind a resolution, linked=${withIssue}`, async (t) => {
+      const code = kind === "code";
+      const decision = (value, finding_statuses) => code ? review(value, finding_statuses) : consistency(value, { finding_statuses });
+      const { add, post, read, permissions, comments } = await history(t, withIssue);
+      if (!code) {
+        await post("code", review("approved"));
+        add(cleanup("clean"));
+      }
+      const { event: original } = await post(kind, decision("changes_requested", "F1=open,F2=open"), { author: "reviewer" });
+      add(original.body);
+      add(followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD }));
+      await post(kind, decision("approved", "F1=resolved,F2=resolved"));
+      const check = async () => {
+        const s = await read();
+        assert.equal(s.next, code ? "review" : "consistency");
+        assert.equal(s.consistency.valid, false);
+        assert.notEqual(s.ready_if_consistency_is_skipped, true);
+      };
+      await check();
+      permissions.reviewer = false;
+      await check();
+      permissions.reviewer = true;
+      original.edited = true;
+      await check();
+      comments.splice(comments.indexOf(original), 1);
+      await check();
+    });
+  }
+
   test(`the first reply to a consistency check keeps the code approval, linked=${withIssue}`, async (t) => {
     const { add, post, read } = await history(t, withIssue);
     await post("code", review("approved"));

@@ -11,14 +11,41 @@ const request = (seen, id) => seen.user_requests.find((r) => r.request_id === id
 const sources = (seen, id) => request(seen, id).verified.map((v) => v.result_event);
 const view = (s) => [s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated];
 
-async function report({ add, post, read }) {
-  await post("code", review("approved"));
+async function report({ add, post, read }, findings = "none") {
+  await post("code", review("approved", findings));
   add(cleanup("clean"));
   await post("consistency", consistency("approved"));
   const id = add(finalReport((await read()).final_reports.basis)).id;
   const before = await read();
   assert.deepEqual(view(before), ["final_confirmation", true, [id], []]);
   return { before, id };
+}
+
+for (const linked of [false, true]) {
+  test(`a new Implementer signature preserves the measurement and resolution for the same operation (linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const { add, post, read } = world;
+    await post("code", review("changes_requested", "F1=open"));
+    add(followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }));
+    const check = (request_id, action, model) => {
+      const fields = { request_id, required: "no", items: "F1" };
+      add(checkRequest("V1=not_checked", fields) + `\n\nV1: ${action}\n\nImplementer: Codex (${model})\n`);
+      return add(userResult("verification", { ...fields, checks: "V1=passed", verified_sha: HEAD }));
+    };
+    const original = check(REQ, "login", "model unknown");
+    const { before, id } = await report(world, "F1=resolved");
+    const replay = check(WF2, "login", "gpt-5, reasoning effort: high");
+    const same = await read();
+    assert.equal(request(same, WF2).result_event, replay.id);
+    assert.deepEqual(sources(same, WF2), [original.id]);
+    assert.equal(same.review.findings[0].status, "resolved");
+    assert.deepEqual(view(same), view(before));
+
+    const other = check(OTHER, "logout", "gpt-5, reasoning effort: high");
+    const changed = await read();
+    assert.deepEqual(sources(changed, OTHER), [other.id]);
+    assert.deepEqual(view(changed), ["review", false, [], [id]]);
+  });
 }
 
 for (const linked of [false, true]) for (const collision of [false, true]) {
@@ -64,6 +91,14 @@ const v1 = "V1=passed,V2=not_checked";
 const v2 = "V1=not_checked,V2=passed";
 const ask = (request_id, action = "login") => checkRequest("V1=not_checked,V2=not_checked", { request_id }) + "\nV1: " + action;
 const answer = (request_id, checks, verified_sha = HEAD) => userResult("verification", { request_id, checks, verified_sha });
+
+test("an Implementer line in instructions or an example remains part of the check", () => {
+  for (const line of ["Implementer: login", "Implementer: Codex (login)\nMore steps", "> Implementer: Codex (login)", "~~~\nImplementer: Codex (login)"]) {
+    const data = snapshot([ask(REQ) + "\n" + line, answer(REQ, both),
+      ask(WF2) + "\n" + line.replace("login", "logout"), answer(WF2, both)]);
+    assert.deepEqual(sources(computeStatus(data), WF2), [at(103), at(103)], line);
+  }
+});
 
 for (const linked of [false, true]) {
   test(`a split replay of required checks preserves the approval from before the wait (linked: ${linked})`, async (t) => {
