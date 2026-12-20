@@ -4,7 +4,7 @@
 
 **止めるのは、根拠が足りない操作と、それに依存する作業だけ。再開時は、止めた理由を一つずつ確かめ直す。** たとえば、回答先が分かれば、その回答を使って修正方針を検討できる。別の試験が失敗していれば、失敗は残る。
 
-[#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の段階 A の計画。2026-12-20 に [#92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) と [#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) が main にマージされ、0.18.1 で[投稿の記録](../../helper.md#投稿の記録)を実装した。以下の再開条件には未実装のものがある。#84・[#89](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89) は停止中。別環境で[試作との比較](acceptance-tests.md#段階-a-の判定)だけを行い、#89 の再審査やマージは行わない。
+[#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の段階 A の計画。2026-12-20 に [#92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) と [#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) が main にマージされ、0.18.1 で[投稿の記録](../../helper.md#投稿の記録)を実装した。[#95](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/95) で条件を改訂した。0.19.0 は Claude Code での審査依頼を対象とし、[段階 B 以降](chats-and-sessions.md#106-codex-による実装)は含めない。#84・[#89](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89) は停止中。[比較元](acceptance-tests.md#段階-a-の判定)の #89 とは別に実装する。
 
 ## 誰が何を決めるか
 
@@ -31,7 +31,7 @@ GitHub を正本とし、1 件の PR を同時に扱う実装担当は 1 つと�
 
 例として、整合性確認の停止 503 に同じ内容の 504 が続いたとする。#93 では最新の投稿（`previous_review`）に 504、停止元（`consistency_record`）に 503 を記録する。段階 A では 503 が有効で他の停止理由がなければ、明示された同じ流れを再開できる。承認 505 を投稿する瞬間に 503 が消えた場合、505 を読み返せても 504 で代用せず、最終確認へ進まない。
 
-[#89 での合意](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89#issuecomment-7880259220)を踏まえ、試作した `attempted`・`latest`・`verified` の各用途を #93 の記録と照らし合わせ、同じ事実の二重管理を避ける。未解決の指摘を失わないこと（F39）、停止元が消えたら保留し、残っていれば条件を満たすときに再開できること（F48・F47）を優先する。再送時に実測結果の出典を維持すること（F46）も含め、[段階 A の試験](acceptance-tests.md#停止と再開の組み合わせ)は #93 と別に判定する。
+[#89 での合意](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89#issuecomment-7880259220)を踏まえ、送信の試行は #93 の JSON にまとめる。[照合用ログ](../../helper.md#実行のログ)は新しい試行の見落としを防ぎ、投稿と参照元を確認するために使う。承認や指摘の解消は読み返しだけで採用しない。
 
 ## 同じ事実から判定する
 
@@ -84,10 +84,10 @@ Skill は既存の詳細出力を残し、次の 3 点を分けて要約する�
 先着の審査が失効・消失しても、後着の複製を繰り上げず、古い承認に戻らない。返答の一部を失ったときも、影響する解消を保留し、元の指摘と確認できる返答を出典付きで残す。手掛かりがすべて失われた記録の復元や、最小限の再審査範囲の特定は求めない。
 
 1. 実装担当は投稿の成否を確かめ、再審査を妨げる停止理由を先に解消する。許可の範囲で最新の版・判明した欠落や変更・未解決指摘・失敗を含む独立した審査を依頼する。種別も不明ならコード全差分から始め、整理の状況を確かめ、整合性確認も行う。
-2. 同じ依頼と判定され続けるときは自動再送を止める。[手動での再開手順](https://github.com/Mega-Gorilla/coding-agent-workflows/blob/be3ad72deb4152bcaec9e3cea6cf23f5a7c98657/docs/helper.md#L531-L534)に従い、push 権限のある担当者が理由を新しい PR コメントに残し、`status` で `request.responds_to` に反映されたことを確かめる。追記だけでは承認にならない。
+2. 同じ依頼と判定され続けるときは自動再送を止める。[手動での再開手順](../../helper.md#審査記録が破損したときの手動復旧)に従い、push 権限のある担当者が理由を新しい PR コメントに残し、`status` で `request.responds_to` に反映されたことを確かめる。追記だけでは承認にならない。
 3. 新しい審査が不足を補ったと確かめた範囲だけ保留を外す。新しい日時だけでは足りない。審査結果や通常の整理・資料の追加で同じ破損を再び数えず、元の投稿がさらに変われば再照合する。
 
-**Skill の進行規則（計画）**　同じ不足を補う自動再審査は原則 1 回まで。許可があり、対象・投稿の成否・過去の実行を確認できる場合に限る。PR、審査種別、失われた参照元と不足の内容を既存の履歴で照合し、依頼 ID・セッション・担当の変更では数え直さない。前回の実行が不明なら自動実行しない。再審査後も同じ不足が残れば理由を示して止まる。新しい修正要求は有効な審査結果として扱う。[通常の 3・6・9 回の規則](flow.md#56-承認までの見直し)と、新しい根拠のない反論が 2 往復したら止まる規則は変えない。
+**[Skill の進行規則](../../../skills/dev-cycle/SKILL.md#missing-or-changed-evidence)**　同じ不足を補う自動再審査は原則 1 回まで。許可があり、対象・投稿の成否・過去の実行を確認できる場合に限る。PR、審査種別、失われた参照元と不足の内容を既存の履歴で照合し、依頼 ID・セッション・担当の変更では数え直さない。前回の実行が不明なら自動実行しない。再審査後も同じ不足が残れば理由を示して止まる。新しい修正要求は有効な審査結果として扱う。[通常の 3・6・9 回の規則](flow.md#56-承認までの見直し)と、新しい根拠のない反論が 2 往復したら止まる規則は変えない。
 
 ## 回答先の取り違えを解消する例
 

@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { projectChat } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { projectChat, status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { cleanup as cleanScratch } from "../../skills/dev-cycle/scripts/lib/cleanup.mjs";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
-import { beginDelivery } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
+import { beginDelivery, hadAttempt } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { createGh } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { checkRequest, cleanup, consistency, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
 const folder = (home, id) => join(home, "logs", "records", id);
@@ -69,6 +69,130 @@ test("a delivery is recorded before POST, read back, and left alone on duplicate
   });
 });
 
+const readPR = (gh, home) => readStatus(gh, { target: { number: 7 } }, { home, projectChat: () => ({ registered: false }), searchChoice: () => ({}) });
+
+test("a receipt for the second identical approval cannot promote it when the first reviewer loses permission", async () => {
+  await lab(async ({ home, world, gh, answers, request, run }) => {
+    let push = true;
+    let first;
+    const through = (args, options) => {
+      if (args.at(-1).endsWith("/collaborators/reviewer/permission")) {
+        return { code: 0, stdout: JSON.stringify({ user: { permissions: { push } } }) };
+      }
+      if (args.includes("POST")) first = world.comment(JSON.parse(options.input).body, { user: { login: "reviewer", type: "User" } });
+      return gh(args, options);
+    };
+    world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+    const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    await answers("approved", {}, "consistency-review");
+    const file = await request("consistency", { responds_to: event(clean) });
+    const result = await run(file, "consistency", { through });
+    const saved = await receipt(home, result);
+    assert.deepEqual([result.result, saved.stage, saved.posted_comment_id], ["duplicate", "read_back", event(gh.posted[0])]);
+    assert.equal((await readPR(through, home)).consistency.record.event, event(first));
+    push = false;
+    for (const dir of [home, join(home, "other-home")]) {
+      const seen = await readPR(through, dir);
+      assert.deepEqual([seen.next, seen.consistency.valid, seen.events.at(-1).used], ["consistency", false, false]);
+    }
+  });
+});
+
+test("editing the first review's head field and losing permission cannot promote a later approval", async () => {
+  await lab(async ({ home, world, gh, answers, request, run }) => {
+    world.poster = "outsider";
+    const through = (args, options) => args.at(-1).endsWith("/collaborators/outsider/permission")
+      ? { code: 0, stdout: JSON.stringify({ user: { permissions: { push: true } } }) } : gh(args, options);
+    await answers("changes_requested");
+    assert.equal((await run(await request(), "code", { through })).result, "posted");
+    const first = gh.posted[0];
+    world.comment(first.body.replace("decision: changes_requested", "decision: approved").replace("F1=open", "none"));
+    world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    const read = () => readPR(gh, join(home, "other-home"));
+    assert.equal((await read()).events[1].used, false);
+    const original = first.body;
+    world.edited.add(first.node_id);
+    for (const body of [original.replace("head_sha: " + world.head, "head_sha: " + world.base), original.replace("\n-->", "\n -->")]) {
+      first.body = body;
+      const seen = await read();
+      assert.deepEqual([seen.next, seen.events[1].used, seen.ready_if_consistency_is_skipped === true], ["review", false, false]);
+    }
+  });
+});
+
+for (const prior of ["approved", "skipped"]) {
+  for (const loss of ["edited", "deleted"]) {
+    test(`a delivered check (${loss}) cannot revive a report or allow a retry (prior check: ${prior})`,
+      () => lostCheck(prior, loss));
+  }
+}
+
+test("replaying approval before and after a lost check cannot restore the report", () => lostCheck("approved", "edited", true));
+
+async function lostCheck(prior, loss, replay = false) {
+  await lab(async ({ home, world, answers, request, run, gh, calls }) => {
+    const read = () => readPR(gh, home);
+    const edit = (post) => {
+      post.body = "The finding needs attention.";
+      world.edited.add(post.node_id);
+    };
+    await answers();
+    assert.equal((await run(await request())).result, "posted");
+    const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    if (prior === "approved") {
+      await answers("approved", {}, "consistency-review");
+      const check = await request("consistency", { responds_to: event(clean) });
+      assert.equal((await run(check, "consistency")).result, "posted");
+    }
+    const report = event(world.comment(finalReport((await read()).final_reports.basis)));
+    edit(world.comment("An ordinary note."));
+    const control = await read();
+    assert.equal(prior === "approved" ? control.consistency.valid : control.ready_if_consistency_is_skipped, true);
+    assert.deepEqual(control.final_reports.current, [report]);
+
+    if (replay) world.comment(gh.posted[1].body);
+    const more = world.comment("Check this again.");
+    await answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
+    const file = await request("consistency", { responds_to: event(more) });
+    const result = await run(file, "consistency");
+    assert.equal(result.result, "posted");
+    const saved = await receipt(home, result);
+    assert.deepEqual([saved.stage, saved.posted_comment_id], ["read_back", result.comment.id]);
+    assert.equal((await run(file, "consistency")).result, "duplicate");
+    const before = await read();
+    assert.deepEqual([before.next, before.final_reports.current], ["followup", []]);
+    const starts = async () => (await calls()).filter((call) => call.args[0] === "exec").length;
+    const count = [await starts(), gh.posted.length];
+    if (loss === "deleted") world.comments.pop();
+    else edit(gh.posted.at(-1));
+    const held = async () => {
+      const { next, consistency, ready_if_consistency_is_skipped, final_reports } = await read();
+      assert.deepEqual([next, consistency.valid, ready_if_consistency_is_skipped, final_reports.current, final_reports.outdated],
+        ["consistency", false, false, [], [report]]);
+    };
+    await held();
+    const retry = await run(file, "consistency");
+    assert.deepEqual([retry.result, await starts(), gh.posted.length], ["stale", ...count]);
+    if (loss === "deleted") {
+      edit(more);
+      await held();
+    } else if (prior === "approved") {
+      world.comment(gh.posted[1].body);
+      await held();
+    }
+    // Explaining why another check is needed must not itself clear the hold.
+    const reason = world.comment("The last check was erased. Please repeat it.");
+    await held();
+    await answers("approved", {}, "consistency-review");
+    const fresh = await request("consistency", { responds_to: event(reason) });
+    const approved = await run(fresh, "consistency");
+    assert.equal(approved.result, "posted");
+    const after = await read();
+    assert.deepEqual([after.next, after.consistency.record.event, after.final_reports.outdated],
+      ["final_confirmation", approved.comment.id, [report]]);
+  });
+}
+
 test("a retry of the same request preserves the first attempt", async () => {
   await lab(async ({ home, answers, request, run, world, gh }) => {
     await answers();
@@ -88,6 +212,13 @@ test("a retry of the same request preserves the first attempt", async () => {
     assert.equal(saved.stage, "read_back");
     assert.deepEqual(await receipt(home, first), pending);
     assert.equal(gh.posted.length, 1);
+    const snapshot = { repository: saved.repository, number: saved.pr_number };
+    const attempted = (body) => hadAttempt(home, snapshot, "code", saved.request_id, body);
+    await writeFile(join(folder(home, saved.request_id), saved.attempt_id + ".json"), "{");
+    assert.equal(await attempted(gh.posted[0].body), true);
+    assert.equal(await attempted(gh.posted[0].body + "edited"), false);
+    snapshot.number++;
+    assert.equal(await attempted(gh.posted[0].body), false);
   });
 });
 
@@ -383,8 +514,8 @@ test("the consistency stop and its later duplicate are distinct references", asy
     world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
     const check = async (decision) => {
       await answers(decision, {}, "consistency-review");
-      const { responds_to } = (await status()).request;
-      const result = await run(await request("consistency", { responds_to }), "consistency");
+      const { responds_to, resume_from } = (await status()).request;
+      const result = await run(await request("consistency", { responds_to, ...(resume_from ? { resume_from } : {}) }), "consistency");
       assert.equal(result.result, "posted");
       return result;
     };

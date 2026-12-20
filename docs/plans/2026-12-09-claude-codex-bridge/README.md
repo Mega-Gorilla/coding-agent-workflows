@@ -25,7 +25,7 @@
 
 ## 1. 一枚で分かる全体像
 
-ユーザーは実装担当に話しかける。実装担当が修正とユーザー対応を行い、別のチャットの Codex が計画とコードをレビューする。0.18.1 の実装担当は Claude Code である。既存 PR で Codex を選ぶ計画は [10.6](chats-and-sessions.md#106-codex-による実装) にまとめた。Codex のレビューは 2 種類のチャットで行う。プロジェクトのチャットは全体の整合性を見て、毎回新しいコードレビュー用チャットはコードを見る。複数の PR を同時に進めるときは、Claude 側も、ユーザーと話す親のセッションと、PR ごとの作業セッションに分ける（[10.5](chats-and-sessions.md#105-claude-側のセッション)）。両者をつなぐのは、必要なときだけ起動して終了する小さなヘルパーである。正式な記録は GitHub に置く。
+ユーザーは実装担当に話しかける。実装担当が修正とユーザー対応を行い、別のチャットの Codex が計画とコードをレビューする。0.19.0 でも実装担当は Claude Code である。既存 PR で Codex を選ぶ計画は [10.6](chats-and-sessions.md#106-codex-による実装) にまとめた。Codex のレビューは 2 種類のチャットで行う。プロジェクトのチャットは全体の整合性を見て、毎回新しいコードレビュー用チャットはコードを見る。複数の PR を同時に進めるときは、Claude 側も、ユーザーと話す親のセッションと、PR ごとの作業セッションに分ける（[10.5](chats-and-sessions.md#105-claude-側のセッション)）。両者をつなぐのは、必要なときだけ起動して終了する小さなヘルパーである。正式な記録は GitHub に置く。
 
 ```mermaid
 flowchart LR
@@ -61,6 +61,8 @@ flowchart LR
 ### 2.1 目指す姿
 
 **複雑な管理サーバーを立てず、実装担当と審査側の橋渡しだけを行う。** モデルが進化しても、このリポジトリが足かせにならないようにする。
+
+中断後は GitHub の記録から、済んだ作業を繰り返さずに続ける。手元の記録は実行と投稿の照合に使う。根拠が足りなければ、[影響する操作と再開に必要な確認](stop-and-resume.md)を示す。
 
 そのために、持つものを 3 つの層に分ける。下の層ほど長く保ち、上の層ほどモデルに任せる。
 
@@ -271,7 +273,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 7b | 子 J の、結び付いた PR が 2 件以上あるときの再開を緩める。ヘルパーの `status` だけの小さい PR である。8 の前に行い、7a と並べて進める（2026-12-15 にユーザーが決定） | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 7c | ユーザーの回答が効く範囲を記録し、`HEAD` が動いたら見直す。7d の検討から分けた。7d より先に実装する（2026-12-15 にユーザーが決定） | [#71](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/71) |
 | 7d | `dev-cycle` を、PR ごとの専用のセッションで動かす。子 I から切り出した。10 の前に入れる案で、着手の時期はユーザーが決める（2026-12-15 にユーザーが Issue の作成を決定）。7c の後に実装する（2026-12-15 にユーザーが決定）。PR を 4 つに分ける。PR 1 は、提案と開始、既にある子の利用、Skill の文面の版（package 0.16.0、[10.5](chats-and-sessions.md#pr-1-件を専用のセッションで進める)）。PR 2 は、正式な判断を親で受けること（package 0.17.0） | [#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69) |
-| 7d2 | 既存 PR 1 件を Codex で引き継ぐ。役割と文面の共通化（0.17.2）、毎回新規・全差分のレビュー（0.18.0）まで完了。[10.6 の段階 A](chats-and-sessions.md#106-codex-による実装) で審査結果の有効性と[停止・再開条件](stop-and-resume.md)を検証する。#69 の完了は待たない | [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) |
+| 7d2 | 既存 PR 1 件を Codex で引き継ぐ。役割と文面の共通化（0.17.2）、毎回新規・全差分のレビュー（0.18.0）まで完了。[#95](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/95) で改訂した [10.6 の段階 A](chats-and-sessions.md#106-codex-による実装) のうち、審査結果の有効性と[停止・再開条件](stop-and-resume.md)を 0.19.0 で扱う。#69 の完了は待たない | [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) |
 | 7d2a | [計画 PR #92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) に続き、[実装 PR #94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) を main にマージし、審査の投稿と参照元の記録を実装した（0.18.1）。#84・#89 の停止を維持する | [#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93) |
 | 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |

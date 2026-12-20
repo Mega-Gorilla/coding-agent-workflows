@@ -681,18 +681,27 @@ test("the Skill names only fields that status returns", async () => {
   const text = (await Promise.all(files.map((file) => read(`skills/dev-cycle/${file}`)))).join("\n");
   const result = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("changes_requested", { finding_statuses: "F1=open" })]));
   const { events, permissions, edit_source } = snapshot();
-  const issue = computeIssueStatus({ repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source });
+  const issueSnapshot = { repository: "example/project", number: 45, issue: { url: null, state: "open", state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [], mentions_truncated: false, permissions, edit_source };
+  const issue = computeIssueStatus(issueSnapshot);
   const named = new Set([...text.matchAll(/`((?:review|followup|cleanup|consistency|request|target|project_chat|pr_trust|pull_requests|final_reports)(?:\.[a-z_]+)+)`/g)].map((match) => match[1]));
   assert.ok(named.has("consistency.findings") && named.has("review.findings") && named.has("target.issue_version") && named.has("pull_requests.current"));
   assert.ok(named.has("final_reports.basis") && named.has("final_reports.current") && named.has("final_reports.outdated"));
+  // readPullRequest joins formal Issues after the pure PR calculation.
+  const { checkLinkedIssues } = await import("../../skills/dev-cycle/scripts/lib/basis.mjs");
+  const linked = snapshot();
+  linked.pr.body = "<!-- coding-agent-issue-link:v1\nissue: 45\nscope: partial\n-->";
+  const joined = computeStatus(linked);
+  await checkLinkedIssues({ snapshot: linked, status: joined }, () => ({ status: issue, snapshot: issueSnapshot }));
+  assert.match(joined.request.review_basis, /^[a-f0-9]{64}$/);
+  assert.equal(joined.request.discussion_changed, false);
+  const blockedCode = computeStatus(snapshot([review("blocked")]));
+  const blockedCheck = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("blocked")]));
+  assert.equal(blockedCode.request.code.resumable_workflow_id, WF);
+  assert.match(blockedCheck.request.resume_from, /^[a-f0-9]{64}$/);
   // A field of an Issue is named for an Issue, and every other one for a pull request.
   const has = (root, path) => {
     let at = root;
     for (const key of path.split(".")) {
-      // Present only while a blocked workflow may be resumed.
-      if (key === "resumable_workflow_id") {
-        return true;
-      }
       if (at === null || typeof at !== "object" || !(key in at)) {
         return false;
       }
@@ -701,7 +710,7 @@ test("the Skill names only fields that status returns", async () => {
     return true;
   };
   for (const path of named) {
-    assert.ok(has(result, path) || has(issue, path), path);
+    assert.ok([result, issue, joined, blockedCode, blockedCheck].some((status) => has(status, path)), path);
   }
 });
 

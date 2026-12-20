@@ -4,6 +4,12 @@ A request is one UTF-8 file, kept outside every checkout and never committed. Th
 
 Write it so that it can be understood without the memory of the chat. The chat may be new, and Codex can see neither GitHub nor the installed Skills: its sandbox reads only the checkout, the diff, and its own work folder.
 
+## Linked Issues in both headers
+
+Run `status` on the pull request for the header values. For each linked Issue, run `status <issue> --conditions-only` to check its versions, requests and comments, including when preparing a rework proposal.
+
+For either kind, when `status.request.review_basis` is present, add the line `review_basis: <review_basis>` just above `carried_findings` in the template below, copying the 64 lowercase hex digits from that same read. Omit it only when the field is absent. A null value stops the request. Read the linked Issues and related decisions, including the latest comments, before describing the acceptance criteria. On `review_basis_changed`, read them again and rebuild the request. The helper adds the basis to the posted answer, so never put that footer in the model's answer template.
+
 ## Rules
 
 - Copy the header values from the `status` output you just read. A wrong value makes the result `stale`.
@@ -29,7 +35,9 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | ユーザーが確認した結果 | The results in `user_requests`, and the comments they name. One row for each thing in `verified` that the user checked, with the commit in `verified_sha`, or 「不明」 when it is `null`. Compare it with the HEAD of this request, also when the commit was never pushed: the reviewer may not have it. Then what you judged (What an answer covers, in the Skill). Name what was asked for and is not checked too. Leave the table out when the user checked nothing |
 | actual use | Facts only: where it runs, who uses it, what it is given, and your answers to the questions of earlier reviews. The reviewer needs them to tell a finding from a suggestion. Do not conclude from them yourself that a problem cannot happen |
 
-When the latest review is `blocked` and the user said to resume it, use `request.code.resumable_workflow_id`.
+When the user explicitly resumes a `blocked` review, use `request.code.resumable_workflow_id` for code. For a blocked consistency check, use the same workflow and its latest `previous_review` from `request.consistency`. If code approval must be obtained again, use the resumable code workflow first. Do not reuse the original request.
+
+When `request.resume_from` is present, copy its 64 hex digits into the header as `resume_from: <resume_from>` for either kind of review. It identifies the original blocked check even when a duplicate is newer. If the value changes or disappears, stop and check which decision the user meant to resume. Never substitute the new value on the same permission. Otherwise omit this line.
 
 `target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.previous_review` names the newest code review on the pull request, or `none`, and `request.consistency.previous_review` the newest consistency check; copy them as they are.
 

@@ -45,7 +45,10 @@ function carriedFindings(value) {
   return distinct((item) => item.id) && distinct((item) => `${item.event}/${item.from}`) ? list : null;
 }
 
+const BASIS = /^[a-f0-9]{64}$/;
 const FIELDS = {
+  resume_from: (value) => (BASIS.test(value) ? null : "must be the 64-character digest of the original stop"),
+  review_basis: (value) => (BASIS.test(value) ? null : "must be a 64-character lowercase SHA-256 digest"),
   kind: (value) => (value in KINDS ? null : `must be one of ${Object.keys(KINDS).join(", ")}`),
   head_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
   base_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
@@ -69,7 +72,7 @@ const REQUIRED = {
   consistency: ["kind", "head_sha", "base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
 };
 // Fields a request may leave out. Without `carried_findings`, it carries none.
-const OPTIONAL = ["carried_findings"];
+const OPTIONAL = ["carried_findings", "review_basis", "resume_from"];
 
 // A file saved by a Windows editor may start with a byte order mark.
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -136,6 +139,8 @@ export function parseRequest(text) {
     workflow_id: data.workflow_id,
     responds_to: data.responds_to,
     outside_decision: data.outside_decision,
+    ...(data.resume_from ? { resume_from: data.resume_from } : {}),
+    ...(data.review_basis ? { review_basis: data.review_basis } : {}),
     carried: carriedFindings(data.carried_findings ?? "none"),
   };
 }
@@ -149,10 +154,14 @@ export function parseRequest(text) {
 // one answered before. With the newest review of the same kind before it, so
 // is one needed after the base branch went back: the review about the other
 // base came in between.
-export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside }) {
+export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside, review_basis: basis, resume_from: stop }) {
   const parts = [kind, `${repository.toLowerCase()}#${number}`, workflow, head, base ?? "-", respondsTo];
   const third = mergeBase !== null || previousReview !== null;
-  parts.unshift(`coding-agent-request:${third ? "v3" : outside === undefined ? "v1" : "v2"}`);
+  // Keep the final v1 ID line. Old readers cannot place a v4/v5 ID and
+  // therefore cannot promote its answer, including a race during POST.
+  parts.unshift(`coding-agent-request:${stop ? "v5" : basis ? "v4" : third ? "v3" : outside === undefined ? "v1" : "v2"}`);
+  if (stop) parts.push(stop);
+  if (basis) parts.push(basis);
   if (outside !== undefined) {
     parts.push(outside);
   }
@@ -171,7 +180,33 @@ export function requestId({ repository, number, kind, head_sha: head, base_sha: 
 export const requestIdLine = (id) => `<!-- coding-agent-request-id:v1 ${id} -->`;
 
 const ID_LINE = /^<!-- coding-agent-request-id:v1 ([0-9a-f]{32}) -->$/;
-const ANY_ID_LINE = /<!--\s*coding-agent-request-id\b/i;
+const ANY_ID_LINE = /<!--\s*coding-agent-(?:request-id|review-basis)\b/i;
+
+// Only an unquoted line at the left margin can be a footer. An edit can
+// append text to the ID or leave only a fragment. Neither can approve a
+// review. Conflicting IDs cannot establish a known retransmission either.
+export function requestFooter(body, plain, edited) {
+  const lines = plain.split("\n");
+  let end = body.trimEnd().split("\n").length - 1;
+  if (edited) {
+    const ids = lines.map((line) => ID_LINE.exec(line.trimEnd())?.[1]);
+    end = new Set(ids.filter(Boolean)).size === 1 ? ids.findIndex(Boolean) : -1;
+    if (end >= 0) body = body.split("\n").slice(0, end + 1).join("\n");
+  }
+  const id = ID_LINE.exec(lines[end]?.trimEnd() ?? "")?.[1] ?? null;
+  const basis = id && (/^<!-- coding-agent-review-basis:v1 ([a-f0-9]{64}) -->$/.exec(lines[end - 1])?.[1] ?? null);
+  const mapping = id && /^<!-- coding-agent-reviewed-findings:v1 (.+) -->$/.exec(lines[end - (basis ? 2 : 1)]);
+  const fragment = /^<!--[ \t]*coding-agent-(?:request-id|review-basis)\b/im.test(plain);
+  return { id, basis, body, fragment, carried: mapping && carriedFindings(mapping[1]) || [] };
+}
+
+// Keep the checked mapping even without a linked Issue. The ID assigned
+// in another workflow does not identify the original finding on its own.
+export function carriedLine(request) {
+  if (!request.carried.length) return "";
+  const fields = request.carried.map(({ id, event, from }) => `${id}=${event}/${from}`);
+  return `<!-- coding-agent-reviewed-findings:v1 ${fields.join(",")} -->\n`;
+}
 
 // The request identifier of a posted comment: the one on its last line, or
 // null. Only the last line counts, because that is where the helper puts it.

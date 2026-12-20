@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { requestId, requestIdLine, parseRequest } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { computeIssueStatus, computeStatus, readRecords } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import {
   BASE2,
   HEAD,
@@ -236,6 +236,48 @@ test("cleanup is not repeated after a fix that follows the cleanup review", () =
   for (const relation of ["diverged", "behind", "unknown"]) {
     assert.equal(state(comments, {}, { ancestry: { [NEWER]: relation } }).state, "approved_waiting_cleanup", relation);
   }
+});
+
+test("checking cleanup ancestry reuses the review scope and matched answers for this read only", () => {
+  const id = requestId({ repository: "example/project", number: 7, kind: "code", head_sha: HEAD, base_sha: null,
+    workflow_id: "new", responds_to: "none", outside_decision: "none", merge_base_sha: MERGE_BASE });
+  const posted = `${review("approved")}\n${requestIdLine(id)}`;
+  const cleaned = cleanup("clean", { before_head_sha: NEWER, after_head_sha: NEWER });
+  const comments = [posted, cleaned, userRequest("waiting"), userRequest("waiting"), userRequest("answered")];
+  const data = snapshot(comments);
+  let reads = 0;
+  Object.defineProperty(data.events[0], "body", { get() { reads++; return posted; } });
+  const before = computeStatus(data);
+  const { questions } = readRecords(data);
+  const after = computeStatus(data, { ancestry: { [NEWER]: "ahead" } });
+  assert.equal(reads, 1);
+  assert.equal(readRecords(data).questions, questions);
+  assert.equal(after.user_requests, questions.states);
+  assert.deepEqual([after.review.latest.request_id, after.review.merge_base_sha], [id, MERGE_BASE]);
+  assert.deepEqual(after.diagnostics, [{ event: "issue_comment:103", problem: "repeated_user_request" }]);
+  assert.deepEqual(after.diagnostics, before.diagnostics);
+  assert.deepEqual([before.state, before.needs, after.state, after.needs],
+    ["approved_waiting_cleanup", { compare: [NEWER] }, "waiting_consistency", undefined]);
+
+  const fresh = snapshot(comments);
+  fresh.events[0].edited = true;
+  fresh.events[4].author = "outsider";
+  const changed = computeStatus(fresh, { ancestry: { [NEWER]: "ahead" } });
+  assert.notEqual(readRecords(fresh).questions, questions);
+  assert.deepEqual([changed.review.latest, changed.user_requests[0].state], [null, "waiting"]);
+});
+
+test("Issue version and answer matching come from the same read", () => {
+  const issue = (comments) => ({ ...snapshot(comments), issue: { title: "T", body: "B", state: "open" }, mentions: [] });
+  const head_sha = computeIssueStatus(issue([])).target.issue_version;
+  const data = issue(["waiting", "answered"].map((state) => userRequest(state, { head_sha, workflow_id: "none" })));
+  const first = computeIssueStatus(data);
+  const { questions } = readRecords(data);
+  const second = computeIssueStatus(data);
+  assert.equal(readRecords(data).questions, questions);
+  assert.notEqual(first.target.issue_version, head_sha);
+  assert.equal(first.user_requests[0].for_current_version, true);
+  assert.deepEqual(second, first);
 });
 
 test("a blocked cleanup stops the flow", () => {

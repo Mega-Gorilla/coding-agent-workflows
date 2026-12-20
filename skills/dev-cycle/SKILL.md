@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Dev Cycle
 
-Skill version: 0.18.1
+Skill version: 0.19.0
 
 **Keep to the text that is installed now.** Each `status` and `check` returns the version of this file on disk, as `skill.version`. When it is not the one in the line above, the Skill was updated after you read it. When this conversation was summarized since you read it, most of this text is gone from it, even if the line above is still there. In both cases read this file and the references you use again, from disk, before the next step. Tell the user in one line, and go on with the same run. `null` says that the version on disk could not be read, and stops nothing.
 
@@ -65,13 +65,14 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 | Command | Use |
 | --- | --- |
 | `status <target> --repo <owner/name>` | Where the pull request, or the Issue, stands and what comes next. Read-only |
+| `status <issue> --conditions-only --repo <owner/name>` | Read an Issue's state, versions, requests and comment records once the pull request is fixed. Skips the search for pull requests |
 | `check` | Whether Codex can be started safely on this computer. Uses no model |
 | `project-chat [<id> \| --unregister --revision <revision>] --repo <owner/name>` | Whether the project chat is registered and can be used, or that the next consistency check creates one; register one, or remove the registration. Uses no model |
 | `review <target> --kind <code\|consistency> --request <file> --repo <owner/name>` | One review request |
 | `close <target> --report <file> --repo <owner/name>` | After GitHub confirms the merge, send the report to the registered project chat once. Skip it if unregistered. A send with `noted: false` will repeat on retry. Leave all review chats alone |
 | `cleanup` | Removes leftovers of a killed run from the temporary folder. Not the cleanup of the pull request |
 
-- It prints one JSON object. Exit code 0: read `state` or `result`. Exit code 1: it could not run; try once more, then report `error`. Exit code 2: the call was wrong; correct it.
+- It prints one JSON object. On exit code 0, read `state` or `result`. For `--conditions-only`, read `target.state` and `state_reasons`. On exit code 1, try once more, then report `error`. On exit code 2, correct the call.
 - `review` can take 45 minutes, and a consistency check up to 90 minutes when it waits for another one of the same repository. Run it where no command time limit can stop it, and wait for its end without polling. Until then, do not push to the branch, post on the pull request, or start another review of it.
 - Codex uses the model and the reasoning effort the user chose in `~/.coding-agent-bridge/settings.json`, or its own default. Never change that choice yourself. Report `model.used` to the user. Each code review starts a fresh chat and checks the full PR from `diff.from` (merge base) to `diff.head`. Report this range. Reconstruct the request from trusted GitHub records, including the criteria, finding IDs, prior responses and outstanding checks. Never resume or fork a chat for a code review.
 - Never show a chat ID or the content of a run log on GitHub.
@@ -135,6 +136,27 @@ Whatever `next` is, a stop included: for each merged pull request in `pull_reque
 
 When GitHub cannot be read, `status` exits 1; never take that for an Issue without pull requests. A pull request can take a short while to appear on its Issue after it is opened.
 
+## Linked Issues
+
+For an open pull request, run `status <issue> --conditions-only` for each Issue in `target.issue_links` and read the Issues and their relevant comments before writing either request. Repeat this check and the pull request's `status` before acting on an answer, after a handoff, for final confirmation and immediately before merging. A direct PR selection settles only which PR to work on. It cannot override a required wait or refusal on an Issue.
+
+Use `--conditions-only` for Issue checks once the pull request is fixed. If `target.issue_version` is null, retry once, then stop if it is still null. When choosing or confirming which pull request to follow from an Issue, always use ordinary `status` as in An Issue as the target.
+
+- `linked_issue_blocked` or a null `request.review_basis` stops dependent work. Read the linked records, explain the hold and resolve the missing record or required decision there first. Check every entry in `blocked_targets`. Keep unrelated refusals, failures and waits.
+- Copy `request.review_basis` into both request headers when present. If it changes, re-read the discussions and update the request itself. Never just substitute the new value. A stale answer, even one already posted, grants no approval.
+- When `request.discussion_changed` is true, assess the changed comments before going on. Handle any new requirement or change request first. Check again if the basis moves while preparing or presenting the final material. A comment is never merge permission.
+
+## Missing or changed evidence
+
+For any PR, including one without a linked Issue, keep the detailed `status` results. Explain which records are valid, which changed or lost trust, and which you cannot verify. Name each affected action, the sources, the reason for the hold and what would clear it. Clearing one hold leaves other holds and the user's limits in force.
+
+- On `user_request_ambiguous`, show all possible requests, their source comments and the consequences. Even identical results on the same commit cannot identify the operation. Ask in the designated conversation if the user's intent is unclear. Keep dependent work on hold until the records establish the link.
+- On `review_basis_unverified`, check first for unfinished work under Rework, step 3. Follow `next` for the affected review with the original findings, replies, carried IDs and failed checks. A signature or a change of implementer cannot establish approval. Never repost a decision yourself.
+- If the first answer lost trust, do not substitute a later copy. A missing reply may invalidate a resolution even when a later comment remains. If a receipt points to an erased answer, check that comment and request a fresh review before relying on any earlier report.
+- When a damaged post keeps a fresh request at `stale`, stop retrying. Explain what is missing. If `next` is `review` or `consistency` and no required decision is outstanding, ask someone with push access to explain the need for another review in a new plain PR comment. Check its trust and `request.responds_to` in a fresh `status` before preparing another request. The comment supplies no approval.
+
+For the same missing evidence, request at most one automatic review. Confirm permission, the target and the outcome of any previous delivery first. Check existing records for the same PR, review kind, missing sources and gap, even across request IDs, sessions and handoffs. If a prior attempt is uncertain or the same gap remains, stop and explain the options, consequences and recommended next step. This limit overrides automatic retries below. A valid request for changes follows the usual rework and dispute rules.
+
 ## One poster
 
 On a pull request that this Skill drives, only the helper posts decisions: the records of reviews and consistency checks. When two sides post them, they contradict each other and findings get lost.
@@ -171,7 +193,7 @@ End every comment you post with `Implementer: <agent> (<model>)`. Write your own
 
 | `result` | Do |
 | --- | --- |
-| `posted`, `duplicate` | Read the comment it names, then go on |
+| `posted`, `duplicate` | Read the comment and run `status` to check which findings and decisions still apply. Do not post it again |
 | `stale` | Something changed, so do not act on the answer, even if it was posted. For the reason `outside_decision`, see One poster. Otherwise run `status` and write a new request. Stop after three in a row |
 | `invalid_output` | Send the same request once more. If it fails again, stop |
 | `unsafe_output` | Stop. Tell the user the `shapes`, and quote neither the answer nor the log. `chat_id` means that the answer names the chat that wrote it |
@@ -220,11 +242,16 @@ Before each push, of a fix and of a cleanup alike, compare everything it changes
 
 A rework changes the approach, or what was agreed, instead of fixing one more finding. It does not stop the flow: you propose it, the reviewer judges it, and you carry it out once you both agree.
 
+Throughout Rework, run `status <issue> --conditions-only` for the named Issue, from the proposal through each check before and after an edit and before a push. Use ordinary `status` for the pull request.
+
 1. **Propose.** Find out why findings keep coming, or why the fix goes against what was agreed. Choose the smallest change that settles it: undo an earlier fix, narrow the scope, move a part to another Issue, or change what the Issue asks for. Push nothing of it yet. Put it into the response to the findings, under 「見直しの案」: what changes, before and after, why, what is lost, and what becomes of each finding. A finding that waits for it is `not_applied`, which here is no dispute. For each changed term, name the Issue it stands in and the version you read, in both forms that one `status` of that Issue gives as you write the proposal: `target.issue_version`, and `target.issue_version_without_body`, which leaves the body out. If it is not clear which Issue that is, name none and edit none later; the final confirmation material says so. If you know the Issue and `status` gives no version for it, run it once more; when there is still none, propose no change of its terms: stop and report it.
 2. **Ask.** The next request carries the proposal ([references/request.md](references/request.md)). The review answers it under 「見直しの案への答え」. To agree is not to approve: the findings it concerns stay open until a later review has seen it carried out. If the review that agrees says `approved` all the same, that approval does not count: request another review once it is carried out, even when `next` is `cleanup`, `consistency`, or `final_confirmation`.
 3. **Agreed:** unless something stops the run, carry it out before any other step, also in a new session. See first what an interrupted run already did: its commit, the Issue, and the Issue it opened name the review that agreed.
    - The agreement holds only for what the reviewer saw. Check that with a new `status` of the pull request and one of the named Issue: before you start, once more right before each write to an Issue, the edit of the named one and the Issue you open, and right before the push. About the Issue, check three things, each on its own: whether it is the same, by `target.issue_version`; whether work on it may go on, by its state; and what a new comment on it means, which you read yourself. The same version does not mean that you may go on.
    - Find the very review that says 「合意」. It has to be the newest one, and about what is there now: `review.latest.event` names its comment, `review.for_current_head` is true, `review.merge_base_sha` is `target.merge_base_sha`, and not null, because a change of the base branch can bring changes into the pull request that the reviewer did not see, and `review.unverified_answers` is empty, because a later answer that cannot be placed may have said something else. For a consistency check these are `consistency.record.event`, `consistency.valid`, which covers the base too, and `consistency.unverified_answers`, which has to be empty. The other values alone show nothing: a later review makes them true again without agreeing to anything.
+   - After your own edit of a formally linked Issue, including on resuming, its new version puts the answer itself in `unverified_answers`. To finish this rework only, allow that one entry if `review.rework_basis` shows that the helper verified the post before the edit. Its `event` must name the very answer that says 「合意」. Match `issue`, `issue_version` and `issue_version_without_body` to the proposal. For agreement in a consistency check, require `consistency.rework_basis` for that answer and `review.rework_basis` for the same code review it checked, each matching the proposal and the sole entry on its side.
+   - If that consistency check explicitly agreed but also said `approved`, the edit invalidates its approval. With both proofs above, you may finish the agreed work even when `consistency.valid` is false, only if `consistency.reason` is `review_basis_unverified` and the `head_sha` and `base_sha` of `consistency.record` still match the known `target.head_sha` and `target.base_sha`. Never count that approval.
+   - All other checks still apply, including the head and base, the comments and the proof below from the body and its edit history. A record of posting alone proves neither agreement nor who edited the Issue. If any proof is missing, or there is another unverified answer, do not continue the rework. Review the changed terms afresh before counting any approval.
    - Otherwise, after another push for example, the agreement no longer holds. Edit no Issue, open none, and push nothing of it, not even on top of that push. Do what `next` says. The next request carries the proposal again if it is still needed, and only the new answer counts.
    - If the terms in the Issue, or a decision about them, changed since the version you named, other than by such a run, edit nothing and propose again from what holds now: the reviewer agreed to something else. They changed when the `status` of the named Issue gives another `target.issue_version` than the one you named: its title, its body, a plan on it, or a decision of the user recorded on it is no longer the same, also when no comment was added.
    - When that `status` gives no version, because `target.issue_version` is `null`, as when the comments could not be read to the end, or because it fails, the agreement is not known to hold. Run it once more. When there is still no version, edit no Issue, open none, push nothing of it, and stop and report it.
@@ -321,11 +348,15 @@ When a choice comes up on the way, such as how to fix a finding, find out before
 
 ## Stop
 
+Keep each unresolved reason separate. A valid answer in one workflow does not discharge a missing mandatory refusal in another. A later required check invalidates an earlier approval even when it passes or is withdrawn. Keep the result and verified SHA, then request the affected reviews again. A pending consistency decision also prevents using later resolutions and final material.
+
+After explicit permission to resume a blocked consistency check, use the latest `request.consistency` in that workflow. If the code approval lost its proof, first use `request.code.resumable_workflow_id` for the new code review in that workflow. Copy `request.resume_from` from the stop the user chose into the request header as `resume_from`. Check the original stop and all other reasons again. If the stop changed, obtain a fresh decision. Never apply this retry to `needs_user_decision`.
+
 Stop on any of the conditions above, when a decision belongs to the user, or after 30 reviews, code and consistency together, in one invocation. Report the state, the reason, what the user needs to decide, and that `/dev-cycle <target>` resumes from the GitHub records.
 
 Open that report with what the user has to decide or do and what you recommend, and close it with one short question. Do not explain the choices twice, and do not ask the user for anything you can check yourself. In a dedicated session, when the stop waits for a request that has a record, ask nothing: close with the link to the request, which the session that started it puts to the user (Who asks).
 
-When the user answers a consistency review that ended in `needs_user_decision`, post the decision as a comment, then request the check again. In a dedicated session, post a required request record for that decision first, of version 1; the result that the session that started it records is that comment. A review that ended in `blocked` may resume its workflow only when the user says so.
+For `consistency_needs_user_decision`, use the ordinary required request on the pull request ([references/user-request.md](references/user-request.md)). In a dedicated session, post a required request record for that decision first, of version 1. The starting session records the result. In one session, post the same request and record the result here. Even after the answer is recorded, the current formats cannot tie it to a particular consistency check. Explain this limitation and stop. Do not infer a link or repeat the question. A review that ended in `blocked` may resume its workflow only when the user says so.
 
 ## Boundaries
 

@@ -3,8 +3,9 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { isIssueNumber, isIssueVersion, parseMarkers, parseStatusList, statedMergeBase } from "./markers.mjs";
-import { KINDS, postedRequestId, requestId } from "./request.mjs";
+import { stopFingerprint } from "./delivery.mjs";
+import { isIssueNumber, isIssueVersion, markersIn, parseMarkers, parseStatusList, requestText, statedMergeBase, withoutFences } from "./markers.mjs";
+import { KINDS, requestFooter, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
 
 export const SCHEMA = "coding-agent-bridge/status:v1";
@@ -90,7 +91,7 @@ function isReport(markers) {
 
 // Whether a post is read as one without a record: it holds none, or only
 // report records that make no report.
-function withoutRecord(markers) {
+export function withoutRecord(markers) {
   return markers.every((marker) => marker.type === REPORT) && !isReport(markers);
 }
 
@@ -104,11 +105,13 @@ function withoutRecord(markers) {
 // helper checked against the request before posting it. Requests made before
 // outside decisions, or merge bases, were part of them say nothing about
 // those, so their answers are read as they were then.
-function possibleRequestIds(snapshot, marker, before, body) {
+function possibleRequestIds(snapshot, marker, before, reviewBasis, reviewedFrom, { priorTargets = [], alternateBase } = {}) {
   const kind = KIND_OF_RECORD[marker.type];
   const workflows = kind === "code" ? [marker.data.workflow_id, "new"] : [marker.data.workflow_id];
-  const mergeBase = kind === "code" ? statedMergeBase(body, marker.data.head_sha) : null;
-  return workflows.flatMap((workflow) => {
+  const mergeBases = kind === "code"
+    ? [...new Set([reviewedFrom, alternateBase].filter(Boolean))]
+    : [null];
+  const idsFor = (responds_to) => workflows.flatMap((workflow) => {
     const fields = {
       repository: snapshot.repository,
       number: snapshot.number,
@@ -116,26 +119,69 @@ function possibleRequestIds(snapshot, marker, before, body) {
       head_sha: marker.data.head_sha,
       base_sha: kind === "consistency" ? marker.data.base_sha : null,
       workflow_id: workflow,
-      responds_to: before.responds_to,
+      responds_to,
     };
-    const ids = [requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
-    if (kind === "consistency") {
-      return [requestId({ ...fields, outside_decision: before.outside_decision, previous_review: before.previous_check }), ...ids];
-    }
-    return mergeBase === null ? ids : [requestId({ ...fields, outside_decision: before.outside_decision, merge_base_sha: mergeBase, previous_review: before.previous_review }), ...ids];
+    const stop = before.stop;
+    const resumesCheck = kind === "consistency" && stop && stop.head === fields.head_sha && stop.base === fields.base_sha;
+    const ids = mergeBases.flatMap((merge_base_sha) => {
+      const request = { ...fields, review_basis: reviewBasis, outside_decision: before.outside_decision,
+        merge_base_sha, previous_review: kind === "code" ? before.previous_review : before.previous_check };
+      // A check on the blocked version must identify its actual stop.
+      // An older ID naming only the latest delivery cannot prove this.
+      if (resumesCheck) return [requestId({ ...request, resume_from: stop.fingerprint })];
+      // A code review may be needed to restore the preceding approval.
+      const candidates = [requestId(request)];
+      if (kind === "code" && stop) candidates.push(requestId({ ...request, resume_from: stop.fingerprint }));
+      return candidates;
+    });
+    return reviewBasis || resumesCheck ? ids : [...ids, requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
   });
+  return [before.responds_to, ...priorTargets].flatMap(idsFor);
 }
 
 // Reads every post in time order. A record is used only when its post is
 // trusted, holds exactly one record, and that record is known and well formed.
 // Everything else is reported in `diagnostics`.
-function readRecords(snapshot) {
+// Only share the parsed history for this particular GitHub read. A later
+// read has its own snapshot, including fresh permissions and edited bodies.
+const histories = new WeakMap();
+export function readRecords(snapshot, posts) {
+  if (!histories.has(snapshot)) histories.set(snapshot, parseHistory(snapshot, posts));
+  return histories.get(snapshot);
+}
+
+export function parsePosts(snapshot) {
+  return [...snapshot.events].sort(byTime).map((event) => {
+    const reasons = distrust(event, snapshot.permissions);
+    const body = event.kind === "issue_comment" ? String(event.body ?? "").replace(/\r\n?/g, "\n") : "";
+    const plain = withoutFences(body);
+    const markers = markersIn(plain);
+    const footer = requestFooter(body, plain, event.edited !== false);
+    // Only an intact single answer can use a positive delivery match.
+    // Displaced answers are classified below by matching the request ID.
+    const kind = !reasons.length && markers.length === 1 && markers[0].valid ? KIND_OF_RECORD[markers[0].type] : null;
+    return { event, reasons, body, plain, markers, footer, kind };
+  });
+}
+
+function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   const diagnostics = [];
   const records = [];
   // Answers the helper posted whose request is not the one the records before
   // them give. They are not used, but they were decisions all the same.
   const unverified = [];
   const answered = new Set();
+  const lastReview = new Map();
+  const lostReplies = new Set();
+  const footers = new Map();
+  // Capture the replies available before each review. A later follow-up
+  // cannot change the proof for an earlier resolution.
+  const repliesAt = new Map();
+  const sentIds = new Set();
+  const untrustedQuestions = new Map();
+  const displaced = new Map();
+  const priorTargets = [];
+  let sinceTarget = 0;
   // Every trusted post that decides something, and whether the helper posted
   // it. Only the helper adds the line with the identifier of a request.
   const decisions = [];
@@ -145,20 +191,45 @@ function readRecords(snapshot) {
   // of each kind there is. A final confirmation report is nothing to respond
   // to: it is written for the user, and says nothing to the reviewer.
   const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
-  const events = [...snapshot.events].sort(byTime).map((event) => {
-    const reasons = distrust(event, snapshot.permissions);
-    const markers = event.kind === "issue_comment" ? parseMarkers(event.body) : [];
-    const before = { ...basis };
+  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence, measurements }) => {
+    footers.set(event.id, footer);
+    // Use the very same scope to place a helper answer and to assess its approval.
+    const scopeOf = (marker) => marker.type === "review" ? statedMergeBase(footer.body, marker.data.head_sha) : null;
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
-    const posted = decides ? postedRequestId(event.body) : null;
+    // An edited ID can prevent a duplicate send. A bare ID pasted into a
+    // new comment is not evidence of a post.
+    if (footer.id && (decides || footer.basis || event.edited !== false)) sentIds.add(footer.id);
+    // A rejected question cannot authorize an answer, but may be its target.
+    // Only an intact unedited question can rule out a different subject.
+    if (!reasons.includes("bot") && (reasons.length || markers.length !== 1 || !markers[0].valid)) {
+      for (const { type, data, valid } of markers) {
+        if (type !== "user-request" || data.state?.trim() !== "waiting") continue;
+        const id = data.request_id?.trim();
+        const lost = untrustedQuestions.get(id) ?? [];
+        const scope = markers.length === 1 && event.edited === false ? requestScope(data, body, plain) : {};
+        // A malformed field cannot rule out a candidate by itself. The full
+        // target still identifies a later, correctly formatted copy.
+        if (!valid) delete scope.subject;
+        lost.push({ event: event.id, ...scope });
+        untrustedQuestions.set(id, lost);
+      }
+    }
+    const before = { ...basis };
+    const posted = decides ? footer.id : null;
     if (reasons.length === 0 && !isReport(markers)) {
       if (!decides) {
+        // A PR comment can arrive between the last check and POST.
+        // Retain earlier targets only to identify a superseded answer.
+        sinceTarget = priorTargets.push(basis.responds_to);
         basis.responds_to = event.id;
       } else if (posted === null) {
         // Also when the record is malformed: a request written before it
         // did not know about it.
         basis.outside_decision = event.id;
       }
+    } else if (!decides && !isReport(markers) && reasons.some((reason) => reason === "no_push_permission" || EDIT_REASONS.includes(reason))) {
+      // An edit or loss of permission can hide the post a request answered.
+      priorTargets.push(event.id);
     }
     // A review asked for after another one of its kind is another request,
     // also when nothing else changed: the base branch may have gone back
@@ -186,6 +257,42 @@ function readRecords(snapshot) {
       summary.review_state = event.review_state;
       summary.commit_id = event.commit_id;
     }
+    // Negative evidence only. Even when edits break a finding list or add
+    // another record, an original request ID can identify the PR and kind.
+    // Never use these extra candidates to accept a decision.
+    if (reasons.length && !reasons.includes("bot")) {
+      for (const { type, data } of markers) {
+        if (type !== "followup") continue;
+        const workflow = data.workflow_id?.trim();
+        const prior = lastReview.get(workflow)?.data;
+        if (!prior) continue;
+        // An edited SHA cannot rule out a reply to an open finding in this workflow.
+        const replies = parseStatusList(data.finding_statuses ?? "none");
+        const overlap = event.edited !== false && parseStatusList(prior.finding_statuses)
+          .some(({ id, status }) => status === "open" && replies.some((reply) => reply.id === id));
+        if (prior.head_sha === data.reviewed_head_sha || overlap) lostReplies.add(workflow);
+      }
+    }
+    // Damaged delimiters can reserve a request, never approve it. Still
+    // require an unquoted opening line outside fenced and indented examples.
+    const fragment = event.edited === true && /^<!--[ \t]*coding-agent-(?:consistency-)?review:v\d+[ \t]*$/m.test(plain);
+    if ((decides || fragment) && reasons.length > 0) {
+      const { id } = footer;
+      if (id !== null && !answered.has(id)) {
+        const alternateBase = event.edited === false ? null : snapshot.merge_base_sha;
+        // Older request formats do not bind a review basis.
+        const candidates = footer.basis ? priorTargets : priorTargets.slice(sinceTarget);
+        const matches = markers.filter((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
+          possibleRequestIds(snapshot, marker, before, footer.basis, scopeOf(marker), { priorTargets: candidates, alternateBase }).includes(id));
+        if (matches.length) {
+          const kinds = new Set(matches.map((marker) => KIND_OF_RECORD[marker.type]));
+          displaced.set(event.id, kinds.size === 1 ? KIND_OF_RECORD[matches[0].type] : null);
+        }
+        // An edit can change even the head used to compute this ID.
+        // A later answer to that exact ID cannot replace the earlier post.
+        if (matches.length || event.edited === true) answered.add(id);
+      }
+    }
     if (markers.length > 1) {
       diagnostics.push({ event: event.id, problem: "multiple_records" });
     } else if (markers.length === 1) {
@@ -206,24 +313,59 @@ function readRecords(snapshot) {
         // before the answer, the answer was written without it and must not
         // become the latest decision: it is not used, and the post stays
         // unanswered.
+        const reviewedFrom = scopeOf(marker);
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
-        } else if (posted !== null && !possibleRequestIds(snapshot, marker, before, event.body).includes(posted)) {
+        } else if (posted !== null && (lostFirst || !possibleRequestIds(snapshot, marker, before, footer.basis, reviewedFrom).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
+          // Keep the head for identifying a lost reply, but no event
+          // that could make a subsequent reply count toward an agreement.
+          lastReview.set(marker.data.workflow_id, { data: marker.data });
           unverified.push({ type: marker.type, data: marker.data, event });
         } else {
-          if (posted !== null) {
-            answered.add(posted);
-          }
+          if (posted !== null) answered.add(posted);
           summary.used = true;
-          records.push({ type: marker.type, data: marker.data, event, request_id: posted });
+          const record = { type: marker.type, data: marker.data, event, request_id: posted };
+          // Only the accepted check changes the stop. Repeated deliveries
+          // advance previous_check above, never the source of a resumption.
+          if (marker.type === "consistency-review") {
+            basis.stop = marker.data.decision === "blocked"
+              ? { head: marker.data.head_sha, base: marker.data.base_sha, fingerprint: stopFingerprint(event) } : null;
+          }
+          if (marker.type === "revision-request") basis.stop = null;
+          if (marker.type === "review") record.reviewedFrom = reviewedFrom;
+          if (posted) record.carried = footer.carried;
+          if (decides) {
+            // A missing reply affects the review that followed it. A fresh
+            // review can resolve the finding again, even on another machine.
+            if (lostReplies.delete(marker.data.workflow_id)) lostEvidence = true;
+            lastReview.set(marker.data.workflow_id, record);
+            if (basis.replies) repliesAt.set(event.id, basis.replies);
+          }
+          if (marker.type === "followup") {
+            const source = lastReview.get(marker.data.workflow_id);
+            if (source?.event && source.data.head_sha === marker.data.reviewed_head_sha) record.replyTo = source.event.id;
+            // Bind the actual reply, not an inferred link to an older
+            // review that a later independent decision may supersede.
+            basis.replies = digest([basis.replies, event.id, event.author, event.created_at, body]);
+          }
+          if (marker.type === "user-request") {
+            const { data } = marker;
+            if (data.state === "waiting") {
+              Object.assign(record, requestScope(data, body, plain));
+            } else {
+              record.subject = requestSubject(data);
+              record.lost = untrustedQuestions.get(data.request_id)?.filter(({ subject }) => !subject || subject === record.subject);
+            }
+          }
+          records.push(record);
         }
       }
     }
     if (reasons.length === 0 && decides) {
       decisions.push({ event: event.id, by_helper: posted !== null, used: summary.used });
     }
-    return { event, summary, markers };
+    return { event, summary, markers, lostEvidence, measurements };
   });
   if (snapshot.events_truncated) {
     diagnostics.push({ problem: "events_truncated" });
@@ -231,13 +373,35 @@ function readRecords(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  return { events, records, diagnostics, decisions, basis, unverified };
+  const history = { events, records, diagnostics, decisions, basis, unverified, displaced, sentIds, footers, repliesAt };
+  // The accepted answers determine the Issue version as they are matched.
+  // On a PR, keep their diagnostics separate until workflow selection.
+  if (snapshot.issue) {
+    history.questions = issueQuestions(snapshot, records, events, diagnostics);
+  } else if (snapshot.pr) {
+    history.questionDiagnostics = [];
+    history.questions = userRequestStates(records.filter(({ type }) => type === "user-request"), history.questionDiagnostics, snapshot.pr.head_sha, events);
+    history.cleanup = currentCleanup(snapshot, records);
+  }
+  return history;
+}
+
+// Map a superseding event to its review kind. Never use this for approval.
+export function displacedAnswers(snapshot) {
+  return readRecords(snapshot).displaced;
 }
 
 // The records the status is decided from, oldest first: one per trusted post
 // that holds exactly one well-formed record.
 export function usedRecords(snapshot) {
   return readRecords(snapshot).records;
+}
+
+// Include trusted answers whose requests no longer match history. A later
+// unconfirmed resolution cannot bury their findings.
+export function reviewHistory(snapshot, type) {
+  const { records, unverified } = readRecords(snapshot);
+  return [...records, ...unverified].filter((item) => item.type === type).sort((a, b) => byTime(b.event, a.event));
 }
 
 // The answer that was posted for a request, or null. When a request was
@@ -253,8 +417,8 @@ const EDIT_REASONS = ["edited", "edit_status_unknown"];
 // take one of these.
 export function knownWorkflowIds(snapshot) {
   const ids = new Set();
-  for (const event of snapshot.events) {
-    for (const marker of parseMarkers(event.body)) {
+  for (const { markers } of readRecords(snapshot).events) {
+    for (const marker of markers) {
       if (typeof marker.data.workflow_id === "string") {
         ids.add(marker.data.workflow_id);
       }
@@ -523,9 +687,11 @@ function blockingFormalReview(later, head) {
     .at(-1) ?? null;
 }
 
-// Whether this round's cleanup is done. `compare` lists the SHAs whose place
-// in the history of the head still has to be looked up.
-function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
+// Only a cleanup after the latest revision request belongs to this round.
+// Find the one commit, if any, to compare before deciding the PR state.
+function currentCleanup(snapshot, records) {
+  const boundary = records.findLast(({ type }) => type === "revision-request") ?? null;
+  const cleanupRecord = records.findLast((record) => record.type === "cleanup" && (!boundary || after(record, boundary))) ?? null;
   const head = snapshot.pr.head_sha;
   const paths = snapshot.files.paths;
   const docsOnly = paths.length > 0 && snapshot.files.complete === true && paths.every(isDocument);
@@ -537,7 +703,7 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
     pending_items: [],
     round_started_by: boundary ? boundary.event.id : null,
   };
-  const compare = [];
+  let compare = null;
   if (cleanupRecord) {
     cleanup.pending_items = parseStatusList(cleanupRecord.data.cleanup_items)
       .filter((item) => item.status === "deferred" || item.status === "needs_decision" || item.status === "blocked");
@@ -548,21 +714,20 @@ function cleanupState(snapshot, cleanupRecord, boundary, ancestry) {
     cleanup.reason = "no_record";
   } else if (cleanupRecord.data.status === "blocked") {
     cleanup.reason = "blocked";
+  } else if (cleanupRecord.data.after_head_sha === head) {
+    cleanup.done = true;
   } else {
-    const sha = cleanupRecord.data.after_head_sha;
-    const relation = sha === head ? "identical" : ancestry[sha];
-    if (relation === undefined) {
-      compare.push(sha);
-      cleanup.reason = "history_not_checked";
-    } else if (relation === "identical" || relation === "ahead") {
-      cleanup.done = true;
-    } else if (relation === "unknown") {
-      cleanup.reason = "history_unverified";
-    } else {
-      cleanup.reason = "not_in_current_history";
-    }
+    compare = cleanupRecord.data.after_head_sha;
   }
-  return { cleanup, compare };
+  return { boundary, cleanupRecord, cleanup, compare };
+}
+
+function cleanupState({ cleanup, compare }, ancestry) {
+  if (!compare) return cleanup;
+  const relation = ancestry[compare];
+  if (relation === "identical" || relation === "ahead") return { ...cleanup, done: true };
+  const reason = relation === undefined ? "history_not_checked" : relation === "unknown" ? "history_unverified" : "not_in_current_history";
+  return { ...cleanup, reason };
 }
 
 // The consistency check by the project chat is valid only for this head and
@@ -614,6 +779,14 @@ function consistencyState(snapshot, reviews, followups, unverified, boundary) {
 // A request that still waits for an answer, or for the rest of one.
 const WAITING = ["waiting", "partial"];
 
+export function requestStops(requests, unresolved) {
+  const reasons = [];
+  if (unresolved.length) reasons.push("user_request_ambiguous");
+  if (requests.some((item) => item.blocking && WAITING.includes(item.state))) reasons.push("user_request_waiting");
+  if (requests.some((item) => item.blocking && item.state === "declined")) reasons.push("user_request_declined");
+  return reasons;
+}
+
 // The things a request asks the user to check, or a result speaks of, as
 // [{ id, status }]. A record of version 1 names none.
 const checksOf = ({ data }) => parseStatusList(data.checks ?? "none");
@@ -651,96 +824,261 @@ function verifiedBy({ request, result, checked }, head) {
   return answered ? [entry(null, null, result)] : [];
 }
 
-// Requests to the user. A result is a later record with the same request id
-// that repeats what was asked: a result about something else answers
-// nothing. The head may have moved on since, which `head_moved_since_result`
-// and `verified` show and which stops nothing. While an answer leaves out
-// something the request names, the request is `partial`, and goes on waiting
-// for the rest. `head` is null on an Issue.
-function userRequestStates(requestRecords, diagnostics, head = null) {
-  const subject = (record) => [record.data.workflow_id, record.data.required, ...record.data.items.split(",").sort(), ...checksOf(record).map(({ id }) => id).sort()].join(" ");
-  const requests = new Map();
-  for (const record of requestRecords) {
-    const id = record.data.request_id;
-    if (record.data.state === "waiting") {
-      if (requests.has(id)) {
-        diagnostics.push({ event: record.event.id, problem: "repeated_user_request" });
-      } else {
-        requests.set(id, { request: record, result: null, checked: new Map() });
-      }
-    } else if (!requests.has(id)) {
-      diagnostics.push({ event: record.event.id, problem: "user_request_result_without_request" });
-    } else if (subject(record) !== subject(requests.get(id).request)) {
-      diagnostics.push({ event: record.event.id, problem: "user_request_result_mismatch" });
+// These fields are repeated by the answer, even after a change of head.
+function requestSubject(data) {
+  return JSON.stringify([data.workflow_id, data.required, data.items?.split(",").sort(), checksOf({ data }).map(({ id }) => id).sort()]);
+}
+
+function requestScope(data, body, plain) {
+  const subject = requestSubject(data);
+  return { subject, target: JSON.stringify([subject, data.head_sha, requestText(body, plain)]) };
+}
+
+// Only exact targets share evidence. Copies keep the original measurement
+// object, so a second reference to the same source is still a single source.
+function recordChecks(entry, peers, record, changedChecks) {
+  const checks = checksOf(record);
+  if (record.data.state !== "answered" || !checks.length) return false;
+  const prior = new Map();
+  for (const other of peers) {
+    if (other === entry) continue;
+    for (const [id, source] of other.checked) {
+      prior.set(id, prior.has(id) && prior.get(id) !== source ? null : source);
+    }
+  }
+  // Only a correction can inherit omitted checks. Never splice together
+  // unrelated partial answers to claim that a request is complete.
+  const unique = [...prior].filter(([, source]) => source);
+  if (!entry.checked.size && peers.some((other) => other.ambiguous && after(entry.request, other.ambiguous) &&
+      unique.every(([id, source]) => other.checked.get(id) === source))) entry.checked = new Map(unique);
+  let replay = !entry.result || entry.result.data.state === "answered";
+  for (const { id, status } of checks) {
+    const source = entry.checked.get(id) ?? prior.get(id);
+    // Conflicting origins leave the check open and require fresh review.
+    if (status === "not_checked" && (entry.result || source !== null)) continue;
+    const sha = record.data.verified_sha;
+    if (source?.status === status && sha !== "unknown" && source.record.data.verified_sha === sha) {
+      entry.checked.set(id, source);
     } else {
-      const entry = requests.get(id);
-      entry.result = record;
-      for (const { id: check, status } of checksOf(record).filter((item) => item.status !== "not_checked")) {
-        entry.checked.set(check, { status, record });
+      if (source !== undefined) changedChecks.add(record.event.id);
+      if (status !== "not_checked") entry.checked.set(id, { status, record });
+      replay = false;
+    }
+  }
+  return replay;
+}
+
+// A malformed entry supplies no answer. Only a later accepted post for
+// the same request can correct it. Allow separator padding in this lookup.
+function corrected(data, event, entry) {
+  if (!entry || entry.request.subject !== requestSubject({
+    ...data,
+    checks: data.checks?.replace(/[ \t]*,[ \t]*/g, ","),
+    items: data.items?.replace(/[ \t]*,[ \t]*/g, ","),
+  })) return false;
+  return data.state?.trim() === "waiting" ? after(entry.request, { event }) :
+    entry.result && after({ event }, entry.request) && after(entry.result, { event });
+}
+
+// Match replies by ID and subject before comparing measurements. A change
+// of posting head alone is harmless. On an Issue there is no head.
+function userRequestStates(requestRecords, diagnostics, head, events, accepted) {
+  const requests = new Map();
+  const targets = new Map();
+  const unmatched = [];
+  let lastFailure = null;
+  const changedChecks = new Set();
+  for (const record of requestRecords) {
+    // A PR answer can name a different commit, never an Issue version.
+    if (head !== null && isIssueVersion(record.data.head_sha)) {
+      diagnostics.push({ event: record.event.id, problem: "not_a_pull_request_sha", record: record.type });
+      events.find(({ event }) => event === record.event).summary.used = false;
+      continue;
+    }
+    const id = record.data.request_id;
+    const first = requests.get(id);
+    const ambiguous = record.lost?.some(({ target }) => !target || target !== first?.request.target);
+    if (record.data.state === "waiting") {
+      if (first) {
+        const diagnostic = { event: record.event.id, problem: "repeated_user_request" };
+        diagnostics.push(diagnostic);
+        if (record.target !== first.request.target) {
+          diagnostic.conflicts_with = first.request.event.id;
+          first.collisions.push({ diagnostic, record });
+          if (record.subject === first.request.subject) first.ambiguous ??= record;
+        }
+      } else {
+        const entry = { request: record, result: null, outcome: null, checked: new Map(), collisions: [] };
+        requests.set(id, entry);
+        if (!targets.has(record.target)) targets.set(record.target, []);
+        targets.get(record.target).push(entry);
+        accepted?.(record);
+      }
+    } else if (!first || ambiguous || first.ambiguous || record.subject !== first.request.subject) {
+      const diagnostic = { event: record.event.id, problem: first ? "user_request_result_mismatch" : "user_request_result_without_request" };
+      diagnostics.push(diagnostic);
+      // Only requests already present at the time of this answer compete.
+      const matches = first?.collisions.filter((other) => other.record.subject === record.subject) ?? [];
+      unmatched.push({ first, record, diagnostic, ambiguous, matches });
+    } else {
+      // A replay can supply the last missing item. End the required wait
+      // at that reply without counting the same measurements as a new
+      // decision or letting later deliveries move the end of the wait.
+      const previous = first.checked.size;
+      const replay = recordChecks(first, targets.get(first.request.target), record, changedChecks);
+      first.result = record;
+      if (!replay || first.checked.size > previous) first.settled = record;
+      if (!replay) {
+        first.outcome = record;
+        if ([...first.checked.values()].some((item) => item.record === record && item.status === "failed")) lastFailure = record;
+        accepted?.(record, first.checked);
       }
     }
   }
-  return [...requests.values()].map((entry) => {
-    const { request, result, checked } = entry;
+  const unresolved = [];
+  const missing = [];
+  const failures = [];
+  const optional = [];
+  const waits = new Map();
+  // A reply accepted before a later collision remains attributable.
+  const corrections = (target, since) => targets.get(target)?.filter(({ request, ambiguous, result }) =>
+    (!ambiguous || result) && after(request, since)) ?? [];
+  for (const first of requests.values()) for (const { record, diagnostic } of first.collisions) {
+    // A resend can arrive after the correction. Keep every post for
+    // diagnostics, but look for corrections from the first copy onward.
+    first.corrections ??= new Map();
+    if (!first.corrections.has(record.target)) first.corrections.set(record.target, corrections(record.target, record));
+    // A later copy cannot undo the handoff of the outstanding work.
+    const [second] = first.corrections.get(record.target);
+    const required = record.data.required === "yes" || first.request.data.required === "yes";
+    if (!required) optional.push(record.event.id);
+    if (!second) {
+      if (required) unresolved.push(record.event.id);
+      continue;
+    }
+    diagnostic.corrected_by = second.request.data.request_id;
+    if (record.data.required === "yes" && after(second.request, record)) waits.set(record.event.id, second.request.event.id);
+    if (record.subject === first.request.subject) {
+      first.reissue ??= corrections(first.request.target, first.ambiguous)[0];
+      if (first.reissue) diagnostic.reissued_as = first.reissue.request.data.request_id;
+    }
+  }
+  for (const { first, record, diagnostic, ambiguous, matches } of unmatched) {
+    const { data, subject, event } = record;
+    const original = first?.request.subject === subject;
+    const failed = checksOf(record).filter(({ status }) => status === "failed");
+    if (failed.length) {
+      failures.push(event.id);
+      if (!lastFailure || after(record, lastFailure)) lastFailure = record;
+      diagnostic.failed = failed.map(({ id }) => ({ check: id, verified_sha: data.verified_sha }));
+    }
+    // A later answer can correct one distinct target. Matching results on
+    // different operations still cannot tell us which one this reply meant.
+    const target = matches[0]?.record.target;
+    const replacements = first?.corrections?.get(target);
+    if (!ambiguous && !original && replacements?.length === 1 && replacements[0].result && after(replacements[0].result, record) &&
+        matches.every((item) => item.record.target === target)) continue;
+    if (matches.length || ambiguous || (!first && data.required === "yes" && data.state === "declined")) {
+      diagnostic.candidates = [
+        ...(original ? [first.request.event.id] : []),
+        ...matches.map((other) => other.record.event.id),
+        ...(record.lost ?? []).map((other) => other.event),
+      ];
+      if (data.required === "yes" || (diagnostic.candidates.length > 1 && !failed.length && data.state === "answered")) unresolved.push(event.id);
+    } else if (data.required === "yes" && (!first || data.state === "declined" || first.request.data.workflow_id === data.workflow_id)) {
+      // A valid answer in another workflow cannot discharge a lost refusal.
+      missing.push(event.id);
+    }
+  }
+  for (const { summary, markers, event } of events) {
+    if (!summary.trusted || summary.used) continue;
+    if (markers.some(({ type, data }) => type === "user-request" && !corrected(data, event, requests.get(data.request_id)))) missing.push(event.id);
+  }
+  // Keep prior results, including partial failures. A reissue transfers
+  // only the outstanding work, never a refusal.
+  const states = [];
+  const effective = [];
+  for (const entry of requests.values()) {
+    const { request, result, checked, outcome, reissue } = entry;
+    const required = request.data.required === "yes";
     const recorded = result ? result.data.state : "waiting";
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
-    const required = request.data.required === "yes";
-    return {
+    // A replacement takes over the wait. Hiding the original request
+    // must not validate resolutions posted before that handoff.
+    if (required) waits.set(request.event.id, WAITING.includes(state) ? reissue?.request.event.id : entry.settled.event.id);
+    if (reissue && !result) continue;
+    const item = {
       request_id: request.data.request_id,
       workflow_id: request.data.workflow_id,
       head_sha: request.data.head_sha,
       items: request.data.items,
       required,
       state,
-      blocking: required && (WAITING.includes(state) || state === "declined"),
+      blocking: required && ((WAITING.includes(state) && !reissue) || state === "declined"),
       answer_kind: result?.data.answer_kind ?? null,
       verified: verifiedBy(entry, head),
       request_event: request.event.id,
-      ...recordedAt(result, head),
     };
-  });
+    const latest = { ...item, ...recordedAt(result, head) };
+    states.push(latest);
+    if (outcome || !result) effective.push(outcome === result ? latest : { ...item, ...recordedAt(outcome, head) });
+    else if (!required) optional.push(request.event.id);
+  }
+  const failedAfter = (event) => lastFailure && byTime(lastFailure.event, event) > 0;
+  return { states, effective, unresolved, missing, failures, optional, failedAfter, waits, changedChecks };
 }
 
 // Counts, per finding, how many times in a row the sequence "review keeps it
 // open, follow-up answers not_applied, review keeps it open" has completed.
 // This is the shape of the history only; whether the reasons were the same is
 // for the agents to judge.
-function disputeRounds(workflow) {
-  const rounds = new Map();
-  const state = new Map();
-  const entries = [
-    ...workflow.reviews.map((record) => ({ kind: "review", record })),
-    ...workflow.followups.map((record) => ({ kind: "followup", record })),
-  ].sort((a, b) => byTime(a.record.event, b.record.event));
-  for (const { kind, record } of entries) {
-    for (const { id, status } of parseStatusList(record.data.finding_statuses)) {
-      const previous = state.get(id) ?? { open: false, answer: null };
-      if (kind === "followup") {
-        state.set(id, { ...previous, answer: status });
+function disputeRounds({ reviews, followups }, workflowId, verifiedEvents) {
+  const workflows = new Map();
+  const byEvent = new Map();
+  const entries = [...reviews, ...followups].sort((a, b) => byTime(a.event, b.event));
+  for (const { type, data, event, request_id, carried, replyTo } of entries) {
+    const open = workflows.get(data.workflow_id) ?? new Map();
+    workflows.set(data.workflow_id, open);
+    const verified = verifiedEvents?.has(event.id);
+    if (verified && request_id) {
+      // Move the dispute and any pending answer only from the exact open
+      // finding named in the verified handoff, even when its ID changes.
+      for (const { id, event: source, from } of carried) {
+        const earlier = byEvent.get(source);
+        const prior = earlier?.get(from);
+        if (prior?.event !== source) continue;
+        earlier.delete(from);
+        open.set(id, prior);
+      }
+    }
+    if (type !== "followup") byEvent.set(event.id, open);
+    for (const { id, status } of parseStatusList(data.finding_statuses)) {
+      const prior = open.get(id);
+      if (type === "followup") {
+        if (prior) prior.answer = status;
+        if (prior && prior.event === replyTo) prior.followup = status;
       } else if (status === "open") {
-        if (previous.open && previous.answer === "not_applied") {
-          rounds.set(id, (rounds.get(id) ?? 0) + 1);
-        } else if (previous.answer !== null) {
-          rounds.set(id, 0);
-        }
-        state.set(id, { open: true, answer: null });
-      } else {
-        rounds.set(id, 0);
-        state.set(id, { open: false, answer: null });
+        let rounds = prior?.rounds ?? 0;
+        if (prior?.answer) rounds = prior.answer === "not_applied" ? rounds + 1 : 0;
+        open.set(id, { event: event.id, rounds });
+      } else if (!verifiedEvents || verified) {
+        // A finding stays in the map, even at zero rounds, until resolved.
+        open.delete(id);
       }
     }
   }
-  return rounds;
+  return workflows.get(workflowId) ?? new Map();
 }
 
 // How many of the newest reviews in a row asked for changes. An approval, a
 // review that could not go on, and the user's answer to a required request
 // start the count again; a question changes nothing. What follows from the
 // number is for the agents to decide.
-function changesRequestedInARow(reviews, lastDecided) {
+function changesRequestedInARow(reviews, lastDecided, verifiedEvents) {
   let count = 0;
   for (const record of [...reviews].reverse()) {
     const { decision } = record.data;
+    if (decision === "approved" && verifiedEvents && !verifiedEvents.has(record.event.id)) continue;
     if ((lastDecided && !after(record, lastDecided)) || !["changes_requested", "commented"].includes(decision)) {
       break;
     }
@@ -749,18 +1087,52 @@ function changesRequestedInARow(reviews, lastDecided) {
   return count;
 }
 
+function lastRequiredDecision(requests, records) {
+  const decided = requests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
+  return records.filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
+}
+
+// On a linked PR a trusted request for changes still counts, but approval
+// and resolution only reset the counts once the post has been verified.
+export function updateReviewCounters(snapshot, status, verifiedEvents) {
+  // As in reviewHistory, keep trusted findings even when an edit prevents
+  // matching a request. An old receipt cannot validate such a resolution.
+  const { records, unverified, questions } = readRecords(snapshot);
+  const history = [...records, ...unverified].sort((a, b) => byTime(a.event, b.event));
+  const of = (type) => history.filter((record) => record.type === type);
+  const placed = new Set(records.map((record) => record.event.id));
+  const confirmed = new Set([...verifiedEvents].filter((id) => placed.has(id)));
+  const lastDecided = lastRequiredDecision(questions.effective, of("user-request"));
+  const update = (side, type, workflowId) => {
+    const reviews = of(type);
+    const counted = reviews.filter((record) => placed.has(record.event.id) || record.data.decision === "changes_requested");
+    side.changes_requested_in_a_row = changesRequestedInARow(counted, lastDecided, confirmed);
+    const disputes = disputeRounds({ reviews, followups: of("followup") }, workflowId, confirmed);
+    for (const finding of side.findings) {
+      const prior = disputes.get(finding.id);
+      if (prior && finding.status !== "open") {
+        finding.status = "open";
+        finding.followup = prior.followup ?? null;
+      }
+      finding.unchanged_dispute_rounds = prior?.rounds ?? 0;
+    }
+  };
+  update(status.review, "review", status.review.workflow_id);
+  update(status.consistency, "consistency-review", status.consistency.record?.workflow_id);
+}
+
 // Findings of the latest review, with the implementer's latest answer.
 function findingStates({ workflow, latestReview, answer }) {
   if (!latestReview) {
     return [];
   }
-  const rounds = disputeRounds(workflow);
+  const disputes = disputeRounds(workflow, latestReview.data.workflow_id);
   const answers = new Map(answer ? parseStatusList(answer.data.finding_statuses).map((item) => [item.id, item.status]) : []);
   return parseStatusList(latestReview.data.finding_statuses).map((item) => ({
     id: item.id,
     status: item.status,
     followup: answers.get(item.id) ?? null,
-    unchanged_dispute_rounds: rounds.get(item.id) ?? 0,
+    unchanged_dispute_rounds: disputes.get(item.id)?.rounds ?? 0,
   }));
 }
 
@@ -792,7 +1164,7 @@ function finalReports(snapshot, reports, { latestReview, consistencyRecord, boun
 }
 
 // Conditions that stop the flow until the user acts.
-function stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests }) {
+function stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests, unresolved }) {
   const { latestReview, answer, answerIsCurrent } = selection;
   const stops = [];
   if (snapshot.events_truncated) {
@@ -811,16 +1183,18 @@ function stopReasons({ snapshot, selection, cleanupRecord, consistency, consiste
   if (cleanupRecord && cleanupRecord.data.status === "blocked") {
     stops.push("cleanup_blocked");
   }
-  if (consistency.valid && ["needs_user_decision", "blocked"].includes(consistencyRecord.data.decision)) {
-    stops.push(`consistency_${consistencyRecord.data.decision}`);
+  if (consistency.valid && consistencyRecord.data.decision === "blocked") {
+    stops.push("consistency_blocked");
   }
-  if (userRequests.some((request) => request.blocking && WAITING.includes(request.state))) {
-    stops.push("user_request_waiting");
+  // Neither v1 nor v2 identifies the check an answer belongs to. A later
+  // review, a push, or an answer in the same workflow cannot settle it.
+  const pending = reviewHistory(snapshot, "consistency-review")
+    .filter(({ data }) => data.decision === "needs_user_decision").reverse();
+  if (pending.length) {
+    consistency.pending_decisions = pending.map(({ event }) => event.id);
+    stops.push("consistency_needs_user_decision");
   }
-  if (userRequests.some((request) => request.blocking && request.state === "declined")) {
-    stops.push("user_request_declined");
-  }
-  return stops;
+  return stops.concat(requestStops(userRequests, unresolved));
 }
 
 // The state the records lead to when nothing stops the flow, with its reason.
@@ -908,12 +1282,13 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
   if (consistency.valid && consistencyRecord.data.decision === "approved") {
     return consistency.passed_over.length > 0 ? ["waiting_consistency", "passed_over_findings_answered"] : ["ready", "approved_cleaned_and_consistent"];
   }
-  return ["waiting_consistency", consistency.reason];
+  return ["waiting_consistency", consistency.reason ?? "consistency_decision_answered"];
 }
 
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {
   const head = snapshot.pr.head_sha;
-  const { events, records, diagnostics, decisions, basis, unverified: unplaced } = readRecords(snapshot);
+  const { events, records, diagnostics: initial, decisions, basis, unverified: unplaced, questions, questionDiagnostics, cleanup: round } = readRecords(snapshot);
+  const diagnostics = [...initial];
   const of = (type) => records.filter((record) => record.type === type);
   // Answers that cannot be placed and came after the record in effect.
   const unverifiedAfter = (type, record) => unplaced.filter((item) => item.type === type && (!record || after(item, record)));
@@ -929,7 +1304,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   // The merge base the latest code review says it was about, and whether
   // that is the whole diff there is now.
   const mergeBase = snapshot.merge_base_sha ?? null;
-  const reviewedFrom = latestReview ? statedMergeBase(latestReview.event.body, latestReview.data.head_sha) : null;
+  const reviewedFrom = latestReview?.reviewedFrom ?? null;
   const unverified = { code: unverifiedAfter("review", latestReview) };
   const approvalCovers = Boolean(latestReview && latestReview.data.head_sha === head && mergeBase && reviewedFrom === mergeBase && unverified.code.length === 0);
 
@@ -940,18 +1315,16 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     .filter(({ event, summary, markers }) => summary.trusted && withoutRecord(markers) && (!anchor || byTime(event, anchor.event) > 0));
   const blockingReview = blockingFormalReview(later, head);
 
-  // Cleanup. Only records after the user's latest revision request count.
-  const boundary = of("revision-request").at(-1) ?? null;
-  const cleanupRecord = of("cleanup").filter((record) => !boundary || after(record, boundary)).at(-1) ?? null;
-  const { cleanup, compare } = cleanupState(snapshot, cleanupRecord, boundary, ancestry);
+  const { boundary, cleanupRecord, compare } = round;
+  const cleanup = cleanupState(round, ancestry);
 
   const consistencyRecord = consistencyReviews.at(-1) ?? null;
   unverified.consistency = unverifiedAfter("consistency-review", consistencyRecord);
   const consistency = consistencyState(snapshot, consistencyReviews, of("followup"), unverified.consistency, boundary);
-  const userRequests = userRequestStates(of("user-request"), diagnostics, head);
+  diagnostics.push(...questionDiagnostics);
+  const { states: userRequests, unresolved } = questions;
   // The user's latest answer to a required request.
-  const decided = userRequests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
-  const lastDecided = of("user-request").filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
+  const lastDecided = lastRequiredDecision(questions.effective, of("user-request"));
   const closing = closingIssues(snapshot);
 
   const result = {
@@ -1008,7 +1381,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     return result;
   }
 
-  const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency, consistencyRecord, userRequests });
+  const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency: result.consistency, consistencyRecord, userRequests, unresolved });
+  if (stops.includes("consistency_blocked")) result.request.resume_from = basis.stop.fingerprint;
   const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified: unverified.code, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
   if (stops.length > 0) {
     result.state = "stopped";
@@ -1032,8 +1406,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
     // placed: what it raised is not known.
     result.ready_if_consistency_is_skipped = !consistencyRecord && consistency.passed_over.length === 0 && consistency.unverified_answers.length === 0;
   }
-  if (compare.length > 0) {
-    result.needs = { compare };
+  if (compare && ancestry[compare] === undefined) {
+    result.needs = { compare: [compare] };
   }
   return result;
 }
@@ -1043,17 +1417,11 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
 // (`coding-agent-issue-plan:v1`) and nothing else, by an author who can push
 // and is not a bot, so that nobody outside changes the version. An edited
 // plan stays in: its text changed, and so does the version.
-function planComments(snapshot) {
-  return [...snapshot.events]
-    .sort(byTime)
-    .filter((event) => {
-      if (event.kind !== "issue_comment" || event.author_type === "Bot" || !event.author || snapshot.permissions[event.author] !== true) {
-        return false;
-      }
-      const markers = parseMarkers(event.body);
-      return markers.length === 1 && markers[0].type === "issue-plan" && markers[0].valid;
-    })
-    .map((event) => ({ id: event.rest_id, body: event.body }));
+function planComments(snapshot, events) {
+  return events
+    .filter(({ event, markers }) => event.author_type !== "Bot" && event.author && snapshot.permissions[event.author] === true &&
+      markers.length === 1 && markers[0].type === "issue-plan" && markers[0].valid)
+    .map(({ event }) => ({ id: event.rest_id, body: event.body }));
 }
 
 const digest = (value) => `sha256:${createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex")}`;
@@ -1104,11 +1472,7 @@ function isMergedPart(pull) {
   return pull.state === "merged" && pull.scope === "partial" && pull.reasons.every((reason) => REASONS_A_MERGED_PART_MAY_HAVE.has(reason));
 }
 
-// The state of an Issue: whether it is open, its version, the pull requests
-// linked to it, and the requests to the user posted on it. The helper decides
-// neither the size nor the plan; that is for the Skill.
-export function computeIssueStatus(snapshot) {
-  const { events, records, diagnostics } = readRecords(snapshot);
+function issueQuestions(snapshot, records, events, diagnostics) {
   const unused = (record, problem) => {
     diagnostics.push({ event: record.event.id, problem, record: record.type });
     events.find(({ event }) => event.id === record.event.id).summary.used = false;
@@ -1127,53 +1491,43 @@ export function computeIssueStatus(snapshot) {
       unused(record, "record_not_for_issue");
     }
   }
-  const requestStates = userRequestStates(requests, diagnostics);
-  // The decisions of the user that were taken: the result of each request
-  // that the user answered, or whose requirement the user changed, in the
-  // order the results were posted. A request the user declined took none.
-  // A later result of the same request replaces the earlier one, except for
-  // what the user checked: each thing goes by a result of its own
-  // (`verified`), and every one of those counts, once each. They count as
-  // well while the rest waits or was declined, next to the newest result,
-  // so that a change of what is gone by always changes the version.
-  const results = new Map(requests.map((record) => [record.event.id, record]));
-  const takenIn = (states) => {
-    const taken = states.flatMap((request) => {
-      const checked = request.verified.map((item) => item.result_event).filter((id) => id !== null);
-      return checked.length > 0 || ["answered", "withdrawn"].includes(request.state) ? [...checked, request.result_event] : [];
-    });
-    return [...new Set(taken)].map((id) => results.get(id)).sort((a, b) => byTime(a.event, b.event));
-  };
-  const taken = takenIn(requestStates);
-  const plans = planComments(snapshot);
-  const texts = (decisions) => decisions.map(({ event }) => ({ id: event.rest_id, body: event.body }));
-  const versionWith = (decisions) => versionOf(snapshot.issue, plans, texts(decisions));
-  // Later records may be missing, and so may plans and decisions.
-  const version = snapshot.events_truncated ? null : versionWith(taken);
-  const withoutBody = snapshot.events_truncated ? null : versionWithoutBody(snapshot.issue, plans, texts(taken));
-  // The version at a record: the decisions that the records posted before
-  // it, or up to and including it, had taken, with the title, the body, and
-  // the plans there are now.
-  const versionAt = (record, { including }) => {
-    const posted = requests.filter((other) => (including ? byTime(other.event, record.event) <= 0 : byTime(other.event, record.event) < 0));
-    return versionWith(takenIn(userRequestStates(posted, [])));
-  };
-  // A decision that was taken is part of the version from then on, so
-  // recording it changes the version, and so does a result that replaces
-  // one. The record that a request was last answered with (its result, or
-  // the request itself while it waits) is for the current version when it
-  // was given for the version just before it, and nothing after it changed
-  // the version: the version with it is still the current one. A change of
-  // the title, the body, or the plans after it shows in the version before
-  // it, which is computed with the ones there are now.
-  const userRequests = requestStates.map((request) => {
-    let current = false;
-    if (version !== null) {
-      const last = results.get(request.result_event ?? request.request_event);
-      current = last.data.head_sha === versionAt(last, { including: false }) && versionAt(last, { including: true }) === version;
+  // Derive the Issue version as requests and answers are accepted. A
+  // result replaces the previous one, retaining the event of each checked
+  // item, once, even if the rest was declined. A refusal alone takes no
+  // decision. Never replay a prefix of the history to infer an answer.
+  const plans = planComments(snapshot, events);
+  const taken = new Map();
+  // A partial answer can also be cited by the request that took it over.
+  const decisions = () => [...new Set([...taken.values()].flat())].sort(byTime).map((event) => ({ id: event.rest_id, body: event.body }));
+  let version = snapshot.events_truncated ? null : versionOf(snapshot.issue, plans, []);
+  const givenFor = new Map();
+  const questions = userRequestStates(requests, diagnostics, null, events, ({ data, event }, checked) => {
+    if (!version) return;
+    const before = version;
+    if (checked) {
+      const used = new Set([...checked.values()].map(({ record }) => record.event));
+      if (used.size || data.state !== "declined") used.add(event);
+      taken.set(data.request_id, [...used]);
+      version = versionOf(snapshot.issue, plans, decisions());
     }
-    return { ...request, for_current_version: current };
+    // The post must name the version before its own decision and nothing
+    // since may have changed the version that includes that decision.
+    givenFor.set(data.request_id, data.head_sha === before ? version : null);
   });
+  const withoutBody = version && versionWithoutBody(snapshot.issue, plans, decisions());
+  const userRequests = questions.states.map((request) => ({
+    ...request, for_current_version: version !== null && givenFor.get(request.request_id) === version,
+  }));
+  return { ...questions, states: userRequests, version, withoutBody };
+}
+
+// The state of an Issue: whether it is open, its version, the pull requests
+// linked to it, and the requests to the user posted on it. The helper decides
+// neither the size nor the plan; that is for the Skill.
+export function computeIssueStatus(snapshot) {
+  const { events, diagnostics: initial, questions } = readRecords(snapshot);
+  const diagnostics = [...initial];
+  const { states: userRequests, version, withoutBody } = questions;
 
   // A pull request is linked only when its body has a link record for this
   // Issue. Any other mention, as of a parent Epic, is listed and not used.
@@ -1243,12 +1597,7 @@ export function computeIssueStatus(snapshot) {
   } else if (open.length === 1 && !open[0].trusted) {
     stops.push("untrusted_open_pull_request");
   }
-  if (userRequests.some((request) => request.blocking && WAITING.includes(request.state))) {
-    stops.push("user_request_waiting");
-  }
-  if (userRequests.some((request) => request.blocking && request.state === "declined")) {
-    stops.push("user_request_declined");
-  }
+  stops.push(...requestStops(userRequests, questions.unresolved));
   // Without a pull request that is open, the Issue waits for its start, and
   // the reason says whether the linked ones were merged or closed. Several
   // that do not stop the Issue are merged parts, all of them.

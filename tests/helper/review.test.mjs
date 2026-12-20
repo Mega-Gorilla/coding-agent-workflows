@@ -217,9 +217,17 @@ test("a review that became outdated while it was being posted is not counted for
     assert.deepEqual([after.review.latest.head_sha, after.review.for_current_head], [reviewed, false]);
     assert.equal(after.request.consistency, null);
 
-    // The same for a consistency check when the base branch moves.
+    // Clearing the PR is not a reset: the local receipt survives. A
+    // replacement without a request ID cannot account for the lost post.
     context.world.onPost = null;
     context.world.comments.length = 0;
+    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    const held = await context.run(await context.request("consistency"), "consistency");
+    assert.deepEqual([held.result, held.reason, held.stage], ["stale", "head_not_approved", "before_review"]);
+  });
+
+  // Isolate a base advance from the missing delivery above.
+  await lab(async (context) => {
     context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
     const file = await context.request("consistency");
     await context.answers("approved", {}, "consistency-review");
@@ -628,12 +636,15 @@ for (const kind of ["code", "consistency"]) {
       const own = kind === "code" ? "review" : "consistency-review";
       const start = () => {
         context.world.comments.length = 0;
+        // Separate the code requests even when a previous race posted
+        // an answer and the mock history has since been cleared.
+        if (kind === "code") context.world.comment("今回の確認");
         if (kind === "consistency") {
           context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
           context.world.comment(`${marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" })}\n`);
         }
       };
-      const request = () => context.request(kind, kind === "code" ? {} : { responds_to: `issue_comment:${context.world.comments.at(-1).id}` });
+      const request = () => context.request(kind, { responds_to: `issue_comment:${context.world.comments.at(-1).id}` });
       await context.answers("approved", {}, own);
 
       // Both kinds of decision, with findings and without, in the same

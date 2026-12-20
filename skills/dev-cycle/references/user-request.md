@@ -18,6 +18,10 @@ A record of version 2 is the first thing in its comment, with nothing before it,
 
 ## The request for a decision or an operation
 
+When a consistency check asks for a decision (`needs_user_decision`), post the ordinary required v1 request on that pull request. Copy the workflow and head of the check. Do not extend v1. A helper on 0.18.0 ignores a request with unknown fields, losing the wait.
+
+Use the same `request_id` in the v2 result and `answer_kind: decision` for the user's choice or withdrawal. Keep the answer. The current formats cannot identify which consistency check it settles. Explain the remaining hold and stop. Never repeat the question or run another review to bypass it.
+
 ````markdown
 ## ユーザーへの依頼
 
@@ -97,6 +101,14 @@ Implementer: <agent> (<model>)
 
 ## The result
 
+If a post may have succeeded, read it back first. Reuse an ID only for the same request, including its text, version, items and checks. If different operations share an ID, check for existing corrections before reissuing outstanding requests under separate fresh IDs. Preserve the text and targets. Keep every clear result, failure and refusal. Record an answer only for the request it identifies.
+
+A reply to the old ID may fit several operations. Even identical results on the same commit cannot identify which one. Show the candidates and sources, ask if the user's intent is unclear and hold dependent work until the records establish the link. A new ID alone clears nothing. A duplicate unanswered optional request alone warrants a warning. For a formatting mistake such as a space after a comma, post a valid result for the same request, findings and checks.
+
+Check each measurement separately. Across any number of reissues of the same operation and target, count repeated references to one original result once. If the result and known verified commit match, keep that source, the review counts and any otherwise valid approvals and final material. An unchecked item cannot erase a prior result. If sources conflict or the verified commit is unknown, keep the evidence and withhold dependent approvals and material pending verification. Reassess changes to a result or verified commit, including optional checks.
+
+For a required result without its request, find the earlier post and check its visibility, permissions and edit history. Repeat `status` after correcting a read failure. If the original cannot be verified, show the user the remaining evidence and stop. A new question with the same ID and check numbers cannot identify the lost instructions.
+
 Post a new comment, in this form for both requests. Never edit a record: `status` does not use an edited one.
 
 ````markdown
@@ -154,7 +166,7 @@ Implementer: <agent> (<model>)
 | `request_id` | A new UUID for each request, from a command such as `[guid]::NewGuid()`. The result repeats it; that is what ties the two together |
 | `head_sha` | `target.head_sha` at the time of posting. On an Issue, `target.issue_version`. Never the commit the user checked, which has a field of its own |
 | `items` | The findings that wait for it, separated by commas with no space after a comma, such as `F2,F4`, or `none`. The result repeats it |
-| `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the flow stops for a decision of the user. Only `yes` stops the flow. The result repeats it |
+| `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the flow stops for a decision of the user. Only `yes` stops dependent work for a missing answer. The result repeats it |
 | `answer_kind` | Version 2 only. `verification`: the user checked something. `decision`: the user chose among ways to go. `criteria_change`: the user changed what the Issue asks for. `operation`: the user did a step, such as a login. In a request for a check, always `verification` |
 | `checks` | Version 2 only. Each thing to check with an ID, `V1`, `V2`, and so on, counted anew in each request. In the request, each is `not_checked`. In the result, the same IDs: `passed`, `failed`, or `not_checked` when the answer does not say that the user checked it. `none` in the result of a request that names nothing to check |
 | `verified_sha` | Version 2 only. With `answered` and `verification`, the full SHA of the commit the user checked, pushed or not; `unknown` when it cannot be told, as for a build with changes that were not committed. Otherwise `none` |
@@ -162,9 +174,9 @@ Implementer: <agent> (<model>)
 
 - Write 「なし」 on a line that has nothing, such as 選択肢 and 調べたこと when you ask for an operation.
 - Put in no secrets, and nothing from behind a login beyond the point that matters.
-- The newest result counts, so a request that was declined can still be answered.
+- The latest valid answer to that request determines its state. The user can still answer a previously declined request.
 - A request has one `required`, so required and optional checks go into two requests.
-- One result speaks of one commit. When the user checked `V1` and `V2` on two commits, post a result for each, with the other one `not_checked`. `status` takes for each ID the newest result that says it was checked, and gives them in `verified`; a later `not_checked` takes nothing back.
+- One result speaks of one commit. When the user checked `V1` and `V2` on two commits, post a result for each, with the other one `not_checked`. `verified` keeps the original source for an unchanged measurement. A later `not_checked` takes nothing back.
 - While an ID is left `not_checked`, the request is `partial`, and a required one keeps the flow stopped. Ask the user for the rest. When the rest is no longer needed, the user says so, and the result is `withdrawn`.
 - `declined` and `withdrawn` repeat the IDs of the request, each `not_checked`, with `verified_sha: none`. What was recorded as checked before stays in `verified`.
 - A check that has to be made again, because the change went on (What an answer covers, in the Skill), is a new request with a new `request_id`. The old one stays answered.

@@ -1,7 +1,7 @@
 // A delivery log describes one attempt, never a verdict. Only locally
 // generated identifiers enter its path. A retry gets a new file.
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
@@ -10,9 +10,126 @@ function source({ id, author, created_at, body, edited }) {
   return { id, author, created_at, edited, body_hash: digest(body) };
 }
 
+// A repeated delivery has a different event ID even if its body is identical.
+export const stopFingerprint = (event) => createHash("sha256").update(JSON.stringify(source(event))).digest("hex");
+
+// This can only displace an earlier approval. It proves neither delivery
+// nor the validity of the answer. Older unindexed logs need both kinds.
+async function attempts(home, snapshot, kind, id, attempt) {
+  const rows = [];
+  if (!home || !/^[a-f0-9]{32}$/.test(id)) return rows;
+  const directory = join(home, "logs", "records", id);
+  const files = attempt ? [attempt + ".json"] : await readdir(directory).catch(() => []);
+  for (const file of files) {
+    if (!/^[a-f0-9]{24}\.json$/.test(file)) continue;
+    try {
+      const row = JSON.parse(await readFile(join(directory, file), "utf8"));
+      if (row.version === 1 && row.request_id === id && row.attempt_id + ".json" === file &&
+          row.repository.toLowerCase() === snapshot.repository.toLowerCase() && row.pr_number === snapshot.number &&
+          (!kind || row.kind === kind) && ["attempted", "acknowledged", "read_back"].includes(row.stage)) rows.push(row);
+    } catch {
+      // An unreadable attempt does not rule out another one.
+    }
+  }
+  return rows;
+}
+
+export async function hadAttempt(home, snapshot, kind, id, body) {
+  const hash = digest(body);
+  return (await attempts(home, snapshot, kind, id)).some((row) => row.body_hash === hash);
+}
+
+export const commentNumber = (id) => Number(/^issue_comment:([1-9]\d*)$/.exec(id)?.[1]);
+
+function lost(snapshot, row) {
+  if (row.stage === "attempted" || !commentNumber(row.posted_comment_id)) return false;
+  const found = snapshot.events.find((event) => event.id === row.posted_comment_id);
+  return !found || found.edited !== false || digest(found.body) !== row.body_hash ||
+    (row.posted && (row.posted.author !== found.author || row.posted.created_at !== found.created_at));
+}
+
+export async function lostDelivery(home, snapshot, kind, id) {
+  return (await attempts(home, snapshot, kind, id)).some((row) => lost(snapshot, row));
+}
+
+// Both linked and unlinked reviews displace earlier evidence before POST.
+// A linked review stores its proof here. For an unlinked one keep only
+// the reference to its delivery, independent of the workflow or target.
+export function latestPath(home, snapshot, kind) {
+  const key = JSON.stringify([snapshot.repository.toLowerCase(), snapshot.number, kind]);
+  return join(home, "logs", "latest", createHash("sha256").update(key).digest("hex"));
+}
+
+export async function latestProof(home, snapshot, kind) {
+  try {
+    return await readFile(latestPath(home, snapshot, kind), "utf8");
+  } catch {
+    return null;
+  }
+}
+
+export async function missingDeliveries(home, snapshot) {
+  // Keep the post and request IDs so a later independent review can
+  // supersede the loss. An unknown POST outcome has no such ordering.
+  const missing = new Map();
+  if (!home) return missing;
+  const legacy = new Map();
+  for (const kind of ["code", "consistency"]) {
+    const proof = await latestProof(home, snapshot, kind);
+    if (proof === null || /^[a-f0-9]{64}$/.test(proof)) {
+      legacy.set(kind, null);
+      continue;
+    }
+    const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
+    const [row] = await attempts(home, snapshot, kind, id, attempt);
+    if (!row || row.stage === "attempted" || !commentNumber(row.posted_comment_id)) missing.set(kind, null);
+    else if (lost(snapshot, row)) missing.set(kind, row);
+  }
+  if (!legacy.size) return missing;
+  // Before the index, only acknowledged deliveries have an ordering
+  // independent of local clocks. Read each request directory once.
+  for (const id of await readdir(join(home, "logs", "records")).catch(() => [])) {
+    for (const row of await attempts(home, snapshot, null, id)) {
+      if (!legacy.has(row.kind) || row.stage === "attempted") continue;
+      const previous = legacy.get(row.kind);
+      if (commentNumber(row.posted_comment_id) > (previous ? commentNumber(previous.posted_comment_id) : 0)) legacy.set(row.kind, row);
+    }
+  }
+  for (const [kind, row] of legacy) if (row && lost(snapshot, row)) missing.set(kind, row);
+  return missing;
+}
+
+// Use the same parsed footer as history, including on edited posts.
+// A receipt can disprove a match or a resolution, never grant approval.
+export async function checkDeliveries(home, snapshot, posts) {
+  const events = new Map(snapshot.events.map((event) => [event.id, event]));
+  const changed = (ref) => {
+    const event = events.get(ref.id);
+    return !event || event.edited !== false || snapshot.permissions[event.author] !== true ||
+      event.author !== ref.author || event.created_at !== ref.created_at || digest(event.body) !== ref.body_hash;
+  };
+  for (const post of posts) {
+    const { event, kind, footer: { id } } = post;
+    if (!id || !kind || post.reasons.length) continue;
+    const rows = await attempts(home, snapshot, kind, id);
+    // A verbatim blocked copy still stops the workflow. Its own event
+    // fingerprint cannot satisfy a resumption tied to the missing original.
+    const blocked = post.markers[0]?.data?.decision === "blocked";
+    const earlier = rows.filter((row) => lost(snapshot, row) && commentNumber(row.posted_comment_id) < event.rest_id);
+    post.lostFirst = earlier.some((row) => !blocked || row.body_hash !== digest(event.body));
+    // A re-sent answer can change user_result without replacing the
+    // measurement. Bind the verification itself, not the last delivery.
+    post.lostEvidence = earlier.length > 0 || rows.some((row) => row.posted_comment_id === event.id && Array.isArray(row.references_used) &&
+      row.references_used.some((ref) => ["followup", "carried_followup", "verification"].includes(ref?.role) && changed(ref)));
+    // A measurement's unchanged source binds both its result and tested SHA.
+    const receipt = rows.find((row) => row.stage === "read_back" && row.posted_comment_id === event.id && !lost(snapshot, row));
+    if (Array.isArray(receipt?.references_used)) post.measurements = receipt.references_used.filter((ref) => ref?.role === "verification");
+  }
+}
+
 // Preserve the roles from the initial read. In particular the last delivery
 // may be a duplicate of the earlier record on which a check stopped.
-function references(snapshot, status, request) {
+function references(snapshot, status, request, replies) {
   const events = new Map(snapshot.events.map((event) => [event.id, event]));
   const used = [];
   const add = (role, id, extra = {}) => {
@@ -35,6 +152,9 @@ function references(snapshot, status, request) {
   add(consistency ? "code_followup" : "followup", status.followup.latest?.event);
   add(consistency ? "followup" : "consistency_followup", status.consistency.followup?.event);
   const review = consistency ? status.consistency : status.review;
+  // One finding per reply is allowed. Keep every source used by this round.
+  const latest = consistency ? status.consistency.followup : status.followup.latest;
+  for (const id of replies) if (id !== latest?.event) add("followup", id);
   for (const event of review.unverified_answers) add("unverified_answer", event);
   for (const { event, id, followup } of [...status.review.passed_over, ...status.consistency.passed_over]) {
     if (!followup) continue;
@@ -54,7 +174,7 @@ function references(snapshot, status, request) {
 
 // Publish a complete JSON document at each step. After an interrupted
 // replacement the previous stage is still useful, but proves nothing more.
-export async function beginDelivery(home, { snapshot, status, request, id, body, now }) {
+export async function beginDelivery(home, { snapshot, status, request, id, body, now, replies = [] }) {
   const directory = join(home, "logs", "records", id);
   const attempt_id = randomBytes(12).toString("hex");
   const file = join(directory, attempt_id + ".json");
@@ -63,7 +183,7 @@ export async function beginDelivery(home, { snapshot, status, request, id, body,
     kind: request.kind, request_id: id, attempt_id, attempted_at: now().toISOString(),
     head_sha: request.head_sha, workflow_id: request.workflow_id,
     ...(request.kind === "code" ? { merge_base_sha: request.merge_base_sha } : { base_sha: request.base_sha }),
-    body_hash: digest(body), references_used: references(snapshot, status, request),
+    body_hash: digest(body), references_used: references(snapshot, status, request, replies),
   };
   const info = { attempt_id, saved: false };
   const save = async (stage, extra = {}) => {
@@ -72,6 +192,10 @@ export async function beginDelivery(home, { snapshot, status, request, id, body,
       if (stage === "attempted") await mkdir(directory, { recursive: true });
       await writeFile(temporary, JSON.stringify({ ...record, stage, ...extra }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
       await rename(temporary, file);
+      if (stage === "attempted" && !request.review_basis) {
+        await mkdir(join(home, "logs", "latest"), { recursive: true });
+        await writeFile(latestPath(home, snapshot, request.kind), id + "/" + attempt_id, { mode: 0o600 });
+      }
       info.saved = true;
     } catch {
       info.saved = false;

@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
+import { computeStatus, readRecords } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, HEAD, OLD, REQ, review, snapshot, userResult, WF, WF2 } from "./fixtures.mjs";
+import { history } from "./review-history.mjs";
+
+const OTHER = "44444444-4444-4444-8444-444444444444";
+const at = (id) => "issue_comment:" + id;
+const request = (seen, id) => seen.user_requests.find((r) => r.request_id === id);
+const sources = (seen, id) => request(seen, id).verified.map((v) => v.result_event);
+const view = (s) => [s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated];
+
+async function report({ add, post, read }) {
+  await post("code", review("approved"));
+  add(cleanup("clean"));
+  await post("consistency", consistency("approved"));
+  const id = add(finalReport((await read()).final_reports.basis)).id;
+  const before = await read();
+  assert.deepEqual(view(before), ["final_confirmation", true, [id], []]);
+  return { before, id };
+}
+
+for (const linked of [false, true]) for (const collision of [false, true]) {
+  test(`an optional check keeps its original source across IDs until its SHA changes (linked: ${linked}, collisions: ${collision})`, async (t) => {
+    const world = await history(t, linked);
+    const { add, read } = world;
+    const fields = { workflow_id: "none", required: "no" };
+    const ask = (request_id, action) => add(checkRequest("V1=not_checked", { ...fields, request_id }) + "\nV1: " + action);
+    const pass = (request_id, verified_sha = HEAD) => userResult("verification", { ...fields, request_id, verified_sha, checks: "V1=passed" });
+    ask(REQ, "login");
+    add(pass(REQ));
+    if (collision) {
+      ask(REQ, "logout");
+      ask(WF, "login");
+      add(pass(WF));
+      ask(WF, "logout");
+      ask(WF2, "login");
+      ask(OTHER, "logout");
+      add(pass(OTHER));
+    }
+    const { before, id } = await report(world);
+    if (collision) {
+      assert.deepEqual([sources(before, REQ), sources(before, WF), sources(before, OTHER)], [[at(101)], [at(101)], [at(108)]]);
+      assert.equal(id, at(112));
+    } else ask(WF2, "login");
+    const latest = add(pass(WF2));
+    const same = await read();
+    assert.equal(request(same, WF2).result_event, collision ? at(113) : latest.id);
+    assert.deepEqual(sources(same, WF2), [at(101)]);
+    assert.deepEqual(view(same), view(before));
+    if (collision && linked) assert.equal(same.request.review_basis, before.request.review_basis);
+
+    latest.body = pass(WF2, OLD);
+    const seen = await read();
+    assert.deepEqual(sources(seen, WF2), [latest.id]);
+    assert.equal(request(seen, WF2).verified[0].verified_sha, OLD);
+    assert.deepEqual(view(seen), ["review", false, [], [id]]);
+  });
+}
+
+const both = "V1=passed,V2=passed";
+const v1 = "V1=passed,V2=not_checked";
+const v2 = "V1=not_checked,V2=passed";
+const ask = (request_id, action = "login") => checkRequest("V1=not_checked,V2=not_checked", { request_id }) + "\nV1: " + action;
+const answer = (request_id, checks, verified_sha = HEAD) => userResult("verification", { request_id, checks, verified_sha });
+
+async function read(posts) {
+  const data = snapshot(posts);
+  const status = computeStatus(data);
+  await checkLinkedIssues({ snapshot: data, status });
+  return { status, waits: readRecords(data).questions.waits };
+}
+
+test("a required reissue finishes on the last acknowledged item, even when both are replays", async () => {
+  const posts = [
+    ask(REQ), answer(REQ, both), ask(WF), answer(WF, v1),
+    review("approved"), cleanup("clean"), consistency("approved"),
+    finalReport({ review_event: at(104), consistency_event: at(106) }),
+  ];
+  const pending = (await read(posts)).status;
+  assert.deepEqual([pending.next, request(pending, WF).state], ["user", "partial"]);
+  posts.push(answer(WF, v2));
+  const { status, waits } = await read(posts);
+  assert.equal(waits.get(at(102)), at(108));
+  assert.deepEqual(sources(status, WF), [at(101), at(101)]);
+  assert.deepEqual(view(status), ["review", false, [], [at(107)]]);
+  posts.push(answer(WF, both));
+  assert.equal((await read(posts)).waits.get(at(102)), at(108));
+});
+
+test("another reissue cannot reopen the original wait after a partial answer was completed", async () => {
+  const posts = [
+    ask(REQ), answer(REQ, v1), ask(REQ, "logout"), ask(WF), answer(WF, v2),
+    ask(WF2, "logout"), answer(WF2, both),
+  ];
+  assert.equal((await read(posts)).status.next, "review");
+  // A later collision on the replacement ID cannot undo the completion.
+  const laterCollision = await read(posts.toSpliced(5, 0, ask(WF, "logout")));
+  assert.equal(laterCollision.status.next, "review");
+  assert.equal(laterCollision.waits.get(at(100)), at(103));
+  posts.push(ask(OTHER), answer(OTHER, both));
+  const { status, waits } = await read(posts);
+  assert.equal(status.next, "review");
+  assert.equal(waits.get(at(100)), at(103));
+  assert.deepEqual(sources(status, OTHER), [at(101), at(104)]);
+});
+
+test("acknowledging known measurements on a new ID does not restart the review counts", async () => {
+  const open = review("changes_requested", "F1=open");
+  const reply = followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD });
+  const posts = [ask(REQ), answer(REQ, both), open, reply, open, reply, open];
+  for (const id of [WF, WF2, OTHER]) {
+    posts.push(ask(id), answer(id, v1), answer(id, v2));
+    const { status } = await read(posts);
+    assert.deepEqual(sources(status, id), [at(101), at(101)]);
+    assert.deepEqual([status.review.changes_requested_in_a_row, status.review.findings[0].unchanged_dispute_rounds], [3, 2]);
+  }
+});
+
+test("a mixed reply keeps the source of the replay and adds just the newly measured item", () => {
+  for (const id of [REQ, WF]) {
+    const posts = [ask(REQ), answer(REQ, v1)];
+    if (id !== REQ) posts.push(ask(REQ, "logout"), ask(id));
+    posts.push(answer(id, both));
+    const status = computeStatus(snapshot(posts));
+    assert.deepEqual(sources(status, id), [at(101), at(99 + posts.length)]);
+  }
+});
+
+test("changing only V1 keeps the failure and original source for V2", () => {
+  const data = snapshot([ask(REQ), answer(REQ, "V1=passed,V2=failed"), ask(REQ, "logout"), ask(WF), answer(WF, v1, OLD)]);
+  const item = request(computeStatus(data), WF);
+  assert.deepEqual(item.verified.map((v) => [v.result, v.verified_sha, v.result_event]),
+    [["passed", OLD, at(104)], ["failed", HEAD, at(101)]]);
+  assert.deepEqual([...readRecords(data).questions.changedChecks], [at(104)]);
+});
+
+test("an unknown SHA cannot prove a replay", async (t) => {
+  const world = await history(t);
+  world.add(ask(REQ));
+  world.add(answer(REQ, both, "unknown"));
+  const { id } = await report(world);
+  const later = world.add(answer(REQ, both, "unknown"));
+  const seen = await world.read();
+  assert.deepEqual(sources(seen, REQ), [later.id, later.id]);
+  assert.deepEqual(view(seen), ["review", false, [], [id]]);
+});
+
+test("conflicting V1 sources remain visible and invalidate approvals when only V2 is answered", async (t) => {
+  const world = await history(t);
+  for (const body of [
+    ask(REQ), answer(REQ, v1), ask(WF), answer(WF, "V1=failed,V2=not_checked"),
+    ask(REQ, "logout"), ask(WF, "logout"), ask(WF2), ask(OTHER, "logout"), answer(OTHER, both),
+  ]) world.add(body.replace("required: yes", "required: no"));
+  const { id } = await report(world);
+  const last = world.add(answer(WF2, v2).replace("required: yes", "required: no"));
+  const seen = await world.read();
+  assert.deepEqual(sources(seen, WF2), [null, last.id]);
+  assert.deepEqual([sources(seen, REQ), sources(seen, WF)], [[at(101), null], [at(103), null]]);
+  assert.deepEqual(view(seen), ["review", false, [], [id]]);
+});

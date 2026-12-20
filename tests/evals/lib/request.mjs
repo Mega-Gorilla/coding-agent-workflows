@@ -12,6 +12,7 @@ export function requestHeader(status) {
     workflow_id: request.code.workflow_id,
     responds_to: request.responds_to,
     outside_decision: request.outside_decision,
+    ...(request.review_basis ? { review_basis: request.review_basis } : {}),
     carried_findings: "none",
   };
   return `<!-- coding-agent-request:v1\n${Object.entries(fields).map(([name, value]) => `${name}: ${value}`).join("\n")}\n-->`;
