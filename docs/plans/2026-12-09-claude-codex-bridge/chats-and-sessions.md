@@ -301,12 +301,12 @@ sequenceDiagram
 
 [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の対象はネイティブ Windows の既存 PR 1 件である。PR 1（0.17.2）で役割と文面を共通にした。0.18.0 でコードレビューを毎回新しいチャットでの全差分確認に統一した。登録済みのプロジェクトのチャットは引き続き使う。Codex からの実装用起動はまだ有効にしていない。
 
-#84 と #89 の停止を維持する。[停止・再開条件](stop-and-resume.md) に沿い、段階 A のうち投稿の記録だけを先に分ける。記録を追加しても、実装用 Codex の起動や停止中の PR の再開は許可されない。
+#84 と #89 は停止中。[#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) で投稿の記録を先に実装した（0.18.1）。[停止・再開条件](stop-and-resume.md)は段階 A の計画で、#89 の再開や実装用 Codex の起動は許可されていない。
 
 | 段階 | 対象 | [受け入れ試験](acceptance-tests.md) |
 | --- | --- | --- |
-| A に先行（[#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93)） | コード審査と整合性確認の投稿について、試行と参照元、確認できた段階を記録する | [投稿の記録と中断](acceptance-tests.md#投稿の記録と中断) |
-| A | 審査結果の有効性。記録を共通の手順で照合し、停止から安全に再開できるところまで確かめる | 129、131、135 の審査部分と[組み合わせ](acceptance-tests.md#停止と再開の組み合わせ) |
+| A に先行（[#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93)） | コード審査と整合性確認の投稿について、試行と参照元、確認できた段階を記録する（実装済み） | [投稿の記録と中断](acceptance-tests.md#投稿の記録と中断) |
+| A | 審査結果の有効性。記録を共通の手順で照合し、停止から安全に再開できるところまで確かめる | 9・29・91 と 129・131・135 の審査部分と[組み合わせ](acceptance-tests.md#停止と再開の組み合わせ) |
 | B | プロジェクト用チャットの保護。整合性確認と報告の直前に独立性を確認する | 130、135 の報告部分 |
 | C | A・B の後で明示起動と引き継ぎを有効にする | 126〜128、132〜135 |
 | D | Windows の App・CLI で拒否・再開と、実装・審査の両方を Codex で実証する | 136〜137 |
