@@ -98,6 +98,25 @@ test("a receipt for the second identical approval cannot promote it when the fir
   });
 });
 
+test("editing the first review's head field and losing permission cannot promote a later approval", async () => {
+  await lab(async ({ home, world, gh, answers, request, run }) => {
+    world.poster = "outsider";
+    const through = (args, options) => args.at(-1).endsWith("/collaborators/outsider/permission")
+      ? { code: 0, stdout: JSON.stringify({ user: { permissions: { push: true } } }) } : gh(args, options);
+    await answers("changes_requested");
+    assert.equal((await run(await request(), "code", { through })).result, "posted");
+    const first = gh.posted[0];
+    world.comment(first.body.replace("decision: changes_requested", "decision: approved").replace("F1=open", "none"));
+    world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    const read = () => readPR(gh, join(home, "other-home"));
+    assert.equal((await read()).events[1].used, false);
+    first.body = first.body.replace("head_sha: " + world.head, "head_sha: " + world.base);
+    world.edited.add(first.node_id);
+    const seen = await read();
+    assert.deepEqual([seen.next, seen.events[1].used, seen.ready_if_consistency_is_skipped === true], ["review", false, false]);
+  });
+});
+
 for (const prior of ["approved", "skipped"]) {
   for (const loss of ["edited", "deleted"]) {
     test(`a delivered check (${loss}) cannot revive a report or allow a retry (prior check: ${prior})`,
@@ -150,6 +169,9 @@ async function lostCheck(prior, loss) {
     assert.deepEqual([retry.result, await starts(), gh.posted.length], ["stale", ...count]);
     if (loss === "deleted") {
       edit(more);
+      await held();
+    } else if (prior === "approved") {
+      world.comment(gh.posted[1].body);
       await held();
     }
     // Explaining why another check is needed must not itself clear the hold.

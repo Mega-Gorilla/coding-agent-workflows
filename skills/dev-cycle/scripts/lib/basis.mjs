@@ -42,7 +42,7 @@ function discussion({ status, snapshot }) {
 async function reviewChanges({ status, snapshot }, home) {
   // A later, now untrusted answer cannot authorize anything. It can
   // displace an older result and let a new request use a distinct ID.
-  const { displaced, footers, events, unverified, questions: { waits } } = readRecords(snapshot);
+  const { displaced, footers, events, unverified, questions: { waits, changedChecks } } = readRecords(snapshot);
   const prior = [];
   const later = new Set();
   const seen = new Set();
@@ -53,7 +53,7 @@ async function reviewChanges({ status, snapshot }, home) {
   // Resolving a wait allows a new review. It does not let the previous
   // review cover a decision made after it, even when there is no Issue.
   const pending = new Set();
-  const decisions = new Set();
+  const decisions = new Set(changedChecks);
   for (const item of status.user_requests) {
     if (item.state === "withdrawn" || (item.state === "answered" &&
         (item.answer_kind === "criteria_change" || (item.required && !["verification", "operation"].includes(item.answer_kind))))) {
@@ -100,7 +100,8 @@ async function reviewChanges({ status, snapshot }, home) {
       later.delete(kind);
       if (lostEvidence || lostRetest) superseded.add(event.id);
       else if (!basis) accepted.add(event.id);
-      lostRetest = false;
+      // Asking for fixes does not replace the lost test evidence.
+      if (decision === "approved") lostRetest = false;
     }
     if (status.consistency.pending_decisions?.includes(event.id)) awaitingDecision = true;
     // An edit can have replaced a different request ID with a known one.
@@ -136,13 +137,16 @@ async function reviewChanges({ status, snapshot }, home) {
       const source = previous.get(kind);
       const fields = status.request[kind];
       if (!fields || later.has(kind)) continue;
-      for (const responds_to of targets) {
-        const id = requestId({ repository, number, kind, head_sha, ...status.request, ...fields, responds_to,
+      // A duplicate moves the cursor for a new request, not the last
+      // decision that could have been superseded by a missing review.
+      const anchors = new Set([fields.previous_review, source?.id ?? "none"]);
+      lookup: for (const previous_review of anchors) for (const responds_to of targets) {
+        const id = requestId({ repository, number, kind, head_sha, ...status.request, ...fields, previous_review, responds_to,
           ...(kind === "code" ? { merge_base_sha } : { base_sha }) });
         if (!await lostDelivery(home, snapshot, kind, id)) continue;
         later.add(kind);
         if (source) superseded.add(source.id);
-        break;
+        break lookup;
       }
     }
   }
@@ -417,14 +421,17 @@ export async function checkLinkedIssues(read, readIssue, home) {
     // A trusted reply can select a workflow whose review lost permission.
     // Its next request still has to carry findings from earlier workflows.
     const basis = record && readRecords(snapshot).footers.get(record.event).basis;
+    const event = record && snapshot.events.find((item) => item.id === record.event);
+    const displaced = current && event && proof !== confirmed(event);
+    const later = unplaced || displaced;
     const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
+    const followsCurrent = !reviews || reviews.get(record?.event) === review.latest?.event;
+    // A displaced linked verdict cannot resolve findings. An older
+    // verified handoff belongs to its own code review and stays intact.
+    if (displaced && followsCurrent && proof && proof !== unused) changes.superseded.add(event.id);
     const { carried, missing } = await retainOpen(home, read, kind, record?.event, checked, reviews, changes, current === undefined && !basis);
     if (carried) status.request[kind].carried = carried;
     if (!record) return !unplaced && !missing && (!current || kind === "code" || proof === unused);
-    const event = snapshot.events.find((item) => item.id === record.event);
-    const later = unplaced || (current && proof !== confirmed(event));
-    // A historical handoff can still count after its approval expires.
-    const followsCurrent = !reviews || reviews.get(record.event) === review.latest?.event;
     if (!later && !missing && followsCurrent && checked.has(record.event) && (!current || current.termsAt(record.head_sha) === current.terms)) {
       if (current === undefined) {
         const { questions } = readRecords(snapshot);

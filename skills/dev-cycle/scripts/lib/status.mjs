@@ -278,9 +278,10 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
         if (matches.length) {
           const kinds = new Set(matches.map((marker) => KIND_OF_RECORD[marker.type]));
           displaced.set(event.id, kinds.size === 1 ? KIND_OF_RECORD[matches[0].type] : null);
-          // A receipt for a later post cannot disprove an earlier answer.
-          answered.add(id);
         }
+        // An edit can change even the head used to compute this ID.
+        // A later answer to that exact ID cannot replace the earlier post.
+        if (matches.length || event.edited === true) answered.add(id);
       }
     }
     if (markers.length > 1) {
@@ -308,7 +309,9 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
         } else if (posted !== null && (lostFirst || !possibleRequestIds(snapshot, marker, before, footer.basis, reviewedFrom).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
-          lastReview.delete(marker.data.workflow_id);
+          // Keep the head for identifying a lost reply, but no event
+          // that could make a subsequent reply count toward an agreement.
+          lastReview.set(marker.data.workflow_id, { data: marker.data });
           unverified.push({ type: marker.type, data: marker.data, event });
         } else {
           if (posted !== null) answered.add(posted);
@@ -332,7 +335,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           }
           if (marker.type === "followup") {
             const source = lastReview.get(marker.data.workflow_id);
-            if (source?.data.head_sha === marker.data.reviewed_head_sha) record.replyTo = source.event.id;
+            if (source?.event && source.data.head_sha === marker.data.reviewed_head_sha) record.replyTo = source.event.id;
             // Bind the actual reply, not an inferred link to an older
             // review that a later independent decision may supersede.
             basis.replies = digest([basis.replies, event.id, event.author, event.created_at, body]);
@@ -858,6 +861,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   const collisions = [];
   const unmatched = [];
   let lastFailure = null;
+  const changedChecks = new Set();
   for (const record of requestRecords) {
     // A PR answer can name a different commit, never an Issue version.
     if (head !== null && isIssueVersion(record.data.head_sha)) {
@@ -906,6 +910,8 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       if (replay) continue;
       first.outcome = record;
       for (const { id: check, status } of checksOf(record).filter((item) => item.status !== "not_checked")) {
+        const prior = first.checked.get(check);
+        if (prior && (prior.status !== status || prior.record.data.verified_sha !== record.data.verified_sha)) changedChecks.add(record.event.id);
         first.checked.set(check, { status, record });
         if (status === "failed") lastFailure = record;
       }
@@ -1006,7 +1012,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     effective.push(outcome === result ? latest : { ...item, ...recordedAt(outcome, head) });
   }
   const failedAfter = (event) => lastFailure && byTime(lastFailure.event, event) > 0;
-  return { states, effective, unresolved, missing, failures, optional, failedAfter, waits };
+  return { states, effective, unresolved, missing, failures, optional, failedAfter, waits, changedChecks };
 }
 
 // Counts, per finding, how many times in a row the sequence "review keeps it

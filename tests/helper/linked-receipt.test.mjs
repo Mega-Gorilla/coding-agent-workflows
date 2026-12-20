@@ -10,7 +10,7 @@ import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
 // The report must start out current, with or without a consistency check.
-async function reported(context, check, withIssue = true) {
+async function reported(context, check, withIssue = true, approval = {}) {
   const pr = withIssue ? await linked(context) : {
     read: context.status, run: context.run,
     request: async (kind = "code") => {
@@ -18,7 +18,7 @@ async function reported(context, check, withIssue = true) {
       return context.request(kind, { responds_to, workflow_id });
     },
   };
-  await context.answers();
+  await context.answers("approved", approval);
   assert.equal((await pr.run(await pr.request())).result, "posted");
   clean(context.world);
   if (check) {
@@ -50,6 +50,7 @@ for (const withIssue of [true, false]) {
     await lab(async (context) => {
       const { world } = context;
       const { read, request, run, reviewer } = withIssue ? await linked(context) : unlinked(context);
+      if (!withIssue) world.comment("Initial request", { user: { login: "reviewer", type: "User" } });
       await context.answers("changes_requested");
       const first = await run(await request());
       assert.equal(first.result, "posted");
@@ -106,7 +107,11 @@ for (const required of ["yes", "no"]) {
       const failure = world.comment(answer("V1=failed"));
       const success = world.comment(answer("V1=passed"));
       world.comment("Thanks for the update.");
-      const { report } = await reported(context, true, false);
+      const pr = unlinked(context);
+      await context.answers("changes_requested");
+      assert.equal((await pr.run(await pr.request())).result, "posted");
+      world.comment(followup("not_applied", "F1=not_applied", { reviewed_head_sha: world.head, result_head_sha: world.head }));
+      const { report } = await reported(context, true, false, { finding_statuses: "F1=resolved" });
 
       const replay = world.comment(success.body);
       const ready = await read();
@@ -118,6 +123,7 @@ for (const required of ["yes", "no"]) {
       world.edited.add(success.node_id);
       const away = await read(join(context.home, "empty"));
       assert.deepEqual([away.next, away.final_reports.current], ["review", []]);
+      assert.equal(away.review.findings[0].status, "open");
       world.edited.delete(success.node_id);
       world.comments.splice(world.comments.indexOf(success), 1);
       const held = await read();
@@ -172,10 +178,10 @@ for (const withIssue of [true, false]) {
     });
   });
 
-  test(`a reissued check keeps the source of each measurement on replay (linked: ${withIssue})`, async () => {
+  for (const required of ["yes", "no"]) test(`a reissued check keeps the source of each measurement on replay (linked: ${withIssue}, required: ${required})`, async () => {
     await lab(async (context) => {
       const { world } = context;
-      const fields = { workflow_id: "none", head_sha: world.head };
+      const fields = { workflow_id: "none", head_sha: world.head, required };
       const ask = (action, request_id = REQ) =>
         world.comment(checkRequest("V1=not_checked,V2=not_checked", { ...fields, request_id }) + "\nV1: " + action);
       const answer = (request_id, checks, verified_sha = world.head) =>
@@ -415,6 +421,38 @@ for (const kind of ["code", "consistency"]) {
     });
   });
 }
+
+test("erasing a later linked review cannot revive an earlier resolution of F1", async () => {
+  await lab(async (context) => {
+    const { world, answers } = context;
+    const { read, request, run } = await linked(context);
+    world.nextId = 99;
+    await answers("changes_requested");
+    const first = await run(await request());
+    assert.equal(first.result, "posted");
+    world.comment(followup("not_applied", "F1=not_applied", { reviewed_head_sha: world.head, result_head_sha: world.head }));
+    await answers("approved", { finding_statuses: "F1=resolved" });
+    assert.equal((await run(await request())).result, "posted");
+    clean(world);
+    await answers("approved", {}, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    const report = `issue_comment:${world.comment(finalReport((await read()).final_reports.basis)).id}`;
+    assert.deepEqual((await read()).final_reports.current, [report]);
+    world.comment("Please check this finding again.");
+    await answers("changes_requested", { workflow_id: WF2 });
+    assert.equal((await run(await request())).result, "posted");
+    const last = world.comments.at(-1);
+    last.body = "訂正";
+    world.edited.add(last.node_id);
+    world.comment("Please repeat the review.");
+    const held = await read();
+    assert.deepEqual([held.next, held.final_reports.current, held.final_reports.outdated], ["review", [], [report]]);
+    await answers("approved", { workflow_id: "33333333-3333-4333-8333-333333333333" });
+    const missing = await run(held.request.code.carried.length ? await carrying(context, read, "code") : await request());
+    assert.deepEqual([held.review.findings[0].status, held.request.code.carried, missing.result, missing.reason],
+      ["open", [{ id: "F1", event: first.comment.id, workflow_id: WORKFLOW }], "invalid_output", "open_finding_not_named"]);
+  });
+});
 
 test("losing the latest proof cannot revive an old receipt", async () => {
   await lab(async (context) => {
