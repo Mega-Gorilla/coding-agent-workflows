@@ -691,7 +691,7 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 
 `references_used` には、Codex の起動前に読んだ参照元の役割、種類付き ID、投稿者、投稿日時、本文のハッシュを残します。例えば、整合性の確認で停止の投稿が重複したときは、直近の投稿（`previous_review`）と停止元（`consistency_record`）を区別できます。この JSON には本文やチャット ID、承認の可否は保存しません。
 
-投稿を試みた `review` の結果には `delivery_record` が付き、`attempt_id` と記録を保存できたかどうか（`saved`）が分かります。送信前に書けなければ `record_not_written` で止まります。送信後の更新に失敗した場合は `saved: false` となり、分かっている投稿結果をそのまま返します。
+投稿を試みた `review` の結果には `delivery_record` が付き、`attempt_id` と最後に確認できた段階を保存できたかどうか（`saved`）が分かります。送信前に書けなければ `record_not_written` で止まります。送信後に最後の段階を保存できなかった場合は `saved: false` となり、分かっている投稿結果をそのまま返します。途中の保存に失敗しても、読み返した結果まで保存できれば `true` です。
 
 **再送する前に** `status` と GitHub の PR を読み直し、依頼識別子、対象版、投稿者、内容を照合してください。ファイルの欠落や破損だけでは未投稿と判断できません。成否が分からない間は再送を保留します。`status` は読み取り専用で、この JSON から承認を判定しません。`cleanup` もこの記録を消しません。
 
