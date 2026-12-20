@@ -127,9 +127,9 @@ test("losing the first answer cannot promote a second answer to the same unlinke
 
     push = false;
     const away = join(context.directory, "other-home");
-    const heldForReview = (seen) => assert.deepEqual(
+    const heldForReview = (seen, home = context.home) => assert.deepEqual(
       [seen.next, seen.consistency.valid, seen.events.at(-1).used, seen.ready_if_consistency_is_skipped],
-      ["consistency", false, false, false]);
+      [home === context.home ? "consistency" : "review", false, false, false]);
     const initial = stop.body;
     for (const edit of [false, true]) {
       if (edit) {
@@ -139,7 +139,7 @@ test("losing the first answer cannot promote a second answer to the same unlinke
       for (const home of [context.home, away]) await t.test(`permission lost (edited: ${edit}, local: ${home === context.home})`, async () => {
         const lost = await read(7, home);
         assert.ok(lost.events.at(-2).reasons.includes("no_push_permission"));
-        heldForReview(lost);
+        heldForReview(lost, home);
       });
     }
     push = true;
@@ -160,7 +160,9 @@ test("losing the first answer cannot promote a second answer to the same unlinke
     for (const body of [id, "> " + id]) {
       stop.body = body;
       const seen = await read(7, away);
-      assert.deepEqual([seen.next, seen.consistency.record.event], ["final_confirmation", `issue_comment:${copy.id}`]);
+      // The copy is visible but this home lacks the code review receipt.
+      assert.deepEqual([seen.next, seen.consistency.record.event, seen.events.at(-1).used],
+        ["review", `issue_comment:${copy.id}`, true]);
     }
   });
 });

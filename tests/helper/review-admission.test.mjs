@@ -82,7 +82,10 @@ test("on an unlinked PR a required refusal stops even a current request until an
     const fields = { head_sha: world.head };
     world.comment(userRequest("waiting", fields));
     world.comment(userResult("decision", { ...fields, state: "declined" }));
-    const file = async () => request("code", { responds_to: (await status()).request.responds_to });
+    const file = async () => {
+      const { responds_to, review_basis } = (await status()).request;
+      return request("code", { responds_to, ...(review_basis ? { review_basis } : {}) });
+    };
     await answers("approved", { workflow_id: WF2 });
     const held = await run(await file());
     stale(held, "before_review");

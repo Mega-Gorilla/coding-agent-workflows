@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
 import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
-import { checkRequest, finalReport, followup, userResult, WF, WF2 } from "./fixtures.mjs";
+import { checkRequest, finalReport, followup, HEAD, review, userResult, WF, WF2 } from "./fixtures.mjs";
 import { clean, linked } from "./linked-lab.mjs";
+import { history } from "./review-history.mjs";
 import { lab } from "./review-lab.mjs";
 
 const event = (comment) => "issue_comment:" + comment.id;
@@ -57,6 +58,21 @@ for (const withIssue of [false, true]) {
   const scenario = (name, body) => test(name + ", linked=" + withIssue, () =>
     lab(async (context) => body(await setup(context, withIssue))));
 
+  test(`the review must cite the replacement reply, linked=${withIssue}`, async (t) => {
+    // This fixture records only the most recent follow-up. Even though
+    // both are visible, the receipt cannot prove that F1 was reconsidered.
+    const { add, post, read } = await history(t, withIssue);
+    await post("code", review("changes_requested", "F1=open,F2=open"));
+    const reply = (id) => add(followup("not_applied", id + "=not_applied", { reviewed_head_sha: HEAD }));
+    reply("F1").edited = true;
+    reply("F1");
+    reply("F2");
+    await post("code", review("approved", "F1=resolved,F2=resolved"));
+    const s = await read();
+    assert.equal(s.next, "review");
+    assert.ok(s.request.code.carried.some((item) => item.id === "F1" && item.event === source("F1").event));
+  });
+
   scenario("F50 split replies", async ({ world, open, report, read }) => {
     const ids = ["F1", "F2"];
     const replies = await open(ids);
@@ -83,6 +99,32 @@ for (const withIssue of [false, true]) {
       held(s, id);
       assert.deepEqual(s.request.code.carried, [source("F1")]);
     }
+  });
+
+  scenario("a fresh review can use new replies to the same findings after an edit", async ({ world, open, report, read }) => {
+    const ids = ["F1", "F2"];
+    const replies = await open(ids);
+    for (const reply of replies) world.edited.add(reply.node_id);
+    const replacement = world.comment(replies[0].body);
+    world.comment(replies[1].body);
+    world.comment("Ready for review.");
+    const id = await report(ids);
+    // A later edit to the replacement must still invalidate the resolution.
+    world.edited.add(replacement.node_id);
+    const s = await read();
+    held(s, id);
+    assert.ok(s.request.code.carried.some((item) => item.id === "F1" && item.event === source("F1").event));
+  });
+
+  scenario("a replacement for F1 cannot clear the missing reply to F2", async ({ world, open, run, read }) => {
+    const replies = await open(["F1", "F2"]);
+    for (const reply of replies) world.edited.add(reply.node_id);
+    world.comment(replies[0].body);
+    const result = await run("approved", { finding_statuses: "F1=resolved,F2=resolved" });
+    assert.equal(result.result, "posted", JSON.stringify(result));
+    const s = await read();
+    assert.equal(s.next, "review");
+    assert.ok(s.request.code.carried.some((item) => item.id === "F2" && item.event === source("F2").event));
   });
 
   scenario("F30 optional failure after F1 was resolved", async ({ open, ask, report, read, run }) => {

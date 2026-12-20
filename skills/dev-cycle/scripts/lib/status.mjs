@@ -172,7 +172,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   const unverified = [];
   const answered = new Set();
   const lastReview = new Map();
-  const lostReplies = new Set();
+  const lostReplies = new Map();
   const footers = new Map();
   // Capture the replies available before each review. A later follow-up
   // cannot change the proof for an earlier resolution.
@@ -191,7 +191,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   // of each kind there is. A final confirmation report is nothing to respond
   // to: it is written for the user, and says nothing to the reviewer.
   const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
-  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence, measurements }) => {
+  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence, measurements, replies }) => {
     footers.set(event.id, footer);
     // Use the very same scope to place a helper answer and to assess its approval.
     const scopeOf = (marker) => marker.type === "review" ? statedMergeBase(footer.body, marker.data.head_sha) : null;
@@ -267,15 +267,20 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
         const prior = lastReview.get(workflow)?.data;
         if (!prior) continue;
         // An edited SHA cannot rule out a reply to an open finding in this workflow.
-        const replies = parseStatusList(data.finding_statuses ?? "none");
-        const overlap = event.edited !== false && parseStatusList(prior.finding_statuses)
-          .some(({ id, status }) => status === "open" && replies.some((reply) => reply.id === id));
-        if (prior.head_sha === data.reviewed_head_sha || overlap) lostReplies.add(workflow);
+        const named = new Set(parseStatusList(data.finding_statuses ?? "none").map(({ id }) => id.trim()));
+        const affected = parseStatusList(prior.finding_statuses).filter(({ id, status }) => status === "open" && named.has(id));
+        if (prior.head_sha !== data.reviewed_head_sha && !(event.edited !== false && affected.length)) continue;
+        const lost = lostReplies.get(workflow) ?? new Map();
+        // An unidentified reply cannot be repaired by guessing a finding.
+        if (!affected.length) lost.set(null, null);
+        for (const { id } of affected) lost.set(id, null);
+        lostReplies.set(workflow, lost);
       }
     }
-    // Damaged delimiters can reserve a request, never approve it. Still
-    // require an unquoted opening line outside fenced and indented examples.
-    const fragment = event.edited === true && /^<!--[ \t]*coding-agent-(?:consistency-)?review:v\d+[ \t]*$/m.test(plain);
+    // The delimiters may be gone. Unquoted review fields before an intact
+    // request footer can reserve the ID, never supply a verdict.
+    const remainder = !decides && event.edited === true && footer.id ? withoutFences(footer.body) : "";
+    const fragment = /^decision:/m.test(remainder) && /^finding_statuses:/m.test(remainder);
     if ((decides || fragment) && reasons.length > 0) {
       const { id } = footer;
       if (id !== null && !answered.has(id)) {
@@ -336,15 +341,26 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
           if (decides) {
-            // A missing reply affects the review that followed it. A fresh
-            // review can resolve the finding again, even on another machine.
-            if (lostReplies.delete(marker.data.workflow_id)) lostEvidence = true;
+            // Only a review that actually used each replacement can resolve
+            // the findings without another round. Never undo a receipt loss.
+            const lost = lostReplies.get(marker.data.workflow_id);
+            if (lost && [...lost.values()].some((reply) => !reply || !replies?.has(reply.event.id) ||
+                reply.data.result_head_sha !== marker.data.head_sha)) lostEvidence = true;
+            lostReplies.delete(marker.data.workflow_id);
             lastReview.set(marker.data.workflow_id, record);
             if (basis.replies) repliesAt.set(event.id, basis.replies);
           }
           if (marker.type === "followup") {
             const source = lastReview.get(marker.data.workflow_id);
-            if (source?.event && source.data.head_sha === marker.data.reviewed_head_sha) record.replyTo = source.event.id;
+            if (source?.event && source.data.head_sha === marker.data.reviewed_head_sha) {
+              record.replyTo = source.event.id;
+              const lost = lostReplies.get(marker.data.workflow_id);
+              if (lost && marker.data.status !== "blocked") {
+                for (const { id, status } of parseStatusList(marker.data.finding_statuses)) {
+                  if (lost.has(id) && status !== "blocked") lost.set(id, record);
+                }
+              }
+            }
             // Bind the actual reply, not an inferred link to an older
             // review that a later independent decision may supersede.
             basis.replies = digest([basis.replies, event.id, event.author, event.created_at, body]);
@@ -1282,7 +1298,7 @@ function flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverifi
   if (consistency.valid && consistencyRecord.data.decision === "approved") {
     return consistency.passed_over.length > 0 ? ["waiting_consistency", "passed_over_findings_answered"] : ["ready", "approved_cleaned_and_consistent"];
   }
-  return ["waiting_consistency", consistency.reason ?? "consistency_decision_answered"];
+  return ["waiting_consistency", consistency.reason];
 }
 
 export function computeStatus(snapshot, { ancestry = {}, projectChat = { registered: false }, search = {} } = {}) {

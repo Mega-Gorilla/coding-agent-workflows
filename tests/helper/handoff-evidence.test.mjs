@@ -1,0 +1,149 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, HEAD, review, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
+import { clean } from "./linked-lab.mjs";
+import { history } from "./review-history.mjs";
+import { lab } from "./review-lab.mjs";
+
+const reply = (id) => followup("not_applied", id + "=not_applied", { reviewed_head_sha: HEAD });
+const source = (id, event) => ({ id, event: event.id, workflow_id: WF });
+const view = (s) => [s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated];
+const held = (s, report, next = "review") => assert.deepEqual(view(s), [next, false, [], [report]]);
+
+async function report({ add, post, read }, findings = "none") {
+  await post("code", review("approved", findings));
+  add(cleanup("clean"));
+  await post("consistency", consistency("approved"));
+  const id = add(finalReport((await read()).final_reports.basis)).id;
+  assert.deepEqual(view(await read()), ["final_confirmation", true, [id], []]);
+  return id;
+}
+
+function ask({ add }, items) {
+  const fields = { required: "no", items, workflow_id: items === "none" ? "none" : WF };
+  add(checkRequest("V1=not_checked", fields));
+  return (checks) => add(userResult("verification", { ...fields, checks, verified_sha: HEAD }));
+}
+
+function decision(add, head_sha = HEAD) {
+  const fields = { head_sha, workflow_id: "none" };
+  add(userRequest("waiting", fields));
+  const a = add(userResult("decision", fields) + "\nA");
+  const b = add(userResult("decision", fields) + "\nB");
+  add("Thanks.");
+  return { a, b };
+}
+
+for (const [stage, starts, posts] of [["before_review", 0, 0], ["after_review", 1, 0], ["after_post", 1, 1]]) {
+  test(`a required decision changes during a consistency check: ${stage}`, () => lab(async (context) => {
+    const { world, gh, status, answers } = context;
+    const request = async (kind) => {
+      const { responds_to, review_basis } = (await status()).request;
+      return context.request(kind, { responds_to, ...(review_basis ? { review_basis } : {}) });
+    };
+    const { a, b } = decision((body) => world.comment(body), world.head);
+    await answers();
+    const code = await context.run(await request("code"));
+    assert.equal(code.result, "posted", JSON.stringify(code));
+    clean(world);
+    await answers("approved", {}, "consistency-review");
+    const file = await request("consistency");
+    const edit = () => world.edited.add(b.node_id);
+    if (stage === "after_post") world.beforePost = edit;
+    const result = await context.run(file, "consistency", {
+      run: async (command, args, options) => {
+        const outcome = await runProcess(command, args, options);
+        if ((stage === "before_review" && args.includes("fetch")) || (stage === "after_review" && args.includes("exec"))) edit();
+        return outcome;
+      },
+    });
+    const s = await status();
+    const calls = (await context.calls()).filter((call) => call.args[0] === "exec");
+    assert.equal(s.user_requests[0].result_event, "issue_comment:" + a.id);
+    assert.deepEqual([result.result, result.stage, calls.length - 1, gh.posted.length - 1, s.next, s.consistency.valid],
+      ["stale", stage, starts, posts, "review", false]);
+  }));
+}
+
+for (const linked of [false, true]) {
+  test(`losing a retest requires fresh approvals in the new home (linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const { home, comments, read, add, post } = world;
+    const answer = ask(world, "none");
+    const failure = answer("V1=failed");
+    const pass = answer("V1=passed");
+    add("Thanks.");
+    const id = await report(world);
+    comments.splice(comments.indexOf(pass), 1);
+    const dir = join(home, "empty");
+    for (const path of [home, dir]) {
+      const s = await read(path);
+      const [v] = s.user_requests[0].verified;
+      assert.deepEqual([v.result, v.result_event], ["failed", failure.id]);
+      held(s, id);
+    }
+    await post("code", review("approved", "none", { workflow_id: WF2 }), { dir });
+    add(cleanup("clean"));
+    await post("consistency", consistency("approved", { workflow_id: WF2 }), { dir });
+    assert.deepEqual(view(await read(dir)), ["final_confirmation", true, [], [id]]);
+  });
+
+  test(`a missing reply restores its finding in either home (linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const { home, comments, read, add, post } = world;
+    const { event } = await post("code", review("changes_requested", "F1=open"));
+    const lost = add(reply("F1"));
+    add("Thanks.");
+    const id = await report(world, "F1=resolved");
+    comments.splice(comments.indexOf(lost), 1);
+    for (const dir of [home, join(home, "empty")]) {
+      const s = await read(dir);
+      held(s, id);
+      assert.deepEqual(s.request.code.carried, [source("F1", event)]);
+    }
+  });
+
+  test(`an empty home cannot revive a report after a later check and target vanish (linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const id = await report(world);
+    world.add("Please check again.");
+    await world.post("consistency", consistency("changes_requested", { finding_statuses: "F1=open" }));
+    assert.equal((await world.read()).next, "followup");
+    world.comments.splice(-2);
+    held(await world.read(), id, "consistency");
+    held(await world.read(join(world.home, "empty")), id);
+  });
+
+  for (const change of ["edited", "deleted"]) {
+    test(`a corrected decision is ${change} behind a later comment (linked: ${linked})`, async (t) => {
+      const world = await history(t, linked);
+      const { a, b } = decision(world.add);
+      assert.equal((await world.read()).user_requests[0].result_event, b.id);
+      const id = await report(world);
+      if (change === "edited") b.edited = true;
+      else world.comments.splice(world.comments.indexOf(b), 1);
+      const s = await world.read();
+      assert.equal(s.user_requests[0].result_event, a.id);
+      held(s, id);
+    });
+  }
+
+  test(`a late failure restores a finding resolved before the final review (linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const { home, add, post, read } = world;
+    const first = await post("code", review("changes_requested", "F1=open"));
+    add(reply("F1"));
+    const answer = ask(world, "F1");
+    const second = await post("code", review("changes_requested", "F1=resolved,F2=open"));
+    add(reply("F2"));
+    const id = await report(world, "F2=resolved");
+    answer("V1=failed");
+    for (const dir of [home, join(home, "empty")]) {
+      const s = await read(dir);
+      held(s, id);
+      assert.deepEqual(s.request.code.carried, [source("F1", first.event), source("F2", second.event)]);
+    }
+  });
+}

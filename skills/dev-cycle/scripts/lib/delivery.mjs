@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { parseStatusList } from "./markers.mjs";
 
 const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
 
@@ -49,7 +50,11 @@ function lost(snapshot, row) {
 }
 
 export async function lostDelivery(home, snapshot, kind, id) {
-  return (await attempts(home, snapshot, kind, id)).some((row) => lost(snapshot, row));
+  const rows = await attempts(home, snapshot, kind, id);
+  // No matching answer was found. An interrupted POST may have reached
+  // GitHub, even when the comment or its request ID has since disappeared.
+  return rows.find((row) => row.stage === "attempted" && row.not_sent !== true) ??
+    rows.find((row) => lost(snapshot, row));
 }
 
 // Both linked and unlinked reviews displace earlier evidence before POST.
@@ -74,6 +79,7 @@ export async function missingDeliveries(home, snapshot) {
   const missing = new Map();
   if (!home) return missing;
   const legacy = new Map();
+  const cancelled = new Set();
   for (const kind of ["code", "consistency"]) {
     const proof = await latestProof(home, snapshot, kind);
     if (proof === null || /^[a-f0-9]{64}$/.test(proof)) {
@@ -82,7 +88,11 @@ export async function missingDeliveries(home, snapshot) {
     }
     const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
     const [row] = await attempts(home, snapshot, kind, id, attempt);
-    if (!row || row.stage === "attempted" || !commentNumber(row.posted_comment_id)) missing.set(kind, null);
+    // A cancellation before POST cannot displace an earlier delivery.
+    if (row?.stage === "attempted" && row.not_sent === true) {
+      cancelled.add(kind);
+      legacy.set(kind, null);
+    } else if (!row || row.stage === "attempted" || !commentNumber(row.posted_comment_id)) missing.set(kind, null);
     else if (lost(snapshot, row)) missing.set(kind, row);
   }
   if (!legacy.size) return missing;
@@ -90,7 +100,16 @@ export async function missingDeliveries(home, snapshot) {
   // independent of local clocks. Read each request directory once.
   for (const id of await readdir(join(home, "logs", "records")).catch(() => [])) {
     for (const row of await attempts(home, snapshot, null, id)) {
-      if (!legacy.has(row.kind) || row.stage === "attempted") continue;
+      if (!legacy.has(row.kind)) continue;
+      if (row.stage === "attempted") {
+        // The cancelled attempt replaced the index. Without the previous
+        // post ID we cannot order an uncertain send against other receipts.
+        if (cancelled.has(row.kind) && row.not_sent !== true) {
+          missing.set(row.kind, null);
+          legacy.delete(row.kind);
+        }
+        continue;
+      }
       const previous = legacy.get(row.kind);
       if (commentNumber(row.posted_comment_id) > (previous ? commentNumber(previous.posted_comment_id) : 0)) legacy.set(row.kind, row);
     }
@@ -123,7 +142,16 @@ export async function checkDeliveries(home, snapshot, posts) {
       row.references_used.some((ref) => ["followup", "carried_followup", "verification"].includes(ref?.role) && changed(ref)));
     // A measurement's unchanged source binds both its result and tested SHA.
     const receipt = rows.find((row) => row.stage === "read_back" && row.posted_comment_id === event.id && !lost(snapshot, row));
-    if (Array.isArray(receipt?.references_used)) post.measurements = receipt.references_used.filter((ref) => ref?.role === "verification");
+    // Without a read-back another machine cannot rule out deleted sources.
+    // A bound review has its own confirmation check in verified().
+    if (!post.footer.basis && !receipt) {
+      const { decision, finding_statuses } = post.markers[0].data;
+      if (decision === "approved" || parseStatusList(finding_statuses).some(({ status }) => status === "resolved")) post.lostEvidence = true;
+    }
+    if (Array.isArray(receipt?.references_used)) {
+      post.measurements = receipt.references_used.filter((ref) => ref?.role === "verification");
+      post.replies = new Set(receipt.references_used.filter((ref) => ref?.role === "followup").map((ref) => ref.id));
+    }
   }
 }
 
@@ -192,19 +220,26 @@ export async function beginDelivery(home, { snapshot, status, request, id, body,
       if (stage === "attempted") await mkdir(directory, { recursive: true });
       await writeFile(temporary, JSON.stringify({ ...record, stage, ...extra }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
       await rename(temporary, file);
-      if (stage === "attempted" && !request.review_basis) {
-        await mkdir(join(home, "logs", "latest"), { recursive: true });
-        await writeFile(latestPath(home, snapshot, request.kind), id + "/" + attempt_id, { mode: 0o600 });
-      }
       info.saved = true;
     } catch {
       info.saved = false;
       await rm(temporary, { force: true }).catch(() => {});
     }
   };
+  const notSent = () => save("attempted", { not_sent: true });
   await save("attempted");
+  if (info.saved && !request.review_basis) {
+    try {
+      await mkdir(join(home, "logs", "latest"), { recursive: true });
+      await writeFile(latestPath(home, snapshot, request.kind), id + "/" + attempt_id, { mode: 0o600 });
+    } catch {
+      await notSent();
+      info.saved = false;
+    }
+  }
   return {
     info,
+    notSent,
     acknowledged: (id) => save("acknowledged", { posted_comment_id: id }),
     readBack: (event) => save("read_back", { posted_comment_id: event.id, posted: source(event) }),
   };

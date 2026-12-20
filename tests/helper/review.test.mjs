@@ -766,11 +766,9 @@ test("old review records are never used for resume or deletion, even after a los
   });
 });
 
-test("with everything on this computer gone before each step, the flow goes on from GitHub", async () => {
+test("loss of local records preserves findings and requires fresh evidence before the check", async () => {
   await lab(async (context) => {
-    // Takes the next step, whatever `status` says it is.
-    const step = async (kind, decision, fields = {}) => {
-      const before = await context.status();
+    const resetHome = async () => {
       for (const folder of [context.home, context.tmpRoot, context.codexHome]) {
         await rm(folder, { recursive: true, force: true });
       }
@@ -779,11 +777,13 @@ test("with everything on this computer gone before each step, the flow goes on f
       await writeFile(join(context.codexHome, "synthetic-codex-home"), "");
       await context.setState({ chats: [PROJECT_CHAT] });
 
-      // Nothing but the registration of the project chat is missed, and the
-      // consistency check starts a new one.
       const { project_chat: chat, ...seen } = await context.status();
       const { revision, ...told } = chat;
-      assert.deepEqual([told, isRevision(revision), seen], [{ registered: false }, true, (({ project_chat: _, ...rest }) => rest)(before)]);
+      assert.deepEqual([told, isRevision(revision)], [{ registered: false }, true]);
+      return seen;
+    };
+    const step = async (kind, decision, fields = {}) => {
+      const seen = await resetHome();
       const file = await context.request(kind, { workflow_id: seen.request[kind].workflow_id, responds_to: seen.request.responds_to });
       await context.answers(decision, fields, kind === "code" ? "review" : "consistency-review");
       return [seen.next, await context.run(file, kind)];
@@ -802,8 +802,21 @@ test("with everything on this computer gone before each step, the flow goes on f
     assert.equal((await context.status()).next, "cleanup");
     context.world.comment(`${cleanRecord(context)}\n`);
 
-    const [third, checked] = await step("consistency", "approved");
-    assert.deepEqual([third, checked.result, checked.chat, checked.project_chat_registered], ["consistency", "posted", "project_new", true]);
+    const lost = await resetHome();
+    assert.deepEqual([lost.next, lost.request.consistency], ["review", null]);
+    assert.deepEqual(lost.request.code.carried, [{ id: "F1", event: found.comment.id, workflow_id: WORKFLOW }]);
+    await context.answers("approved", { workflow_id: OTHER, finding_statuses: "F1=resolved" });
+    const redo = await context.run(await context.request("code", {
+      responds_to: lost.request.responds_to, carried_findings: `F1=${found.comment.id}/F1`,
+    }));
+    assert.equal(redo.result, "posted", JSON.stringify(redo));
+    const ready = await context.status();
+    assert.equal(ready.next, "consistency");
+    await context.answers("approved", { workflow_id: OTHER }, "consistency-review");
+    const checked = await context.run(await context.request("consistency", {
+      workflow_id: OTHER, responds_to: ready.request.responds_to,
+    }), "consistency");
+    assert.deepEqual([checked.result, checked.chat, checked.project_chat_registered], ["posted", "project_new", true]);
     assert.equal((await context.status()).next, "final_confirmation");
   });
 });
@@ -1762,15 +1775,23 @@ test("an archived temporary chat is left alone, and a new chat takes the request
   });
 });
 
-test("a post that cannot be made or confirmed is reported as a failure", async () => {
+test("a 502 without a visible answer is not proof that the POST failed", async () => {
   await lab(async (context) => {
     await context.answers();
     context.world.postFails = true;
-    const failed = await context.run(await context.request());
+    const file = await context.request();
+    const failed = await context.run(file);
     assert.deepEqual([failed.result, failed.reason], ["failed", "post_failed"]);
-
-    // Posted by an account whose posts are not trusted: it does not count.
     context.world.postFails = false;
+    const retry = await context.run(file);
+    assert.deepEqual([retry.result, retry.reason], ["failed", "post_not_verified"]);
+    assert.deepEqual([(await starts(context)).length, context.gh.posted.length], [1, 0]);
+  });
+});
+
+test("a post by an untrusted account cannot be confirmed", async () => {
+  await lab(async (context) => {
+    await context.answers();
     context.world.poster = "outsider";
     const unconfirmed = await context.run(await context.request());
     assert.deepEqual([unconfirmed.result, unconfirmed.reason], ["failed", "post_not_verified"]);

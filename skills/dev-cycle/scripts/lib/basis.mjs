@@ -52,9 +52,10 @@ async function reviewChanges({ status, snapshot }, home) {
   // review cover a decision made after it, even when there is no Issue.
   const pending = new Set();
   const decisions = new Set(changedChecks);
+  const failures = new Set();
+  const resolutions = new Set();
   for (const item of status.user_requests) {
-    // Even the first measurement can overturn a resolution made before it.
-    for (const check of item.verified) if (check.result === "failed") decisions.add(check.result_event);
+    for (const check of item.verified) if (check.result === "failed") failures.add(check.result_event);
     if (item.state === "withdrawn" || (item.state === "answered" &&
         (item.answer_kind === "criteria_change" || (item.required && !["verification", "operation"].includes(item.answer_kind))))) {
       decisions.add(item.result_event);
@@ -68,6 +69,9 @@ async function reviewChanges({ status, snapshot }, home) {
     // this or another required request was still waiting.
     pending.delete(event.id);
     if (waits.has(event.id)) pending.add(waits.get(event.id));
+    // A finding can have disappeared from the latest verdict after an
+    // intermediate resolution. Recheck earlier resolutions as well.
+    if (failures.has(event.id)) for (const id of resolutions) superseded.add(id);
     if (waits.has(event.id) || decisions.has(event.id)) {
       for (const source of previous.values()) {
         if (source.resolves) superseded.add(source.id);
@@ -96,6 +100,7 @@ async function reviewChanges({ status, snapshot }, home) {
       if (kind === "code") previous.delete("consistency");
       const { decision, finding_statuses } = markers[0].data;
       const resolves = decision === "approved" || parseStatusList(finding_statuses).some((item) => item.status === "resolved");
+      if (resolves) resolutions.add(event.id);
       previous.set(kind, { id: event.id, resolves });
       later.delete(kind);
       // Linked receipts already bind every measurement in the terms. For
@@ -166,8 +171,11 @@ async function conditions(read, readIssue, prior) {
     if (reasons.length) blocked.push({ kind, number, reasons, events });
   }
   collectStops(read, badLink || (links.length && !status.pr_trust.trusted));
-  // The PR's own holds apply even when there are no Issue terms to bind.
-  if (!links.length && !badLink) {
+  // A decision on the PR itself needs the same snapshot as one on an
+  // Issue. An earlier answer may become current again after a deletion.
+  const decisions = status.user_requests.some((q) => q.required && ["answered", "withdrawn"].includes(q.state) &&
+    !["verification", "operation"].includes(q.answer_kind));
+  if (!links.length && !badLink && !decisions) {
     if (blocked.length) status.blocked_targets = blocked;
     return;
   }
@@ -471,7 +479,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
       status.state_without_stop = status.state;
       status.state_reasons = [];
     }
-    const reasons = current === null ? ["linked_issue_blocked"] : blocked[0].reasons;
+    const reasons = current === null && status.target.issue_links.length ? ["linked_issue_blocked"] : blocked[0].reasons;
     status.state_reasons = [...new Set([...status.state_reasons, ...reasons])];
     status.state = "stopped";
     status.next = "user";

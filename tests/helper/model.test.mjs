@@ -208,7 +208,12 @@ for (const kind of ["code", "consistency"]) {
           held.body = earlier;
         }
         assert.ok(context.world.comments.some(({ body }) => body === earlier));
-        assert.deepEqual(await context.status(), now);
+        // The old signature still parses. Replacing the actual body,
+        // however, invalidates its local read-back.
+        const changed = await context.status();
+        assert.deepEqual(changed.review.latest, now.review.latest);
+        assert.deepEqual(changed.consistency.record, now.consistency.record);
+        assert.equal(changed.next, kind === "code" ? "review" : "consistency");
       });
     }
   });

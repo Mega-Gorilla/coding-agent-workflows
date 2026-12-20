@@ -14,8 +14,8 @@ async function reported(context, check, withIssue = true, approval = {}) {
   const pr = withIssue ? await linked(context) : {
     read: context.status, run: context.run,
     request: async (kind = "code") => {
-      const { responds_to, [kind]: { workflow_id } } = (await context.status()).request;
-      return context.request(kind, { responds_to, workflow_id });
+      const { responds_to, review_basis, [kind]: { workflow_id } } = (await context.status()).request;
+      return context.request(kind, { responds_to, workflow_id, ...(review_basis ? { review_basis } : {}) });
     },
   };
   await context.answers("approved", approval);
@@ -335,7 +335,9 @@ test("a changed requirement cannot validate an unlinked check that raced a manda
     world.comment(userResult("criteria_change", { ...fields, state: "withdrawn" }));
     const seen = await read();
     assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.current], ["review", false, []]);
-    assert.equal((await run(check, "consistency")).result, "duplicate");
+    // The withdrawal now also binds the terms of an unlinked PR.
+    assert.match(seen.request.review_basis, /^[a-f0-9]{64}$/);
+    stale(await run(check, "consistency"), "before_review");
     assert.equal(gh.posted.length, 2);
     await answers("approved", { workflow_id: WF2 });
     assert.equal((await run(await request())).result, "posted");

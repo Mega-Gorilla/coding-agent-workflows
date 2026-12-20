@@ -335,11 +335,16 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
+    const missing = !existing && await lostDelivery(home, snapshot, kind, id);
+    if (missing?.stage === "attempted") {
+      return ["failed", { reason: "post_not_verified", stage,
+        detail: `The outcome of posting attempt ${missing.attempt_id} is unknown. Check the pull request before retrying.` }];
+    }
     // Losing push access must never turn a visible answer into a retry.
     if (request.review_basis !== status.request.review_basis ||
         (approvedEvent && status.review.latest?.event !== approvedEvent) ||
         (!existing && request.resume_from !== status.request.resume_from) ||
-        (!existing && (readRecords(snapshot).sentIds.has(id) || await lostDelivery(home, snapshot, kind, id))) ||
+        (!existing && (readRecords(snapshot).sentIds.has(id) || missing)) ||
         (existing && request.review_basis &&
           ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
            !(await verified(home, read, existing.event, kind))))) {
@@ -609,6 +614,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     about.delivery_record = delivery.info;
     if (!delivery.info.saved) return done("failed", { reason: "record_not_written" });
     if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body))) {
+      await delivery.notSent();
       return done("failed", { reason: "post_not_verified", detail: "could not record the attempt, nothing was posted" });
     }
     let posted;
@@ -617,7 +623,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     } catch (error) {
       if (error instanceof GhError) {
         // Cancellation may have arrived while the pre-send record was saved.
-        if (error.code === "cancelled" && error.beforeStart) return done("cancelled", { detail: error.message });
+        if (error.code === "cancelled" && error.beforeStart) {
+          await delivery.notSent();
+          return done("cancelled", { detail: error.message });
+        }
         // A run cancelled while posting cannot tell whether the comment
         // reached GitHub, so it does not say that nothing was posted.
         return done("failed", { reason: error.code === "cancelled" ? "post_not_verified" : "post_failed", detail: error.message });

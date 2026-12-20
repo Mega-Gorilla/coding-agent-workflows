@@ -42,17 +42,17 @@ export async function history(t, linked = false) {
     const request = { repository, number, head_sha, kind, ...fields, ...fields[kind],
       ...(kind === "code" ? { merge_base_sha } : { base_sha }) };
     const id = requestId(request);
-    const footer = (linked ? "\n<!-- coding-agent-review-basis:v1 " + request.review_basis + " -->" : "") + "\n" + requestIdLine(id);
+    const footer = (request.review_basis ? "\n<!-- coding-agent-review-basis:v1 " + request.review_basis + " -->" : "") + "\n" + requestIdLine(id);
     const body = answer + footer;
     const receipt = await beginDelivery(dir, { ...input, request, id, body, now: () => new Date() });
     assert.ok(receipt.info.saved);
-    if (linked) assert.ok(await noteAttempt(dir, input.snapshot, kind, body));
+    if (request.review_basis) assert.ok(await noteAttempt(dir, input.snapshot, kind, body));
     const event = add(body, author);
     if (stage !== "attempted") await receipt.acknowledged(event.id);
     if (stage === "read_back") {
       const back = await read(dir);
       await receipt.readBack(event);
-      if (linked) assert.ok(await noteVerified(dir, back, event, kind, request.review_basis));
+      if (request.review_basis) assert.ok(await noteVerified(dir, back, event, kind, request.review_basis));
     }
     assert.ok(receipt.info.saved);
     return { event, footer, id };

@@ -12,6 +12,7 @@ import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs"
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { checkRequest, cleanup, consistency, finalReport, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
+import { history } from "./review-history.mjs";
 
 const folder = (home, id) => join(home, "logs", "records", id);
 const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
@@ -185,6 +186,11 @@ async function lostCheck(prior, loss, replay = false) {
     await held();
     await answers("approved", {}, "consistency-review");
     const fresh = await request("consistency", { responds_to: event(reason) });
+    if (replay) {
+      const cancelled = await run(fresh, "consistency", cancelBeforePost(home, gh));
+      assert.equal(cancelled.result, "cancelled");
+      await held();
+    }
     const approved = await run(fresh, "consistency");
     assert.equal(approved.result, "posted");
     const after = await read();
@@ -193,17 +199,15 @@ async function lostCheck(prior, loss, replay = false) {
   });
 }
 
-test("a retry of the same request preserves the first attempt", async () => {
-  await lab(async ({ home, answers, request, run, world, gh }) => {
+test("a retry after confirmed cancellation before POST preserves the first attempt", async () => {
+  await lab(async ({ home, answers, request, run, gh }) => {
     await answers();
     const file = await request();
-    world.postFails = true;
-    const first = await run(file);
-    assert.equal(first.reason, "post_failed");
+    const first = await run(file, "code", cancelBeforePost(home, gh));
+    assert.equal(first.result, "cancelled");
     const pending = await receipt(home, first);
-    assert.equal(pending.stage, "attempted");
+    assert.deepEqual([pending.stage, pending.not_sent, gh.posted.length], ["attempted", true, 0]);
     assert.ok(!pending.posted_comment_id && !pending.posted);
-    world.postFails = false;
     const retry = await run(file);
     assert.equal(retry.result, "posted");
     assert.equal(retry.request_id, first.request_id);
@@ -220,6 +224,54 @@ test("a retry of the same request preserves the first attempt", async () => {
     snapshot.number++;
     assert.equal(await attempted(gh.posted[0].body), false);
   });
+});
+
+test("a 502 after acceptance cannot cause a second check, even if the answer loses its ID", async () => {
+  await lab(async ({ home, answers, request, run, world, gh, calls }) => {
+    world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+    const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    await answers("approved", {}, "consistency-review");
+    const file = await request("consistency", { responds_to: event(clean) });
+    const through = async (args, options) => {
+      const result = await gh(args, options);
+      return args.includes("POST") ? { code: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" } : result;
+    };
+    const first = await run(file, "consistency", { through });
+    assert.deepEqual([first.result, first.reason], ["failed", "post_failed"]);
+    const pending = await receipt(home, first);
+    assert.deepEqual([pending.stage, pending.not_sent], ["attempted", undefined]);
+    const accepted = gh.posted[0];
+    const found = await run(file, "consistency");
+    assert.deepEqual([found.result, found.comment.id], ["duplicate", event(accepted)]);
+    accepted.body = "Edited";
+    world.edited.add(accepted.node_id);
+    const held = async () => {
+      const retry = await run(file, "consistency");
+      assert.deepEqual([retry.result, retry.reason, retry.request_id], ["failed", "post_not_verified", first.request_id]);
+      assert.deepEqual([(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length], [1, 1]);
+      assert.deepEqual(await readdir(folder(home, first.request_id)), [pending.attempt_id + ".json"]);
+    };
+    await held();
+    world.comments.pop();
+    await held();
+  });
+});
+
+test("cancelling a new check before POST cannot settle an earlier unknown outcome", async (t) => {
+  const { home, comments, add, post, read } = await history(t);
+  add(review("approved"));
+  add(cleanup("clean"));
+  await post("consistency", consistency("approved"), { stage: "attempted" });
+  comments.pop();
+  assert.equal((await read()).ready_if_consistency_is_skipped, false);
+  add("Please check again.");
+  const data = snapshot(comments), status = computeStatus(data);
+  const request = { kind: "consistency", ...status.request.consistency, responds_to: status.request.responds_to,
+    head_sha: data.pr.head_sha, base_sha: data.base_sha };
+  const next = await beginDelivery(home, { snapshot: data, status, request, id: "a".repeat(32), body: "Answer", now: () => new Date() });
+  await next.notSent();
+  assert.ok(next.info.saved);
+  assert.equal((await read()).ready_if_consistency_is_skipped, false);
 });
 
 test("a missing POST id never counts as an acknowledgement and a retry checks GitHub", async () => {
@@ -494,7 +546,9 @@ for (const chat of ["project_new", "project"]) {
       const file = await request("consistency", { responds_to: event(clean) });
       const stopped = await run(file, "consistency", cancelBeforePost(home, gh));
       assert.deepEqual([stopped.result, stopped.chat, gh.posted.length], ["cancelled", chat, 0]);
-      assert.equal((await receipt(home, stopped)).stage, "attempted");
+      const cancelled = await receipt(home, stopped);
+      assert.deepEqual([cancelled.stage, cancelled.not_sent], ["attempted", true]);
+      assert.equal((await readPR(gh, home)).ready_if_consistency_is_skipped, true);
       const current = await projectChat(gh, { chatId: null, repository: null }, { home, tmpRoot, source });
       assert.deepEqual([current.registered, current.result], [true, "ok"]);
       if (chat === "project_new") assert.equal(stopped.project_chat_registered, true);

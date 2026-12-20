@@ -17,11 +17,17 @@ for (const linked of [false, true]) {
     permissions.reviewer = false;
     event.edited = true;
     const original = event.body;
-    for (const body of [original.replace("<!-- coding-agent-review:", "<!--  coding-agent-review:"), original.replace("\n-->", "\n -->")]) {
+    for (const body of [
+      original.replace("<!-- coding-agent-review:", "<!--  coding-agent-review:"),
+      original.replace("review:v1", "review: v1"),
+      original.replace(/^<!-- coding-agent-review:.*$/m, ""),
+      original.replace("\n-->", "\n -->"),
+    ]) {
       event.body = body;
       for (const dir of [home, join(home, "other")]) {
         const s = await read(dir);
-        assert.deepEqual([s.next, s.events[1].used, s.ready_if_consistency_is_skipped === true], ["review", false, false]);
+        assert.deepEqual([s.next, s.events[0].used, s.events[1].used, s.ready_if_consistency_is_skipped === true], ["review", false, false, false]);
+        assert.ok(s.diagnostics.some((d) => d.event === s.events[1].id && d.problem === "repeated_request"));
       }
     }
   });
@@ -53,12 +59,28 @@ for (const linked of [false, true]) {
     }
     add(approved.event.body);
     await held();
-    // A different helper home can replace the missing check. Returning
-    // to the first home must not invalidate that independent check.
-    await post("consistency", consistency("approved"), { dir: linked ? home : join(home, "other") });
-    for (const dir of linked ? [home] : [home, old]) {
-      const s = await read(dir);
-      assert.deepEqual([s.next, s.consistency.valid, s.final_reports.current], ["final_confirmation", true, []]);
+    // The code review still has local backing. Repeat only the lost check.
+    await post("consistency", consistency("approved"));
+    const resumed = await read();
+    assert.deepEqual([resumed.next, resumed.consistency.valid, resumed.final_reports.current], ["final_confirmation", true, []]);
+    if (!linked) await held(old);
+  });
+
+  test(`only the home that verified a new review and check can use their report (linked: ${linked})`, async (t) => {
+    const { home, add, read, post } = await history(t, linked);
+    const other = join(home, "other");
+    // A different home has the same PR history but no evidence of which
+    // replies and measurements the previous reviewer actually received.
+    for (const [dir, away] of [[home, other], [other, home]]) {
+      await post("code", review("approved"), { dir });
+      add(cleanup("clean"));
+      await post("consistency", consistency("approved"), { dir });
+      const report = add(finalReport((await read(dir)).final_reports.basis));
+      const accepted = await read(dir);
+      assert.deepEqual([accepted.next, accepted.final_reports.current], ["final_confirmation", [report.id]]);
+      const held = await read(away);
+      assert.deepEqual([held.next, held.consistency.valid, held.final_reports.current], ["review", false, []]);
+      assert.ok(held.final_reports.outdated.includes(report.id));
     }
   });
 }
@@ -72,8 +94,11 @@ test("quotations, code examples and an ID alone do not reserve a review", async 
   const example = review("changes_requested", "F1=open").replace("<!-- coding-agent-review:", "<!--  coding-agent-review:");
   for (const text of ["", "See this", "~~~\n" + example + "\n~~~", example.replace(/^/gm, "> "), example.replace(/^/gm, "    ")]) {
     note.body = text + footer;
-    const s = await read(join(home, "other"));
+    const s = await read();
     assert.deepEqual([s.next, s.events[1].used, s.ready_if_consistency_is_skipped], ["consistency", true, true]);
+    // In another home the parsed approval must still be the first one,
+    // even if that home lacks the evidence to rely on it.
+    assert.equal((await read(join(home, "other"))).events[1].used, true);
   }
 });
 
@@ -106,7 +131,7 @@ test("a later copy or an approval without a request cannot replace an erased rev
 });
 
 for (const stage of ["acknowledged", "attempted"]) {
-  test(`a fresh review in another home can replace only an identifiable earlier post (${stage})`, async (t) => {
+  test(`a verified replacement needs proof and an identifiable earlier post (${stage})`, async (t) => {
     const { home, add, read, post } = await history(t);
     const first = await post("code", review("changes_requested", "F1=open"), { stage });
     Object.assign(first.event, { edited: true, body: "Edited" });
@@ -118,7 +143,11 @@ for (const stage of ["acknowledged", "attempted"]) {
     await post("consistency", consistency("approved", { workflow_id: WF2 }), { dir });
     assert.equal((await read(dir)).next, "final_confirmation");
     const s = await read();
-    assert.deepEqual([s.next, s.review.unverified_answers], stage === "acknowledged"
+    assert.deepEqual([s.next, s.review.unverified_answers], ["review", [fresh.event.id]]);
+    // Restoring the receipts alone cannot settle an unknown POST outcome.
+    await cp(join(dir, "logs", "records"), join(home, "logs", "records"), { recursive: true });
+    const restored = await read();
+    assert.deepEqual([restored.next, restored.review.unverified_answers], stage === "acknowledged"
       ? ["final_confirmation", []] : ["review", [fresh.event.id]]);
   });
 }

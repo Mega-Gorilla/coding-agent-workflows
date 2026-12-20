@@ -176,7 +176,7 @@ test("a merge base that changes during a review, or before a run is repeated, do
   });
 });
 
-test("an approval that names no merge base is reviewed again on the whole diff, and the records alone decide it", async () => {
+test("a missing merge base or receipt requires review without losing the recorded range", async () => {
   await lab(async (context) => {
     const { A, B, H } = await startOnB(context);
     // An approval posted without the helper, or by one from before the line
@@ -191,13 +191,14 @@ test("an approval that names no merge base is reviewed again on the whole diff, 
     const after = await context.status();
     assert.deepEqual([after.state, after.review.merge_base_sha], ["approved_waiting_cleanup", B]);
 
-    // The run left its log and the note of its chat. Without them, the
-    // records on GitHub say the same, also once the merge base changes.
+    // Losing local evidence changes usability, not the range on GitHub.
     const kept = await readdir(context.home);
     assert.ok(kept.includes("logs") && kept.includes("stopped-chats.json") && !kept.includes("pr-chats.json"), kept.join(", "));
     await rm(join(context.home, "logs"), { recursive: true, force: true });
     await rm(join(context.home, "stopped-chats.json"), { force: true });
-    assert.deepEqual(await context.status(), after);
+    const lost = await context.status();
+    assert.deepEqual(lost.review.latest, after.review.latest);
+    assert.deepEqual([lost.next, lost.review.merge_base_sha, lost.request.consistency], ["review", B, null]);
     context.world.base = A;
     const moved = await context.status();
     assert.deepEqual([moved.state, moved.state_reasons, moved.review.merge_base_sha], ["waiting_review", ["merge_base_changed"], B]);
