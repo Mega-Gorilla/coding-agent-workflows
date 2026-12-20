@@ -76,70 +76,62 @@ export async function latestProof(home, snapshot, kind) {
   }
 }
 
-// Changing responds_to gives a different request ID, but does not tell us
-// what happened to the previous send. Check the PR's own latest reference.
-export async function pendingDeliveries(home, snapshot, posts) {
+// A lost delivery can displace a verdict. An uncertain POST also prevents
+// retrying on the same head, even if responds_to changed the request ID.
+export async function deliveryHistory(home, snapshot, posts, linked = false) {
   const pending = [];
-  for (const kind of ["code", "consistency"]) {
-    const proof = await latestProof(home, snapshot, kind);
-    const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
-    if (!id) continue;
-    const [row] = await attempts(home, snapshot, kind, id, attempt);
+  const missing = new Map();
+  if (!home) return { missing, pending };
+  const hold = (kind, id, attempt, row) => {
     if (row) {
-      if (/^[a-f0-9]{40}$/.test(row.head_sha) && row.head_sha !== snapshot.pr.head_sha) continue;
-      if (row.stage === "attempted" ? row.not_sent === true : commentNumber(row.posted_comment_id)) continue;
+      if (/^[a-f0-9]{40}$/.test(row.head_sha) && row.head_sha !== snapshot.pr.head_sha) return;
       // The POST response may have been lost. A complete matching post
       // settles delivery alone, never its approval or resolution.
-      if (posts.some((post) => post.kind === kind && post.footer.id === id && digest(post.body) === row.body_hash)) continue;
+      if (posts.some((post) => post.kind === kind && post.footer.id === id && digest(post.body) === row.body_hash)) return;
     }
     pending.push({ kind, request_id: id, attempt_id: attempt, reason: "post_not_verified", evidence: row ? "attempted" : "unreadable" });
-  }
-  return pending;
-}
+    missing.set(kind, null);
+  };
 
-export async function missingDeliveries(home, snapshot) {
-  // Keep the post and request IDs so a later independent review can
-  // supersede the loss. An unknown POST outcome has no such ordering.
-  const missing = new Map();
-  if (!home) return missing;
-  const legacy = new Map();
-  const cancelled = new Set();
+  const fallback = new Map();
   for (const kind of ["code", "consistency"]) {
     const proof = await latestProof(home, snapshot, kind);
-    if (proof === null || /^[a-f0-9]{64}$/.test(proof)) {
-      legacy.set(kind, null);
+    const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
+    if (!id) {
+      // A linked proof already supersedes previous attempts. An unlinked
+      // PR still checks for lost deliveries if its links have changed.
+      const bound = /^[a-f0-9]{64}$/.test(proof);
+      if (!bound && proof !== null) missing.set(kind, null);
+      if (!bound || !linked) fallback.set(kind, { checkAttempts: !bound });
       continue;
     }
-    const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
     const [row] = await attempts(home, snapshot, kind, id, attempt);
     // A cancellation before POST cannot displace an earlier delivery.
     if (row?.stage === "attempted" && row.not_sent === true) {
-      cancelled.add(kind);
-      legacy.set(kind, null);
-    } else if (!row || row.stage === "attempted" || !commentNumber(row.posted_comment_id)) missing.set(kind, null);
-    else if (lost(snapshot, row)) missing.set(kind, row);
+      fallback.set(kind, { checkAttempts: true });
+    } else if (!row || row.stage === "attempted" || !commentNumber(row.posted_comment_id)) {
+      missing.set(kind, null);
+      hold(kind, id, attempt, row);
+    } else if (lost(snapshot, row)) missing.set(kind, row);
   }
-  if (!legacy.size) return missing;
-  // Before the index, only acknowledged deliveries have an ordering
-  // independent of local clocks. Read each request directory once.
+  if (!fallback.size) return { missing, pending };
+  // Only acknowledged deliveries have an ordering independent of local
+  // clocks. A receipt cannot date an unknown send. Scan both kinds once.
   for (const id of await readdir(join(home, "logs", "records")).catch(() => [])) {
     for (const row of await attempts(home, snapshot, null, id)) {
-      if (!legacy.has(row.kind)) continue;
+      const scan = fallback.get(row.kind);
+      if (!scan) continue;
       if (row.stage === "attempted") {
-        // The cancelled attempt replaced the index. Without the previous
-        // post ID we cannot order an uncertain send against other receipts.
-        if (cancelled.has(row.kind) && row.not_sent !== true) {
-          missing.set(row.kind, null);
-          legacy.delete(row.kind);
-        }
-        continue;
+        if (scan.checkAttempts && row.not_sent !== true) hold(row.kind, id, row.attempt_id, row);
+      } else if (commentNumber(row.posted_comment_id) > (scan.latest ? commentNumber(scan.latest.posted_comment_id) : 0)) {
+        scan.latest = row;
       }
-      const previous = legacy.get(row.kind);
-      if (commentNumber(row.posted_comment_id) > (previous ? commentNumber(previous.posted_comment_id) : 0)) legacy.set(row.kind, row);
     }
   }
-  for (const [kind, row] of legacy) if (row && lost(snapshot, row)) missing.set(kind, row);
-  return missing;
+  for (const [kind, { latest }] of fallback) {
+    if (latest && !missing.has(kind) && lost(snapshot, latest)) missing.set(kind, latest);
+  }
+  return { missing, pending };
 }
 
 // Use the same parsed footer as history, including on edited posts.
@@ -168,10 +160,11 @@ export async function checkDeliveries(home, snapshot, posts) {
     const receipt = rows.find(({ checked_hash, ...row }) => row.stage === "read_back" && row.posted_comment_id === event.id &&
       row.posted?.author === event.author && row.posted.created_at === event.created_at && row.head_sha === post.markers[0].data.head_sha &&
       Array.isArray(row.references_used) && checked_hash === digest(JSON.stringify(row)) && !lost(snapshot, row));
-    // Without a read-back another machine cannot rule out deleted sources.
-    // A bound review has its own confirmation check in verified().
-    if (!post.footer.basis && !receipt && approvesOrResolves(post.markers[0].data)) post.lostEvidence = true;
+    // Even a verified basis cannot show which replies the reviewer used.
+    if (!receipt && approvesOrResolves(post.markers[0].data)) post.lostEvidence = true;
     if (Array.isArray(receipt?.references_used)) {
+      const role = kind === "code" ? "code_review" : "consistency_record";
+      post.replySource = receipt.references_used.find((ref) => ref?.role === role)?.id;
       post.measurements = receipt.references_used.filter((ref) => ref?.role === "verification");
       post.replies = new Set(receipt.references_used.filter((ref) => ref?.role === "followup").map((ref) => ref.id));
     }

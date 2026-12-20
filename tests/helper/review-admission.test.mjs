@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 import { whyNotToAsk } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
-import { checkRequest, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, followup, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, PROJECT_CHAT, WORKFLOW } from "./review-lab.mjs";
 
@@ -169,15 +169,66 @@ test("launch rechecks after input preparation and inside the project chat locks"
   });
 });
 
-test("a blocked review may resume its named workflow only", async () => {
-  await lab(async ({ answers, request, run }) => {
+for (const withIssue of [false, true]) {
+  test(`a code review resumes only its original stop (linked: ${withIssue})`, () => lab(async (context) => {
+    const { world, request, answers, gh } = context;
+    const { read, run } = withIssue ? await linked(context) : { read: context.status, run: context.run };
+    const ask = async (workflow_id, resume = true) => {
+      const { review_basis, resume_from, responds_to } = (await read()).request;
+      return request("code", { workflow_id, responds_to, ...(review_basis ? { review_basis } : {}),
+        ...(resume && resume_from ? { resume_from } : {}) });
+    };
+    await answers("blocked");
+    assert.equal((await run(await ask("new"))).result, "posted");
+    const original = world.comments[0];
+    world.comment(original.body);
+    const file = await ask(WORKFLOW);
+    stale(await run(await ask("new")), "before_review");
+    stale(await run(await ask(WORKFLOW, false)), "before_review");
+    const posts = world.comments;
+    const remove = () => { world.comments = posts.filter((post) => post !== original); };
+    remove();
+    stale(await run(file), "before_review");
+    world.comments = posts;
+    await answers();
+    world.beforePost = remove;
+    const result = await run(file);
+    assert.deepEqual([result.result, result.stage, gh.posted.length], ["stale", "after_post", 2]);
+    assert.notEqual((await read()).next, "cleanup");
+  }));
+}
+
+test("a blocked code review can resume with the original stop intact", async () => {
+  await lab(async ({ answers, request, run, status, world }) => {
     await answers("blocked");
     assert.equal((await run(await request())).result, "posted");
-    stale(await run(await request()), "before_review");
+    world.comment(world.comments[0].body);
+    const { resume_from } = (await status()).request;
     await answers();
-    assert.equal((await run(await request("code", { workflow_id: WORKFLOW }))).result, "posted");
+    assert.equal((await run(await request("code", { workflow_id: WORKFLOW, resume_from }))).result, "posted");
+    assert.equal((await status()).next, "cleanup");
+    world.comments.shift();
+    assert.notEqual((await status()).next, "cleanup");
   });
 });
+
+test("losing one of two replies changes the request even when the last one stays", () => lab(async (context) => {
+  const { answers, request, run, world, status } = context;
+  await answers("changes_requested", { finding_statuses: "F1=open,F2=open" });
+  assert.equal((await run(await request())).result, "posted");
+  const reply = (id) => world.comment(followup("not_applied", id + "=not_applied",
+    { reviewed_head_sha: world.head, result_head_sha: world.head }));
+  const first = reply("F1");
+  reply("F2");
+  const { responds_to, review_basis } = (await status()).request;
+  const file = await request("code", { workflow_id: WORKFLOW, responds_to, review_basis });
+  world.comments.splice(world.comments.indexOf(first), 1);
+  const next = await status();
+  assert.equal(next.request.responds_to, responds_to);
+  assert.notEqual(next.request.review_basis, review_basis);
+  stale(await run(file), "before_review");
+  assert.equal(context.gh.posted.length, 1);
+}));
 
 test("a blocked check preserves the workflow even when its code reviewer loses permission", async () => {
   await lab(async ({ answers, request, run, status, world }) => {

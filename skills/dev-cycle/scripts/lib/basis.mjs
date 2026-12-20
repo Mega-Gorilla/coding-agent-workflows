@@ -3,9 +3,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { commentNumber, hadAttempt, latestPath, latestProof, missingDeliveries } from "./delivery.mjs";
+import { commentNumber, deliveryHistory, hadAttempt, latestPath, latestProof } from "./delivery.mjs";
 import { approvesOrResolves, parseStatusList } from "./markers.mjs";
-import { displacedAnswers, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
+import { displacedAnswers, parsePosts, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -38,7 +38,7 @@ function discussion({ status, snapshot }) {
     .map(({ summary: { id, author, review_state, commit_id }, event }) => [id, author, review_state, commit_id, event.body]);
 }
 
-async function reviewChanges({ status, snapshot }, home) {
+async function reviewChanges({ status, snapshot, deliveries }, home) {
   // A later, now untrusted answer cannot authorize anything. It can
   // displace an older result and let a new request use a distinct ID.
   const { displaced, footers, events, unverified, questions } = readRecords(snapshot);
@@ -142,7 +142,8 @@ async function reviewChanges({ status, snapshot }, home) {
   // Losing the target or starting a new code workflow cannot erase the
   // delivery of a later check. Its receipt can displace, never approve.
   if (!status.target.issue_links.length) {
-    for (const [kind, lost] of await missingDeliveries(home, snapshot)) {
+    const { missing } = deliveries ?? await deliveryHistory(home, snapshot, parsePosts(snapshot));
+    for (const [kind, lost] of missing) {
       const source = kind === "code" ? status.review.latest : status.consistency.record;
       // Another home may already have reviewed this loss. Only an answer
       // accepted for a different request of this kind can replace it.
@@ -174,10 +175,14 @@ async function conditions(read, readIssue, prior) {
     if (reasons.length) blocked.push({ kind, number, reasons, events });
   }
   collectStops(read, badLink || (links.length && !status.pr_trust.trusted));
-  // A required answer on the PR needs the same snapshot as one on an
-  // Issue. An earlier measurement can become current again after deletion.
-  const decisions = status.user_requests.some((q) => q.required && ["answered", "withdrawn"].includes(q.state));
-  if (!links.length && !badLink && !decisions) {
+  // The last comment cannot identify an earlier measurement or one of
+  // several replies. Bind the same inputs with and without a linked Issue.
+  const { questions, basis: { replies } } = readRecords(snapshot);
+  const requirements = questions.effective.filter((item) => !optionalWait(item));
+  const answered = requirements.some((q) => q.state === "answered" || q.state === "withdrawn" ||
+    q.verified.some((check) => check.result !== "not_checked"));
+  const noTerms = !links.length && !badLink && !answered && !orphanFailures.length;
+  if (noTerms && !replies) {
     if (blocked.length) status.blocked_targets = blocked;
     return;
   }
@@ -185,7 +190,6 @@ async function conditions(read, readIssue, prior) {
   const issues = [];
   const withoutBody = [];
   const comments = [discussion(read), prior];
-  const { replies } = readRecords(snapshot).basis;
   if (replies) comments.push(replies);
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
@@ -203,7 +207,6 @@ async function conditions(read, readIssue, prior) {
     return null;
   }
   const { title, body } = snapshot.pr;
-  const requirements = readRecords(snapshot).questions.effective.filter((item) => !optionalWait(item));
   const termsFor = (values, requests = requirements) => hash([repository.toLowerCase(), number, base_ref, head_ref, title, body, requests, values, ...orphanFailures]);
   const terms = termsFor(issues);
   // Old receipts include comparisons with the head at review time.
@@ -226,7 +229,7 @@ async function conditions(read, readIssue, prior) {
     const rest = withoutBody[index];
     return { issue, version, rest, key: withVersion(["without_body", rest]), withVersion };
   });
-  return { terms, termsAt, edits, basis: hash([terms, comments]) };
+  return { terms, termsAt, edits, noTerms, basis: hash([terms, comments]) };
 }
 
 const confirmed = (event) => hash([event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd()]);
@@ -377,6 +380,10 @@ async function retainOpen(home, read, kind, latestEvent, checked, reviews, chang
       // one. Carry both even if the next answer silently omits one.
       if (superseded && open.has(key(id))) restored.add(open.get(key(id)));
     }
+    // An unconfirmed approval cannot discharge findings it omitted.
+    if (superseded && data.decision === "approved") {
+      for (const item of open.values()) restored.add(item);
+    }
   }
   const fields = read.status.request[kind];
   if (!fields) return { missing: false };
@@ -403,7 +410,9 @@ export async function checkLinkedIssues(read, readIssue, home) {
     status.consistency.rework_basis = null;
   }
   const { review, consistency, final_reports: reports } = status;
-  const checked = current === undefined ? changes.accepted : new Set();
+  // A first reply to a consistency finding binds the *next* request.
+  // It does not retrospectively add terms to the earlier code review.
+  const checked = current === undefined || current?.noTerms ? changes.accepted : new Set();
   const usable = async (record, kind) => {
     const side = kind === "code" ? review : consistency;
     const proof = current ? await latestProof(home, snapshot, kind) : null;
@@ -412,18 +421,20 @@ export async function checkLinkedIssues(read, readIssue, home) {
     // Its next request still has to carry findings from earlier workflows.
     const basis = record && readRecords(snapshot).footers.get(record.event).basis;
     const event = record && snapshot.events.find((item) => item.id === record.event);
-    const displaced = current && event && proof !== confirmed(event);
+    const unbound = !basis && (current === undefined ||
+      (current?.noTerms && record && !readRecords(snapshot).repliesAt.has(record.event)));
+    const displaced = current && !unbound && event && proof !== confirmed(event);
     const later = unplaced || displaced;
     const reviews = kind === "consistency" ? reviewsForChecks(status.events, checked) : null;
     const followsCurrent = !reviews || reviews.get(record?.event) === review.latest?.event;
     // A displaced linked verdict cannot resolve findings. An older
     // verified handoff belongs to its own code review and stays intact.
     if (displaced && followsCurrent && proof !== unused) changes.superseded.add(event.id);
-    const { carried, missing } = await retainOpen(home, read, kind, record?.event, checked, reviews, changes, current === undefined && !basis);
+    const { carried, missing } = await retainOpen(home, read, kind, record?.event, checked, reviews, changes, unbound);
     if (carried) status.request[kind].carried = carried;
     if (!record) return !unplaced && !missing && (!current || kind === "code" || proof === unused);
     if (!later && !missing && followsCurrent && checked.has(record.event) && (!current || current.termsAt(record.head_sha) === current.terms)) {
-      if (current === undefined) {
+      if (unbound) {
         const { questions } = readRecords(snapshot);
         return record.decision !== "approved" || (!questions.unresolved.length && !questions.failedAfter(event));
       }

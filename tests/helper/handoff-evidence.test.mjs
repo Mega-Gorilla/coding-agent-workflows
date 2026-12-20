@@ -33,33 +33,43 @@ test("losing the sources of a receipt cannot hide a failed measurement", async (
 });
 
 test("an external verdict is a signal, not independent evidence of resolution", async (t) => {
-  const { add, read } = await history(t);
-  const found = add(review("changes_requested", "F1=open"));
-  add(reply("F1"));
-  add(review("approved", "F1=resolved"));
-  add(cleanup("clean"));
-  add(consistency("approved"));
-  const s = await read();
-  assert.equal(s.next, "review");
-  assert.ok(s.request.code.carried.some((item) => item.id === "F1" && item.event === found.id));
-  assert.equal(s.consistency.valid, false);
+  for (const findings of ["F1=resolved", "none"]) {
+    const { add, read } = await history(t);
+    const found = add(review("changes_requested", "F1=open"));
+    add(reply("F1"));
+    add(review("approved", findings));
+    add(cleanup("clean"));
+    add(consistency("approved"));
+    const s = await read();
+    assert.equal(s.next, "review");
+    assert.deepEqual(s.request.code.carried, [source("F1", found)]);
+    assert.equal(s.consistency.valid, false);
+  }
 });
 
-test("a new failure before launch displaces a required success even when the latest comment stays", () => lab(async (context) => {
-  const { world, gh } = context;
-  const fields = { head_sha: world.head, verified_sha: world.head };
-  world.comment(checkRequest("V1=not_checked", { head_sha: world.head }));
-  world.comment(userResult("verification", { ...fields, checks: "V1=failed" }));
-  const passed = world.comment(userResult("verification", { ...fields, checks: "V1=passed" }));
-  world.comment("Please review.");
-  const { review_basis, responds_to } = (await context.status()).request;
-  const file = await context.request("code", { responds_to, ...(review_basis ? { review_basis } : {}) });
-  world.comments.splice(world.comments.indexOf(passed), 1);
-  await context.answers();
-  const result = await context.run(file);
-  assert.deepEqual([result.reason, result.stage, (await context.calls()).length, gh.posted.length],
-    ["review_basis_changed", "before_review", 0, 0]);
-}));
+for (const required of ["yes", "no"]) {
+  test(`a failure before launch displaces a success behind the same comment (required: ${required})`, () => lab(async (context) => {
+    const { world, gh } = context;
+    const fields = { head_sha: world.head, required };
+    const answer = (checks) => world.comment(userResult("verification", { ...fields, checks, verified_sha: world.head }));
+    world.comment(checkRequest("V1=not_checked", fields));
+    answer("V1=failed");
+    const passed = answer("V1=passed");
+    const replay = answer("V1=passed");
+    world.comment("Please review.");
+    const { request: { review_basis, responds_to }, user_requests: [check] } = await context.status();
+    assert.equal(check.result_event, "issue_comment:" + replay.id);
+    assert.equal(check.verified[0].result_event, "issue_comment:" + passed.id);
+    const file = await context.request("code", { responds_to, review_basis });
+    world.comments.splice(world.comments.indexOf(replay), 1);
+    assert.equal((await context.status()).request.review_basis, review_basis);
+    world.comments.splice(world.comments.indexOf(passed), 1);
+    await context.answers();
+    const result = await context.run(file);
+    assert.deepEqual([result.reason, result.stage, (await context.calls()).length, gh.posted.length],
+      ["review_basis_changed", "before_review", 0, 0]);
+  }));
+}
 
 async function report({ add, post, read }, findings = "none") {
   await post("code", review("approved", findings));
@@ -117,6 +127,23 @@ for (const [stage, starts, posts] of [["before_review", 0, 0], ["after_review", 
 }
 
 for (const linked of [false, true]) {
+  test(`editing the optional retest request restores its finding (linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const { event } = await world.post("code", review("changes_requested", "F1=open"));
+    world.add(reply("F1"));
+    const answer = ask(world, "F1");
+    const request = world.comments.at(-1);
+    answer("V1=failed");
+    answer("V1=passed");
+    world.add("Please review.");
+    const id = await report(world, "F1=resolved");
+    request.edited = true;
+    const s = await world.read();
+    held(s, id);
+    assert.deepEqual(s.request.code.carried, [source("F1", event)]);
+    assert.equal(s.review.findings[0].status, "open");
+  });
+
   test(`losing a retest requires fresh approvals in the new home (linked: ${linked})`, async (t) => {
     const world = await history(t, linked);
     const { home, comments, read, add, post } = world;

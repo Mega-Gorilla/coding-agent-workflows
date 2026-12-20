@@ -8,26 +8,22 @@ import { clean, linked, stale } from "./linked-lab.mjs";
 import { history } from "./review-history.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
-test("editing a later review to reuse the approval's request ID cannot restore its resolution or report", async () => {
-  const { repository, number } = snapshot();
-  const id = requestIdLine(requestId({ repository, number, kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE,
-    workflow_id: WORKFLOW, previous_review: "issue_comment:100", outside_decision: "issue_comment:100", responds_to: "issue_comment:101" }));
-  const approval = `${review("approved", "F1=resolved")}\n${id}`;
-  const later = `${review("changes_requested", "F2=open", { workflow_id: WF2 })}\n${id}`;
-  const read = async (last) => {
-    const data = snapshot([
-      review("changes_requested", "F1=open"), followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }),
-      approval, cleanup("clean"), consistency("approved"),
-      finalReport({ review_event: "issue_comment:102", consistency_event: "issue_comment:104" }), last,
-    ]);
-    const status = computeStatus(data);
-    await checkLinkedIssues({ snapshot: data, status });
-    return status;
-  };
-  for (const copy of [{ author: "outsider", body: approval }, { edited: true, body: `~~~\n${later}\n~~~` }]) {
-    assert.deepEqual((await read(copy)).final_reports.current, ["issue_comment:105"]);
+test("editing a later review to reuse the approval's request ID cannot restore its resolution or report", async (t) => {
+  const { post, read, add, comments } = await history(t);
+  add(review("changes_requested", "F1=open"));
+  add(followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }));
+  const { event, footer } = await post("code", review("approved", "F1=resolved"));
+  add(cleanup("clean"));
+  await post("consistency", consistency("approved"));
+  add(finalReport({ review_event: event.id, consistency_event: "issue_comment:104" }));
+  const later = review("changes_requested", "F2=open", { workflow_id: WF2 }) + footer;
+  for (const copy of [{ author: "outsider", body: event.body }, { edited: true, body: `~~~\n${later}\n~~~` }]) {
+    add(copy.body, copy.author).edited = !!copy.edited;
+    assert.deepEqual((await read()).final_reports.current, ["issue_comment:105"]);
+    comments.pop();
   }
-  const held = await read({ edited: true, body: later });
+  add(later).edited = true;
+  const held = await read();
   assert.deepEqual([held.next, held.consistency.valid, held.final_reports.current], ["review", false, []]);
   assert.deepEqual([held.review.findings[0].status, held.review.findings[0].followup], ["open", "not_applied"]);
   assert.deepEqual(held.request.code.carried, [{ id: "F1", event: "issue_comment:100", workflow_id: WORKFLOW }]);

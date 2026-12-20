@@ -350,6 +350,8 @@ When a choice comes up on the way, such as how to fix a finding, find out before
 
 Keep each unresolved reason separate. A valid answer in one workflow does not discharge a missing mandatory refusal in another. A later required check invalidates an earlier approval even when it passes or is withdrawn. Keep the result and verified SHA, then request the affected reviews again. A pending consistency decision also prevents using later resolutions and final material.
 
+When resuming a blocked code review with explicit permission, check the original stop and copy both `request.code.resumable_workflow_id` as the workflow ID and `request.resume_from` into the new request. If the original stop changed or disappeared, ask for a new decision.
+
 After explicit permission to resume a blocked consistency check, use the latest `request.consistency` in that workflow. If the code approval lost its proof, first use `request.code.resumable_workflow_id` for the new code review in that workflow. Copy `request.resume_from` from the stop the user chose into the request header as `resume_from`. Check the original stop and all other reasons again. If the stop changed, obtain a fresh decision. Never apply this retry to `needs_user_decision`.
 
 Stop on any of the conditions above, when a decision belongs to the user, or after 30 reviews, code and consistency together, in one invocation. Report the state, the reason, what the user needs to decide, and that `/dev-cycle <target>` resumes from the GitHub records.

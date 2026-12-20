@@ -140,7 +140,8 @@ test("every run of Codex uses the chosen model and effort, and the result names 
     // Every comment names the model that answered, and no chat.
     assert.equal(context.gh.posted.length, 3);
     for (const { body } of context.gh.posted) {
-      assert.deepEqual(body.trimEnd().split("\n").slice(-4, -1), ["", "Reviewer: Codex (model-x.1, reasoning effort: xhigh)", ""]);
+      const lines = body.trimEnd().split("\n").filter((line) => !line.startsWith("<!-- coding-agent-review-basis:"));
+      assert.deepEqual(lines.slice(-4, -1), ["", "Reviewer: Codex (model-x.1, reasoning effort: xhigh)", ""]);
     }
     const chats = [PROJECT_CHAT, ...(await context.state()).chats];
     assert.ok(!context.gh.posted.some(({ body }) => chats.some((chat) => body.includes(chat))));

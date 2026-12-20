@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { projectChat, status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { cleanup as cleanScratch } from "../../skills/dev-cycle/scripts/lib/cleanup.mjs";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
-import { beginDelivery, hadAttempt, pendingDeliveries } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
+import { beginDelivery, deliveryHistory, hadAttempt, latestPath } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { createGh } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
@@ -233,6 +233,8 @@ test("a 502 after acceptance cannot cause a second check, even if the answer los
   await lab(async ({ home, answers, request, run, world, gh, calls, approve }) => {
     await approve();
     const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    const report = event(world.comment(finalReport((await readPR(gh, home)).final_reports.basis)));
+    assert.deepEqual((await readPR(gh, home)).final_reports.current, [report]);
     await answers("approved", {}, "consistency-review");
     const file = await request("consistency", { responds_to: event(clean) });
     const through = async (args, options) => {
@@ -257,7 +259,13 @@ test("a 502 after acceptance cannot cause a second check, even if the answer los
     await held();
     world.comments.pop();
     await held();
+    const latest = latestPath(home, snapshot(), "consistency");
+    await rename(latest, latest + ".unavailable");
     const later = world.comment("Please repeat the check.");
+    const state = await readPR(gh, home);
+    assert.deepEqual([state.next, state.ready_if_consistency_is_skipped, state.final_reports.current, state.final_reports.outdated],
+      ["user", false, [], [report]]);
+    assert.equal(state.pending_deliveries[0].attempt_id, pending.attempt_id);
     const fresh = await request("consistency", { responds_to: event(later) });
     const retry = await run(fresh, "consistency");
     assert.notEqual(first.request_id, retry.request_id);
@@ -281,6 +289,7 @@ for (const withIssue of [false, true]) {
       } });
       assert.equal(first.reason, "post_failed");
       const { request_id, attempt_id } = await receipt(home, first);
+      const otherPR = snapshot([], { number: 8, pr: { head_sha: world.head } });
       const path = join(folder(home, request_id), attempt_id + ".json");
       const original = await readFile(path, "utf8");
       assert.equal((await read()).pending_deliveries, undefined);
@@ -302,14 +311,19 @@ for (const withIssue of [false, true]) {
         assert.equal(seen.next, "user");
         assert.ok(seen.state_reasons.includes("post_not_verified"));
         assert.deepEqual(seen.pending_deliveries, [{ kind: "code", request_id, attempt_id, reason: "post_not_verified", evidence }]);
-        assert.deepEqual(await pendingDeliveries(home, snapshot([], { number: 8 }), []), []);
+        assert.deepEqual((await deliveryHistory(home, otherPR, [])).pending, []);
         assert.notEqual(await blocked(next), request_id);
         assert.equal(await blocked(file), request_id);
       }
-      await rename(join(home, "logs", "latest"), join(home, "unavailable"));
+      const latest = latestPath(home, snapshot(), "code");
+      await rename(latest, latest + ".unavailable");
       assert.equal(await blocked(file), request_id);
-      await rename(join(home, "unavailable"), join(home, "logs", "latest"));
       await writeFile(path, original);
+      const held = await read();
+      assert.deepEqual([held.next, held.pending_deliveries?.[0]?.request_id], ["user", request_id]);
+      assert.notEqual(await blocked(next), request_id);
+      assert.deepEqual((await deliveryHistory(home, otherPR, [])).pending, []);
+      assert.deepEqual((await deliveryHistory(home, snapshot([], { pr: { head_sha: world.base } }), [])).pending, []);
       accepted.body = body;
       world.edited.delete(accepted.node_id);
       assert.equal((await read()).pending_deliveries, undefined);

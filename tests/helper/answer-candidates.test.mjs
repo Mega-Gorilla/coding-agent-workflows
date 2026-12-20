@@ -4,6 +4,7 @@ import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs"
 import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { checkRequest, cleanup, consistency, finalReport, HEAD, marker, OLD, review, snapshot, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
 import { clean, linked } from "./linked-lab.mjs";
+import { history } from "./review-history.mjs";
 import { lab } from "./review-lab.mjs";
 
 async function statusOf(comments, withIssue, issueComments = []) {
@@ -18,6 +19,41 @@ async function statusOf(comments, withIssue, issueComments = []) {
 }
 
 for (const withIssue of [false, true]) {
+  test(`an optional F2 reply identifies one operation even if its request was repeated (linked: ${withIssue})`, async () => {
+    const ask = (items, action) => checkRequest("V1=not_checked", { required: "no", items }) + "\nV1: " + action;
+    const pass = userResult("verification", { required: "no", items: "F2", checks: "V1=passed", verified_sha: HEAD });
+    const requests = [ask("F1", "login"), ask("F2", "logout")];
+    for (const extra of [[], [ask("F2", "logout")]]) {
+      const s = await statusOf([...requests, ...extra, pass], withIssue);
+      assert.equal(s.next, "review");
+      assert.deepEqual(s.user_requests.map((q) => [q.items, q.state, q.request_event, q.verified[0].result_event]), [
+        ["F1", "waiting", "issue_comment:100", null],
+        ["F2", "answered", "issue_comment:101", `issue_comment:${102 + extra.length}`],
+      ]);
+    }
+    const held = await statusOf([...requests, ask("F2", "refresh"), pass], withIssue);
+    assert.equal(held.next, "user");
+    assert.deepEqual(held.diagnostics.find((d) => d.candidates).candidates, ["issue_comment:101", "issue_comment:102"]);
+  });
+
+  for (const kind of ["decision", "criteria_change"]) {
+    test(`a required ${kind} whose request disappeared cannot use an earlier workflow's ID (linked: ${withIssue})`, async (t) => {
+      const world = await history(t, withIssue);
+      const { add, read, comments } = world;
+      add(userRequest("waiting", { workflow_id: "none" }));
+      const first = add(userResult("decision", { workflow_id: "none" }));
+      const report = await approve(world);
+      const ask = add(userRequest("waiting", { workflow_id: WF2 }));
+      const answer = add(userResult(kind, { workflow_id: WF2 }));
+      assert.equal((await read()).next, "user");
+      comments.splice(comments.indexOf(ask), 1);
+      const held = await read();
+      assert.deepEqual([held.next, held.consistency.valid, held.final_reports.current, held.final_reports.outdated], ["user", false, [], [report]]);
+      assert.deepEqual(held.blocked_targets[0].events, [answer.id]);
+      assert.deepEqual(held.user_requests.map((q) => q.result_event), [first.id]);
+    });
+  }
+
   test(`a missing request in another workflow leaves its refusal separate from the answer (linked: ${withIssue})`, async () => {
     const ask = userRequest("waiting");
     const answer = userResult("decision");
@@ -105,6 +141,17 @@ for (const withIssue of [false, true]) {
   });
 }
 
+test("an Issue version includes both optional measurements that shared an ID", () => {
+  const read = (posts) => computeIssueStatus({ ...snapshot(posts), issue: { title: "T", body: "B", state: "open" }, mentions: [] });
+  const fields = { workflow_id: "none", required: "no", head_sha: read([]).target.issue_version };
+  const ask = (items) => checkRequest("V1=not_checked", { ...fields, items });
+  const pass = (items, verified_sha) => userResult("verification", { ...fields, items, checks: "V1=passed", verified_sha });
+  const version = (a, b) => read([ask("F1"), ask("F2"), pass("F1", a), pass("F2", b)]).target.issue_version;
+  const both = version(HEAD, HEAD);
+  assert.notEqual(both, version(OLD, HEAD));
+  assert.notEqual(both, version(HEAD, OLD));
+});
+
 test("replaying a conflicting request before or after its correction still leaves one correction", async () => {
   for (const where of ["unlinked", "linked", "issue"]) {
     const read = (history) => where === "issue" ? statusOf([], true, history) : statusOf(history, where === "linked");
@@ -167,17 +214,29 @@ test("an ambiguous reply cannot overwrite partial measurements made before the c
   }
 });
 
-test("a later failure supersedes an unlinked approval, including when the optional request ID was reused", async () => {
+async function approve({ add, post, read }, workflow_id = WF) {
+  await post("code", review("approved", "none", { workflow_id }));
+  add(cleanup("clean"));
+  await post("consistency", consistency("approved", { workflow_id }));
+  const report = add(finalReport((await read()).final_reports.basis));
+  assert.deepEqual((await read()).final_reports.current, [report.id]);
+  return report.id;
+}
+
+test("a later failure supersedes an unlinked approval, including when the optional request ID was reused", async (t) => {
   const fields = { required: "no" };
   const ask = (action) => checkRequest("V1=not_checked", fields) + "\nV1: " + action;
   const failed = userResult("verification", { ...fields, checks: "V1=failed", verified_sha: OLD });
-  const ready = [review("approved"), cleanup("clean"), consistency("approved"), finalReport()];
   for (const requests of [[ask("login")], [ask("login"), ask("logout")]]) {
-    const history = [...ready, ...requests];
-    assert.deepEqual((await statusOf(history)).final_reports.current, ["issue_comment:103"]);
-    const expired = await statusOf([...history, failed]);
+    const world = await history(t);
+    const report = await approve(world);
+    for (const body of requests) world.add(body);
+    assert.deepEqual((await world.read()).final_reports.current, [report]);
+    world.add(failed);
+    const expired = await world.read();
     assert.deepEqual([expired.next, expired.final_reports.current], ["review", []]);
-    assert.equal((await statusOf([...history, failed, ...ready.slice(0, 3)])).next, "final_confirmation");
+    await approve(world, WF2);
+    assert.equal((await world.read()).next, "final_confirmation");
   }
 });
 

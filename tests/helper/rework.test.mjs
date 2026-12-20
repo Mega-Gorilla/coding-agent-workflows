@@ -1250,10 +1250,13 @@ test("83: an agreement followed by an answer that cannot be placed is not carrie
     // Another answer of the helper came after the agreement, for a request
     // that the records do not give, as after a post before it was deleted.
     // What it said is not used, but it may have taken the agreement back.
-    context.world.comment(`${asksForChanges("F1=open")(a)}\nReviewer: Codex (model-x.1)\n\n${requestIdLine("0".repeat(32))}\n`);
+    const later = context.world.comment(`${asksForChanges("F1=open")(a)}\nReviewer: Codex (model-x.1)\n\n${requestIdLine("0".repeat(32))}\n`);
     const now = await context.status();
     // The agreement is still the latest review that is used.
-    assert.deepEqual([now.review.latest.event, now.review.for_current_head, now.review.unverified_answers.length], [agreement(context), true, 1]);
+    assert.deepEqual([now.review.latest.event, now.review.for_current_head], [agreement(context), true]);
+    // The proposal reply now binds the review basis even without a linked
+    // Issue. Hold the unplaced post and the agreement it could displace.
+    assert.deepEqual(now.review.unverified_answers, [`issue_comment:${later.id}`, agreement(context)]);
     await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(operations(setting), NONE);
   });

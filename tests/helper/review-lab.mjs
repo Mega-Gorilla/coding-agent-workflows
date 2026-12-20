@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { noteAttempt, noteVerified } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { beginDelivery } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
@@ -216,6 +217,10 @@ export async function lab(test) {
     let files = 0;
     // Writes a request file. `fields` replaces header fields.
     const request = async (kind = "code", fields = {}, text = "この PR をレビューしてください。\n") => {
+      if (!("review_basis" in fields) && world.comments.some(({ body }) => body.includes("<!-- coding-agent-followup:"))) {
+        const { review_basis } = (await status()).request;
+        if (review_basis) fields = { review_basis, ...fields };
+      }
       const header = { kind, head_sha: world.head, ...(kind === "consistency" ? { base_sha: world.base } : { merge_base_sha: world.mergeBaseOf(world.base, world.head) }), previous_review: previousReview(kind), workflow_id: kind === "consistency" ? WORKFLOW : "new", responds_to: "none", outside_decision: outsideDecision(), ...fields };
       files += 1;
       const file = join(directory, `request-${files}.md`);
@@ -246,11 +251,15 @@ export async function lab(test) {
       const data = { workflow_id, head_sha: world.head, decision: "approved", finding_statuses: "none" };
       const answer = kind === "code" ? scope() + marker("review", { ...data, origin_event_id: "none" })
         : marker("consistency-review", { ...data, base_sha: world.base });
-      const body = answer + "\n" + requestIdLine(id) + "\n";
+      const basis = request.review_basis;
+      const body = answer + (basis ? "\n<!-- coding-agent-review-basis:v1 " + basis + " -->" : "") + "\n" + requestIdLine(id) + "\n";
       const sent = await beginDelivery(home, { ...input, request, id, body, now: () => new Date() });
+      if (basis && !(await noteAttempt(home, input.snapshot, kind, body))) throw new Error("failed to save attempt");
       const post = world.comment(body);
-      const { snapshot } = await readPullRequest(gh, { owner: "example", repo: "project", number: 7 }, { home });
-      await sent.readBack(snapshot.events.find((event) => event.rest_id === post.id));
+      const back = await readPullRequest(gh, { owner: "example", repo: "project", number: 7 }, { home });
+      const event = back.snapshot.events.find((item) => item.rest_id === post.id);
+      await sent.readBack(event);
+      if (basis && !(await noteVerified(home, back, event, kind, basis))) throw new Error("failed to save proof");
       return post;
     };
     const scope = () => `### 確認した範囲\n\n- PR 全体の差分: ${world.mergeBaseOf(world.base, world.head)}..${world.head}\n\n`;

@@ -121,8 +121,9 @@ function possibleRequestIds(snapshot, marker, before, reviewBasis, reviewedFrom,
       workflow_id: workflow,
       responds_to,
     };
-    const stop = before.stop;
-    const resumesCheck = kind === "consistency" && stop && stop.head === fields.head_sha && stop.base === fields.base_sha;
+    const codeStop = kind === "code" && before.codeStop?.workflow === workflow;
+    const stop = codeStop ? before.codeStop : before.stop;
+    const resumesCheck = codeStop || (kind === "consistency" && stop && stop.head === fields.head_sha && stop.base === fields.base_sha);
     const ids = mergeBases.flatMap((merge_base_sha) => {
       const request = { ...fields, review_basis: reviewBasis, outside_decision: before.outside_decision,
         merge_base_sha, previous_review: kind === "code" ? before.previous_review : before.previous_check };
@@ -191,7 +192,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   // of each kind there is. A final confirmation report is nothing to respond
   // to: it is written for the user, and says nothing to the reviewer.
   const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
-  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence, measurements, replies }) => {
+  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence, measurements, replies, replySource }) => {
     footers.set(event.id, footer);
     // Use the very same scope to place a helper answer and to assess its approval.
     const scopeOf = (marker) => marker.type === "review" ? statedMergeBase(footer.body, marker.data.head_sha) : null;
@@ -331,22 +332,25 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           if (posted !== null) answered.add(posted);
           summary.used = true;
           const record = { type: marker.type, data: marker.data, event, request_id: posted };
-          // Only the accepted check changes the stop. Repeated deliveries
-          // advance previous_check above, never the source of a resumption.
+          // A repeated delivery advances previous_review or previous_check
+          // above, but never replaces the stop the user chose to resume.
+          if (marker.type === "review") {
+            basis.codeStop = marker.data.decision === "blocked"
+              ? { workflow: marker.data.workflow_id, fingerprint: stopFingerprint(event) } : null;
+          }
           if (marker.type === "consistency-review") {
             basis.stop = marker.data.decision === "blocked"
               ? { head: marker.data.head_sha, base: marker.data.base_sha, fingerprint: stopFingerprint(event) } : null;
           }
-          if (marker.type === "revision-request") basis.stop = null;
+          if (marker.type === "revision-request") basis.codeStop = basis.stop = null;
           if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
           if (decides) {
             // An older receipt may cite only the last of several replies.
-            // Check each resolution of the preceding review's open items
-            // even if no trace of a deleted reply remains on GitHub.
+            // The reviewed findings belong to the accepted post, even
+            // when a duplicate advanced previous_review or previous_check.
             const prior = lastReview.get(marker.data.workflow_id);
-            const previous = marker.type === "review" ? before.previous_review : before.previous_check;
-            if (replies && prior?.event?.id === previous) {
+            if (replies && prior?.event && (!replySource || prior.event.id === replySource)) {
               const resolved = new Set(parseStatusList(marker.data.finding_statuses).filter((f) => f.status === "resolved").map((f) => f.id));
               for (const { id, status } of parseStatusList(prior.data.finding_statuses)) {
                 if (status === "open" && resolved.has(id) && !replies.has(prior.answers.get(id))) lostEvidence = true;
@@ -899,12 +903,14 @@ function recordChecks(entry, peers, record, changedChecks) {
 
 // A malformed entry supplies no answer. Only a later accepted post for
 // the same request can correct it. Allow separator padding in this lookup.
-function corrected(data, event, entry) {
-  if (!entry || entry.request.subject !== requestSubject({
+function corrected(data, event, requests) {
+  const subject = requestSubject({
     ...data,
     checks: data.checks?.replace(/[ \t]*,[ \t]*/g, ","),
     items: data.items?.replace(/[ \t]*,[ \t]*/g, ","),
-  })) return false;
+  });
+  const entry = requests.get(data.request_id + "/" + subject) ?? requests.get(data.request_id);
+  if (entry?.request.subject !== subject) return false;
   return data.state?.trim() === "waiting" ? after(entry.request, { event }) :
     entry.result && after({ event }, entry.request) && after(entry.result, { event });
 }
@@ -925,7 +931,14 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       continue;
     }
     const id = record.data.request_id;
-    const first = requests.get(id);
+    // Distinct optional checks can share a number. The answer repeats
+    // the subject, but not the instructions, so keep different operations
+    // within a subject competing for the same reply.
+    const original = requests.get(id)?.request;
+    const separate = original?.data.required === "no" && record.data.required === "no" &&
+      record.data.answer_kind === "verification" && record.subject !== original.subject;
+    const key = separate ? id + "/" + record.subject : id;
+    const first = requests.get(key);
     const ambiguous = record.lost?.some(({ target }) => !target || target !== first?.request.target);
     if (record.data.state === "waiting") {
       if (first) {
@@ -938,10 +951,11 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
         }
       } else {
         const entry = { request: record, result: null, outcome: null, checked: new Map(), collisions: [] };
-        requests.set(id, entry);
+        if (separate) diagnostics.push({ event: record.event.id, problem: "repeated_user_request", conflicts_with: original.event.id });
+        requests.set(key, entry);
         if (!targets.has(record.target)) targets.set(record.target, []);
         targets.get(record.target).push(entry);
-        accepted?.(record);
+        accepted?.(record, record.event.id);
       }
     } else if (!first || ambiguous || first.ambiguous || record.subject !== first.request.subject) {
       const diagnostic = { event: record.event.id, problem: first ? "user_request_result_mismatch" : "user_request_result_without_request" };
@@ -960,7 +974,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       if (!replay) {
         first.outcome = record;
         if ([...first.checked.values()].some((item) => item.record === record && item.status === "failed")) lastFailure = record;
-        accepted?.(record, first.checked);
+        accepted?.(record, first.request.event.id, first.checked);
       }
     }
   }
@@ -1015,14 +1029,14 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
         ...(record.lost ?? []).map((other) => other.event),
       ];
       if (data.required === "yes" || (diagnostic.candidates.length > 1 && !failed.length && data.state === "answered")) unresolved.push(event.id);
-    } else if (data.required === "yes" && (!first || data.state === "declined" || first.request.data.workflow_id === data.workflow_id)) {
-      // A valid answer in another workflow cannot discharge a lost refusal.
+    } else if (data.required === "yes") {
+      // Reusing an ID in another workflow cannot supply the missing request.
       missing.push(event.id);
     }
   }
   for (const { summary, markers, event } of events) {
     if (!summary.trusted || summary.used) continue;
-    if (markers.some(({ type, data }) => type === "user-request" && !corrected(data, event, requests.get(data.request_id)))) missing.push(event.id);
+    if (markers.some(({ type, data }) => type === "user-request" && !corrected(data, event, requests))) missing.push(event.id);
   }
   // Keep prior results, including partial failures. A reissue transfers
   // only the outstanding work, never a refusal.
@@ -1414,7 +1428,8 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   }
 
   const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency: result.consistency, consistencyRecord, userRequests, unresolved });
-  if (stops.includes("consistency_blocked")) result.request.resume_from = basis.stop.fingerprint;
+  if (stops.includes("review_blocked")) result.request.resume_from = stopFingerprint(selection.latestReview.event);
+  else if (stops.includes("consistency_blocked")) result.request.resume_from = basis.stop.fingerprint;
   const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified: unverified.code, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
   if (stops.length > 0) {
     result.state = "stopped";
@@ -1533,22 +1548,22 @@ function issueQuestions(snapshot, records, events, diagnostics) {
   const decisions = () => [...new Set([...taken.values()].flat())].sort(byTime).map((event) => ({ id: event.rest_id, body: event.body }));
   let version = snapshot.events_truncated ? null : versionOf(snapshot.issue, plans, []);
   const givenFor = new Map();
-  const questions = userRequestStates(requests, diagnostics, null, events, ({ data, event }, checked) => {
+  const questions = userRequestStates(requests, diagnostics, null, events, ({ data, event }, requestEvent, checked) => {
     if (!version) return;
     const before = version;
     if (checked) {
       const used = new Set([...checked.values()].map(({ record }) => record.event));
       if (used.size || data.state !== "declined") used.add(event);
-      taken.set(data.request_id, [...used]);
+      taken.set(requestEvent, [...used]);
       version = versionOf(snapshot.issue, plans, decisions());
     }
     // The post must name the version before its own decision and nothing
     // since may have changed the version that includes that decision.
-    givenFor.set(data.request_id, data.head_sha === before ? version : null);
+    givenFor.set(requestEvent, data.head_sha === before ? version : null);
   });
   const withoutBody = version && versionWithoutBody(snapshot.issue, plans, decisions());
   const userRequests = questions.states.map((request) => ({
-    ...request, for_current_version: version !== null && givenFor.get(request.request_id) === version,
+    ...request, for_current_version: version !== null && givenFor.get(request.request_event) === version,
   }));
   return { ...questions, states: userRequests, version, withoutBody };
 }

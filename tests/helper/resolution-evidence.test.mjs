@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
-import { checkRequest, finalReport, followup, HEAD, review, userResult, WF, WF2 } from "./fixtures.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, HEAD, review, userResult, WF, WF2 } from "./fixtures.mjs";
 import { clean, linked } from "./linked-lab.mjs";
 import { history } from "./review-history.mjs";
 import { lab } from "./review-lab.mjs";
@@ -23,7 +24,7 @@ async function setup(context, withIssue) {
   async function run(decision, fields, kind = "code", extra = {}) {
     const { review_basis, responds_to, outside_decision, [kind]: { workflow_id, previous_review } } = (await read()).request;
     const file = await context.request(kind, { responds_to, outside_decision, workflow_id, previous_review,
-      ...(withIssue ? { review_basis } : {}), ...extra });
+      ...(review_basis ? { review_basis } : {}), ...extra });
     await answers(decision, fields, kind === "code" ? "review" : "consistency-review");
     return context.run(file, kind, { through });
   }
@@ -77,6 +78,43 @@ for (const withIssue of [false, true]) {
       assert.equal(s.next, "review");
       assert.ok(s.request.code.carried.some((item) => item.id === "F1" && item.event === source("F1").event));
     }
+  });
+
+  test(`a duplicate review cannot bypass proof for each finding, linked=${withIssue}`, async (t) => {
+    for (const split of [false, true]) {
+      const { home, add, post, read } = await history(t, withIssue);
+      const first = await post("code", review("changes_requested", "F1=open,F2=open"));
+      add(first.event.body);
+      // The fixture records just the last reply. Only a combined answer
+      // can cover both findings on this receipt.
+      const reply = (items) => add(followup("not_applied", items, { reviewed_head_sha: HEAD }));
+      if (split) reply("F1=not_applied");
+      reply(split ? "F2=not_applied" : "F1=not_applied,F2=not_applied");
+      const approval = await post("code", review("approved", "F1=resolved,F2=resolved"));
+      const before = await read();
+      assert.ok(before.diagnostics.some((d) => d.problem === "repeated_request"));
+      assert.equal(before.next, split ? "review" : "cleanup");
+      if (split) assert.deepEqual(before.request.code.carried, [source("F1"), source("F2")]);
+      // Keep the verified review and all its visible replies intact.
+      await rename(join(home, "logs", "records", approval.id), join(home, "lost"));
+      const after = await read();
+      assert.equal(after.next, "review");
+      assert.deepEqual(after.request.code.carried, [source("F1"), source("F2")]);
+    }
+  });
+
+  test(`the first reply to a consistency check keeps the code approval, linked=${withIssue}`, async (t) => {
+    const { add, post, read } = await history(t, withIssue);
+    await post("code", review("approved"));
+    add(cleanup("clean"));
+    await post("consistency", consistency("changes_requested", { finding_statuses: "F1=open,F2=open" }));
+    assert.equal((await read()).next, "followup");
+    add(followup("not_applied", "F1=not_applied,F2=not_applied", { reviewed_head_sha: HEAD }));
+    const s = await read();
+    assert.equal(s.next, "consistency");
+    assert.deepEqual(s.review.unverified_answers, []);
+    await post("consistency", consistency("approved", { finding_statuses: "F1=resolved,F2=resolved" }));
+    assert.equal((await read()).next, "final_confirmation");
   });
 
   scenario("F50 split replies", async ({ world, open, report, read }) => {
