@@ -111,16 +111,20 @@ test("a wait on an unlinked PR prevents submission or leaves the raced comment v
     world.onPost = wait;
     for (const competing of [false, true]) {
       world.comments.length = 0;
+      // Each race starts a different request. Reusing an erased delivery
+      // would stop before submission, which is covered in delivery-record.
+      const note = world.comment("今回の確認");
+      const fresh = await context.request("code", { responds_to: `issue_comment:${note.id}` });
       const through = (args, options) => {
         if (competing && args.includes("POST")) world.comment(JSON.parse(options.input).body);
         return gh(args, options);
       };
-      const raced = await run(file, "code", { through });
+      const raced = await run(fresh, "code", { through });
       stale(raced, "after_post");
       assert.deepEqual(raced.current.state_reasons, ["user_request_waiting"]);
       assert.equal(raced.comment.id, `issue_comment:${gh.posted.at(-1).id}`);
-      const retry = await run(file);
-      assert.deepEqual([retry.result, retry.comment.id], ["duplicate", `issue_comment:${world.comments[0].id}`]);
+      const retry = await run(fresh);
+      assert.deepEqual([retry.result, retry.comment.id], ["duplicate", `issue_comment:${world.comments[1].id}`]);
     }
     assert.equal(gh.posted.length, 2);
   });

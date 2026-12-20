@@ -3,14 +3,14 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { projectChat } from "../../skills/dev-cycle/scripts/bridge.mjs";
+import { projectChat, status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { cleanup as cleanScratch } from "../../skills/dev-cycle/scripts/lib/cleanup.mjs";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { beginDelivery, hadAttempt } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { createGh } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { checkRequest, cleanup, consistency, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
 const folder = (home, id) => join(home, "logs", "records", id);
@@ -66,6 +66,53 @@ test("a delivery is recorded before POST, read back, and left alone on duplicate
     assert.equal(gh.posted.length, 1);
     assert.deepEqual(await readdir(folder(home, first.request_id)), [saved.attempt_id + ".json"]);
     assert.deepEqual(await receipt(home, first), saved);
+  });
+});
+
+test("erasing every mark of a delivered check cannot revive a report or allow a retry", async () => {
+  await lab(async ({ home, world, answers, request, run, gh, calls }) => {
+    const read = () => readStatus(gh, { target: { number: 7 } }, { home, projectChat: () => ({ registered: false }), searchChoice: () => ({}) });
+    const edit = (post) => {
+      post.body = "The finding needs attention.";
+      world.edited.add(post.node_id);
+    };
+    await answers();
+    assert.equal((await run(await request())).result, "posted");
+    const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    await answers("approved", {}, "consistency-review");
+    const check = await request("consistency", { responds_to: event(clean) });
+    assert.equal((await run(check, "consistency")).result, "posted");
+    const report = event(world.comment(finalReport((await read()).final_reports.basis)));
+    const more = world.comment("Check this again.");
+    edit(world.comment("An ordinary note."));
+    const control = await read();
+    assert.deepEqual([control.consistency.valid, control.final_reports.current], [true, [report]]);
+
+    await answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
+    const file = await request("consistency", { responds_to: event(more) });
+    const result = await run(file, "consistency");
+    assert.equal(result.result, "posted");
+    const saved = await receipt(home, result);
+    assert.deepEqual([saved.stage, saved.posted_comment_id], ["read_back", result.comment.id]);
+    assert.equal((await run(file, "consistency")).result, "duplicate");
+    const before = await read();
+    assert.deepEqual([before.next, before.final_reports.current], ["followup", []]);
+    const starts = async () => (await calls()).filter((call) => call.args[0] === "exec").length;
+    const count = await starts();
+    edit(gh.posted.at(-1));
+    const after = await read();
+    const retry = await run(file, "consistency");
+    assert.deepEqual([after.consistency.valid, after.final_reports.current, retry.result, await starts(), gh.posted.length],
+      [false, [], "stale", count, 3]);
+    assert.deepEqual(after.final_reports.outdated, [report]);
+    assert.notEqual(after.next, "final_confirmation");
+    // Explaining why another check is needed must not itself clear the hold.
+    const reason = world.comment("The last check was erased. Please repeat it.");
+    assert.equal((await read()).next, "consistency");
+    await answers("approved", {}, "consistency-review");
+    const fresh = await request("consistency", { responds_to: event(reason) });
+    assert.equal((await run(fresh, "consistency")).result, "posted");
+    assert.equal((await read()).next, "final_confirmation");
   });
 });
 

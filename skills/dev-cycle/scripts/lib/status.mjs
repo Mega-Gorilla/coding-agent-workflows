@@ -159,6 +159,9 @@ function parseHistory(snapshot) {
   const answered = new Set();
   const lastReview = new Map();
   const footers = new Map();
+  // Capture the replies available before each review. A later follow-up
+  // cannot change the proof for an earlier resolution.
+  const repliesAt = new Map();
   const sentIds = new Set();
   const untrustedQuestions = new Map();
   const displaced = new Map();
@@ -255,7 +258,12 @@ function parseHistory(snapshot) {
         const candidates = footer.basis ? priorTargets : priorTargets.slice(sinceTarget);
         const match = markers.find((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
           possibleRequestIds(snapshot, marker, before, footer.basis, scopeOf(marker), { priorTargets: candidates, alternateBase }).includes(id));
-        if (match) displaced.set(event.id, KIND_OF_RECORD[match.type]);
+        if (match) {
+          displaced.set(event.id, KIND_OF_RECORD[match.type]);
+          // Losing permission cannot promote a later answer. A bare ID,
+          // quotation or unrelated request cannot reserve this slot.
+          if (snapshot.possibleFirstAnswers?.has(event.id)) answered.add(id);
+        }
       }
     }
     if (markers.length > 1) {
@@ -298,10 +306,16 @@ function parseHistory(snapshot) {
           if (marker.type === "revision-request") basis.stop = null;
           if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
-          if (decides) lastReview.set(marker.data.workflow_id, record);
+          if (decides) {
+            lastReview.set(marker.data.workflow_id, record);
+            if (basis.replies) repliesAt.set(event.id, basis.replies);
+          }
           if (marker.type === "followup") {
             const source = lastReview.get(marker.data.workflow_id);
             if (source?.data.head_sha === marker.data.reviewed_head_sha) record.replyTo = source.event.id;
+            // Bind the actual reply, not an inferred link to an older
+            // review that a later independent decision may supersede.
+            basis.replies = digest([basis.replies, event.id, event.author, event.created_at, body]);
           }
           if (marker.type === "user-request") {
             const { data } = marker;
@@ -319,7 +333,7 @@ function parseHistory(snapshot) {
     if (reasons.length === 0 && decides) {
       decisions.push({ event: event.id, by_helper: posted !== null, used: summary.used });
     }
-    return { event, summary, markers };
+    return { event, summary, markers, priorTarget: before.responds_to };
   });
   if (snapshot.events_truncated) {
     diagnostics.push({ problem: "events_truncated" });
@@ -327,7 +341,7 @@ function parseHistory(snapshot) {
   if (snapshot.edit_source !== "graphql") {
     diagnostics.push({ problem: "edit_status_from_rest_timestamps" });
   }
-  const history = { events, records, diagnostics, decisions, basis, unverified, displaced, sentIds, footers };
+  const history = { events, records, diagnostics, decisions, basis, unverified, displaced, sentIds, footers, repliesAt };
   // The accepted answers determine the Issue version as they are matched.
   // On a PR, keep their diagnostics separate until workflow selection.
   if (snapshot.issue) {

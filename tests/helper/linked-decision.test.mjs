@@ -76,6 +76,38 @@ for (const withIssue of [true, false]) {
   }
 }
 
+test("losing the first reviewer's push access cannot promote a second answer to the same unlinked check", async () => {
+  await lab(async (context) => {
+    const { world, gh, run } = context;
+    let push = true;
+    const through = (args, options) => args.at(-1).endsWith("/collaborators/reviewer/permission")
+      ? { code: 0, stdout: JSON.stringify({ user: { permissions: { push } } }) } : gh(args, options);
+    // Only the check is posted by the reviewer whose permission changes.
+    world.onPost = () => { world.poster = "reviewer"; };
+    const { read } = await checked({ ...context, gh: through, run: (file, kind) => run(file, kind, { through }) }, "blocked", false);
+    const stop = world.comments.at(-1);
+    const copy = world.comment(stop.body.replace("decision: blocked", "decision: approved"));
+    const held = await read();
+    assert.deepEqual([held.next, held.consistency.record.event], ["user", `issue_comment:${stop.id}`]);
+    assert.ok(held.diagnostics.some((item) => item.event === `issue_comment:${copy.id}` && item.problem === "repeated_request"));
+
+    push = false;
+    const lost = await read();
+    assert.deepEqual(lost.events.at(-2).reasons, ["no_push_permission"]);
+    assert.deepEqual([lost.next, lost.consistency.valid, lost.ready_if_consistency_is_skipped], ["consistency", false, false]);
+    assert.equal(lost.events.at(-1).used, false);
+    const other = await read(7, join(context.directory, "other-home"));
+    assert.deepEqual([other.next, other.consistency.valid, other.events.at(-1).used], ["consistency", false, false]);
+    // A bare ID or a quotation is no evidence of an earlier answer.
+    const id = stop.body.trimEnd().split("\n").at(-1);
+    for (const body of [id, "> " + id]) {
+      stop.body = body;
+      const seen = await read(7, join(context.directory, "other-home"));
+      assert.deepEqual([seen.next, seen.consistency.record.event], ["final_confirmation", `issue_comment:${copy.id}`]);
+    }
+  });
+});
+
 test("a required v1 request stays readable without an extension and a v2 result cannot identify the check", async () => {
   await lab(async (context) => {
     const { read } = await checked(context, "needs_user_decision");

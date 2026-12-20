@@ -628,12 +628,15 @@ for (const kind of ["code", "consistency"]) {
       const own = kind === "code" ? "review" : "consistency-review";
       const start = () => {
         context.world.comments.length = 0;
+        // Separate the code requests even when a previous race posted
+        // an answer and the mock history has since been cleared.
+        if (kind === "code") context.world.comment("今回の確認");
         if (kind === "consistency") {
           context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
           context.world.comment(`${marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" })}\n`);
         }
       };
-      const request = () => context.request(kind, kind === "code" ? {} : { responds_to: `issue_comment:${context.world.comments.at(-1).id}` });
+      const request = () => context.request(kind, { responds_to: `issue_comment:${context.world.comments.at(-1).id}` });
       await context.answers("approved", {}, own);
 
       // Both kinds of decision, with findings and without, in the same

@@ -4,6 +4,7 @@
 
 import { api, apiList } from "./gh.mjs";
 import { checkLinkedIssues } from "./basis.mjs";
+import { possibleFirstAnswers } from "./delivery.mjs";
 import { bridgeHome } from "./registry.mjs";
 import { ChangedWhileReadingError, collectAncestry, collectIssueSnapshot, collectSnapshot, collectVersion, issueFields, sameVersion } from "./snapshot.mjs";
 import { computeIssueStatus, computeStatus, readRecords } from "./status.mjs";
@@ -16,6 +17,7 @@ const READ_ATTEMPTS = 3;
 export async function readPullRequest(gh, fixed, { projectChat = { registered: false }, search = {}, home = bridgeHome() } = {}) {
   for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
     const snapshot = await collectSnapshot(gh, fixed);
+    snapshot.possibleFirstAnswers = await possibleFirstAnswers(home, snapshot);
     const { compare } = readRecords(snapshot).cleanup;
     const ancestry = {};
     if (snapshot.pr.state === "open" && compare) {

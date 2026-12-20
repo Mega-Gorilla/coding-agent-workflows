@@ -12,7 +12,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askFreshChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
-import { beginDelivery } from "./delivery.mjs";
+import { beginDelivery, lostDelivery } from "./delivery.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
@@ -339,7 +339,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (request.review_basis !== status.request.review_basis ||
         (approvedEvent && status.review.latest?.event !== approvedEvent) ||
         (!existing && request.resume_from !== status.request.resume_from) ||
-        (!existing && readRecords(snapshot).sentIds.has(id)) ||
+        (!existing && (readRecords(snapshot).sentIds.has(id) || await lostDelivery(home, snapshot, kind, id))) ||
         (existing && request.review_basis &&
           ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
            !(await verified(home, read, existing.event, kind))))) {

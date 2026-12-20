@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { postedRequestId } from "./request.mjs";
 
 const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
 
@@ -15,22 +16,63 @@ export const stopFingerprint = (event) => createHash("sha256").update(JSON.strin
 
 // This can only displace an earlier approval. It proves neither delivery
 // nor the validity of the answer. Search just this request, across retries.
-export async function hadAttempt(home, snapshot, kind, id, body) {
+async function hasAttempt(home, snapshot, kind, id, matches) {
   if (!home || !/^[a-f0-9]{32}$/.test(id)) return false;
   const directory = join(home, "logs", "records", id);
-  const hash = digest(body);
   for (const file of await readdir(directory).catch(() => [])) {
     if (!/^[a-f0-9]{24}\.json$/.test(file)) continue;
     try {
       const row = JSON.parse(await readFile(join(directory, file), "utf8"));
       if (row.version === 1 && row.request_id === id && row.attempt_id + ".json" === file &&
           row.repository.toLowerCase() === snapshot.repository.toLowerCase() && row.pr_number === snapshot.number &&
-          row.kind === kind && row.body_hash === hash && ["attempted", "acknowledged", "read_back"].includes(row.stage)) return true;
+          row.kind === kind && ["attempted", "acknowledged", "read_back"].includes(row.stage) && matches(row)) return true;
     } catch {
       // An unreadable attempt does not rule out another one.
     }
   }
   return false;
+}
+
+export function hadAttempt(home, snapshot, kind, id, body) {
+  const hash = digest(body);
+  return hasAttempt(home, snapshot, kind, id, (row) => row.body_hash === hash);
+}
+
+// A fresh machine has no receipts. It cannot rule out an earlier answer
+// on that ground. Receipts can distinguish a copy from the posted event.
+export async function possibleFirstAnswers(home, snapshot) {
+  const candidates = new Set();
+  for (const event of snapshot.events) {
+    if (event.kind !== "issue_comment" || snapshot.permissions[event.author] === true) continue;
+    const id = postedRequestId(event.body);
+    if (!id) continue;
+    const hash = digest(event.body);
+    let copy = false;
+    for (const kind of ["code", "consistency"]) {
+      const original = await hasAttempt(home, snapshot, kind, id, (row) => {
+        if (row.stage !== "read_back" || row.body_hash !== hash || row.posted?.id !== row.posted_comment_id) return false;
+        if (row.posted.id === event.id && row.posted.author === event.author && row.posted.created_at === event.created_at) return true;
+        copy = true;
+        return false;
+      });
+      if (original) {
+        copy = false;
+        break;
+      }
+    }
+    if (!copy) candidates.add(event.id);
+  }
+  return candidates;
+}
+
+// A POST receipt can prevent a repeat even after the footer was erased.
+// An attempt alone cannot tell us whether GitHub accepted the comment.
+export function lostDelivery(home, snapshot, kind, id) {
+  return hasAttempt(home, snapshot, kind, id, (row) => {
+    if (row.stage === "attempted" || !/^issue_comment:[1-9]\d*$/.test(row.posted_comment_id)) return false;
+    const found = snapshot.events.find((event) => event.id === row.posted_comment_id);
+    return !found || found.edited !== false || digest(found.body) !== row.body_hash;
+  });
 }
 
 // Preserve the roles from the initial read. In particular the last delivery

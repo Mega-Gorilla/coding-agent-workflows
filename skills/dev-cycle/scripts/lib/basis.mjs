@@ -3,7 +3,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { hadAttempt } from "./delivery.mjs";
+import { hadAttempt, lostDelivery } from "./delivery.mjs";
+import { requestId } from "./request.mjs";
 import { parseStatusList } from "./markers.mjs";
 import { displacedAnswers, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
@@ -46,6 +47,7 @@ async function reviewChanges({ status, snapshot }, home) {
   const later = new Set();
   const seen = new Set();
   const previous = new Map();
+  const targets = new Set([status.request.responds_to]);
   const superseded = new Set();
   const accepted = new Set();
   // Resolving a wait allows a new review. It does not let the previous
@@ -60,7 +62,7 @@ async function reviewChanges({ status, snapshot }, home) {
   }
   let awaitingDecision = false;
   const unplaced = new Set(unverified.map(({ event }) => event.id));
-  for (const { event, summary, markers } of events) {
+  for (const { event, summary, markers, priorTarget } of events) {
     // An answer permits a new review, never a resolution posted while
     // this or another required request was still waiting.
     pending.delete(event.id);
@@ -71,6 +73,8 @@ async function reviewChanges({ status, snapshot }, home) {
       }
     }
     const { id, body, basis, fragment } = footers.get(event.id);
+    // A new comment about an erased answer is not itself a new review.
+    if (event.edited && !id && !markers.length) targets.add(priorTarget);
     const code = summary.records.includes("review");
     const check = summary.records.includes("consistency-review");
     // Only the original request can establish the kind after an edit.
@@ -114,6 +118,23 @@ async function reviewChanges({ status, snapshot }, home) {
       if (previous.has(affected)) superseded.add(previous.get(affected).id);
     }
   }
+  // A stripped answer leaves the preceding review visible. For a PR
+  // without Issue receipts, reconstruct just the requests still at risk.
+  if (!status.target.issue_links.length) {
+    const { repository, number, head_sha, base_sha, merge_base_sha } = status.target;
+    for (const [kind, source] of previous) {
+      const fields = status.request[kind];
+      if (!fields || later.has(kind)) continue;
+      for (const responds_to of targets) {
+        const id = requestId({ repository, number, kind, head_sha, ...status.request, ...fields, responds_to,
+          ...(kind === "code" ? { merge_base_sha } : { base_sha }) });
+        if (!await lostDelivery(home, snapshot, kind, id)) continue;
+        later.add(kind);
+        superseded.add(source.id);
+        break;
+      }
+    }
+  }
   for (const event of superseded) accepted.delete(event);
   return { prior, later, superseded, accepted };
 }
@@ -144,6 +165,8 @@ async function conditions(read, readIssue, prior) {
   const issues = [];
   const withoutBody = [];
   const comments = [discussion(read), prior];
+  const { replies } = readRecords(snapshot).basis;
+  if (replies) comments.push(replies);
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
     const { target } = linked.status;
@@ -240,7 +263,8 @@ async function sentBefore(home, snapshot, kind, id, event) {
 function receipt(home, read, event, kind, terms = read.conditions.terms) {
   const { snapshot, status } = read;
   const review = kind === "consistency" ? status.review.latest?.event : null;
-  const key = hash([snapshot.repository.toLowerCase(), snapshot.number, kind, review, terms,
+  const replies = readRecords(snapshot).repliesAt.get(event.id);
+  const key = hash([snapshot.repository.toLowerCase(), snapshot.number, kind, review, terms, ...(replies ? [replies] : []),
     event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd()]);
   return join(home, "logs", "verified", key);
 }

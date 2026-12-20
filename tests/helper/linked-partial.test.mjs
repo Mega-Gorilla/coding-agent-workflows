@@ -26,6 +26,7 @@ async function partial(context, kind) {
   const first = await raise("F1", "F1=open");
   const verified = join(home, "logs", "verified");
   const before = await readdir(verified);
+  const issued = (await read()).request.review_basis;
   const second = await raise("F2", "F1=resolved,F2=open");
   const { review_basis, [kind]: fields } = (await read()).request;
   assert.deepEqual(fields.carried, []);
@@ -34,7 +35,7 @@ async function partial(context, kind) {
   const receipts = [];
   for (const name of await readdir(verified)) {
     const path = join(verified, name);
-    if (!before.includes(name) && await readFile(path, "utf8") === review_basis) receipts.push(path);
+    if (!before.includes(name) && await readFile(path, "utf8") === issued) receipts.push(path);
   }
   assert.equal(receipts.length, 1);
   return { ...pr, type, first, second, review_basis, receipt: receipts[0] };
