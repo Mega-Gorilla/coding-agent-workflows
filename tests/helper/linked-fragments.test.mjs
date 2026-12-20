@@ -2,10 +2,50 @@ import assert from "node:assert/strict";
 import { cp, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { finalReport, followup, review, WF2 } from "./fixtures.mjs";
+import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
+import { carriedLine, parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, HEAD, MERGE_BASE, REQ, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
+
+test("editing or deleting a review's target cannot erase findings after a required check is reissued", async () => {
+  const ask = (action, request_id = REQ) => checkRequest("V1=not_checked", { request_id }) + "\nV1: " + action;
+  const pass = (request_id) => userResult("verification", { request_id, checks: "V1=passed", verified_sha: HEAD });
+  const reply = (id) => followup("not_applied", `${id}=not_applied`, { reviewed_head_sha: HEAD });
+  const event = (id) => `issue_comment:${id}`;
+  const footer = (previous, target, workflow_id) => requestIdLine(requestId({ repository: REPOSITORY, number: 7, kind: "code",
+    head_sha: HEAD, merge_base_sha: MERGE_BASE, workflow_id, previous_review: event(previous), outside_decision: event(previous), responds_to: event(target) }));
+  const history = [
+    review("changes_requested", "F1=open"), reply("F1"), ask("login"), "Please check this too.",
+    review("changes_requested", "F1=resolved,F2=open") + "\n" + footer(100, 103, WORKFLOW),
+    reply("F2"), review("approved", "F2=resolved"),
+    ask("logout"), ask("login", WORKFLOW), ask("logout", WF2), pass(WORKFLOW), pass(WF2),
+  ];
+  const first = { id: "F1", event: event(100), workflow_id: WORKFLOW };
+  const second = { id: "F2", event: event(104), workflow_id: WORKFLOW };
+  for (const target of ["intact", "edited", "deleted"]) {
+    const read = async (resolved, prior = history) => {
+      const carried = resolved.map(({ id, event }) => ({ id, event, from: id }));
+      const data = snapshot(!resolved.length ? prior : [...prior,
+        review("approved", resolved.map(({ id }) => `${id}=resolved`).join(","), { workflow_id: WF2 }) + "\n" +
+          carriedLine({ carried }) + footer(106, 111, "new"),
+        cleanup("clean"), consistency("approved", { workflow_id: WF2 }), finalReport({ review_event: event(112), consistency_event: event(114) }),
+      ]);
+      if (target === "edited") data.events[3].edited = true;
+      if (target === "deleted") data.events.splice(3, 1);
+      const status = computeStatus(data);
+      await checkLinkedIssues({ snapshot: data, status });
+      assert.equal(status.diagnostics.some((item) => item.event === event(104) && item.problem === "outdated_request"), target !== "intact");
+      return [status.next, status.request.code.carried, status.final_reports.current];
+    };
+    assert.deepEqual(await read([]), ["review", [first, second], []], target);
+    assert.deepEqual(await read([second]), ["review", [first], []], target);
+    assert.deepEqual(await read([first, second]), ["final_confirmation", [], [event(115)]], target);
+    // Omitting F2 during the wait cannot resolve it either.
+    assert.deepEqual(await read([first], history.with(6, review("approved"))), ["review", [second], []], target);
+  }
+});
 
 test("an edited example neither invalidates a report nor counts as a sent request", async () => {
   await lab(async (context) => {

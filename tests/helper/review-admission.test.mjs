@@ -173,7 +173,10 @@ test("a blocked check preserves the workflow even when its code reviewer loses p
     await answers();
     assert.equal((await run(await request())).result, "posted");
     clean(world);
-    const ask = async (kind) => request(kind, { workflow_id: WORKFLOW, responds_to: (await status()).request.responds_to });
+    const ask = async (kind) => {
+      const { responds_to, resume_from } = (await status()).request;
+      return request(kind, { workflow_id: WORKFLOW, responds_to, ...(resume_from ? { resume_from } : {}) });
+    };
     await answers("blocked", {}, "consistency-review");
     assert.equal((await run(await ask("consistency"), "consistency")).result, "posted");
     world.comments[0].user.login = "outsider";
@@ -203,9 +206,9 @@ test("an older approval cannot redirect a blocked check when its code reviewer l
     const stopped = await read();
     assert.deepEqual(stopped.state_reasons, ["consistency_blocked"]);
     assert.deepEqual([stopped.review.workflow_id, stopped.consistency.record.workflow_id], [WF2, WORKFLOW]);
-    const { code, consistency, responds_to, outside_decision, review_basis } = stopped.request;
+    const { code, consistency, responds_to, outside_decision, review_basis, resume_from } = stopped.request;
     assert.equal(consistency, null);
-    const retry = (workflow_id) => context.request("code", { workflow_id, previous_review: code.previous_review, responds_to, outside_decision, review_basis });
+    const retry = (workflow_id) => context.request("code", { workflow_id, previous_review: code.previous_review, responds_to, outside_decision, review_basis, resume_from });
     await answers();
     for (const other of [WF2, "new"]) stale(await run(await retry(other)), "before_review");
     assert.deepEqual([await starts(), gh.posted.length], [3, 3]);
@@ -260,7 +263,10 @@ test("a blocked check resumes only in its workflow, including when the code proo
     await answers();
     assert.equal((await run(await request())).result, "posted");
     clean(world);
-    const ask = async (kind, workflow_id = WORKFLOW) => request(kind, { responds_to: (await status()).request.responds_to, workflow_id });
+    const ask = async (kind, workflow_id = WORKFLOW) => {
+      const { responds_to, resume_from } = (await status()).request;
+      return request(kind, { responds_to, workflow_id, ...(resume_from ? { resume_from } : {}) });
+    };
     await answers("blocked", {}, "consistency-review");
     const file = await ask("consistency");
     assert.equal((await run(file, "consistency")).result, "posted");

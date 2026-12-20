@@ -40,9 +40,9 @@ export async function linked(context) {
   };
   const record = (state) => comment(userRequest(state, { workflow_id: "none", head_sha: version }));
   const request = async (kind = "code") => {
-    const { review_basis, responds_to, outside_decision, [kind]: { workflow_id, previous_review } } = (await read()).request;
+    const { review_basis, resume_from, responds_to, outside_decision, [kind]: { workflow_id, previous_review } } = (await read()).request;
     assert.match(review_basis, /^[a-f0-9]{64}$/);
-    return context.request(kind, { review_basis, workflow_id, previous_review, responds_to, outside_decision });
+    return context.request(kind, { review_basis, workflow_id, previous_review, responds_to, outside_decision, ...(resume_from ? { resume_from } : {}) });
   };
   const run = (file, kind = "code", options = {}) => context.run(file, kind, { through, ...options });
   const starts = async () => (await context.calls()).filter((call) => call.args[0] === "exec").length;

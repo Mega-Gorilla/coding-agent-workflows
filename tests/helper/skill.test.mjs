@@ -694,14 +694,14 @@ test("the Skill names only fields that status returns", async () => {
   await checkLinkedIssues({ snapshot: linked, status: joined }, () => ({ status: issue, snapshot: issueSnapshot }));
   assert.match(joined.request.review_basis, /^[a-f0-9]{64}$/);
   assert.equal(joined.request.discussion_changed, false);
+  const blockedCode = computeStatus(snapshot([review("blocked")]));
+  const blockedCheck = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("blocked")]));
+  assert.equal(blockedCode.request.code.resumable_workflow_id, WF);
+  assert.match(blockedCheck.request.resume_from, /^[a-f0-9]{64}$/);
   // A field of an Issue is named for an Issue, and every other one for a pull request.
   const has = (root, path) => {
     let at = root;
     for (const key of path.split(".")) {
-      // Present only while a blocked workflow may be resumed.
-      if (key === "resumable_workflow_id") {
-        return true;
-      }
       if (at === null || typeof at !== "object" || !(key in at)) {
         return false;
       }
@@ -710,7 +710,7 @@ test("the Skill names only fields that status returns", async () => {
     return true;
   };
   for (const path of named) {
-    assert.ok(has(result, path) || has(issue, path) || has(joined, path), path);
+    assert.ok([result, issue, joined, blockedCode, blockedCheck].some((status) => has(status, path)), path);
   }
 });
 

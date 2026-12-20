@@ -4,7 +4,7 @@ import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseRequest, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { checkRequest, consistency, finalReport, followup, review, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, consistency, finalReport, followup, REQ, review, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
@@ -73,6 +73,38 @@ for (const withIssue of [true, false]) {
         }
         world.comments.pop();
       }
+    });
+  });
+
+  test(`a reissued check keeps the source of each measurement on replay (linked: ${withIssue})`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const fields = { workflow_id: "none", head_sha: world.head };
+      const ask = (action, request_id = REQ) =>
+        world.comment(checkRequest("V1=not_checked,V2=not_checked", { ...fields, request_id }) + "\nV1: " + action);
+      const answer = (request_id, checks, verified_sha = world.head) =>
+        world.comment(userResult("verification", { ...fields, request_id, checks, verified_sha }));
+      const first = "V1=passed,V2=not_checked";
+      const both = "V1=passed,V2=passed";
+      ask("login");
+      const v1 = answer(REQ, first);
+      ask("logout");
+      ask("login", WORKFLOW);
+      ask("logout", WF2);
+      const v2 = answer(WORKFLOW, "V1=not_checked,V2=passed");
+      answer(WF2, both);
+      const { read, report } = await reported(context, true, withIssue);
+      for (const checks of [first, both]) {
+        const latest = answer(WORKFLOW, checks);
+        const seen = await read();
+        assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.current], ["final_confirmation", true, [report]]);
+        const request = seen.user_requests.find((item) => item.request_id === WORKFLOW);
+        assert.equal(request.result_event, `issue_comment:${latest.id}`);
+        assert.deepEqual(request.verified.map((item) => item.result_event), [`issue_comment:${v1.id}`, `issue_comment:${v2.id}`]);
+        world.comments.pop();
+      }
+      answer(WORKFLOW, first, world.base);
+      assert.deepEqual((await read()).final_reports.outdated, [report]);
     });
   });
 
@@ -223,8 +255,8 @@ for (const checked of [true, false]) {
       });
       assert.deepEqual([lost.result, lost.reason, lost.comment.id], ["failed", "post_not_verified", `issue_comment:${context.gh.posted.at(-1).id}`]);
 
-      // Simulate loss of the per-body logs before the first successful read.
-      await rename(join(context.home, "logs", "attempted"), join(context.home, "old-attempts"));
+      // Lose this request's delivery log before the first successful read.
+      await rename(join(context.home, "logs", "records", lost.request_id), join(context.home, "old-attempts"));
       reviewer.push = false;
       needsCheck(await read(), report);
       stale(await run(file, "consistency"), "before_review");
@@ -366,7 +398,7 @@ for (const kind of ["code", "consistency"]) {
       if (kind === "code") {
         await rename(join(context.home, "logs"), join(context.home, "previous"));
       } else {
-        await rename(join(context.home, "logs", "attempted"), join(context.home, "attempted"));
+        await rename(join(context.home, "logs", "records", lost.request_id), join(context.home, "attempted"));
         // Preserve the preceding code review, lose only the check's latest proof.
         const key = createHash("sha256").update(JSON.stringify([REPOSITORY, 7, kind])).digest("hex");
         await rename(join(context.home, "logs", "latest", key), join(context.home, "lost-check"));

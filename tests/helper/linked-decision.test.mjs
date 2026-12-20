@@ -1,18 +1,79 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { test } from "node:test";
+import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { checkRequest, cleanup, consistency, finalReport, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
-async function checked(context, decision) {
-  const pr = await linked(context);
+async function checked(context, decision, withIssue = true) {
+  const pr = withIssue ? await linked(context) : {
+    read: async (number = 7, home = context.home) =>
+      (await readPullRequest(context.gh, { owner: "example", repo: "project", number }, { home })).status,
+    run: context.run,
+    request: async (kind = "code") => {
+      const { responds_to, resume_from } = (await pr.read()).request;
+      return context.request(kind, { responds_to, ...(resume_from ? { resume_from } : {}) });
+    },
+  };
   await context.answers();
   assert.equal((await pr.run(await pr.request())).result, "posted");
   clean(context.world);
   await context.answers(decision, {}, "consistency-review");
   assert.equal((await pr.run(await pr.request("consistency"), "consistency")).result, "posted");
   return pr;
+}
+
+for (const withIssue of [true, false]) {
+  for (const duringPost of [true, false]) {
+    test(`a copied stop cannot replace the original lost ${duringPost ? "during" : "after"} approval (linked: ${withIssue})`, async () => {
+      await lab(async (context) => {
+        const { world, gh } = context;
+        const { read, run, request } = await checked(context, "blocked", withIssue);
+        const stop = world.comments.at(-1);
+        const copy = world.comment(stop.body);
+        const held = await read();
+        assert.deepEqual([held.consistency.record.event, held.request.consistency.previous_review],
+          [`issue_comment:${stop.id}`, `issue_comment:${copy.id}`]);
+        assert.ok(held.request.resume_from);
+
+        const remove = () => { world.comments = world.comments.filter((comment) => comment !== stop); };
+        await context.answers("approved", {}, "consistency-review");
+        const file = await request("consistency");
+        if (duringPost) {
+          const original = world.comments;
+          const calls = (await context.calls()).length;
+          remove();
+          const refused = await run(file, "consistency");
+          assert.deepEqual([refused.result, refused.stage], ["stale", "before_review"]);
+          assert.equal((await context.calls()).length, calls);
+          world.comments = original;
+          world.beforePost = remove;
+        }
+        const approval = await run(file, "consistency");
+        world.beforePost = null;
+        if (duringPost) assert.deepEqual([approval.result, approval.stage], ["stale", "after_post"]);
+        else assert.equal(approval.result, "posted");
+
+        const basis = { ...held.final_reports.basis, consistency_event: approval.comment.id };
+        const report = `issue_comment:${world.comment(finalReport(basis)).id}`;
+        if (!duringPost) {
+          const current = await read();
+          assert.deepEqual([current.next, current.consistency.valid, current.final_reports.current], ["final_confirmation", true, [report]]);
+          assert.equal((await run(file, "consistency")).result, "duplicate");
+          remove();
+        }
+        for (const seen of [await read(), await read(7, join(context.directory, "other-home"))]) {
+          assert.notEqual(seen.next, "final_confirmation");
+          assert.ok(!seen.consistency.valid || seen.consistency.record.event !== approval.comment.id);
+          assert.deepEqual([seen.final_reports.current, seen.final_reports.outdated], [[], [report]]);
+        }
+        assert.ok(["duplicate", "stale"].includes((await run(file, "consistency")).result));
+        assert.equal(gh.posted.length, 3);
+      });
+    });
+  }
 }
 
 test("a required v1 request stays readable without an extension and a v2 result cannot identify the check", async () => {

@@ -47,6 +47,7 @@ function carriedFindings(value) {
 
 const BASIS = /^[a-f0-9]{64}$/;
 const FIELDS = {
+  resume_from: (value) => (BASIS.test(value) ? null : "must be the 64-character digest of the original stop"),
   review_basis: (value) => (BASIS.test(value) ? null : "must be a 64-character lowercase SHA-256 digest"),
   kind: (value) => (value in KINDS ? null : `must be one of ${Object.keys(KINDS).join(", ")}`),
   head_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
@@ -71,7 +72,7 @@ const REQUIRED = {
   consistency: ["kind", "head_sha", "base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
 };
 // Fields a request may leave out. Without `carried_findings`, it carries none.
-const OPTIONAL = ["carried_findings", "review_basis"];
+const OPTIONAL = ["carried_findings", "review_basis", "resume_from"];
 
 // A file saved by a Windows editor may start with a byte order mark.
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -138,6 +139,7 @@ export function parseRequest(text) {
     workflow_id: data.workflow_id,
     responds_to: data.responds_to,
     outside_decision: data.outside_decision,
+    ...(data.resume_from ? { resume_from: data.resume_from } : {}),
     ...(data.review_basis ? { review_basis: data.review_basis } : {}),
     carried: carriedFindings(data.carried_findings ?? "none"),
   };
@@ -152,12 +154,13 @@ export function parseRequest(text) {
 // one answered before. With the newest review of the same kind before it, so
 // is one needed after the base branch went back: the review about the other
 // base came in between.
-export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside, review_basis: basis }) {
+export function requestId({ repository, number, kind, head_sha: head, base_sha: base, merge_base_sha: mergeBase = null, previous_review: previousReview = null, workflow_id: workflow, responds_to: respondsTo, outside_decision: outside, review_basis: basis, resume_from: stop }) {
   const parts = [kind, `${repository.toLowerCase()}#${number}`, workflow, head, base ?? "-", respondsTo];
   const third = mergeBase !== null || previousReview !== null;
-  // Keep the final v1 ID line. Old readers cannot place a v4 ID and
+  // Keep the final v1 ID line. Old readers cannot place a v4/v5 ID and
   // therefore cannot promote its answer, including a race during POST.
-  parts.unshift(`coding-agent-request:${basis ? "v4" : third ? "v3" : outside === undefined ? "v1" : "v2"}`);
+  parts.unshift(`coding-agent-request:${stop ? "v5" : basis ? "v4" : third ? "v3" : outside === undefined ? "v1" : "v2"}`);
+  if (stop) parts.push(stop);
   if (basis) parts.push(basis);
   if (outside !== undefined) {
     parts.push(outside);

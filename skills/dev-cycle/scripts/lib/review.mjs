@@ -12,6 +12,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askFreshChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
+import { beginDelivery } from "./delivery.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
@@ -337,7 +338,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // Losing push access must never turn a visible answer into a retry.
     if (request.review_basis !== status.request.review_basis ||
         (approvedEvent && status.review.latest?.event !== approvedEvent) ||
-        (resumingCheck && !existing && status.consistency.record?.event !== resumingCheck) ||
+        (!existing && request.resume_from !== status.request.resume_from) ||
         (!existing && readRecords(snapshot).sentIds.has(id)) ||
         (existing && request.review_basis &&
           ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
@@ -410,14 +411,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read, ...findingsToName(status, kind, request) });
+      finished = await run({ snapshot, status, search, model, source, root: scratch.path, read, ...findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, model, source, root, read, mustName, sources }) => {
+  const run = async ({ snapshot, status, search, model, source, root, read, mustName, sources }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -600,6 +601,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
 
     const basis = request.review_basis ? `<!-- coding-agent-review-basis:v1 ${request.review_basis} -->\n` : "";
     const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${carriedLine(request)}${basis}${requestIdLine(id)}\n`;
+    const delivery = await beginDelivery(home, { snapshot, status, request, id, body, now });
+    about.delivery_record = delivery.info;
+    if (!delivery.info.saved) return done("failed", { reason: "record_not_written" });
     if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body))) {
       return done("failed", { reason: "post_not_verified", detail: "could not record the attempt, nothing was posted" });
     }
@@ -608,13 +612,17 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       posted = await postComment(gh, name, target.number, body);
     } catch (error) {
       if (error instanceof GhError) {
+        // Cancellation may have arrived while the pre-send record was saved.
+        if (error.code === "cancelled" && error.beforeStart) return done("cancelled", { detail: error.message });
         // A run cancelled while posting cannot tell whether the comment
         // reached GitHub, so it does not say that nothing was posted.
         return done("failed", { reason: error.code === "cancelled" ? "post_not_verified" : "post_failed", detail: error.message });
       }
       throw error;
     }
+    if (!Number.isSafeInteger(posted?.id) || posted.id < 1) return done("failed", { reason: "post_not_verified" });
     const mine = { id: eventId(posted.id), url: posted.html_url ?? null };
+    await delivery.acknowledged(mine.id);
     // Read everything back. The post counts only when it is there as it was
     // sent and is the first trusted answer to this request.
     let first;
@@ -639,6 +647,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       }
       throw error;
     }
+    // A read-back is evidence of delivery even if the result is stale or
+    // untrusted. No local write can make a review valid or cause a repost.
+    const matches = stored && comparable(stored.body) === comparable(body);
+    if (matches) await delivery.readBack(stored);
     if (first && first.event.id !== mine.id) {
       // Another machine's answer must pass the same checks as a retry.
       const match = await mismatch(again, "after_post");
@@ -647,7 +659,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       }
       return done("duplicate", { ...described(first), superseded_comment: mine });
     }
-    if (!stored || comparable(stored.body) !== comparable(body)) {
+    if (!matches) {
       return done("failed", { reason: "post_not_verified", comment: mine });
     }
     // GitHub cannot be told to accept a comment only for one commit or one

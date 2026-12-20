@@ -56,6 +56,7 @@ test("refuses a request file whose header is missing or wrong", () => {
     ["bad id of the previous review", header({ ...code, previous_review: "12" })],
     ["consistency without the previous review", header({ ...check, previous_review: undefined }).replace("previous_review: undefined\n", "")],
     ["bad id of the previous check", header({ ...check, previous_review: "11" })],
+    ["stop ID instead of a fingerprint", header({ ...check, resume_from: "issue_comment:503" })],
     ["consistency without base", header({ ...check, base_sha: undefined }).replace("base_sha: undefined\n", "")],
     ["consistency starting a workflow", header({ ...check, workflow_id: "new" })],
     ["bad event id", header({ ...code, responds_to: "comment 12" })],
@@ -70,6 +71,7 @@ test("refuses a request file whose header is missing or wrong", () => {
 test("the same request always has the same identifier, and any difference changes it", () => {
   const base = { repository: "Example/Project", number: 7, ...code, base_sha: null };
   const id = requestId(base);
+  assert.notEqual(requestId({ ...base, resume_from: "1".repeat(64) }), id);
   assert.match(id, /^[0-9a-f]{32}$/);
   assert.equal(requestId({ ...base, repository: "example/project" }), id);
   const others = [
@@ -119,6 +121,28 @@ test("the identifier line is read from the last line only and is not a record", 
   // The comment still holds exactly one record, as the protocol requires.
   const records = parseMarkers(body);
   assert.deepEqual(records.map((record) => [record.type, record.valid]), [["review", true]]);
+});
+
+test("an old answer cannot resume a blocked check by citing only its last delivery", () => {
+  const fields = { ...check, repository: "example/project", number: 7, outside_decision: "issue_comment:100", responds_to: "issue_comment:101" };
+  const answer = (decision, previous_review, base_sha = BASE) =>
+    consistency(decision, { base_sha }) + "\n" + requestIdLine(requestId({ ...fields, previous_review, base_sha }));
+  const stop = answer("blocked", "none");
+  const history = [review("approved"), cleanup("clean"), stop, stop];
+  const resume_from = computeStatus(snapshot(history)).request.resume_from;
+  const resumed = consistency("approved") + "\n" + requestIdLine(requestId({ ...fields, previous_review: "issue_comment:103", resume_from }));
+  const resumedState = (original) => computeStatus(snapshot([...history.with(2, original), resumed], { permissions: { maintainer: true, other: true } }));
+  assert.equal(resumedState(stop).next, "final_confirmation");
+  assert.notEqual(resumedState({ body: stop, author: "other" }).next, "final_confirmation");
+  assert.notEqual(resumedState("別件\n" + stop).next, "final_confirmation");
+  const data = snapshot([...history, answer("approved", "issue_comment:103")]);
+  data.events.splice(2, 1);
+  const seen = computeStatus(data);
+  assert.notEqual(seen.next, "final_confirmation");
+  assert.deepEqual(seen.consistency.unverified_answers, ["issue_comment:104"]);
+  // An ordinary check for a new base does not resume the previous stop.
+  const fresh = snapshot([...history, answer("approved", "issue_comment:103", OLD)], { base_sha: OLD });
+  assert.equal(computeStatus(fresh).next, "final_confirmation");
 });
 
 test("status gives the fields of the next request", () => {

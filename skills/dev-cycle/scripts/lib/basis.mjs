@@ -3,6 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { hadAttempt } from "./delivery.mjs";
 import { parseStatusList } from "./markers.mjs";
 import { displacedAnswers, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
@@ -75,8 +76,9 @@ async function reviewChanges({ status, snapshot }, home) {
     // Only the original request can establish the kind after an edit.
     const single = event.edited === false && markers.length === 1 && markers[0].valid;
     const kind = displaced.get(event.id) ?? (!single || code === check ? null : code ? "code" : "consistency");
+    // Losing the post a review answered does not erase the wait it raced.
+    if (kind && (summary.used || unplaced.has(event.id)) && (awaitingDecision || pending.size)) superseded.add(event.id);
     if (summary.used && kind) {
-      if (awaitingDecision || pending.size) superseded.add(event.id);
       // A different code review already retired its predecessor's check.
       // Its verified handoff remains part of that earlier history.
       if (kind === "code") previous.delete("consistency");
@@ -95,7 +97,7 @@ async function reviewChanges({ status, snapshot }, home) {
       // Give the retry a fresh basis without invalidating a nonexistent decision.
       const edited = event.edited !== false && (code || check || fragment);
       const answer = id && (code || check || basis) && (previous.size > 0 ||
-        (basis && kind && await sentBefore(home, snapshot, kind, { ...event, body })));
+        (basis && kind && await sentBefore(home, snapshot, kind, id, { ...event, body })));
       // Outside decisions have no helper ID. Lost permission makes one
       // unusable, not evidence that it never displaced an earlier approval.
       const outside = !id && single && (code || check) && !summary.reasons.includes("bot") && previous.size;
@@ -203,14 +205,6 @@ async function latestProof(home, snapshot, kind) {
   }
 }
 
-// Record what this helper is about to send before GitHub can accept it.
-// It can invalidate an earlier answer, never authorize this one. This
-// evidence must outlive a change of conditions or of the preceding review.
-function attempted(home, snapshot, kind, body) {
-  const key = hash([snapshot.repository.toLowerCase(), snapshot.number, kind, body.replace(/\r\n?/g, "\n").trimEnd()]);
-  return join(home, "logs", "attempted", key);
-}
-
 function hasEarlierReview(snapshot) {
   if (reviewHistory(snapshot, "review").length || reviewHistory(snapshot, "consistency-review").length) return true;
   return displacedAnswers(snapshot).size > 0;
@@ -228,23 +222,15 @@ export async function noteAttempt(home, snapshot, kind, body) {
       }
     }
     await writeFile(latestPath(home, snapshot, kind), pending(body), { mode: 0o600 });
-    await mkdir(join(home, "logs", "attempted"), { recursive: true });
-    await writeFile(attempted(home, snapshot, kind, body), "", { mode: 0o600 });
     return true;
   } catch {
     return false;
   }
 }
 
-async function sentBefore(home, snapshot, kind, event) {
-  try {
-    const proof = await latestProof(home, snapshot, kind);
-    if (proof === pending(event.body) || proof === confirmed(event)) return true;
-    await readFile(attempted(home, snapshot, kind, event.body));
-    return true;
-  } catch {
-    return false;
-  }
+async function sentBefore(home, snapshot, kind, id, event) {
+  const proof = await latestProof(home, snapshot, kind);
+  return proof === pending(event.body) || proof === confirmed(event) || hadAttempt(home, snapshot, kind, id, event.body);
 }
 
 // Positive evidence of a completed round trip, not a cache of decisions.
@@ -358,7 +344,9 @@ async function retainOpen(home, read, kind, latestEvent, checked, reviews, chang
     for (const { id, status } of findings) {
       if (status === "open") open.set(key(id), { id, event: event.id, workflow_id });
       else if (proved) open.delete(key(id));
-      else if (superseded && open.has(key(id))) restored.add(open.get(key(id)));
+      // A review during a wait can raise a finding but cannot resolve
+      // one. Carry both even if the next answer silently omits one.
+      if (superseded && open.has(key(id))) restored.add(open.get(key(id)));
     }
   }
   const fields = read.status.request[kind];

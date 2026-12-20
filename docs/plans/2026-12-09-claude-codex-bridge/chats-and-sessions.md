@@ -301,14 +301,15 @@ sequenceDiagram
 
 [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の対象はネイティブ Windows の既存 PR 1 件である。PR 1（0.17.2）で役割と文面を共通にした。[#88](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/88)（0.18.0）で、コードレビューは毎回新しい通常の `codex exec` で共通祖先からの全差分を審査する方式に統一した。整合性の確認とマージ後の報告には登録済みのプロジェクト用チャットを使う。[実モデル試験](verification-log.md#コードレビューを毎回新しく始める試験812026-12-18) で差分の到達と再送時の重複防止を確認し、[#88 の実マージ後の報告](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81#issuecomment-7849994126) も成功した。 Codex からの実装用起動はまだ有効にしていない。
 
-[#84](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/84) は停止を維持する。旧 PR 用チャットの再開・削除や前回の HEAD からの差分選択は戻さない。[停止・再開条件](stop-and-resume.md)に従い、[受け入れ試験 126〜137](acceptance-tests.md#9-受け入れ試験)を次の順に確かめる。
+[#84](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/84) は停止を維持する。旧 PR 用チャットの再開・削除や前回の HEAD からの差分選択は戻さない。投稿の記録を [#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94)（0.18.1）で先に実装し、[#89](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89)（0.19.0）は段階 A のローカル実装と検証のみ再開した。[停止・再開条件](stop-and-resume.md) に従い、[受け入れ試験 126〜137](acceptance-tests.md#9-受け入れ試験) を次の順に確かめる。
 
 | 段階 | 対象 | 試験 |
 | --- | --- | --- |
+| A に先行（[#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93)） | コード審査と整合性確認の投稿について、試行と参照元、確認できた段階を記録する | [投稿の記録と中断](acceptance-tests.md#投稿の記録と中断) |
 | A | 両担当に共通の[審査の前提](helper.md#32-review-の手順)を確かめる。投稿済みかどうかと、承認や指摘の解消が今も有効かを別々に判定し、安全に再開できることを確かめる | 129、131、135 の審査部分と[組み合わせ](acceptance-tests.md#停止と再開の組み合わせ) |
 | B | 整合性の確認とマージ後の報告では、ロック中の送信直前に再開先の登録と履歴を照合する。実装履歴の混入や登録の競合があれば送信しない | 130、135 の報告部分 |
 | C | A・B の完了後、実装用 Codex の明示起動を有効にし、[中断した作業の引き継ぎ](flow.md#52-流れ)と判断、最終承認を確かめる | 126〜128、132〜135 |
-| D | Windows でアプリと CLI の版・権限モードごとに拒否と再開を試し、実モデルで最終確認まで通す。未実証の組み合わせでは段階ごとにユーザーの合図を待つ | 136〜137 |
+| D | Windows でアプリと CLI の版・権限モードごとに拒否と再開を試し、実装・審査の両方を実際の Codex で最終確認まで通す。未実証の組み合わせでは段階ごとにユーザーの合図を待つ | 136〜137 |
 
 段階 C から、ユーザーが実装用のチャットで `$dev-cycle <PR番号>` を明示したときだけ Codex が実装を担当する。Claude Code の `/dev-cycle <PR番号>` と [10.5](#105-claude-側のセッション) の手順は維持する。Codex では実装用のチャット一つで途中の判断と最終承認を受ける。親子の自動作成、複数 PR の並行管理、Issue からの着手と PR 作成は含めない。
 

@@ -51,18 +51,23 @@ test("only approvals after a required check can resolve a finding and support a 
   }
 });
 
-test("reissuing a required check preserves the original wait across two resolutions", async () => {
+const passed = (request_id, checks = "V1=passed,V2=passed") => userResult("verification", { request_id, checks, verified_sha: HEAD });
+
+function reissuedChecks(partial, during = []) {
   const ask = (action, request_id = REQ) => checkRequest("V1=not_checked,V2=not_checked", { request_id }) + "\nV1: " + action;
-  const pass = (request_id, checks = "V1=passed,V2=passed") => userResult("verification", { request_id, checks, verified_sha: HEAD });
+  return [
+    ask("login"), ...(partial ? [passed(REQ, "V1=passed,V2=not_checked")] : []), ...during,
+    ask("logout"), ask("login", WORKFLOW), ask("logout", WF2),
+    passed(WORKFLOW, partial ? "V1=not_checked,V2=passed" : undefined), passed(WF2),
+  ];
+}
+
+test("reissuing a required check preserves the original wait across two resolutions", async () => {
   const reply = (id) => followup("not_applied", `${id}=not_applied`, { reviewed_head_sha: HEAD });
   const read = async (partial, findings) => {
-    const history = [
-      review("changes_requested", "F1=open"), reply("F1"), ask("login"),
-      ...(partial ? [pass(REQ, "V1=passed,V2=not_checked")] : []),
+    const history = [review("changes_requested", "F1=open"), reply("F1"), ...reissuedChecks(partial, [
       review("changes_requested", "F1=resolved,F2=open"), reply("F2"), review("approved", "F2=resolved"),
-      ask("logout"), ask("login", WORKFLOW), ask("logout", WF2),
-      pass(WORKFLOW, partial ? "V1=not_checked,V2=passed" : undefined), pass(WF2),
-    ];
+    ])];
     const code = 100 + history.length;
     const data = snapshot(findings ? [...history, review("approved", findings), cleanup("clean"), consistency("approved"),
       finalReport({ review_event: `issue_comment:${code}`, consistency_event: `issue_comment:${code + 2}` })] : history);
@@ -77,16 +82,40 @@ test("reissuing a required check preserves the original wait across two resoluti
   }
 });
 
+test("a reissue cannot choose between conflicting measurements by collision order", () => {
+  const ask = (request_id, action) => checkRequest("V1=not_checked,V2=not_checked", { request_id }) + "\nV1: " + action;
+  const other = "44444444-4444-4444-8444-444444444444";
+  const conflicts = [ask(REQ, "logout"), ask(WORKFLOW, "logout")];
+  for (const order of [conflicts, conflicts.toReversed()]) {
+    const data = snapshot([
+      ask(REQ, "login"), passed(REQ, "V1=passed,V2=not_checked"),
+      ask(WORKFLOW, "login"), passed(WORKFLOW, "V1=failed,V2=not_checked"),
+      ...order, ask(WF2, "login"), passed(WF2, "V1=not_checked,V2=passed"), ask(other, "logout"), passed(other),
+    ]);
+    const seen = computeStatus(data);
+    const replaced = seen.user_requests.find((r) => r.request_id === WF2);
+    assert.deepEqual([seen.next, replaced.state, replaced.verified[0].result], ["user", "partial", "not_checked"]);
+    assert.equal(seen.user_requests.find((r) => r.request_id === WORKFLOW).verified[0].result, "failed");
+  }
+});
+
 test("replaying a verification preserves both review counts", async () => {
-  const pass = userResult("verification", { checks: "V1=passed", verified_sha: HEAD });
+  const pass = passed(REQ, "V1=passed");
   const open = review("changes_requested", "F1=open");
   const reply = followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD });
-  for (const extra of [[], [pass]]) {
-    const data = snapshot([checkRequest("V1=not_checked"), pass, open, reply, open, reply, open, ...extra]);
+  const counts = async (before, ...extra) => {
+    const data = snapshot([...before, open, reply, open, reply, open, ...extra]);
     const status = computeStatus(data);
     await checkLinkedIssues({ snapshot: data, status });
     assert.deepEqual([status.review.changes_requested_in_a_row, status.review.findings[0].unchanged_dispute_rounds], [3, 2]);
-  }
+  };
+  const single = [checkRequest("V1=not_checked"), pass];
+  await counts(single);
+  await counts(single, pass);
+  const split = reissuedChecks(true);
+  await counts(split);
+  await counts(split, passed(WORKFLOW, "V1=passed,V2=not_checked"));
+  await counts(split, passed(WORKFLOW));
 });
 
 test("a required check invalidates a partial resolution but keeps both findings", async () => {

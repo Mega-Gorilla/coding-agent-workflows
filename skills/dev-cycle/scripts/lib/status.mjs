@@ -3,6 +3,7 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
+import { stopFingerprint } from "./delivery.mjs";
 import { isIssueNumber, isIssueVersion, markersIn, parseMarkers, parseStatusList, requestText, statedMergeBase, withoutFences } from "./markers.mjs";
 import { KINDS, requestFooter, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
@@ -120,10 +121,20 @@ function possibleRequestIds(snapshot, marker, before, reviewBasis, reviewedFrom,
       workflow_id: workflow,
       responds_to,
     };
-    const ids = mergeBases.map((merge_base_sha) => requestId({ ...fields, review_basis: reviewBasis,
-      outside_decision: before.outside_decision, merge_base_sha,
-      previous_review: kind === "code" ? before.previous_review : before.previous_check }));
-    return reviewBasis ? ids : [...ids, requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
+    const stop = before.stop;
+    const resumesCheck = kind === "consistency" && stop && stop.head === fields.head_sha && stop.base === fields.base_sha;
+    const ids = mergeBases.flatMap((merge_base_sha) => {
+      const request = { ...fields, review_basis: reviewBasis, outside_decision: before.outside_decision,
+        merge_base_sha, previous_review: kind === "code" ? before.previous_review : before.previous_check };
+      // A check on the blocked version must identify its actual stop.
+      // An older ID naming only the latest delivery cannot prove this.
+      if (resumesCheck) return [requestId({ ...request, resume_from: stop.fingerprint })];
+      // A code review may be needed to restore the preceding approval.
+      const candidates = [requestId(request)];
+      if (kind === "code" && stop) candidates.push(requestId({ ...request, resume_from: stop.fingerprint }));
+      return candidates;
+    });
+    return reviewBasis || resumesCheck ? ids : [...ids, requestId({ ...fields, outside_decision: before.outside_decision }), requestId(fields)];
   });
   return [before.responds_to, ...priorTargets].flatMap(idsFor);
 }
@@ -278,6 +289,13 @@ function parseHistory(snapshot) {
           if (posted !== null) answered.add(posted);
           summary.used = true;
           const record = { type: marker.type, data: marker.data, event, request_id: posted };
+          // Only the accepted check changes the stop. Repeated deliveries
+          // advance previous_check above, never the source of a resumption.
+          if (marker.type === "consistency-review") {
+            basis.stop = marker.data.decision === "blocked"
+              ? { head: marker.data.head_sha, base: marker.data.base_sha, fingerprint: stopFingerprint(event) } : null;
+          }
+          if (marker.type === "revision-request") basis.stop = null;
           if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
           if (decides) lastReview.set(marker.data.workflow_id, record);
@@ -802,6 +820,7 @@ function corrected(data, event, entry) {
 // for the rest. `head` is null on an Issue.
 function userRequestStates(requestRecords, diagnostics, head, events, accepted) {
   const requests = new Map();
+  const partials = new Map();
   const collisions = [];
   const unmatched = [];
   let lastFailure = null;
@@ -824,10 +843,18 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
           collisions.push({ diagnostic, record, first });
           // Answers do not repeat the instructions. Keep the last identifiable
           // result if there is no way to tell which question a later one answers.
-          if (record.subject === first.request.subject) first.ambiguous ??= record;
+          if (record.subject === first.request.subject && !first.ambiguous) {
+            first.ambiguous = record;
+            if (first.checked.size && first.checked.size < checksOf(first.request).length) {
+              // Two originals can name the same target. Their collision
+              // order cannot tell us which measurements to transfer.
+              const target = first.request.target;
+              partials.set(target, partials.has(target) ? null : first.checked);
+            }
+          }
         }
       } else {
-        requests.set(id, { request: record, result: null, outcome: null, checked: new Map() });
+        requests.set(id, { request: record, result: null, outcome: null, checked: new Map(), inherited: partials.get(record.target) });
         accepted?.(record);
       }
     } else if (!first || ambiguous || first.ambiguous || record.subject !== first.request.subject) {
@@ -835,6 +862,9 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       diagnostics.push(diagnostic);
       unmatched.push({ first, record, diagnostic, ambiguous });
     } else {
+      // Compare each reply with the measurements inherited by this
+      // exact reissue. A refusal or withdrawal transfers no checks.
+      if (first.inherited && !first.checked.size && record.data.state === "answered") first.checked = new Map(first.inherited);
       // Show the latest delivery, but only a new result changes the
       // measurements, the review terms or the time of the decision.
       const replay = repeatsChecks(first, record);
@@ -875,11 +905,6 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     if (record.data.required === "yes" && after(second.request, record)) waits.set(record.event.id, second.request.event.id);
     if (first.ambiguous && record.subject === first.request.subject && !first.reissues) {
       first.reissues = replacements(first.request, first.ambiguous);
-      for (const replacement of first.reissues) {
-        if (replacement.result?.data.state === "answered" && first.checked.size < checksOf(first.request).length) {
-          replacement.checked = new Map([...first.checked, ...replacement.checked]);
-        }
-      }
     }
     if (first.reissues?.length && record.subject === first.request.subject) diagnostic.reissued_as = first.reissues[0].request.data.request_id;
   }
@@ -1304,6 +1329,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   }
 
   const stops = stopReasons({ snapshot, selection, cleanupRecord, consistency: result.consistency, consistencyRecord, userRequests, unresolved });
+  if (stops.includes("consistency_blocked")) result.request.resume_from = basis.stop.fingerprint;
   const [state, reason] = flowState({ head, mergeBase, reviewedFrom, selection, skipped, unverified: unverified.code, later, blockingReview, boundary, cleanup, consistency, consistencyRecord });
   if (stops.length > 0) {
     result.state = "stopped";
@@ -1418,7 +1444,8 @@ function issueQuestions(snapshot, records, events, diagnostics) {
   // decision. Never replay a prefix of the history to infer an answer.
   const plans = planComments(snapshot, events);
   const taken = new Map();
-  const decisions = () => [...taken.values()].flat().sort(byTime).map((event) => ({ id: event.rest_id, body: event.body }));
+  // A partial answer can also be cited by the request that took it over.
+  const decisions = () => [...new Set([...taken.values()].flat())].sort(byTime).map((event) => ({ id: event.rest_id, body: event.body }));
   let version = snapshot.events_truncated ? null : versionOf(snapshot.issue, plans, []);
   const givenFor = new Map();
   const questions = userRequestStates(requests, diagnostics, null, events, ({ data, event }, checked) => {

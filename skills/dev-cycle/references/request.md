@@ -37,6 +37,8 @@ For either kind, when `status.request.review_basis` is present, add the line `re
 
 When the user explicitly resumes a `blocked` review, use `request.code.resumable_workflow_id` for code. For a blocked consistency check, use the same workflow and its latest `previous_review` from `request.consistency`. If code approval must be obtained again, use the resumable code workflow first. Do not reuse the original request.
 
+When `request.resume_from` is present, copy its 64 hex digits into the header as `resume_from: <resume_from>` for either kind of review. It identifies the original blocked check even when a duplicate is newer. If the value changes or disappears, stop and check which decision the user meant to resume. Never substitute the new value on the same permission. Otherwise omit this line.
+
 `target.merge_base_sha` is where the whole diff of the pull request starts. It is null only while the tip of the base branch cannot be read: then write no code review request. Run `status` once more, and if it stays null, stop and report it. `request.code.previous_review` names the newest code review on the pull request, or `none`, and `request.consistency.previous_review` the newest consistency check; copy them as they are.
 
 ## Findings that are still open
