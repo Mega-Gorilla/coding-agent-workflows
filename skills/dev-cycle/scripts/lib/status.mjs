@@ -361,7 +361,14 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             const open = new Map();
             for (const { id, status } of parseStatusList(marker.data.finding_statuses)) {
               if (status === "open") open.set(id, null);
-              else if (lostSource || (replies && answers?.has(id) && !replies.has(answers.get(id)))) lostEvidence = true;
+              else {
+                // A retry can renumber an open finding after a withheld
+                // approval. Use the original review, including split replies.
+                const source = record.carried?.find((item) => item.id === id);
+                const required = source ? reviewsByEvent.get(source.event)?.answers : answers;
+                const from = source?.from ?? id;
+                if (lostSource || (replies && required?.has(from) && !replies.has(required.get(from)))) lostEvidence = true;
+              }
             }
             // Only a review that actually used each replacement can resolve
             // the findings without another round. Never undo a receipt loss.
@@ -371,7 +378,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             lostReplies.delete(marker.data.workflow_id);
             const current = { event, data: marker.data, answers: open };
             reviewsByEvent.set(event.id, current);
-            lastReview.set(marker.data.workflow_id, current);
+            if (!lostEvidence || open.size) lastReview.set(marker.data.workflow_id, current);
             if (basis.replies) repliesAt.set(event.id, basis.replies);
           }
           if (marker.type === "followup") {
@@ -437,6 +444,13 @@ export function displacedAnswers(snapshot) {
 // that holds exactly one well-formed record.
 export function usedRecords(snapshot) {
   return readRecords(snapshot).records;
+}
+
+// Later reviews may rely on replies to several earlier reviews.
+export function replyEvents(snapshot, carried, answered) {
+  const sources = new Set(carried.map((item) => item.event));
+  if (answered) sources.add(answered.event);
+  return usedRecords(snapshot).filter((row) => row.type === "followup" && sources.has(row.replyTo)).map((row) => row.event.id);
 }
 
 // Include trusted answers whose requests no longer match history. A later
@@ -851,7 +865,7 @@ const recordedAt = (result, head) => ({
 // request does not tell when the answers came one by one. An answer of version 1
 // does not say what kind it is, nor what was checked. Other answers check
 // nothing. On an Issue there is no head to compare with.
-function verifiedBy({ request, result, checked }, head) {
+function verifiedBy({ request, result, checked, previousFailures }, head) {
   const entry = (check, status, record) => {
     const named = record?.data.verified_sha ?? "unknown";
     const sha = named === "unknown" ? null : named;
@@ -860,7 +874,10 @@ function verifiedBy({ request, result, checked }, head) {
   };
   const checks = checksOf(request);
   if (checks.length > 0) {
-    return checks.map(({ id }) => entry(id, checked.get(id)?.status ?? "not_checked", checked.get(id)?.record ?? null));
+    return checks.map(({ id }) => {
+      const check = checked.get(id) ?? previousFailures?.get(id);
+      return entry(id, check?.status ?? "not_checked", check?.record ?? null);
+    });
   }
   const answered = result?.data.state === "answered" && ["verification", undefined].includes(result.data.answer_kind);
   return answered ? [entry(null, null, result)] : [];
@@ -892,11 +909,17 @@ function recordChecks(entry, peers, record, changedChecks) {
       prior.set(id, prior.has(id) && prior.get(id) !== source ? null : source);
     }
   }
-  // Only the first eligible replacement can inherit omitted checks.
+  // Only the first replacement for a partial answer can inherit checks.
   // Later requests must acknowledge each measurement themselves.
   const unique = [...prior].filter(([, source]) => source);
-  if (!entry.checked.size && peers.some((other) => other.ambiguous && peers.find(correctionAfter(other.ambiguous)) === entry &&
-      unique.every(([id, source]) => other.checked.get(id) === source))) entry.checked = new Map(unique);
+  if (!entry.checked.size) {
+    const original = peers.find((other) => other.ambiguous && other.result?.data.state === "answered" &&
+      peers.find(correctionAfter(other.ambiguous)) === entry &&
+      unique.every(([id, source]) => other.checked.get(id) === source));
+    if (original && original.checked.size < checks.length) entry.checked = new Map(unique);
+    // A previous failure is still visible, but does not answer this request.
+    else if (original) entry.previousFailures = new Map(unique.filter(([, check]) => check.status === "failed"));
+  }
   let replay = !entry.result || entry.result.data.state === "answered";
   for (const { id, status } of checks) {
     const source = entry.checked.get(id) ?? prior.get(id);

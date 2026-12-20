@@ -25,7 +25,7 @@ import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
 import { readModelChoice, understoodModel } from "./settings.mjs";
 import { ChangedWhileReadingError, collectIssueKind } from "./snapshot.mjs";
-import { answerTo, knownWorkflowIds, readRecords, usedRecords } from "./status.mjs";
+import { answerTo, knownWorkflowIds, readRecords, replyEvents, usedRecords } from "./status.mjs";
 import { parseRepository, UsageError } from "./target.mjs";
 
 export const REVIEW_SCHEMA = "coding-agent-bridge/review:v1";
@@ -610,9 +610,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const basis = request.review_basis ? `<!-- coding-agent-review-basis:v1 ${request.review_basis} -->\n` : "";
     const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${carriedLine(request)}${basis}${requestIdLine(id)}\n`;
     const answered = kind === "code" ? status.review.latest : status.consistency.record;
-    const replies = answered ? readRecords(snapshot).records
-      .filter((row) => row.type === "followup" && row.replyTo === answered.event)
-      .map((row) => row.event.id) : [];
+    const replies = replyEvents(snapshot, request.carried, answered);
     const delivery = await beginDelivery(home, { snapshot, status, request, id, body, now, replies });
     about.delivery_record = delivery.info;
     if (!delivery.info.saved) return done("failed", { reason: "record_not_written" });

@@ -100,16 +100,18 @@ test("an Implementer line in instructions or an example remains part of the chec
   }
 });
 
-for (const linked of [false, true]) {
-  test(`only the correction of a shared ID can inherit an omitted check (linked: ${linked})`, async (t) => {
+for (const linked of [false, true]) for (const reissueLogin of [false, true]) {
+  test(`a completed login cannot fill in a later check (linked: ${linked}, login reissued: ${reissueLogin})`, async (t) => {
     const world = await history(t, linked);
     const { add, post, read } = world;
     await post("code", review("changes_requested", "F1=open"));
     add(ask(REQ));
     const original = add(answer(REQ, both));
     add(ask(REQ, "logout"));
-    add(ask(WF));
-    add(answer(WF, both));
+    if (reissueLogin) {
+      add(ask(WF));
+      add(answer(WF, both));
+    }
     add(ask(WF2, "logout"));
     add(answer(WF2, both));
     add(followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }));
@@ -126,7 +128,9 @@ for (const linked of [false, true]) {
     assert.deepEqual(sources(complete, OTHER), [original.id, original.id]);
     assert.deepEqual(view(complete), view(before));
   });
+}
 
+for (const linked of [false, true]) {
   test(`a split replay of required checks preserves the approval from before the wait (linked: ${linked})`, async (t) => {
     const world = await history(t, linked);
     const { add, read } = world;
@@ -186,13 +190,15 @@ test("another reissue cannot reopen the original wait after a partial answer was
   assert.deepEqual(sources(status, OTHER), [at(101), at(104)]);
 });
 
-test("the first replacement inherits the omitted check even if a later request is answered first", () => {
-  const posts = [ask(REQ), answer(REQ, both), ask(REQ, "logout"), ask(WF), ask(WF2, "logout"), answer(WF2, both),
-    ask(OTHER), answer(OTHER, v1), answer(WF, v1)];
-  const status = computeStatus(snapshot(posts));
-  assert.deepEqual(sources(status, WF), [at(101), at(101)]);
-  assert.deepEqual(sources(status, OTHER), [at(101), null]);
-  assert.equal(status.diagnostics.find((item) => item.reissued_as).reissued_as, WF);
+test("only a partial answer transfers to the first replacement even if a later request is answered first", () => {
+  for (const first of [v1, both]) {
+    const posts = [ask(REQ), answer(REQ, first), ask(REQ, "logout"), ask(WF), ask(WF2, "logout"), answer(WF2, both),
+      ask(OTHER), answer(OTHER, v1), answer(WF, v2)];
+    const status = computeStatus(snapshot(posts));
+    assert.deepEqual(sources(status, WF), first === v1 ? [at(101), at(108)] : [null, at(101)]);
+    assert.deepEqual(sources(status, OTHER), [at(101), null]);
+    assert.equal(status.diagnostics.find((item) => item.reissued_as).reissued_as, WF);
+  }
 });
 
 test("acknowledging known measurements on a new ID does not restart the review counts", async () => {
@@ -217,12 +223,22 @@ test("a mixed reply keeps the source of the replay and adds just the newly measu
   }
 });
 
-test("changing only V1 keeps the failure and original source for V2", () => {
-  const data = snapshot([ask(REQ), answer(REQ, "V1=passed,V2=failed"), ask(REQ, "logout"), ask(WF), answer(WF, v1, OLD)]);
-  const item = request(computeStatus(data), WF);
-  assert.deepEqual(item.verified.map((v) => [v.result, v.verified_sha, v.result_event]),
-    [["passed", OLD, at(104)], ["failed", HEAD, at(101)]]);
-  assert.deepEqual([...readRecords(data).questions.changedChecks], [at(104)]);
+test("changing V1 keeps a failure on V2 and its source, transferring it only for unfinished work", () => {
+  for (const partial of [false, true]) {
+    const check = (id, action) => partial ? ask(id, action).replace("V2=not_checked", "V2=not_checked,V3=not_checked") : ask(id, action);
+    const first = answer(REQ, "V1=passed,V2=failed" + (partial ? ",V3=not_checked" : ""));
+    const second = answer(WF, v1 + (partial ? ",V3=passed" : ""), OLD);
+    const data = snapshot([check(REQ), first, check(REQ, "logout"), check(WF), second]);
+    const status = computeStatus(data);
+    const summary = (v) => [v.result, v.verified_sha, v.result_event];
+    const failure = ["failed", HEAD, at(101)];
+    assert.deepEqual(summary(request(status, REQ).verified[1]), failure);
+    assert.deepEqual(summary(request(status, WF).verified[0]), ["passed", OLD, at(104)]);
+    assert.deepEqual(summary(request(status, WF).verified[1]), failure);
+    assert.equal(request(status, WF).state, partial ? "answered" : "partial");
+    assert.equal(request(status, WF).blocking, !partial);
+    assert.deepEqual([...readRecords(data).questions.changedChecks], [at(104)]);
+  }
 });
 
 test("an unknown SHA cannot prove a replay", async (t) => {

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { checkLinkedIssues, noteAttempt, noteVerified } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { beginDelivery, checkDeliveries } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { computeIssueStatus, computeStatus, parsePosts, readRecords } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { computeIssueStatus, computeStatus, parsePosts, readRecords, replyEvents } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { marker, snapshot } from "./fixtures.mjs";
 
 export async function history(t, linked = false) {
@@ -45,7 +45,10 @@ export async function history(t, linked = false) {
     const id = requestId(request);
     const footer = (request.review_basis ? "\n<!-- coding-agent-review-basis:v1 " + request.review_basis + " -->" : "") + "\n" + requestIdLine(id);
     const body = answer + footer;
-    const receipt = await beginDelivery(dir, { ...input, request, id, body, now: () => new Date() });
+    // Include the sources of carried findings, but keep the older
+    // single-reply receipt for the direct review to exercise that format.
+    const replies = replyEvents(input.snapshot, request.carried);
+    const receipt = await beginDelivery(dir, { ...input, request, id, body, replies, now: () => new Date() });
     assert.ok(receipt.info.saved);
     if (request.review_basis) assert.ok(await noteAttempt(dir, input.snapshot, kind, body));
     const event = add(body, author);

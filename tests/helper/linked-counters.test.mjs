@@ -417,7 +417,10 @@ for (const kind of ["code", "consistency"]) {
       context.world.beforePost = null;
       assert.deepEqual(await counts(), [3, 2, "open"]);
 
-      // Only the approval that passes the post check resolves the dispute.
+      // Reply to the third request as well. Repeating an approval alone
+      // cannot resolve an unanswered finding.
+      context.world.comment(followup("applied", "F1=applied", { workflow_id: WORKFLOW,
+        reviewed_head_sha: context.world.head, result_head_sha: context.world.head }));
       const { review_basis, responds_to, outside_decision, [kind]: { workflow_id, previous_review, carried } } = (await read()).request;
       const carried_findings = carried.map(({ id, event }) => `${id}=${event}/${id}`).join(",");
       const file = await context.request(kind, { review_basis, responds_to, outside_decision, workflow_id, previous_review, carried_findings });

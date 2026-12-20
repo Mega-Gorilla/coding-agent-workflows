@@ -104,6 +104,45 @@ for (const withIssue of [false, true]) {
   });
 
   for (const kind of ["code", "consistency"]) {
+    scenario(`a repeated ${kind} approval still needs the missing reply to a carried finding`, async ({ world, post, read }) => {
+      const code = kind === "code";
+      if (!code) {
+        await post("approved");
+        clean(world);
+      }
+      await post("changes_requested", { finding_statuses: "F1=open,F2=open" }, kind);
+      const original = event(world.comments.at(-1));
+      const answer = (id) => world.comment(followup("not_applied", id + "=not_applied",
+        { reviewed_head_sha: world.head, result_head_sha: world.head }));
+      answer("F2");
+      await post("approved", { finding_statuses: "F1=resolved,F2=resolved" }, kind);
+
+      const pending = async () => {
+        const s = await read();
+        assert.equal(s.next, code ? "review" : "consistency");
+        assert.equal(s.consistency.valid, false);
+        const { carried } = s.request[kind];
+        assert.deepEqual(carried, ["F1", "F2"].map((id) => ({ id, event: original, workflow_id: WF })));
+        return carried;
+      };
+      const retry = async (workflow_id, ids) => {
+        const carried = await pending();
+        const carried_findings = carried.map(({ event, id }, i) => `${ids[i]}=${event}/${id}`).join(",");
+        const finding_statuses = ids.map((id) => id + "=resolved").join(",");
+        await post("approved", { workflow_id, finding_statuses }, kind, { carried_findings });
+      };
+      await retry(code ? WF2 : WF, ["F1", "F2"]);
+      await pending();
+      answer("F1");
+      // Only a new review can use this reply. A new code workflow may
+      // renumber the findings but must still cite both original sources.
+      if (code) await retry("33333333-3333-4333-8333-333333333333", ["F7", "F8"]);
+      else await retry(WF, ["F1", "F2"]);
+      const s = await read();
+      assert.equal(s.next, code ? "cleanup" : "final_confirmation");
+      assert.deepEqual(s.request[kind].carried, []);
+    });
+
     for (const late of [false, true]) {
       scenario(`an overtaken ${kind} approval with F1 ${late ? "answered on retry" : "still unanswered"}`, async ({ world, run, post, read }) => {
         const code = kind === "code";
