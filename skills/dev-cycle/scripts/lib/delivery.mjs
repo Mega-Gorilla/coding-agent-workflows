@@ -60,22 +60,17 @@ export async function checkDeliveries(home, snapshot, posts) {
   };
   for (const post of posts) {
     const { event, kind, footer: { id } } = post;
-    if (!id || !kind) continue;
+    if (!id || !kind || post.reasons.length) continue;
     const rows = await attempts(home, snapshot, kind, id);
-    if (post.reasons.length) {
-      const hash = digest(event.body);
-      const copies = rows.filter((row) => row.stage === "read_back" && row.posted && row.posted.id === row.posted_comment_id && row.body_hash === hash);
-      post.possibleFirst = !copies.length || copies.some(({ posted }) => posted.id === event.id &&
-        posted.author === event.author && posted.created_at === event.created_at);
-    }
     // A verbatim blocked copy still stops the workflow. Its own event
     // fingerprint cannot satisfy a resumption tied to the missing original.
     const blocked = post.markers[0]?.data?.decision === "blocked";
-    post.lostFirst = rows.some((row) => lost(snapshot, row) &&
-      Number(row.posted_comment_id.split(":")[1]) < event.rest_id &&
-      !(blocked && row.body_hash === digest(event.body)));
-    post.lostReply = rows.some((row) => row.posted_comment_id === event.id && Array.isArray(row.references_used) &&
-      row.references_used.some((ref) => ["followup", "carried_followup"].includes(ref?.role) && changed(ref)));
+    const earlier = rows.filter((row) => lost(snapshot, row) && Number(row.posted_comment_id.split(":")[1]) < event.rest_id);
+    post.lostFirst = earlier.some((row) => !blocked || row.body_hash !== digest(event.body));
+    // A re-sent answer can change user_result without replacing the
+    // measurement. Bind the verification itself, not the last delivery.
+    post.lostEvidence = earlier.length > 0 || rows.some((row) => row.posted_comment_id === event.id && Array.isArray(row.references_used) &&
+      row.references_used.some((ref) => ["followup", "carried_followup", "verification"].includes(ref?.role) && changed(ref)));
   }
 }
 

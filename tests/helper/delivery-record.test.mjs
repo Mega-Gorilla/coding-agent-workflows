@@ -69,6 +69,35 @@ test("a delivery is recorded before POST, read back, and left alone on duplicate
   });
 });
 
+const readPR = (gh, home) => readStatus(gh, { target: { number: 7 } }, { home, projectChat: () => ({ registered: false }), searchChoice: () => ({}) });
+
+test("a receipt for the second identical approval cannot promote it when the first reviewer loses permission", async () => {
+  await lab(async ({ home, world, gh, answers, request, run }) => {
+    let push = true;
+    let first;
+    const through = (args, options) => {
+      if (args.at(-1).endsWith("/collaborators/reviewer/permission")) {
+        return { code: 0, stdout: JSON.stringify({ user: { permissions: { push } } }) };
+      }
+      if (args.includes("POST")) first = world.comment(JSON.parse(options.input).body, { user: { login: "reviewer", type: "User" } });
+      return gh(args, options);
+    };
+    world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+    const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+    await answers("approved", {}, "consistency-review");
+    const file = await request("consistency", { responds_to: event(clean) });
+    const result = await run(file, "consistency", { through });
+    const saved = await receipt(home, result);
+    assert.deepEqual([result.result, saved.stage, saved.posted_comment_id], ["duplicate", "read_back", event(gh.posted[0])]);
+    assert.equal((await readPR(through, home)).consistency.record.event, event(first));
+    push = false;
+    for (const dir of [home, join(home, "other-home")]) {
+      const seen = await readPR(through, dir);
+      assert.deepEqual([seen.next, seen.consistency.valid, seen.events.at(-1).used], ["consistency", false, false]);
+    }
+  });
+});
+
 for (const prior of ["approved", "skipped"]) {
   for (const loss of ["edited", "deleted"]) {
     test(`a delivered check (${loss}) cannot revive a report or allow a retry (prior check: ${prior})`,
@@ -78,7 +107,7 @@ for (const prior of ["approved", "skipped"]) {
 
 async function lostCheck(prior, loss) {
   await lab(async ({ home, world, answers, request, run, gh, calls }) => {
-    const read = () => readStatus(gh, { target: { number: 7 } }, { home, projectChat: () => ({ registered: false }), searchChoice: () => ({}) });
+    const read = () => readPR(gh, home);
     const edit = (post) => {
       post.body = "The finding needs attention.";
       world.edited.add(post.node_id);
@@ -119,6 +148,10 @@ async function lostCheck(prior, loss) {
     await held();
     const retry = await run(file, "consistency");
     assert.deepEqual([retry.result, await starts(), gh.posted.length], ["stale", ...count]);
+    if (loss === "deleted") {
+      edit(more);
+      await held();
+    }
     // Explaining why another check is needed must not itself clear the hold.
     const reason = world.comment("The last check was erased. Please repeat it.");
     await held();

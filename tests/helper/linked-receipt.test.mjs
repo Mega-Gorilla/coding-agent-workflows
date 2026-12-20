@@ -33,11 +33,11 @@ async function reported(context, check, withIssue = true) {
   return { ...pr, report };
 }
 
-function unlinkedFollowup(context) {
+function unlinked(context) {
   const reviewer = { push: true };
   const through = (args, options) => args.at(-1).endsWith("/collaborators/reviewer/permission")
     ? { code: 0, stdout: JSON.stringify({ user: { permissions: reviewer } }) } : context.gh(args, options);
-  const read = async () => (await readPullRequest(through, { owner: "example", repo: "project", number: 7 }, { home: context.home })).status;
+  const read = async (home = context.home) => (await readPullRequest(through, { owner: "example", repo: "project", number: 7 }, { home })).status;
   const request = async (kind = "code") => {
     const { responds_to, [kind]: { workflow_id } } = (await read()).request;
     return context.request(kind, { responds_to, workflow_id });
@@ -49,7 +49,7 @@ for (const withIssue of [true, false]) {
   test(`a later ordinary comment cannot hide the loss of a follow-up used to resolve a finding (linked: ${withIssue})`, async (t) => {
     await lab(async (context) => {
       const { world } = context;
-      const { read, request, run, reviewer } = withIssue ? await linked(context) : unlinkedFollowup(context);
+      const { read, request, run, reviewer } = withIssue ? await linked(context) : unlinked(context);
       await context.answers("changes_requested");
       const first = await run(await request());
       assert.equal(first.result, "posted");
@@ -78,15 +78,52 @@ for (const withIssue of [true, false]) {
         if (change === "edit") world.edited.add(reply.node_id);
         if (change === "delete") world.comments.splice(world.comments.indexOf(reply), 1);
         reviewer.push = change !== "revoke";
-        const held = await read();
+        const results = [await read()];
+        // An edit or a lost permission remains visible without the original delivery log.
+        if (!withIssue && change !== "delete") results.push(await read(join(context.directory, "other-home")));
         await t.test(change, () => {
-          assert.deepEqual([held.next, held.review.findings[0].status, held.consistency.valid], ["review", "open", false]);
-          assert.deepEqual([held.final_reports.current, held.final_reports.outdated], [[], [report]]);
-          assert.deepEqual(held.request.code.carried, [{ id: "F1", event: first.comment.id, workflow_id: WORKFLOW }]);
+          for (const held of results) {
+            assert.deepEqual([held.next, held.review.findings[0].status, held.consistency.valid], ["review", "open", false]);
+            assert.deepEqual([held.final_reports.current, held.final_reports.outdated], [[], [report]]);
+            assert.deepEqual(held.request.code.carried, [{ id: "F1", event: first.comment.id, workflow_id: WORKFLOW }]);
+          }
         });
         world.edited.delete(reply.node_id);
         if (change === "delete") world.comments.splice(world.comments.indexOf(note), 0, reply);
       }
+    });
+  });
+}
+
+for (const required of ["yes", "no"]) {
+  test(`losing a successful retest restores the earlier failure on an unlinked PR (required: ${required})`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const { read } = unlinked(context);
+      const fields = { required, head_sha: world.head, workflow_id: WF2 };
+      const answer = (checks) => userResult("verification", { ...fields, checks, verified_sha: world.head });
+      world.comment(checkRequest("V1=not_checked", fields));
+      const failure = world.comment(answer("V1=failed"));
+      const success = world.comment(answer("V1=passed"));
+      world.comment("Thanks for the update.");
+      const { report } = await reported(context, true, false);
+
+      const replay = world.comment(success.body);
+      const ready = await read();
+      const [request] = ready.user_requests;
+      assert.deepEqual([request.result_event, request.verified[0].result_event], [`issue_comment:${replay.id}`, `issue_comment:${success.id}`]);
+      assert.deepEqual([ready.next, ready.consistency.valid, ready.final_reports.current], ["final_confirmation", true, [report]]);
+      world.comments.pop();
+      assert.deepEqual((await read()).final_reports.current, [report]);
+      world.edited.add(success.node_id);
+      const away = await read(join(context.home, "empty"));
+      assert.deepEqual([away.next, away.final_reports.current], ["review", []]);
+      world.edited.delete(success.node_id);
+      world.comments.splice(world.comments.indexOf(success), 1);
+      const held = await read();
+      const [check] = held.user_requests[0].verified;
+      assert.deepEqual([check.result, check.verified_sha, check.result_event], ["failed", world.head, `issue_comment:${failure.id}`]);
+      assert.deepEqual([held.next, held.consistency.valid, held.final_reports.current, held.final_reports.outdated], ["review", false, [], [report]]);
     });
   });
 }

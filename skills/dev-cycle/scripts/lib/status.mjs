@@ -157,7 +157,9 @@ export function parsePosts(snapshot) {
     const plain = withoutFences(body);
     const markers = markersIn(plain);
     const footer = requestFooter(body, plain, event.edited !== false);
-    const kind = KIND_OF_RECORD[markers.find((marker) => REVIEW_SIDE.includes(marker.type))?.type];
+    // Only an intact single answer can use a positive delivery match.
+    // Displaced answers are classified below by matching the request ID.
+    const kind = !reasons.length && markers.length === 1 && markers[0].valid ? KIND_OF_RECORD[markers[0].type] : null;
     return { event, reasons, body, plain, markers, footer, kind };
   });
 }
@@ -170,6 +172,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   const unverified = [];
   const answered = new Set();
   const lastReview = new Map();
+  const lostReplies = new Set();
   const footers = new Map();
   // Capture the replies available before each review. A later follow-up
   // cannot change the proof for an earlier resolution.
@@ -188,7 +191,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   // of each kind there is. A final confirmation report is nothing to respond
   // to: it is written for the user, and says nothing to the reviewer.
   const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
-  const events = posts.map(({ event, reasons, body, plain, markers, footer, possibleFirst, lostFirst, lostReply }) => {
+  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence }) => {
     footers.set(event.id, footer);
     // Use the very same scope to place a helper answer and to assess its approval.
     const scopeOf = (marker) => marker.type === "review" ? statedMergeBase(footer.body, marker.data.head_sha) : null;
@@ -257,19 +260,26 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
     // Negative evidence only. Even when edits break a finding list or add
     // another record, an original request ID can identify the PR and kind.
     // Never use these extra candidates to accept a decision.
+    if (reasons.length && !reasons.includes("bot")) {
+      for (const { type, data } of markers) {
+        if (type === "followup" && data.reviewed_head_sha && lastReview.get(data.workflow_id)?.data.head_sha === data.reviewed_head_sha) {
+          lostReplies.add(data.workflow_id);
+        }
+      }
+    }
     if (decides && reasons.length > 0) {
       const { id } = footer;
       if (id !== null && !answered.has(id)) {
         const alternateBase = event.edited === false ? null : snapshot.merge_base_sha;
         // Older request formats do not bind a review basis.
         const candidates = footer.basis ? priorTargets : priorTargets.slice(sinceTarget);
-        const match = markers.find((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
+        const matches = markers.filter((marker) => marker.known && REVIEW_SIDE.includes(marker.type) &&
           possibleRequestIds(snapshot, marker, before, footer.basis, scopeOf(marker), { priorTargets: candidates, alternateBase }).includes(id));
-        if (match) {
-          displaced.set(event.id, KIND_OF_RECORD[match.type]);
-          // Losing permission cannot promote a later answer. A bare ID,
-          // quotation or unrelated request cannot reserve this slot.
-          if (possibleFirst) answered.add(id);
+        if (matches.length) {
+          const kinds = new Set(matches.map((marker) => KIND_OF_RECORD[marker.type]));
+          displaced.set(event.id, kinds.size === 1 ? KIND_OF_RECORD[matches[0].type] : null);
+          // A receipt for a later post cannot disprove an earlier answer.
+          answered.add(id);
         }
       }
     }
@@ -314,6 +324,9 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
           if (decides) {
+            // A missing reply affects the review that followed it. A fresh
+            // review can resolve the finding again, even on another machine.
+            if (lostReplies.delete(marker.data.workflow_id)) lostEvidence = true;
             lastReview.set(marker.data.workflow_id, record);
             if (basis.replies) repliesAt.set(event.id, basis.replies);
           }
@@ -340,7 +353,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
     if (reasons.length === 0 && decides) {
       decisions.push({ event: event.id, by_helper: posted !== null, used: summary.used });
     }
-    return { event, summary, markers, priorTarget: before.responds_to, lostReply };
+    return { event, summary, markers, lostEvidence };
   });
   if (snapshot.events_truncated) {
     diagnostics.push({ problem: "events_truncated" });

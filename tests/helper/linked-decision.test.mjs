@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { checkRequest, cleanup, consistency, finalReport, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
-async function checked(context, decision, withIssue = true) {
+async function checked(context, decision, withIssue = true, fields = {}) {
   const pr = withIssue ? await linked(context) : {
     read: async (number = 7, home = context.home) =>
       (await readPullRequest(context.gh, { owner: "example", repo: "project", number }, { home })).status,
@@ -20,7 +20,7 @@ async function checked(context, decision, withIssue = true) {
   await context.answers();
   assert.equal((await pr.run(await pr.request())).result, "posted");
   clean(context.world);
-  await context.answers(decision, {}, "consistency-review");
+  await context.answers(decision, fields, "consistency-review");
   assert.equal((await pr.run(await pr.request("consistency"), "consistency")).result, "posted");
   return pr;
 }
@@ -75,6 +75,35 @@ for (const withIssue of [true, false]) {
     });
   }
 }
+
+test("a copied stop still blocks but cannot resolve a finding after the original disappears", async () => {
+  await lab(async (context) => {
+    const { world, answers } = context;
+    const { read, request, run } = await checked(context, "changes_requested", false, { finding_statuses: "F1=open" });
+    const source = (await read()).consistency.record.event;
+    world.comment(followup("not_applied", "F1=not_applied", { reviewed_head_sha: world.head, result_head_sha: world.head }));
+    await answers("blocked", { finding_statuses: "F1=resolved" }, "consistency-review");
+    const stop = await run(await request("consistency"), "consistency");
+    assert.equal(stop.result, "posted");
+    const first = world.comments.at(-1);
+    const copy = world.comment(first.body);
+    const held = await read();
+    assert.deepEqual([held.next, held.consistency.record.event, held.request.consistency.carried], ["user", stop.comment.id, []]);
+
+    world.comments.splice(world.comments.indexOf(first), 1);
+    const lost = await read();
+    const { responds_to, resume_from, consistency: check } = lost.request;
+    assert.deepEqual([lost.next, lost.consistency.record.event], ["user", `issue_comment:${copy.id}`]);
+    assert.ok(resume_from && resume_from !== held.request.resume_from);
+    assert.deepEqual(check.carried, [{ workflow_id: WORKFLOW, event: source, id: "F1" }]);
+    const file = await context.request("consistency", { responds_to, resume_from, carried_findings: `F1=${source}/F1` });
+    await answers("approved", {}, "consistency-review");
+    assert.equal((await run(file, "consistency")).reason, "open_finding_not_named");
+    await answers("approved", { finding_statuses: "F1=resolved" }, "consistency-review");
+    assert.equal((await run(file, "consistency")).result, "posted");
+    assert.equal((await read()).next, "final_confirmation");
+  });
+});
 
 test("losing the first answer cannot promote a second answer to the same unlinked check", async (t) => {
   await lab(async (context) => {

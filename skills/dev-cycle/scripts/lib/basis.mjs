@@ -47,7 +47,7 @@ async function reviewChanges({ status, snapshot }, home) {
   const later = new Set();
   const seen = new Set();
   const previous = new Map();
-  const targets = new Set([status.request.responds_to]);
+  const targets = new Set([status.request.responds_to, "none"]);
   const superseded = new Set();
   const accepted = new Set();
   // Resolving a wait allows a new review. It does not let the previous
@@ -61,8 +61,9 @@ async function reviewChanges({ status, snapshot }, home) {
     }
   }
   let awaitingDecision = false;
+  let lostRetest = false;
   const unplaced = new Set(unverified.map(({ event }) => event.id));
-  for (const { event, summary, markers, priorTarget, lostReply } of events) {
+  for (const { event, summary, markers, lostEvidence } of events) {
     // An answer permits a new review, never a resolution posted while
     // this or another required request was still waiting.
     pending.delete(event.id);
@@ -73,8 +74,15 @@ async function reviewChanges({ status, snapshot }, home) {
       }
     }
     const { id, body, basis, fragment } = footers.get(event.id);
-    // A new comment about an erased answer is not itself a new review.
-    targets.add(priorTarget);
+    // Even an edited or revoked target can identify a missing answer.
+    // It can never authenticate one.
+    if (!id || !summary.trusted) targets.add(event.id);
+    // On a different machine a rejected result can be the only trace
+    // of a retest. Its earlier failure may predate the approval.
+    if (!summary.trusted && !summary.reasons.includes("bot") && markers.some(({ type, data }) =>
+      type === "user-request" && data.answer_kind === "verification" && data.state === "answered" &&
+      status.user_requests.some((item) => item.request_id === data.request_id && item.workflow_id === data.workflow_id &&
+        item.verified.some((check) => check.result === "failed")))) lostRetest = true;
     const code = summary.records.includes("review");
     const check = summary.records.includes("consistency-review");
     // Only the original request can establish the kind after an edit.
@@ -90,8 +98,9 @@ async function reviewChanges({ status, snapshot }, home) {
       const resolves = decision === "approved" || parseStatusList(finding_statuses).some((item) => item.status === "resolved");
       previous.set(kind, { id: event.id, resolves });
       later.delete(kind);
-      if (lostReply) superseded.add(event.id);
+      if (lostEvidence || lostRetest) superseded.add(event.id);
       else if (!basis) accepted.add(event.id);
+      lostRetest = false;
     }
     if (status.consistency.pending_decisions?.includes(event.id)) awaitingDecision = true;
     // An edit can have replaced a different request ID with a known one.

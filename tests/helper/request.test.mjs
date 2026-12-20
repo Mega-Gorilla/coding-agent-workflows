@@ -7,7 +7,7 @@ import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { mentionsRequestId, parseRequest, postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { decideSearch, readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { secretShapes } from "../../skills/dev-cycle/scripts/lib/secrets.mjs";
-import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { computeStatus, parsePosts, readRecords } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { BASE, HEAD, MERGE_BASE, OLD, WF, WF2, cleanup, consistency, followup, review, snapshot } from "./fixtures.mjs";
 
@@ -207,6 +207,21 @@ test("status gives the fields of the next request", () => {
 // The identifier of the request an answer in a fixture snapshot belongs to.
 const idOf = (fields) => requestId({ repository: "example/project", number: 7, kind: "code", head_sha: HEAD, base_sha: null, workflow_id: "new", responds_to: "none", outside_decision: "none", ...fields });
 
+test("an edited mixed post is classified only by the matching request, never by the first marker", () => {
+  const id = idOf({ kind: "consistency", base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:101",
+    previous_review: "none", outside_decision: "issue_comment:100" });
+  const code = review("approved");
+  const check = consistency("approved");
+  for (const pair of [[code, check], [check, code], ["~~~\n" + code + "\n~~~", check]]) {
+    const input = snapshot([code, cleanup("clean"), { body: [...pair, requestIdLine(id)].join("\n\n"), edited: true }]);
+    const posts = parsePosts(input);
+    assert.equal(posts.at(-1).kind, null); // No delivery lookup for edited posts.
+    const history = readRecords(input, posts);
+    assert.equal(history.displaced.get("issue_comment:102"), "consistency");
+    assert.equal(history.events.at(-1).summary.used, false);
+  }
+});
+
 test("when a request was answered twice, only the first answer is used", () => {
   const id = idOf();
   const first = `${review("changes_requested", "F1=open")}\n\n${requestIdLine(id)}\n`;
@@ -216,9 +231,11 @@ test("when a request was answered twice, only the first answer is used", () => {
   assert.equal(result.review.latest.request_id, id);
   assert.equal(result.review.latest.decision, "changes_requested");
   assert.deepEqual(result.diagnostics, [{ event: "issue_comment:101", problem: "repeated_request", record: "review" }]);
-  // An untrusted copy of the line does not take the place of the real answer.
-  const forged = computeStatus(snapshot([{ body: first, author: "outsider" }, second]));
-  assert.equal(forged.review.latest.decision, "approved");
+  // A complete earlier answer may have lost its author's permission.
+  // A copied ID alone or a later untrusted post cannot claim that slot.
+  assert.equal(computeStatus(snapshot([{ body: first, author: "outsider" }, second])).review.latest, null);
+  assert.equal(computeStatus(snapshot([{ body: requestIdLine(id), author: "outsider" }, second])).review.latest.decision, "approved");
+  assert.equal(computeStatus(snapshot([second, { body: first, author: "outsider" }])).review.latest.decision, "approved");
   // A consistency record is covered by the same rule.
   const checkId = idOf({ kind: "consistency", base_sha: BASE, workflow_id: WF, responds_to: "issue_comment:101", outside_decision: "issue_comment:100" });
   const checks = computeStatus(snapshot([review("approved"), cleanup("clean"), `${consistency("changes_requested", { finding_statuses: "F1=open" })}\n${requestIdLine(checkId)}`, `${consistency("approved")}\n${requestIdLine(checkId)}`]));
