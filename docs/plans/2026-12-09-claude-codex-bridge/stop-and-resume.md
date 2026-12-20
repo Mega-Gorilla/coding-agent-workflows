@@ -4,7 +4,7 @@
 
 **止めるのは、根拠が足りない操作と、それに依存する作業だけ。再開時は、止めた理由を一つずつ確かめ直す。** たとえば、回答先が分かれば、その回答を使って修正方針を検討できる。別の試験が失敗していれば、失敗は残る。
 
-2026-12-19 更新。 [#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の実装計画。0.18.0 に未実装の条件を含む。PR A（#89）は停止中で、この計画の更新で再開しない。
+2026-12-20 更新。[#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の実装計画。0.18.0 に未実装の条件を含む。#84・#89 は停止中。[#92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) で計画を確定するまで [#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) も保留する。
 
 ## 誰が何を決めるか
 
@@ -17,6 +17,22 @@
 
 `status` は読み取り専用で、モデルを起動しない。ヘルパーが GitHub に書くのは `review` が対象 PR に投稿する審査結果 1 件だけ。ヘルパーは意図を推定せず、履歴を修復せず、エージェントの文章を書き換えない。常駐、定期監視、専用 DB は導入しない。手元のログやチャットの控えは照合の補助に限り、失われた場合にも必要な審査をやり直せるようにする。
 
+## 投稿と判断の根拠
+
+GitHub を正本とし、1 件の PR を同時に扱う実装担当は 1 つとする。正式な審査結果の投稿はヘルパーに限る。[#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93) では[投稿の記録](helper.md#審査の投稿記録)を先に整える。#81 の段階 A で、関連 Issue の有無によらず同じ条件で審査結果の有効性と再開を判定する。
+
+| 確かめること | 必要な事実 | 証明できない場合 |
+| --- | --- | --- |
+| 何を送る予定だったか | 送信前に保存した対象版、依頼・試行の ID、投稿予定の本文のハッシュと参照元 | 記録の有無だけで送信済み・未投稿を決めず、GitHub を取り直す |
+| その投稿を確認できたか | 応答のコメント ID と、読み返した投稿の ID・投稿者・投稿日時・本文を照合する。応答が不明なら依頼識別子を手がかりに GitHub を確認する | 成否不明の間は再送しない。ロックの解放や時間切れも再送の許可には使わない |
+| その結果を使えるか | 実際に使った指摘・回答・停止元などの種別付き ID、投稿者、本文のハッシュを依頼と結び付け、対象版、権限、編集・撤回、他の停止理由を再確認する | 影響する承認・解消・最終資料を保留する。投稿済みの事実は残し、過去の承認にも戻らない |
+
+**段階 A の再照合**　依頼を作る時点で根拠を固定する。起動前・投稿直前に再照合し、投稿直後も自分の投稿より前に有効だった根拠を確かめる。次の `status` と担当交代時にも同じ条件を適用する。ログの欠落や破損で照合できないときは、足りない根拠と再取得・再審査の手順を示す。通常コメントの追加だけでは一律に失効させず、実装担当が読み、要件や意図の変更はユーザーに確認する。
+
+例として、整合性確認の停止 503 に同じ内容の 504 が続いたとする。#93 では最新の投稿（`previous_review`）に 504、停止元（`consistency_record`）に 503 を記録する。段階 A では 503 が有効で他の停止理由がなければ、明示された同じ流れを再開できる。承認 505 を投稿する瞬間に 503 が消えた場合、505 を読み返せても 504 で代用せず、最終確認へ進まない。
+
+[#89 の再開を別途決めたとき](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89#issuecomment-7880259220)は、そこで試作した `attempted`・`latest`・`verified` の各用途を #93 の記録と照らし合わせ、同じ事実の二重管理を避ける。未解決の指摘を失わないこと（F39）、停止元が消えたら保留し、残っていれば条件を満たすときに再開できること（F48・F47）を優先する。再送時に実測結果の出典を維持すること（F46）も含め、[段階 A の試験](acceptance-tests.md#停止と再開の組み合わせ)は #93 と別に判定する。
+
 ## 同じ事実から判定する
 
 ```mermaid
@@ -26,7 +42,7 @@ flowchart TD
     C -- "はい" --> D["許可済みの操作へ"]
     C -- "いいえ" --> E["停止理由をすべて示す"]
     E --> F{"何が必要か"}
-    F -- "事実の確認" --> G["再取得・修復・再審査"]
+    F -- "事実の確認" --> G["再取得・必要な再審査"]
     F -- "意思の確認" --> H["ユーザーに尋ねて記録"]
     G --> A
     H --> A
@@ -77,6 +93,8 @@ flowchart TD
 依頼ごとに新しい UUID を機械的に発行し、同じ依頼の再送だけで再利用する。発行の支援は既存の CLI や Skill で足りるかを先に調べる。コメント ID による関連付けや解決の記録が必要なら、[既存の形式](helper.md#73-ユーザーへの依頼の記録新しく決める) に欄を足さず、版・移行方法・旧版との混在試験を先に決め、別 PR で扱う。旧版が停止を見落とす組み合わせでは運用を始めない。現行形式で安全な再開を表せないケースは未達として残す。
 
 ## 参考にした設計
+
+[roborev の担当確保](https://github.com/kenn-io/roborev/blob/db576dce88a8065d6dc7f97fe32a922ae0610222/internal/storage/ci_panels.go#L389-L406) と [完了の記録](https://github.com/kenn-io/roborev/blob/db576dce88a8065d6dc7f97fe32a922ae0610222/internal/storage/ci_panels.go#L458-L525) を分ける考え方を参考にした。ここでは既存の名前付きパイプで実行を直列化し、外部への投稿結果を GitHub で照合する。新たなロック、期限による自動再送、履歴を修復する常駐処理は追加しない。
 
 [GitHub Squad の改善提案ワーカー](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/squad-improvement-worker.md#L127-L168) は、対象を絞った Markdown の下書き PR を作る。作業の開始前と、PR 作成を含む [`safe outputs` の実行直前](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/shared/squad-improvement-gate.mjs#L455-L474) に、指定の承認コメント、提案の版と対象パス、承認者の現在の権限、有効な撤回の有無を[照合する](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/shared/squad-improvement-gate.mjs#L337-L424)。[公開後の撤回は追跡しない](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/docs/src/content/docs/guide/gh-aw.md#L1327-L1330)。
 
