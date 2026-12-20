@@ -827,7 +827,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
           if (record.subject === first.request.subject) first.ambiguous ??= record;
         }
       } else {
-        requests.set(id, { request: record, result: null, checked: new Map() });
+        requests.set(id, { request: record, result: null, outcome: null, checked: new Map() });
         accepted?.(record);
       }
     } else if (!first || ambiguous || first.ambiguous || record.subject !== first.request.subject) {
@@ -835,10 +835,12 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       diagnostics.push(diagnostic);
       unmatched.push({ first, record, diagnostic, ambiguous });
     } else {
-      // A replay of the same measured result does not extend the wait
-      // past a review, even though we show the newest reply to the user.
-      if (record.data.required === "yes" && !repeatsChecks(first, record)) first.waitEnd = record.event.id;
+      // Show the latest delivery, but only a new result changes the
+      // measurements, the review terms or the time of the decision.
+      const replay = repeatsChecks(first, record);
       first.result = record;
+      if (replay) continue;
+      first.outcome = record;
       for (const { id: check, status } of checksOf(record).filter((item) => item.status !== "not_checked")) {
         first.checked.set(check, { status, record });
         if (status === "failed") lastFailure = record;
@@ -851,6 +853,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   const missing = [];
   const failures = [];
   const optional = [];
+  const waits = new Map();
   // A correction must preserve the complete target, including the instructions.
   const replacements = (original, since) => entries.filter(({ request, ambiguous }) =>
     !ambiguous && request.target === original.target && after(request, since));
@@ -869,6 +872,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       continue;
     }
     diagnostic.corrected_by = second.request.data.request_id;
+    if (record.data.required === "yes" && after(second.request, record)) waits.set(record.event.id, second.request.event.id);
     if (first.ambiguous && record.subject === first.request.subject && !first.reissues) {
       first.reissues = replacements(first.request, first.ambiguous);
       for (const replacement of first.reissues) {
@@ -915,29 +919,35 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   }
   // Keep prior results, including partial failures. A reissue transfers
   // only the outstanding work, never a refusal.
-  const waits = new Map();
-  const states = entries.filter(({ reissues, result }) => !reissues?.length || result).map((entry) => {
-    const { request, result, checked } = entry;
+  const states = [];
+  const effective = [];
+  for (const entry of entries) {
+    const { request, result, checked, outcome, reissues } = entry;
+    const required = request.data.required === "yes";
     const recorded = result ? result.data.state : "waiting";
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
-    const required = request.data.required === "yes";
-    if (required) waits.set(request.event.id, entry.waitEnd);
-    return {
+    // A replacement takes over the wait. Hiding the original request
+    // must not validate resolutions posted before that handoff.
+    if (required) waits.set(request.event.id, WAITING.includes(state) ? reissues?.[0]?.request.event.id : outcome.event.id);
+    if (reissues?.length && !result) continue;
+    const item = {
       request_id: request.data.request_id,
       workflow_id: request.data.workflow_id,
       head_sha: request.data.head_sha,
       items: request.data.items,
       required,
       state,
-      blocking: required && ((WAITING.includes(state) && !entry.reissues?.length) || state === "declined"),
+      blocking: required && ((WAITING.includes(state) && !reissues?.length) || state === "declined"),
       answer_kind: result?.data.answer_kind ?? null,
       verified: verifiedBy(entry, head),
       request_event: request.event.id,
-      ...recordedAt(result, head),
     };
-  });
+    const latest = { ...item, ...recordedAt(result, head) };
+    states.push(latest);
+    effective.push(outcome === result ? latest : { ...item, ...recordedAt(outcome, head) });
+  }
   const failedAfter = (event) => lastFailure && byTime(lastFailure.event, event) > 0;
-  return { states, unresolved, missing, failures, optional, failedAfter, waits };
+  return { states, effective, unresolved, missing, failures, optional, failedAfter, waits };
 }
 
 // Counts, per finding, how many times in a row the sequence "review keeps it
@@ -1009,12 +1019,12 @@ function lastRequiredDecision(requests, records) {
 export function updateReviewCounters(snapshot, status, verifiedEvents) {
   // As in reviewHistory, keep trusted findings even when an edit prevents
   // matching a request. An old receipt cannot validate such a resolution.
-  const { records, unverified } = readRecords(snapshot);
+  const { records, unverified, questions } = readRecords(snapshot);
   const history = [...records, ...unverified].sort((a, b) => byTime(a.event, b.event));
   const of = (type) => history.filter((record) => record.type === type);
   const placed = new Set(records.map((record) => record.event.id));
   const confirmed = new Set([...verifiedEvents].filter((id) => placed.has(id)));
-  const lastDecided = lastRequiredDecision(status.user_requests, of("user-request"));
+  const lastDecided = lastRequiredDecision(questions.effective, of("user-request"));
   const update = (side, type, workflowId) => {
     const reviews = of(type);
     const counted = reviews.filter((record) => placed.has(record.event.id) || record.data.decision === "changes_requested");
@@ -1236,7 +1246,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   diagnostics.push(...questionDiagnostics);
   const { states: userRequests, unresolved } = questions;
   // The user's latest answer to a required request.
-  const lastDecided = lastRequiredDecision(userRequests, of("user-request"));
+  const lastDecided = lastRequiredDecision(questions.effective, of("user-request"));
   const closing = closingIssues(snapshot);
 
   const result = {

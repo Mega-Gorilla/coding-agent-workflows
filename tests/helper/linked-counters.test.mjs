@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { computeStatus, updateReviewCounters } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { carriedLine, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { BASE, checkRequest, cleanup, consistency, finalReport, followup, HEAD, MERGE_BASE, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { BASE, checkRequest, cleanup, consistency, finalReport, followup, HEAD, MERGE_BASE, REQ, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
@@ -48,6 +48,44 @@ test("only approvals after a required check can resolve a finding and support a 
     assert.deepEqual([check.result, check.verified_sha], ["passed", HEAD]);
     assert.deepEqual([status.next, status.review.findings[0].status, status.consistency.valid, status.final_reports.current],
       before.includes(pass) ? ["final_confirmation", "resolved", true, ["issue_comment:107"]] : ["review", "open", false, []]);
+  }
+});
+
+test("reissuing a required check preserves the original wait across two resolutions", async () => {
+  const ask = (action, request_id = REQ) => checkRequest("V1=not_checked,V2=not_checked", { request_id }) + "\nV1: " + action;
+  const pass = (request_id, checks = "V1=passed,V2=passed") => userResult("verification", { request_id, checks, verified_sha: HEAD });
+  const reply = (id) => followup("not_applied", `${id}=not_applied`, { reviewed_head_sha: HEAD });
+  const read = async (partial, findings) => {
+    const history = [
+      review("changes_requested", "F1=open"), reply("F1"), ask("login"),
+      ...(partial ? [pass(REQ, "V1=passed,V2=not_checked")] : []),
+      review("changes_requested", "F1=resolved,F2=open"), reply("F2"), review("approved", "F2=resolved"),
+      ask("logout"), ask("login", WORKFLOW), ask("logout", WF2),
+      pass(WORKFLOW, partial ? "V1=not_checked,V2=passed" : undefined), pass(WF2),
+    ];
+    const code = 100 + history.length;
+    const data = snapshot(findings ? [...history, review("approved", findings), cleanup("clean"), consistency("approved"),
+      finalReport({ review_event: `issue_comment:${code}`, consistency_event: `issue_comment:${code + 2}` })] : history);
+    const status = computeStatus(data);
+    await checkLinkedIssues({ snapshot: data, status });
+    return [status.next, status.request.code.carried.map(({ id }) => id), status.final_reports.current.length];
+  };
+  for (const partial of [false, true]) {
+    assert.deepEqual(await read(partial), ["review", ["F1", "F2"], 0]);
+    assert.deepEqual(await read(partial, "F2=resolved"), ["review", ["F1"], 0]);
+    assert.deepEqual(await read(partial, "F1=resolved,F2=resolved"), ["final_confirmation", [], 1]);
+  }
+});
+
+test("replaying a verification preserves both review counts", async () => {
+  const pass = userResult("verification", { checks: "V1=passed", verified_sha: HEAD });
+  const open = review("changes_requested", "F1=open");
+  const reply = followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD });
+  for (const extra of [[], [pass]]) {
+    const data = snapshot([checkRequest("V1=not_checked"), pass, open, reply, open, reply, open, ...extra]);
+    const status = computeStatus(data);
+    await checkLinkedIssues({ snapshot: data, status });
+    assert.deepEqual([status.review.changes_requested_in_a_row, status.review.findings[0].unchanged_dispute_rounds], [3, 2]);
   }
 });
 

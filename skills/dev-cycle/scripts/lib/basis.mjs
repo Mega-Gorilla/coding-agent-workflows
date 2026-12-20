@@ -144,11 +144,11 @@ async function conditions(read, readIssue, prior) {
   const comments = [discussion(read), prior];
   for (const { issue, scope } of links) {
     const linked = await readIssue(issue);
-    const { target, user_requests } = linked.status;
+    const { target } = linked.status;
     collectStops(linked, !target.issue_version);
     // The current-version flag derives from the version we already bind
     // and changes on the very edit a rework needs to recognize.
-    const requests = user_requests.filter((item) => !optionalWait(item)).map(({ for_current_version, ...request }) => request);
+    const requests = readRecords(linked.snapshot).questions.effective.filter((item) => !optionalWait(item));
     issues.push([issue, scope, target.state, target.issue_version, requests]);
     withoutBody.push(target.issue_version_without_body);
     comments.push(discussion(linked));
@@ -158,7 +158,7 @@ async function conditions(read, readIssue, prior) {
     return null;
   }
   const { title, body } = snapshot.pr;
-  const requirements = status.user_requests.filter((item) => !optionalWait(item));
+  const requirements = readRecords(snapshot).questions.effective.filter((item) => !optionalWait(item));
   const termsFor = (values, requests = requirements) => hash([repository.toLowerCase(), number, base_ref, head_ref, title, body, requests, values, ...orphanFailures]);
   const terms = termsFor(issues);
   // Old receipts include comparisons with the head at review time.

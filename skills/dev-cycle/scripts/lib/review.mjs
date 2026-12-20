@@ -337,6 +337,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // Losing push access must never turn a visible answer into a retry.
     if (request.review_basis !== status.request.review_basis ||
         (approvedEvent && status.review.latest?.event !== approvedEvent) ||
+        (resumingCheck && !existing && status.consistency.record?.event !== resumingCheck) ||
         (!existing && readRecords(snapshot).sentIds.has(id)) ||
         (existing && request.review_basis &&
           ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
@@ -379,12 +380,12 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const read = () => readPullRequest(gh, fixed, { projectChat, search: choice, home });
     const initial = await read();
     const { snapshot, status } = initial;
-    // The Skill obtains explicit consent. Bind this retry to one stop,
-    // including when a lost code approval has to be obtained first.
+    // The Skill obtains explicit consent for the active stop. A repeated
+    // answer can advance previous_review without changing that stop.
+    // mismatch checks the latest header separately on each read.
     const check = status.consistency.record;
     if (status.state_reasons.includes("consistency_blocked") && request.workflow_id === check.workflow_id &&
-        (kind === "consistency" ? request.previous_review === check.event
-          : status.request.code?.resumable_workflow_id === check.workflow_id)) {
+        (kind === "consistency" || status.request.code?.resumable_workflow_id === check.workflow_id)) {
       resumingCheck = check.event;
     }
     if (kind === "consistency" && request.review_basis) approvedEvent = status.review.latest?.event;

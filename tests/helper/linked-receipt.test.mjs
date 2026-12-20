@@ -33,6 +33,32 @@ async function reported(context, check, withIssue = true) {
 }
 
 for (const withIssue of [true, false]) {
+  test(`only the same verification and commit preserve a confirmed report (linked: ${withIssue})`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const fields = { head_sha: world.head, workflow_id: WF2 };
+      const answer = (checks, verified_sha = world.head) => userResult("verification", { ...fields, checks, verified_sha });
+      const pass = answer("V1=passed");
+      world.comment(checkRequest("V1=not_checked", fields));
+      const original = world.comment(pass);
+      const { read, report } = await reported(context, true, withIssue);
+      for (const [body, unchanged] of [
+        ["Ordinary comment", true], [pass, true],
+        [answer("V1=failed"), false], [answer("V1=passed", world.base), false],
+      ]) {
+        const latest = world.comment(body);
+        const seen = await read();
+        assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.current],
+          unchanged ? ["final_confirmation", true, [report]] : ["review", false, []], body);
+        if (body === pass) {
+          const [request] = seen.user_requests;
+          assert.deepEqual([request.result_event, request.verified[0].result_event], [`issue_comment:${latest.id}`, `issue_comment:${original.id}`]);
+        }
+        world.comments.pop();
+      }
+    });
+  });
+
   test(`a later outside verdict loses permission without reviving a report (linked: ${withIssue})`, async () => {
     await lab(async (context) => {
       const { read, report, reviewer } = await reported(context, true, withIssue);

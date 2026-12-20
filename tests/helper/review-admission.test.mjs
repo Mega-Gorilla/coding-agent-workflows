@@ -215,6 +215,46 @@ test("an older approval cannot redirect a blocked check when its code reviewer l
   });
 });
 
+test("a repeated blocked check changes the next request but not which stop the user resumed", async () => {
+  await lab(async (context) => {
+    const { answers, world, gh } = context;
+    const { read, request, run, starts } = await linked(context);
+    await answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(world);
+    await answers("blocked", {}, "consistency-review");
+    const stop = await run(await request("consistency"), "consistency");
+    assert.equal(stop.result, "posted");
+    const first = world.comments.at(-1);
+    const old = await request("consistency");
+    const copy = world.comment(first.body);
+    const held = await read();
+    assert.deepEqual([held.next, held.consistency.record.event, held.request.consistency.previous_review],
+      ["user", stop.comment.id, `issue_comment:${copy.id}`]);
+    assert.equal((await run(old, "consistency")).result, "stale");
+    stale(await run(await request()), "before_review");
+    assert.deepEqual([await starts(), gh.posted.length], [2, 2]);
+
+    const fresh = await request("consistency");
+    await answers("approved", {}, "consistency-review");
+    const raced = await run(fresh, "consistency", {
+      run: async (command, args, options) => {
+        const result = await runProcess(command, args, options);
+        // The same latest post now supplies a different stop.
+        if (args.includes("exec")) world.comments.splice(world.comments.indexOf(first), 1);
+        return result;
+      },
+    });
+    stale(raced, "after_review");
+    assert.equal((await read()).consistency.record.event, `issue_comment:${copy.id}`);
+    assert.deepEqual([await starts(), gh.posted.length], [3, 2]);
+    world.comments.splice(world.comments.indexOf(copy), 0, first);
+    assert.equal((await run(fresh, "consistency")).result, "posted");
+    assert.equal((await run(fresh, "consistency")).result, "duplicate");
+    assert.deepEqual([(await read()).next, await starts(), gh.posted.length], ["final_confirmation", 4, 3]);
+  });
+});
+
 test("a blocked check resumes only in its workflow, including when the code proof was lost", async () => {
   await lab(async ({ answers, request, run, status, world, gh }) => {
     await answers();
@@ -224,6 +264,7 @@ test("a blocked check resumes only in its workflow, including when the code proo
     await answers("blocked", {}, "consistency-review");
     const file = await ask("consistency");
     assert.equal((await run(file, "consistency")).result, "posted");
+    world.comment(world.comments.at(-1).body);
     assert.equal((await run(file, "consistency")).result, "duplicate");
     stale(await run(await ask("consistency", WF2), "consistency"), "before_review");
     assert.equal((await run(await ask("consistency"), "consistency")).result, "posted");
