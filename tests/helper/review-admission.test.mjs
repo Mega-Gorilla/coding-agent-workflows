@@ -185,6 +185,36 @@ test("a blocked check preserves the workflow even when its code reviewer loses p
   });
 });
 
+test("an older approval cannot redirect a blocked check when its code reviewer loses permission", async () => {
+  await lab(async (context) => {
+    const { answers, gh, world } = context;
+    const { read, request, run, reviewer, starts } = await linked(context);
+    await answers("approved", { workflow_id: WF2 });
+    assert.equal((await run(await request())).result, "posted");
+    world.poster = "reviewer";
+    await answers();
+    assert.equal((await run(await request())).result, "posted");
+    world.poster = "maintainer";
+    clean(world);
+    await answers("blocked", {}, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+
+    reviewer.push = false;
+    const stopped = await read();
+    assert.deepEqual(stopped.state_reasons, ["consistency_blocked"]);
+    assert.deepEqual([stopped.review.workflow_id, stopped.consistency.record.workflow_id], [WF2, WORKFLOW]);
+    const { code, consistency, responds_to, outside_decision, review_basis } = stopped.request;
+    assert.equal(consistency, null);
+    const retry = (workflow_id) => context.request("code", { workflow_id, previous_review: code.previous_review, responds_to, outside_decision, review_basis });
+    await answers();
+    for (const other of [WF2, "new"]) stale(await run(await retry(other)), "before_review");
+    assert.deepEqual([await starts(), gh.posted.length], [3, 3]);
+    const resumed = await run(await retry(WORKFLOW));
+    assert.deepEqual([code.resumable_workflow_id, resumed.result, await starts(), gh.posted.length], [WORKFLOW, "posted", 4, 4]);
+    assert.equal((await read()).request.consistency.workflow_id, WORKFLOW);
+  });
+});
+
 test("a blocked check resumes only in its workflow, including when the code proof was lost", async () => {
   await lab(async ({ answers, request, run, status, world, gh }) => {
     await answers();

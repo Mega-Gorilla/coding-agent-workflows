@@ -3,9 +3,53 @@ import { test } from "node:test";
 import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { computeStatus, updateReviewCounters } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { carriedLine, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { BASE, checkRequest, consistency, followup, HEAD, MERGE_BASE, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { BASE, checkRequest, cleanup, consistency, finalReport, followup, HEAD, MERGE_BASE, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
+
+test("editing a later review to reuse the approval's request ID cannot restore its resolution or report", async () => {
+  const { repository, number } = snapshot();
+  const id = requestIdLine(requestId({ repository, number, kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE,
+    workflow_id: WORKFLOW, previous_review: "issue_comment:100", outside_decision: "issue_comment:100", responds_to: "issue_comment:101" }));
+  const approval = `${review("approved", "F1=resolved")}\n${id}`;
+  const later = `${review("changes_requested", "F2=open", { workflow_id: WF2 })}\n${id}`;
+  const read = async (last) => {
+    const data = snapshot([
+      review("changes_requested", "F1=open"), followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }),
+      approval, cleanup("clean"), consistency("approved"),
+      finalReport({ review_event: "issue_comment:102", consistency_event: "issue_comment:104" }), last,
+    ]);
+    const status = computeStatus(data);
+    await checkLinkedIssues({ snapshot: data, status });
+    return status;
+  };
+  for (const copy of [{ author: "outsider", body: approval }, { edited: true, body: `~~~\n${later}\n~~~` }]) {
+    assert.deepEqual((await read(copy)).final_reports.current, ["issue_comment:105"]);
+  }
+  const held = await read({ edited: true, body: later });
+  assert.deepEqual([held.next, held.consistency.valid, held.final_reports.current], ["review", false, []]);
+  assert.deepEqual([held.review.findings[0].status, held.review.findings[0].followup], ["open", "not_applied"]);
+  assert.deepEqual(held.request.code.carried, [{ id: "F1", event: "issue_comment:100", workflow_id: WORKFLOW }]);
+});
+
+test("only approvals after a required check can resolve a finding and support a report", async () => {
+  const ask = checkRequest("V1=not_checked");
+  const pass = userResult("verification", { checks: "V1=passed", verified_sha: HEAD });
+  for (const [before, after] of [[[], [ask, pass]], [[ask], [pass]], [[ask, pass], []], [[ask, pass], [pass]]]) {
+    const code = 102 + before.length;
+    const data = snapshot([
+      review("changes_requested", "F1=open"), followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }),
+      ...before, review("approved", "F1=resolved"), cleanup("clean"), consistency("approved"),
+      finalReport({ review_event: `issue_comment:${code}`, consistency_event: `issue_comment:${code + 2}` }), ...after,
+    ]);
+    const status = computeStatus(data);
+    await checkLinkedIssues({ snapshot: data, status });
+    const check = status.user_requests[0].verified[0];
+    assert.deepEqual([check.result, check.verified_sha], ["passed", HEAD]);
+    assert.deepEqual([status.next, status.review.findings[0].status, status.consistency.valid, status.final_reports.current],
+      before.includes(pass) ? ["final_confirmation", "resolved", true, ["issue_comment:107"]] : ["review", "open", false, []]);
+  }
+});
 
 test("a required check invalidates a partial resolution but keeps both findings", async () => {
   const data = snapshot([

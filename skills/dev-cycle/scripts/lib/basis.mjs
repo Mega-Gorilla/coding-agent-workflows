@@ -40,7 +40,7 @@ function discussion({ status, snapshot }) {
 async function reviewChanges({ status, snapshot }, home) {
   // A later, now untrusted answer cannot authorize anything. It can
   // displace an older result and let a new request use a distinct ID.
-  const { displaced, footers, events, unverified } = readRecords(snapshot);
+  const { displaced, footers, events, unverified, questions: { waits } } = readRecords(snapshot);
   const prior = [];
   const later = new Set();
   const seen = new Set();
@@ -49,9 +49,9 @@ async function reviewChanges({ status, snapshot }, home) {
   const accepted = new Set();
   // Resolving a wait allows a new review. It does not let the previous
   // review cover a decision made after it, even when there is no Issue.
+  const pending = new Set();
   const decisions = new Set();
   for (const item of status.user_requests) {
-    if (item.required) decisions.add(item.request_event);
     if (item.state === "withdrawn" || (item.state === "answered" &&
         (item.answer_kind === "criteria_change" || (item.required && !["verification", "operation"].includes(item.answer_kind))))) {
       decisions.add(item.result_event);
@@ -60,7 +60,11 @@ async function reviewChanges({ status, snapshot }, home) {
   let awaitingDecision = false;
   const unplaced = new Set(unverified.map(({ event }) => event.id));
   for (const { event, summary, markers } of events) {
-    if (decisions.has(event.id)) {
+    // An answer permits a new review, never a resolution posted while
+    // this or another required request was still waiting.
+    pending.delete(event.id);
+    if (waits.has(event.id)) pending.add(waits.get(event.id));
+    if (waits.has(event.id) || decisions.has(event.id)) {
       for (const source of previous.values()) {
         if (source.resolves) superseded.add(source.id);
       }
@@ -72,7 +76,7 @@ async function reviewChanges({ status, snapshot }, home) {
     const single = event.edited === false && markers.length === 1 && markers[0].valid;
     const kind = displaced.get(event.id) ?? (!single || code === check ? null : code ? "code" : "consistency");
     if (summary.used && kind) {
-      if (awaitingDecision) superseded.add(event.id);
+      if (awaitingDecision || pending.size) superseded.add(event.id);
       // A different code review already retired its predecessor's check.
       // Its verified handoff remains part of that earlier history.
       if (kind === "code") previous.delete("consistency");
@@ -83,7 +87,8 @@ async function reviewChanges({ status, snapshot }, home) {
       if (!basis) accepted.add(event.id);
     }
     if (status.consistency.pending_decisions?.includes(event.id)) awaitingDecision = true;
-    if (id && seen.has(id)) continue;
+    // An edit can have replaced a different request ID with a known one.
+    if (id && seen.has(id) && event.edited === false) continue;
     if (id && (summary.used || displaced.has(event.id))) seen.add(id);
     if (!summary.trusted) {
       // An edit before the first review may be a copy from another PR.
@@ -425,9 +430,13 @@ export async function checkLinkedIssues(read, readIssue, home) {
   const blocked = status.blocked_targets;
   // A blocked check still identifies the workflow when its code
   // approval (or just the proof behind it) is no longer usable.
-  if ((!code || !status.request.consistency) && status.request.code && status.state_reasons.includes("consistency_blocked") &&
-      (!review.workflow_id || review.workflow_id === consistency.record.workflow_id)) {
-    status.request.code.resumable_workflow_id = consistency.record.workflow_id;
+  if ((!code || !status.request.consistency) && status.request.code && status.state_reasons.includes("consistency_blocked")) {
+    const stop = consistency.record;
+    const position = (event) => status.events.findIndex((item) => item.id === event);
+    const olderApproval = !code && review.latest?.decision === "approved" && position(review.latest.event) < position(stop.event);
+    if (!review.workflow_id || review.workflow_id === stop.workflow_id || olderApproval) {
+      status.request.code.resumable_workflow_id = stop.workflow_id;
+    }
   }
   if (!blocked && code && check && !consistency.pending_decisions?.length) return;
 

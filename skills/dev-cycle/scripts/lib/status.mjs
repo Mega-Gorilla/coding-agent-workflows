@@ -835,6 +835,9 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       diagnostics.push(diagnostic);
       unmatched.push({ first, record, diagnostic, ambiguous });
     } else {
+      // A replay of the same measured result does not extend the wait
+      // past a review, even though we show the newest reply to the user.
+      if (record.data.required === "yes" && !repeatsChecks(first, record)) first.waitEnd = record.event.id;
       first.result = record;
       for (const { id: check, status } of checksOf(record).filter((item) => item.status !== "not_checked")) {
         first.checked.set(check, { status, record });
@@ -912,11 +915,13 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   }
   // Keep prior results, including partial failures. A reissue transfers
   // only the outstanding work, never a refusal.
+  const waits = new Map();
   const states = entries.filter(({ reissues, result }) => !reissues?.length || result).map((entry) => {
     const { request, result, checked } = entry;
     const recorded = result ? result.data.state : "waiting";
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
     const required = request.data.required === "yes";
+    if (required) waits.set(request.event.id, entry.waitEnd);
     return {
       request_id: request.data.request_id,
       workflow_id: request.data.workflow_id,
@@ -932,7 +937,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     };
   });
   const failedAfter = (event) => lastFailure && byTime(lastFailure.event, event) > 0;
-  return { states, unresolved, missing, failures, optional, failedAfter };
+  return { states, unresolved, missing, failures, optional, failedAfter, waits };
 }
 
 // Counts, per finding, how many times in a row the sequence "review keeps it
