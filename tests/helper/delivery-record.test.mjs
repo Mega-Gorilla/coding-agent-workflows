@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { projectChat } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { cleanup as cleanScratch } from "../../skills/dev-cycle/scripts/lib/cleanup.mjs";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { beginDelivery } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
@@ -294,22 +295,53 @@ test("the answers to a current consistency finding and a carried one keep their 
   });
 });
 
+function cancelBeforePost(home, gh) {
+  const stopper = createStopper();
+  const post = createGh({ command: join(home, "unused"), stopper });
+  return {
+    through: (args, options) => args.includes("POST") ? post(args, options) : gh(args, options),
+    now() {
+      stopper.cancel();
+      return new Date();
+    },
+  };
+}
+
 test("cancellation while recording the attempt prevents starting the POST", async () => {
   await lab(async ({ home, answers, request, run, gh }) => {
     await answers();
-    const stopper = createStopper();
-    const post = createGh({ command: join(home, "unused"), stopper });
-    const through = (args, options) => args.includes("POST") ? post(args, options) : gh(args, options);
-    const now = () => {
-      stopper.cancel();
-      return new Date();
-    };
-    const result = await run(await request(), "code", { through, now });
+    const result = await run(await request(), "code", cancelBeforePost(home, gh));
     assert.equal(result.result, "cancelled");
     assert.equal((await receipt(home, result)).stage, "attempted");
     assert.equal(gh.posted.length, 0);
   });
 });
+
+for (const chat of ["project_new", "project"]) {
+  test(`cancelling before POST keeps the completed consistency chat usable (${chat})`, async () => {
+    await lab(async ({ home, tmpRoot, source, world, answers, request, run, gh }) => {
+      if (chat === "project_new") {
+        await writeFile(join(home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
+      }
+      world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+      const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
+      await answers("approved", {}, "consistency-review");
+      const file = await request("consistency", { responds_to: event(clean) });
+      const stopped = await run(file, "consistency", cancelBeforePost(home, gh));
+      assert.deepEqual([stopped.result, stopped.chat, gh.posted.length], ["cancelled", chat, 0]);
+      assert.equal((await receipt(home, stopped)).stage, "attempted");
+      const current = await projectChat(gh, { chatId: null, repository: null }, { home, tmpRoot, source });
+      assert.deepEqual([current.registered, current.result], [true, "ok"]);
+      if (chat === "project_new") assert.equal(stopped.project_chat_registered, true);
+      else assert.equal(stopped.project_chat_revision, current.revision);
+
+      const retry = await run(file, "consistency");
+      assert.deepEqual([retry.result, retry.chat, retry.project_chat_revision], ["posted", "project", current.revision]);
+      assert.equal((await run(file, "consistency")).result, "duplicate");
+      assert.equal(gh.posted.length, 1);
+    });
+  });
+}
 
 test("the consistency stop and its later duplicate are distinct references", async () => {
   await lab(async ({ home, answers, request, run, world, status }) => {
