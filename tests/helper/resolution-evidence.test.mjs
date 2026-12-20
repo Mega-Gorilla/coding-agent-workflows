@@ -52,7 +52,7 @@ async function setup(context, withIssue) {
     world.comment(checkRequest("V1=not_checked", request));
     return (checks) => world.comment(userResult("verification", { ...request, checks, verified_sha: world.head }));
   };
-  return { world, read, open, report, ask, run };
+  return { world, read, open, report, ask, run, post };
 }
 
 for (const withIssue of [false, true]) {
@@ -104,6 +104,35 @@ for (const withIssue of [false, true]) {
   });
 
   for (const kind of ["code", "consistency"]) {
+    for (const late of [false, true]) {
+      scenario(`an overtaken ${kind} approval with F1 ${late ? "answered on retry" : "still unanswered"}`, async ({ world, run, post, read }) => {
+        const code = kind === "code";
+        if (!code) {
+          await post("approved");
+          clean(world);
+        }
+        await post("changes_requested", { finding_statuses: "F1=open,F2=open" }, kind);
+        const answer = (id) => world.comment(followup("not_applied", id + "=not_applied",
+          { reviewed_head_sha: world.head, result_head_sha: world.head }));
+        answer("F2");
+        const fields = { finding_statuses: "F1=resolved,F2=resolved" };
+        world.beforePost = () => world.comment("Please check again.");
+        const raced = await run("approved", fields, kind);
+        world.beforePost = null;
+        assert.deepEqual([raced.result, raced.stage], ["stale", "after_post"]);
+        assert.ok((await read()).diagnostics.some((d) => d.event === raced.comment.id && d.problem === "outdated_request"));
+        if (late) answer("F1");
+        await post("approved", fields, kind);
+        const s = await read();
+        if (late) {
+          assert.equal(s.next, code ? "cleanup" : "final_confirmation");
+        } else {
+          assert.equal(s.next, code ? "review" : "consistency");
+          assert.ok(s.request[kind].carried.some((f) => f.id === "F1"));
+        }
+      });
+    }
+
     test(`a duplicate cannot replace the lost ${kind} review behind a resolution, linked=${withIssue}`, async (t) => {
       const code = kind === "code";
       const decision = (value, finding_statuses) => code ? review(value, finding_statuses) : consistency(value, { finding_statuses });

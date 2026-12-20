@@ -27,7 +27,7 @@ export async function readPullRequest(gh, fixed, { projectChat = { registered: f
     const status = computeStatus(snapshot, { ancestry, projectChat, search });
     const read = { snapshot, status };
     if (snapshot.pr.state === "open") {
-      read.deliveries = await deliveryHistory(home, snapshot, posts, status.target.issue_links.length > 0);
+      read.deliveries = await deliveryHistory(home, snapshot, posts);
     }
     // The pull request is already fixed. Its linked Issues supply the
     // requirements and decisions, so no candidate lookup is needed.

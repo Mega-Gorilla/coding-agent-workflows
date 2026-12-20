@@ -173,6 +173,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   const unverified = [];
   const answered = new Set();
   const lastReview = new Map();
+  const reviewsByEvent = new Map();
   const lostReplies = new Map();
   const footers = new Map();
   // Capture the replies available before each review. A later follow-up
@@ -324,9 +325,9 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
         } else if (posted !== null && (lostFirst || !possibleRequestIds(snapshot, marker, before, footer.basis, reviewedFrom).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
-          // Keep the head for identifying a lost reply, but no event
-          // that could make a subsequent reply count toward an agreement.
-          lastReview.set(marker.data.workflow_id, { data: marker.data });
+          // A stale post cannot redirect replies from an accepted review.
+          // Without one, keep only the head for identifying a lost reply.
+          if (!lastReview.get(marker.data.workflow_id)?.event) lastReview.set(marker.data.workflow_id, { data: marker.data });
           unverified.push({ type: marker.type, data: marker.data, event });
         } else {
           if (posted !== null) answered.add(posted);
@@ -348,22 +349,19 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
           if (decides) {
-            // An older receipt may cite only the last of several replies.
-            // The reviewed findings belong to the accepted post, even
-            // when a duplicate advanced previous_review or previous_check.
-            const prior = lastReview.get(marker.data.workflow_id);
-            if (replies) {
-              const resolved = new Set(parseStatusList(marker.data.finding_statuses).filter((f) => f.status === "resolved").map((f) => f.id));
-              const previous = marker.type === "review" ? before.previous_review : before.previous_check;
-              if (prior?.event && (!replySource || prior.event.id === replySource)) {
-                for (const { id, status } of parseStatusList(prior.data.finding_statuses)) {
-                  if (status === "open" && resolved.has(id) && !replies.has(prior.answers.get(id))) lostEvidence = true;
-                }
-              } else if (resolved.size && replySource && (!prior?.event || replySource !== previous)) {
-                // An independent handoff may cite another workflow's review.
-                // A copy alone cannot establish the original findings.
-                if (!records.some((row) => row.event.id === replySource)) lostEvidence = true;
-              }
+            // Duplicate and overtaken posts can advance the request without
+            // changing which review the receipt says was answered.
+            const last = lastReview.get(marker.data.workflow_id);
+            const prior = replySource ? reviewsByEvent.get(replySource) : last;
+            const answers = prior?.data.workflow_id === marker.data.workflow_id ? prior.answers : null;
+            // A direct re-review can reconsider a lost intermediate decision.
+            // A copy alone cannot establish the original findings.
+            const previous = marker.type === "review" ? before.previous_review : before.previous_check;
+            const lostSource = replySource && !prior && (!last?.event || replySource !== previous);
+            const open = new Map();
+            for (const { id, status } of parseStatusList(marker.data.finding_statuses)) {
+              if (status === "open") open.set(id, null);
+              else if (lostSource || (replies && answers?.has(id) && !replies.has(answers.get(id)))) lostEvidence = true;
             }
             // Only a review that actually used each replacement can resolve
             // the findings without another round. Never undo a receipt loss.
@@ -371,7 +369,9 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             if (lost && [...lost.values()].some((reply) => !reply || !replies?.has(reply.event.id) ||
                 reply.data.result_head_sha !== marker.data.head_sha)) lostEvidence = true;
             lostReplies.delete(marker.data.workflow_id);
-            lastReview.set(marker.data.workflow_id, { ...record, answers: new Map() });
+            const current = { event, data: marker.data, answers: open };
+            reviewsByEvent.set(event.id, current);
+            lastReview.set(marker.data.workflow_id, current);
             if (basis.replies) repliesAt.set(event.id, basis.replies);
           }
           if (marker.type === "followup") {
@@ -382,7 +382,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
               if (marker.data.status !== "blocked") {
                 for (const { id, status } of parseStatusList(marker.data.finding_statuses)) {
                   if (status === "blocked") continue;
-                  source.answers.set(id, event.id);
+                  if (source.answers.has(id)) source.answers.set(id, event.id);
                   if (lost?.has(id)) lost.set(id, record);
                 }
               }
@@ -876,6 +876,10 @@ function requestScope(data, body, plain) {
   return { subject, target: JSON.stringify([subject, data.head_sha, requestText(body, plain)]) };
 }
 
+// A reply accepted before a later collision remains attributable.
+const correctionAfter = (since) => ({ request, ambiguous, result }) =>
+  (!ambiguous || result) && after(request, since);
+
 // Only exact targets share evidence. Copies keep the original measurement
 // object, so a second reference to the same source is still a single source.
 function recordChecks(entry, peers, record, changedChecks) {
@@ -888,10 +892,10 @@ function recordChecks(entry, peers, record, changedChecks) {
       prior.set(id, prior.has(id) && prior.get(id) !== source ? null : source);
     }
   }
-  // Only a correction can inherit omitted checks. Never splice together
-  // unrelated partial answers to claim that a request is complete.
+  // Only the first eligible replacement can inherit omitted checks.
+  // Later requests must acknowledge each measurement themselves.
   const unique = [...prior].filter(([, source]) => source);
-  if (!entry.checked.size && peers.some((other) => other.ambiguous && after(entry.request, other.ambiguous) &&
+  if (!entry.checked.size && peers.some((other) => other.ambiguous && peers.find(correctionAfter(other.ambiguous)) === entry &&
       unique.every(([id, source]) => other.checked.get(id) === source))) entry.checked = new Map(unique);
   let replay = !entry.result || entry.result.data.state === "answered";
   for (const { id, status } of checks) {
@@ -993,14 +997,13 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   const optional = [];
   const waits = new Map();
   const replays = new Set();
-  // A reply accepted before a later collision remains attributable.
-  const corrections = (target, since) => targets.get(target)?.filter(({ request, ambiguous, result }) =>
-    (!ambiguous || result) && after(request, since)) ?? [];
   for (const first of requests.values()) for (const { record, diagnostic } of first.collisions) {
     // A resend can arrive after the correction. Keep every post for
     // diagnostics, but look for corrections from the first copy onward.
     first.corrections ??= new Map();
-    if (!first.corrections.has(record.target)) first.corrections.set(record.target, corrections(record.target, record));
+    if (!first.corrections.has(record.target)) {
+      first.corrections.set(record.target, targets.get(record.target)?.filter(correctionAfter(record)) ?? []);
+    }
     // A later copy cannot undo the handoff of the outstanding work.
     const [second] = first.corrections.get(record.target);
     const required = record.data.required === "yes" || first.request.data.required === "yes";
@@ -1012,7 +1015,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     diagnostic.corrected_by = second.request.data.request_id;
     if (record.data.required === "yes" && after(second.request, record)) waits.set(record.event.id, second.request.event.id);
     if (record.subject === first.request.subject) {
-      first.reissue ??= corrections(first.request.target, first.ambiguous)[0];
+      first.reissue ??= targets.get(first.request.target).find(correctionAfter(first.ambiguous));
       if (first.reissue) diagnostic.reissued_as = first.reissue.request.data.request_id;
     }
   }

@@ -78,7 +78,7 @@ export async function latestProof(home, snapshot, kind) {
 
 // A lost delivery can displace a verdict. An uncertain POST also prevents
 // retrying on the same head, even if responds_to changed the request ID.
-export async function deliveryHistory(home, snapshot, posts, linked = false) {
+export async function deliveryHistory(home, snapshot, posts) {
   const pending = [];
   const missing = new Map();
   if (!home) return { missing, pending };
@@ -101,7 +101,7 @@ export async function deliveryHistory(home, snapshot, posts, linked = false) {
     const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
     const bound = /^[a-f0-9]{64}$/.test(proof);
     if (!id && !bound && proof !== null) missing.set(kind, null);
-    history.set(kind, { id, attempt, bound });
+    history.set(kind, { id, attempt });
   }
   // Only acknowledged deliveries have an ordering independent of local
   // clocks. A receipt cannot date an unknown send. Scan both kinds once.
@@ -117,15 +117,14 @@ export async function deliveryHistory(home, snapshot, posts, linked = false) {
       }
     }
   }
-  for (const [kind, { id, attempt, bound, indexed, latest }] of history) {
+  for (const [kind, { id, attempt, indexed, latest }] of history) {
     if (missing.has(kind)) continue;
-    // A cancellation before POST cannot displace an earlier delivery.
-    if (!id || (indexed?.stage === "attempted" && indexed.not_sent === true)) {
-      if (!(bound && linked) && latest && lost(snapshot, latest)) missing.set(kind, latest);
-    } else if (!indexed || indexed.stage === "attempted" || !commentNumber(indexed.posted_comment_id)) {
-      missing.set(kind, null);
-      if (indexed?.stage !== "attempted") hold(kind, id, attempt, indexed);
-    } else if (lost(snapshot, indexed)) missing.set(kind, indexed);
+    // An older helper may have posted after the index was written.
+    // Check the newest acknowledgement even when the index is intact.
+    if (id && (!indexed || (indexed.stage !== "attempted" && !commentNumber(indexed.posted_comment_id)))) {
+      hold(kind, id, attempt, indexed);
+    } else if (latest && lost(snapshot, latest)) missing.set(kind, latest);
+    else if (indexed && lost(snapshot, indexed)) missing.set(kind, indexed);
   }
   return { missing, pending };
 }

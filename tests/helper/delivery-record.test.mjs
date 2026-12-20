@@ -9,7 +9,7 @@ import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { beginDelivery, deliveryHistory, hadAttempt, latestPath } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { createGh } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { computeStatus, parsePosts } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { checkRequest, cleanup, consistency, finalReport, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 import { history } from "./review-history.mjs";
@@ -72,6 +72,55 @@ test("a delivery is recorded before POST, read back, and left alone on duplicate
 });
 
 const readPR = (gh, home) => readStatus(gh, { target: { number: 7 } }, { home, projectChat: () => ({ registered: false }), searchChoice: () => ({}) });
+
+for (const withIssue of [false, true]) {
+  for (const kind of ["code", "consistency"]) {
+    for (const stage of ["read_back", "attempted"]) {
+      test(`an older approval cannot hide a later ${kind} delivery (${stage}, linked: ${withIssue})`, async (t) => {
+        const { home, comments, add, post, read } = await history(t, withIssue);
+        await post("code", review("approved"));
+        add(cleanup("clean"));
+        await post("consistency", consistency("approved"));
+        const report = add(finalReport());
+        assert.deepEqual((await read()).final_reports.current, [report.id]);
+
+        // The older helper wrote a delivery record without replacing latest.
+        const path = latestPath(home, snapshot(), kind);
+        const proof = await readFile(path);
+        const code = kind === "code";
+        const answer = code ? review("changes_requested", "F1=open", { workflow_id: WF2 })
+          : consistency("changes_requested", { finding_statuses: "F1=open" });
+        const later = await post(kind, answer, { stage });
+        await writeFile(path, proof);
+        assert.equal(comments.pop(), later.event);
+        const held = await read();
+        assert.deepEqual([held.consistency.valid, held.ready_if_consistency_is_skipped,
+          held.final_reports.current, held.final_reports.outdated], [false, false, [], [report.id]]);
+
+        if (stage === "attempted") {
+          const pending = async () => {
+            const data = snapshot(comments);
+            return (await deliveryHistory(home, data, parsePosts(data))).pending;
+          };
+          assert.deepEqual((await pending()).map((row) => [row.kind, row.request_id]), [[kind, later.id]]);
+          comments.push(later.event);
+          assert.deepEqual(await pending(), []);
+          assert.equal((await read()).next, "followup");
+        } else {
+          assert.equal(held.next, code ? "review" : "consistency");
+          add("Please repeat the missing review.");
+          if (code) {
+            await post("code", review("approved", "none", { workflow_id: WF2 }));
+            add(cleanup("clean"));
+          }
+          await post("consistency", consistency("approved", { workflow_id: code ? WF2 : WORKFLOW }));
+          const fresh = await read();
+          assert.deepEqual([fresh.next, fresh.final_reports.current], ["final_confirmation", []]);
+        }
+      });
+    }
+  }
+}
 
 test("a receipt for the second identical approval cannot promote it when the first reviewer loses permission", async () => {
   await lab(async ({ home, world, gh, answers, request, run, approve }) => {

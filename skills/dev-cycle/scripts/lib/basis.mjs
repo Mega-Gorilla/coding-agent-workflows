@@ -141,18 +141,16 @@ async function reviewChanges({ status, snapshot, deliveries }, home) {
   }
   // Losing the target or starting a new code workflow cannot erase the
   // delivery of a later check. Its receipt can displace, never approve.
-  if (!status.target.issue_links.length) {
-    const { missing } = deliveries ?? await deliveryHistory(home, snapshot, parsePosts(snapshot));
-    for (const [kind, lost] of missing) {
-      const source = kind === "code" ? status.review.latest : status.consistency.record;
-      // Another home may already have reviewed this loss. Only an answer
-      // accepted for a different request of this kind can replace it.
-      if (lost && source?.request_id && source.request_id !== lost.request_id &&
-          commentNumber(source.event) > commentNumber(lost.posted_comment_id) &&
-          accepted.has(source.event) && !superseded.has(source.event)) continue;
-      later.add(kind);
-      if (source) superseded.add(source.event);
-    }
+  const { missing } = deliveries ?? await deliveryHistory(home, snapshot, parsePosts(snapshot));
+  for (const [kind, lost] of missing) {
+    const source = kind === "code" ? status.review.latest : status.consistency.record;
+    // A later, different request must still pass its own eligibility
+    // checks below. An uncertain send has no ID to compare it with.
+    if (lost && source?.request_id && source.request_id !== lost.request_id &&
+        commentNumber(source.event) > commentNumber(lost.posted_comment_id) &&
+        !superseded.has(source.event)) continue;
+    later.add(kind);
+    if (source) superseded.add(source.event);
   }
   for (const event of superseded) accepted.delete(event);
   return { prior, later, superseded, accepted };

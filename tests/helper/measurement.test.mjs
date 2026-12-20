@@ -101,6 +101,32 @@ test("an Implementer line in instructions or an example remains part of the chec
 });
 
 for (const linked of [false, true]) {
+  test(`only the correction of a shared ID can inherit an omitted check (linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const { add, post, read } = world;
+    await post("code", review("changes_requested", "F1=open"));
+    add(ask(REQ));
+    const original = add(answer(REQ, both));
+    add(ask(REQ, "logout"));
+    add(ask(WF));
+    add(answer(WF, both));
+    add(ask(WF2, "logout"));
+    add(answer(WF2, both));
+    add(followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }));
+    const { before, id } = await report(world, "F1=resolved");
+    add(ask(OTHER));
+    add(answer(OTHER, v1));
+    const held = await read();
+    assert.equal(request(held, OTHER).state, "partial");
+    assert.equal(request(held, OTHER).blocking, true);
+    assert.deepEqual(sources(held, OTHER), [original.id, null]);
+    assert.deepEqual(view(held), ["user", false, [], [id]]);
+    add(answer(OTHER, v2));
+    const complete = await read();
+    assert.deepEqual(sources(complete, OTHER), [original.id, original.id]);
+    assert.deepEqual(view(complete), view(before));
+  });
+
   test(`a split replay of required checks preserves the approval from before the wait (linked: ${linked})`, async (t) => {
     const world = await history(t, linked);
     const { add, read } = world;
@@ -158,6 +184,15 @@ test("another reissue cannot reopen the original wait after a partial answer was
   assert.equal(status.next, "review");
   assert.equal(waits.get(at(100)), at(103));
   assert.deepEqual(sources(status, OTHER), [at(101), at(104)]);
+});
+
+test("the first replacement inherits the omitted check even if a later request is answered first", () => {
+  const posts = [ask(REQ), answer(REQ, both), ask(REQ, "logout"), ask(WF), ask(WF2, "logout"), answer(WF2, both),
+    ask(OTHER), answer(OTHER, v1), answer(WF, v1)];
+  const status = computeStatus(snapshot(posts));
+  assert.deepEqual(sources(status, WF), [at(101), at(101)]);
+  assert.deepEqual(sources(status, OTHER), [at(101), null]);
+  assert.equal(status.diagnostics.find((item) => item.reissued_as).reissued_as, WF);
 });
 
 test("acknowledging known measurements on a new ID does not restart the review counts", async () => {
