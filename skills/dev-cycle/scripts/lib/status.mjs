@@ -191,7 +191,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   // of each kind there is. A final confirmation report is nothing to respond
   // to: it is written for the user, and says nothing to the reviewer.
   const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
-  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence }) => {
+  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence, measurements }) => {
     footers.set(event.id, footer);
     // Use the very same scope to place a helper answer and to assess its approval.
     const scopeOf = (marker) => marker.type === "review" ? statedMergeBase(footer.body, marker.data.head_sha) : null;
@@ -262,12 +262,19 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
     // Never use these extra candidates to accept a decision.
     if (reasons.length && !reasons.includes("bot")) {
       for (const { type, data } of markers) {
-        if (type === "followup" && data.reviewed_head_sha && lastReview.get(data.workflow_id)?.data.head_sha === data.reviewed_head_sha) {
-          lostReplies.add(data.workflow_id);
-        }
+        if (type !== "followup") continue;
+        const prior = lastReview.get(data.workflow_id)?.data;
+        if (!prior) continue;
+        // An edited SHA cannot rule out a reply to an open finding in this workflow.
+        const replies = parseStatusList(data.finding_statuses ?? "none");
+        const overlap = event.edited !== false && parseStatusList(prior.finding_statuses)
+          .some(({ id, status }) => status === "open" && replies.some((reply) => reply.id === id));
+        if (prior.head_sha === data.reviewed_head_sha || overlap) lostReplies.add(data.workflow_id);
       }
     }
-    if (decides && reasons.length > 0) {
+    // A broken closing line can still reserve a request, never approve it.
+    const fragment = event.edited === true && /^<!-- coding-agent-(?:consistency-)?review:v\d+[ \t]*$/m.test(plain);
+    if ((decides || fragment) && reasons.length > 0) {
       const { id } = footer;
       if (id !== null && !answered.has(id)) {
         const alternateBase = event.edited === false ? null : snapshot.merge_base_sha;
@@ -356,7 +363,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
     if (reasons.length === 0 && decides) {
       decisions.push({ event: event.id, by_helper: posted !== null, used: summary.used });
     }
-    return { event, summary, markers, lostEvidence };
+    return { event, summary, markers, lostEvidence, measurements };
   });
   if (snapshot.events_truncated) {
     diagnostics.push({ problem: "events_truncated" });
@@ -830,7 +837,8 @@ function requestScope(data, body, plain) {
 function repeatsChecks({ result, checked, reissues }, record) {
   const { data } = record;
   if (data.state !== "answered" || data.answer_kind !== "verification" || data.checks === "none" ||
-      data.verified_sha === "unknown" || result?.data.state !== "answered" || result.data.answer_kind !== "verification") return false;
+      data.verified_sha === "unknown" || (!result && !checked.size)) return false;
+  if (result && (result.data.state !== "answered" || result.data.answer_kind !== "verification")) return false;
   // A reissue carries the earlier measurements and covers the remaining
   // checks. Compare the original only where it actually measured something.
   return checksOf(record).every(({ id, status }) => status === "not_checked" || (reissues?.length && !checked.has(id)) ||
@@ -857,7 +865,7 @@ function corrected(data, event, entry) {
 // for the rest. `head` is null on an Issue.
 function userRequestStates(requestRecords, diagnostics, head, events, accepted) {
   const requests = new Map();
-  const partials = new Map();
+  const measurements = new Map();
   const collisions = [];
   const unmatched = [];
   let lastFailure = null;
@@ -883,16 +891,16 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
           // result if there is no way to tell which question a later one answers.
           if (record.subject === first.request.subject && !first.ambiguous) {
             first.ambiguous = record;
-            if (first.checked.size && first.checked.size < checksOf(first.request).length) {
+            if (first.checked.size) {
               // Two originals can name the same target. Their collision
               // order cannot tell us which measurements to transfer.
               const target = first.request.target;
-              partials.set(target, partials.has(target) ? null : first.checked);
+              measurements.set(target, measurements.has(target) ? null : first.checked);
             }
           }
         }
       } else {
-        requests.set(id, { request: record, result: null, outcome: null, checked: new Map(), inherited: partials.get(record.target) });
+        requests.set(id, { request: record, result: null, outcome: null, checked: new Map(), inherited: measurements.get(record.target) });
         accepted?.(record);
       }
     } else if (!first || ambiguous || first.ambiguous || record.subject !== first.request.subject) {
@@ -907,7 +915,12 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       // measurements, the review terms or the time of the decision.
       const replay = repeatsChecks(first, record);
       first.result = record;
-      if (replay) continue;
+      if (replay) {
+        // The first answer can settle a required wait without replacing
+        // the inherited measurements. Optional replays add no terms.
+        if (first.request.data.required === "yes") first.outcome ??= record;
+        continue;
+      }
       first.outcome = record;
       for (const { id: check, status } of checksOf(record).filter((item) => item.status !== "not_checked")) {
         const prior = first.checked.get(check);
@@ -1009,7 +1022,8 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     };
     const latest = { ...item, ...recordedAt(result, head) };
     states.push(latest);
-    effective.push(outcome === result ? latest : { ...item, ...recordedAt(outcome, head) });
+    if (!outcome && result) optional.push(request.event.id);
+    else effective.push(outcome === result ? latest : { ...item, ...recordedAt(outcome, head) });
   }
   const failedAfter = (event) => lastFailure && byTime(lastFailure.event, event) > 0;
   return { states, effective, unresolved, missing, failures, optional, failedAfter, waits, changedChecks };

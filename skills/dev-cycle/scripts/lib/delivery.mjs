@@ -71,6 +71,9 @@ export async function checkDeliveries(home, snapshot, posts) {
     // measurement. Bind the verification itself, not the last delivery.
     post.lostEvidence = earlier.length > 0 || rows.some((row) => row.posted_comment_id === event.id && Array.isArray(row.references_used) &&
       row.references_used.some((ref) => ["followup", "carried_followup", "verification"].includes(ref?.role) && changed(ref)));
+    // A measurement's unchanged source binds both its result and tested SHA.
+    const receipt = rows.find((row) => row.stage === "read_back" && row.posted_comment_id === event.id && !lost(snapshot, row));
+    if (Array.isArray(receipt?.references_used)) post.measurements = receipt.references_used.filter((ref) => ref?.role === "verification");
   }
 }
 

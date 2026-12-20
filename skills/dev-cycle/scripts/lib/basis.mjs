@@ -61,9 +61,9 @@ async function reviewChanges({ status, snapshot }, home) {
     }
   }
   let awaitingDecision = false;
-  let lostRetest = false;
+  const failedChecks = [];
   const unplaced = new Set(unverified.map(({ event }) => event.id));
-  for (const { event, summary, markers, lostEvidence } of events) {
+  for (const { event, summary, markers, lostEvidence, measurements } of events) {
     // An answer permits a new review, never a resolution posted while
     // this or another required request was still waiting.
     pending.delete(event.id);
@@ -79,10 +79,13 @@ async function reviewChanges({ status, snapshot }, home) {
     if (!id || !summary.trusted) targets.add(event.id);
     // On a different machine a rejected result can be the only trace
     // of a retest. Its earlier failure may predate the approval.
-    if (!summary.trusted && !summary.reasons.includes("bot") && markers.some(({ type, data }) =>
-      type === "user-request" && data.answer_kind === "verification" && data.state === "answered" &&
-      status.user_requests.some((item) => item.request_id === data.request_id && item.workflow_id === data.workflow_id &&
-        item.verified.some((check) => check.result === "failed")))) lostRetest = true;
+    if (!summary.trusted && !summary.reasons.includes("bot")) {
+      for (const { type, data } of markers) {
+        if (type !== "user-request" || data.answer_kind !== "verification" || data.state !== "answered") continue;
+        const item = status.user_requests.find((q) => q.request_id === data.request_id && q.workflow_id === data.workflow_id);
+        if (item) failedChecks.push(...item.verified.filter((check) => check.result === "failed"));
+      }
+    }
     const code = summary.records.includes("review");
     const check = summary.records.includes("consistency-review");
     // Only the original request can establish the kind after an edit.
@@ -96,16 +99,21 @@ async function reviewChanges({ status, snapshot }, home) {
       if (kind === "code") previous.delete("consistency");
       const { decision, finding_statuses } = markers[0].data;
       const resolves = decision === "approved" || parseStatusList(finding_statuses).some((item) => item.status === "resolved");
-      previous.set(kind, { id: event.id, resolves });
+      previous.set(kind, { id: event.id, resolves, anchors: new Set([event.id]) });
       later.delete(kind);
-      if (lostEvidence || lostRetest) superseded.add(event.id);
+      // Linked receipts already bind every measurement in the terms. For
+      // unlinked reviews check each post, regardless of earlier approvals.
+      const missing = !basis && failedChecks.some((check) =>
+        !measurements?.some((ref) => ref.id === check.result_event && ref.check === check.check));
+      if (lostEvidence || missing) superseded.add(event.id);
       else if (!basis) accepted.add(event.id);
-      // Asking for fixes does not replace the lost test evidence.
-      if (decision === "approved") lostRetest = false;
     }
     if (status.consistency.pending_decisions?.includes(event.id)) awaitingDecision = true;
     // An edit can have replaced a different request ID with a known one.
-    if (id && seen.has(id) && event.edited === false) continue;
+    if (id && seen.has(id) && event.edited === false) {
+      if (summary.trusted && kind) previous.get(kind)?.anchors.add(event.id);
+      continue;
+    }
     if (id && (summary.used || displaced.has(event.id))) seen.add(id);
     if (!summary.trusted) {
       // An edit before the first review may be a copy from another PR.
@@ -139,7 +147,8 @@ async function reviewChanges({ status, snapshot }, home) {
       if (!fields || later.has(kind)) continue;
       // A duplicate moves the cursor for a new request, not the last
       // decision that could have been superseded by a missing review.
-      const anchors = new Set([fields.previous_review, source?.id ?? "none"]);
+      const anchors = source?.anchors ?? new Set(["none"]);
+      anchors.add(fields.previous_review);
       lookup: for (const previous_review of anchors) for (const responds_to of targets) {
         const id = requestId({ repository, number, kind, head_sha, ...status.request, ...fields, previous_review, responds_to,
           ...(kind === "code" ? { merge_base_sha } : { base_sha }) });
@@ -428,7 +437,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
     const followsCurrent = !reviews || reviews.get(record?.event) === review.latest?.event;
     // A displaced linked verdict cannot resolve findings. An older
     // verified handoff belongs to its own code review and stays intact.
-    if (displaced && followsCurrent && proof && proof !== unused) changes.superseded.add(event.id);
+    if (displaced && followsCurrent && proof !== unused) changes.superseded.add(event.id);
     const { carried, missing } = await retainOpen(home, read, kind, record?.event, checked, reviews, changes, current === undefined && !basis);
     if (carried) status.request[kind].carried = carried;
     if (!record) return !unplaced && !missing && (!current || kind === "code" || proof === unused);

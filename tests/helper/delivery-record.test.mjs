@@ -110,10 +110,13 @@ test("editing the first review's head field and losing permission cannot promote
     world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
     const read = () => readPR(gh, join(home, "other-home"));
     assert.equal((await read()).events[1].used, false);
-    first.body = first.body.replace("head_sha: " + world.head, "head_sha: " + world.base);
+    const original = first.body;
     world.edited.add(first.node_id);
-    const seen = await read();
-    assert.deepEqual([seen.next, seen.events[1].used, seen.ready_if_consistency_is_skipped === true], ["review", false, false]);
+    for (const body of [original.replace("head_sha: " + world.head, "head_sha: " + world.base), original.replace("\n-->", "\n -->")]) {
+      first.body = body;
+      const seen = await read();
+      assert.deepEqual([seen.next, seen.events[1].used, seen.ready_if_consistency_is_skipped === true], ["review", false, false]);
+    }
   });
 });
 
@@ -124,7 +127,9 @@ for (const prior of ["approved", "skipped"]) {
   }
 }
 
-async function lostCheck(prior, loss) {
+test("replaying approval before and after a lost check cannot restore the report", () => lostCheck("approved", "edited", true));
+
+async function lostCheck(prior, loss, replay = false) {
   await lab(async ({ home, world, answers, request, run, gh, calls }) => {
     const read = () => readPR(gh, home);
     const edit = (post) => {
@@ -145,6 +150,7 @@ async function lostCheck(prior, loss) {
     assert.equal(prior === "approved" ? control.consistency.valid : control.ready_if_consistency_is_skipped, true);
     assert.deepEqual(control.final_reports.current, [report]);
 
+    if (replay) world.comment(gh.posted[1].body);
     const more = world.comment("Check this again.");
     await answers("changes_requested", { finding_statuses: "F1=open" }, "consistency-review");
     const file = await request("consistency", { responds_to: event(more) });

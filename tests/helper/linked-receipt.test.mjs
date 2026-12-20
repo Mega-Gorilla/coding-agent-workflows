@@ -75,8 +75,9 @@ for (const withIssue of [true, false]) {
       const report = `issue_comment:${world.comment(finalReport((await read()).final_reports.basis)).id}`;
       const ready = await read();
       assert.deepEqual([ready.next, ready.review.findings[0].status, ready.final_reports.current], ["final_confirmation", "resolved", [report]]);
-      for (const change of ["edit", "delete", "revoke"]) {
-        if (change === "edit") world.edited.add(reply.node_id);
+      for (const change of ["edit", "edit-head", "delete", "revoke"]) {
+        if (change.startsWith("edit")) world.edited.add(reply.node_id);
+        reply.body = change === "edit-head" ? body.replace(world.head, world.base) : body;
         if (change === "delete") world.comments.splice(world.comments.indexOf(reply), 1);
         reviewer.push = change !== "revoke";
         const results = [await read()];
@@ -108,6 +109,9 @@ for (const required of ["yes", "no"]) {
       const success = world.comment(answer("V1=passed"));
       world.comment("Thanks for the update.");
       const pr = unlinked(context);
+      await context.answers("approved", { workflow_id: "33333333-3333-4333-8333-333333333333" });
+      assert.equal((await pr.run(await pr.request())).result, "posted");
+      world.comment("Please check again.");
       await context.answers("changes_requested");
       assert.equal((await pr.run(await pr.request())).result, "posted");
       world.comment(followup("not_applied", "F1=not_applied", { reviewed_head_sha: world.head, result_head_sha: world.head }));
@@ -130,6 +134,25 @@ for (const required of ["yes", "no"]) {
       const [check] = held.user_requests[0].verified;
       assert.deepEqual([check.result, check.verified_sha, check.result_event], ["failed", world.head, `issue_comment:${failure.id}`]);
       assert.deepEqual([held.next, held.consistency.valid, held.final_reports.current, held.final_reports.outdated], ["review", false, [], [report]]);
+    });
+  });
+}
+
+for (const withIssue of [true, false]) {
+  test(`a fresh review can verify the restored failure (linked: ${withIssue})`, async () => {
+    await lab(async (context) => {
+      const { world } = context;
+      const fields = { required: "no", head_sha: world.head, workflow_id: WF2 };
+      world.comment(checkRequest("V1=not_checked", fields));
+      const result = (checks) => world.comment(userResult("verification", { ...fields, checks, verified_sha: world.head }));
+      result("V1=failed");
+      world.edited.add(result("V1=passed").node_id);
+      world.comment("Reassess with failure visible.");
+      const pr = withIssue ? await linked(context) : unlinked(context);
+      assert.equal((await pr.read()).user_requests[0].verified[0].result, "failed");
+      await context.answers();
+      assert.equal((await pr.run(await pr.request())).result, "posted");
+      assert.equal((await pr.read()).next, "cleanup");
     });
   });
 }
@@ -178,7 +201,10 @@ for (const withIssue of [true, false]) {
     });
   });
 
-  for (const required of ["yes", "no"]) test(`a reissued check keeps the source of each measurement on replay (linked: ${withIssue}, required: ${required})`, async () => {
+  const partial = "V1=passed,V2=not_checked";
+  const both = "V1=passed,V2=passed";
+  const cases = [["yes", partial, true], ["no", partial, true], ["no", partial, false], ["no", both, false]];
+  for (const [required, first, completed] of cases) test(`a reissued check keeps the source of each measurement on replay (${withIssue}, ${required}, ${first}, ${completed})`, async () => {
     await lab(async (context) => {
       const { world } = context;
       const fields = { workflow_id: "none", head_sha: world.head, required };
@@ -186,23 +212,22 @@ for (const withIssue of [true, false]) {
         world.comment(checkRequest("V1=not_checked,V2=not_checked", { ...fields, request_id }) + "\nV1: " + action);
       const answer = (request_id, checks, verified_sha = world.head) =>
         world.comment(userResult("verification", { ...fields, request_id, checks, verified_sha }));
-      const first = "V1=passed,V2=not_checked";
-      const both = "V1=passed,V2=passed";
       ask("login");
       const v1 = answer(REQ, first);
       ask("logout");
       ask("login", WORKFLOW);
       ask("logout", WF2);
-      const v2 = answer(WORKFLOW, "V1=not_checked,V2=passed");
+      const v2 = completed ? answer(WORKFLOW, "V1=not_checked,V2=passed") : null;
       answer(WF2, both);
       const { read, report } = await reported(context, true, withIssue);
-      for (const checks of [first, both]) {
+      for (const checks of completed ? [first, both] : [first]) {
         const latest = answer(WORKFLOW, checks);
         const seen = await read();
         assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.current], ["final_confirmation", true, [report]]);
         const request = seen.user_requests.find((item) => item.request_id === WORKFLOW);
         assert.equal(request.result_event, `issue_comment:${latest.id}`);
-        assert.deepEqual(request.verified.map((item) => item.result_event), [`issue_comment:${v1.id}`, `issue_comment:${v2.id}`]);
+        const source = `issue_comment:${v1.id}`;
+        assert.deepEqual(request.verified.map((item) => item.result_event), [source, v2 ? `issue_comment:${v2.id}` : first === both ? source : null]);
         world.comments.pop();
       }
       answer(WORKFLOW, first, world.base);
