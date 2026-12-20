@@ -1,0 +1,67 @@
+// A delivery log describes one attempt, never a verdict. Only locally
+// generated identifiers enter its path. A retry gets a new file.
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
+
+function source({ id, author, created_at, body, edited }) {
+  return { id, author, created_at, edited, body_hash: digest(body) };
+}
+
+// Preserve the roles from the initial read. In particular the last delivery
+// may be a duplicate of the earlier record on which a check stopped.
+function references(snapshot, status, request) {
+  const events = new Map(snapshot.events.map((event) => [event.id, event]));
+  const used = [];
+  const add = (role, id, extra = {}) => {
+    if (!id || id === "none") return;
+    const event = events.get(id);
+    used.push({ role, ...extra, ...(event ? source(event) : { id, missing: true }) });
+  };
+  add("previous_review", request.previous_review);
+  add("responds_to", request.responds_to);
+  add("outside_decision", request.outside_decision);
+  add("code_review", status.review.latest?.event);
+  if (request.kind === "consistency") {
+    add("consistency_record", status.consistency.record?.event);
+    add("cleanup", status.cleanup.record?.event);
+  }
+  for (const { event, id, from } of request.carried) add("carried", event, { id_in_request: id, from });
+  return used;
+}
+
+// Publish a complete JSON document at each step. After an interrupted
+// replacement the previous stage is still useful, but proves nothing more.
+export async function beginDelivery(home, { snapshot, status, request, id, body, now }) {
+  const directory = join(home, "logs", "records", id);
+  const attempt_id = randomBytes(12).toString("hex");
+  const file = join(directory, attempt_id + ".json");
+  const record = {
+    version: 1, repository: snapshot.repository, pr_number: snapshot.number,
+    kind: request.kind, request_id: id, attempt_id, attempted_at: now().toISOString(),
+    head_sha: request.head_sha, workflow_id: request.workflow_id,
+    ...(request.kind === "code" ? { merge_base_sha: request.merge_base_sha } : { base_sha: request.base_sha }),
+    body_hash: digest(body), references_used: references(snapshot, status, request),
+  };
+  const info = { attempt_id, saved: false };
+  const save = async (stage, extra = {}) => {
+    const temporary = file + "." + randomBytes(6).toString("hex") + ".tmp";
+    try {
+      if (stage === "attempted") await mkdir(directory, { recursive: true });
+      await writeFile(temporary, JSON.stringify({ ...record, stage, ...extra }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+      await rename(temporary, file);
+      info.saved = true;
+    } catch {
+      info.saved = false;
+      await rm(temporary, { force: true }).catch(() => {});
+    }
+  };
+  await save("attempted");
+  return {
+    info,
+    acknowledged: (id) => save("acknowledged", { posted_comment_id: id }),
+    readBack: (event) => save("read_back", { posted_comment_id: event.id, posted: source(event) }),
+  };
+}

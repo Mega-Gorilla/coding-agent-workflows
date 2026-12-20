@@ -11,6 +11,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askFreshChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
+import { beginDelivery } from "./delivery.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
@@ -363,14 +364,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
+      finished = await run({ snapshot, status, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, search, model, source, root, read, mustName }) => {
+  const run = async ({ snapshot, status, search, model, source, root, read, mustName }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -544,6 +545,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
 
     const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${requestIdLine(id)}\n`;
+    const delivery = await beginDelivery(home, { snapshot, status, request, id, body, now });
+    about.delivery_record = delivery.info;
+    if (!delivery.info.saved) return done("failed", { reason: "record_not_written" });
     let posted;
     try {
       posted = await postComment(gh, name, target.number, body);
@@ -555,7 +559,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       }
       throw error;
     }
+    if (!Number.isSafeInteger(posted?.id) || posted.id < 1) return done("failed", { reason: "post_not_verified" });
     const mine = { id: eventId(posted.id), url: posted.html_url ?? null };
+    await delivery.acknowledged(mine.id);
     // Read everything back. The post counts only when it is there as it was
     // sent and is the first trusted answer to this request.
     let first;
@@ -579,10 +585,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       }
       throw error;
     }
+    // A read-back is evidence of delivery even if the result is stale or
+    // untrusted. No local write can make a review valid or cause a repost.
+    const matches = stored && comparable(stored.body) === comparable(body);
+    if (matches) await delivery.readBack(stored);
     if (first && first.event.id !== mine.id) {
       return done("duplicate", { ...described(first), superseded_comment: mine });
     }
-    if (!stored || comparable(stored.body) !== comparable(body)) {
+    if (!matches) {
       return done("failed", { reason: "post_not_verified", comment: mine });
     }
     // GitHub cannot be told to accept a comment only for one commit or one
