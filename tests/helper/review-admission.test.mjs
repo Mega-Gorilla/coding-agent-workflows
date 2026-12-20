@@ -128,6 +128,10 @@ test("a wait on an unlinked PR prevents submission or leaves the raced comment v
       assert.equal(raced.comment.id, `issue_comment:${gh.posted.at(-1).id}`);
       const retry = await run(fresh);
       assert.deepEqual([retry.result, retry.comment.id], ["duplicate", `issue_comment:${world.comments[1].id}`]);
+      // Delivery was verified, eligibility was not. Removing the wait
+      // after POST must never turn that stale answer into an approval.
+      world.comments.pop();
+      assert.equal((await context.status()).next, "review");
     }
     assert.equal(gh.posted.length, 2);
   });
@@ -271,8 +275,8 @@ test("a blocked check resumes only in its workflow, including when the code proo
     assert.equal((await run(await request())).result, "posted");
     clean(world);
     const ask = async (kind, workflow_id = WORKFLOW) => {
-      const { responds_to, resume_from } = (await status()).request;
-      return request(kind, { responds_to, workflow_id, ...(resume_from ? { resume_from } : {}) });
+      const { responds_to, review_basis, resume_from } = (await status()).request;
+      return request(kind, { responds_to, workflow_id, ...(review_basis ? { review_basis } : {}), ...(resume_from ? { resume_from } : {}) });
     };
     await answers("blocked", {}, "consistency-review");
     const file = await ask("consistency");

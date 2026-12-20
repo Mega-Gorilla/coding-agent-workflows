@@ -21,6 +21,7 @@ for (const linked of [false, true]) {
       original.replace("<!-- coding-agent-review:", "<!--  coding-agent-review:"),
       original.replace("review:v1", "review: v1"),
       original.replace(/^<!-- coding-agent-review:.*$/m, ""),
+      original.slice(original.indexOf("\nhead_sha:") + 1),
       original.replace("\n-->", "\n -->"),
     ]) {
       event.body = body;

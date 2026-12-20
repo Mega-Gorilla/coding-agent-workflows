@@ -12,7 +12,7 @@ import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/l
 import { reviewerLine } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { readModelChoice, understoodModel } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
-import { marker } from "./fixtures.mjs";
+import { followup as response, marker } from "./fixtures.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
 const SECRET = `ghp_${"a1B2".repeat(9)}`;
@@ -24,9 +24,9 @@ const choose = (context, settings) => writeFile(join(context.home, "settings.jso
 
 // Writes the records that a consistency check needs before it, and the
 // request for that check. `approved` says that a review approved the head.
-function consistencyRequest(context, { approved = false } = {}) {
+async function consistencyRequest(context, { approved = false } = {}) {
   if (!approved) {
-    context.world.comment(`${context.scope()}${marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: context.world.head, finding_statuses: "none" })}\n`);
+    await context.approve();
   }
   const cleaned = context.world.comment(`${marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" })}\n`);
   return context.request("consistency", { responds_to: `issue_comment:${cleaned.id}` });
@@ -115,7 +115,9 @@ test("every run of Codex uses the chosen model and effort, and the result names 
     const first = await context.run(await context.request());
     assert.deepEqual([first.result, first.chat, first.model], ["posted", "new", { requested: CHOICE, used: CHOICE }], first.detail ?? first.reason);
 
-    const followup = context.world.comment("修正しました。\n");
+    const followup = context.world.comment(response("not_applied", "F1=not_applied", {
+      reviewed_head_sha: context.world.head, result_head_sha: context.world.head,
+    }));
     await context.answers("approved", { finding_statuses: "F1=resolved" });
     const second = await context.run(await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` }));
     assert.deepEqual([second.result, second.chat, second.model], ["posted", "new", { requested: CHOICE, used: CHOICE }]);

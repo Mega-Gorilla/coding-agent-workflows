@@ -292,6 +292,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
   // outstanding stop still applies to this one, even on a PR without links.
   let resumingCheck;
   const stopped = (status, posted = null) => status.next === "user" && status.state_reasons.some((reason) => {
+    // The delivery check in mismatch is specific to this review kind.
+    if (reason === "post_not_verified") return false;
     if (reason === "review_blocked" && kind === "code") {
       return posted ? status.review.latest?.event !== posted : request.workflow_id !== status.request.code?.resumable_workflow_id;
     }
@@ -335,8 +337,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
-    const missing = !existing && await lostDelivery(home, snapshot, kind, id);
-    if (missing?.stage === "attempted") {
+    const pending = status.pending_deliveries?.find((item) => item.kind === kind);
+    const missing = !existing && (pending ?? await lostDelivery(home, snapshot, kind, id));
+    if (missing?.reason === "post_not_verified" || missing?.stage === "attempted") {
       return ["failed", { reason: "post_not_verified", stage,
         detail: `The outcome of posting attempt ${missing.attempt_id} is unknown. Check the pull request before retrying.` }];
     }
@@ -613,7 +616,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const delivery = await beginDelivery(home, { snapshot, status, request, id, body, now, replies });
     about.delivery_record = delivery.info;
     if (!delivery.info.saved) return done("failed", { reason: "record_not_written" });
-    if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body))) {
+    if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body, id + "/" + delivery.info.attempt_id))) {
       await delivery.notSent();
       return done("failed", { reason: "post_not_verified", detail: "could not record the attempt, nothing was posted" });
     }
@@ -636,6 +639,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (!Number.isSafeInteger(posted?.id) || posted.id < 1) return done("failed", { reason: "post_not_verified" });
     const mine = { id: eventId(posted.id), url: posted.html_url ?? null };
     await delivery.acknowledged(mine.id);
+    // The POST succeeded. Keep the linked proof pending until its contents are verified.
+    if (request.review_basis && delivery.info.saved) await noteAttempt(home, snapshot, kind, body);
     // Read everything back. The post counts only when it is there as it was
     // sent and is the first trusted answer to this request.
     let first;
@@ -663,7 +668,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     // A read-back is evidence of delivery even if the result is stale or
     // untrusted. No local write can make a review valid or cause a repost.
     const matches = stored && comparable(stored.body) === comparable(body);
-    if (matches) await delivery.readBack(stored);
+    if (matches) await delivery.readBack(stored, true);
     if (first && first.event.id !== mine.id) {
       // Another machine's answer must pass the same checks as a retry.
       const match = await mismatch(again, "after_post");
@@ -715,6 +720,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (moved) {
       return done("stale", { reason: moved, stage: "after_post", current: latest, ...outcome });
     }
+    // A receipt for delivery alone cannot certify the inputs of a stale
+    // answer. Bind its sources only after the checks above have succeeded.
+    await delivery.readBack(stored);
+    if (!delivery.info.saved) return done("failed", { reason: "post_not_verified", comment: mine });
     if (request.review_basis) {
       // Before this answer is confirmed, the reread still carries earlier
       // open findings. Losing proof of a partial resolution during POST

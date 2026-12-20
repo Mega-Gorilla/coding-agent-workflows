@@ -151,7 +151,7 @@ carried_findings: none
 | `kind` | 依頼の種類。`--kind` と違う場合は、実行しない。取り違えを防ぐためである |
 | `head_sha` | 期待する `HEAD`。現在の値と違う場合は `stale` |
 | `merge_base_sha` | コードレビューのときだけ書く。PR 全体の差分の起点（`HEAD` と base ブランチの先頭の共通祖先）が、現在の値と違う場合は `stale`（`merge_base_changed`）。#57 で加えた（下の「コードレビューの前提（PR 全体の差分の起点）」） |
-| `review_basis` | Issue 連携時か、PR 自体に必須の方針判断の回答があれば `status` の `request.review_basis`（16 進数 64 桁）を写す。`null` なら依頼しない |
+| `review_basis` | Issue 連携時か、PR 自体に必須の依頼への回答・取り下げがあれば `status` の `request.review_basis`（16 進数 64 桁）を写す。`null` なら依頼しない |
 | `resume_from` | 整合性確認の `blocked` をユーザーが明示的に再開するとき、`request.resume_from` を写す。元の停止が変われば再確認する |
 | `previous_review` | その PR で最も新しい、同じ種類のレビュー（コードレビュー、または整合性の確認）の投稿の ID。記録が使われたかどうかと、編集されたかどうかは問わず、push 権限のある人の投稿に限る。なければ `none`。違う場合は `stale`（`records_changed`）。#57 で加えた |
 | `base_sha` | 整合性の確認のときだけ書く。base ブランチの先頭が、現在の値と違う場合は `stale` |
@@ -355,7 +355,7 @@ PR 全体の差分は、`HEAD` と base ブランチの先頭の共通祖先（m
 
 [#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93) では、コード審査と整合性確認の `review` に `logs/records/<request_id>/<attempt_id>.json` を採用する。依頼ごとにフォルダーを分け、既存の PR ロック内で 1 試行につき 1 ファイルを作る。同じ試行では確認が進むたびに一時ファイルから置き換える。再試行では新しいファイルを作り、前の試行を残す。既存の投稿を見つけて送信前に終了した場合は試行を増やさない。
 
-0.19.0 では PR・審査種別ごとに `logs/latest/` を照合する。Issue 未連携では最新の試行への参照を置き、参照のない旧形式では応答 ID のある試行をたどる。連携時は最新の送信・確認を示すハッシュを置き、確認できた審査の根拠を `logs/verified/` に残す。[実行のログ](../../helper.md#実行のログ)を参照。
+0.19.0 では PR・審査種別ごとに `logs/latest/` を照合する。送信前に最新の試行への参照を置き、参照のない旧形式では応答 ID のある試行をたどる。`review_basis` があるときは応答後に送信・確認を示すハッシュへ更新し、確認できた審査の根拠を `logs/verified/` に残す。[実行のログ](../../helper.md#実行のログ)を参照。
 
 | `stage` | この試行で確認できたこと |
 | --- | --- |

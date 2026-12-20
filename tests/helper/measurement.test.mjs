@@ -65,6 +65,25 @@ const v2 = "V1=not_checked,V2=passed";
 const ask = (request_id, action = "login") => checkRequest("V1=not_checked,V2=not_checked", { request_id }) + "\nV1: " + action;
 const answer = (request_id, checks, verified_sha = HEAD) => userResult("verification", { request_id, checks, verified_sha });
 
+for (const linked of [false, true]) {
+  test(`a split replay of required checks preserves the approval from before the wait (linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const { add, read } = world;
+    add(ask(REQ));
+    const original = add(answer(REQ, both));
+    const { before, id } = await report(world);
+    add(ask(WF2));
+    add(answer(WF2, v1));
+    assert.deepEqual(view(await read()), ["user", false, [], [id]]);
+    add(answer(WF2, v2));
+    const same = await read();
+    assert.deepEqual(sources(same, WF2), [original.id, original.id]);
+    assert.deepEqual(view(same), view(before));
+    add(answer(WF2, v2, OLD));
+    assert.deepEqual(view(await read()), ["review", false, [], [id]]);
+  });
+}
+
 async function read(posts) {
   const data = snapshot(posts);
   const status = computeStatus(data);

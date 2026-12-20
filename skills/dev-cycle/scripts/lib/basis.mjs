@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { commentNumber, hadAttempt, latestPath, latestProof, missingDeliveries } from "./delivery.mjs";
-import { parseStatusList } from "./markers.mjs";
+import { approvesOrResolves, parseStatusList } from "./markers.mjs";
 import { displacedAnswers, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -41,7 +41,8 @@ function discussion({ status, snapshot }) {
 async function reviewChanges({ status, snapshot }, home) {
   // A later, now untrusted answer cannot authorize anything. It can
   // displace an older result and let a new request use a distinct ID.
-  const { displaced, footers, events, unverified, questions: { waits, changedChecks } } = readRecords(snapshot);
+  const { displaced, footers, events, unverified, questions } = readRecords(snapshot);
+  const { waits, replays, changedChecks } = questions;
   const prior = [];
   const later = new Set();
   const seen = new Set();
@@ -52,7 +53,8 @@ async function reviewChanges({ status, snapshot }, home) {
   // review cover a decision made after it, even when there is no Issue.
   const pending = new Set();
   const decisions = new Set(changedChecks);
-  const failures = new Set();
+  // Losing the original request cannot undo a reported failure.
+  const failures = new Set(questions.failures);
   const resolutions = new Set();
   for (const item of status.user_requests) {
     for (const check of item.verified) if (check.result === "failed") failures.add(check.result_event);
@@ -72,7 +74,9 @@ async function reviewChanges({ status, snapshot }, home) {
     // A finding can have disappeared from the latest verdict after an
     // intermediate resolution. Recheck earlier resolutions as well.
     if (failures.has(event.id)) for (const id of resolutions) superseded.add(id);
-    if (waits.has(event.id) || decisions.has(event.id)) {
+    // A completed replay can preserve a review made before the wait.
+    // The pending set still rejects every verdict made during it.
+    if ((waits.has(event.id) && !replays.has(event.id)) || decisions.has(event.id)) {
       for (const source of previous.values()) {
         if (source.resolves) superseded.add(source.id);
       }
@@ -98,13 +102,12 @@ async function reviewChanges({ status, snapshot }, home) {
       // A different code review already retired its predecessor's check.
       // Its verified handoff remains part of that earlier history.
       if (kind === "code") previous.delete("consistency");
-      const { decision, finding_statuses } = markers[0].data;
-      const resolves = decision === "approved" || parseStatusList(finding_statuses).some((item) => item.status === "resolved");
+      const resolves = approvesOrResolves(markers[0].data);
       if (resolves) resolutions.add(event.id);
       previous.set(kind, { id: event.id, resolves });
       later.delete(kind);
-      // Linked receipts already bind every measurement in the terms. For
-      // unlinked reviews check each post, regardless of earlier approvals.
+      // A review basis binds every measurement in the terms. Without
+      // one, check each post regardless of earlier approvals.
       const missing = !basis && disputedChecks.some((check) =>
         !measurements?.some((ref) => ref.id === check.result_event && ref.check === check.check));
       if (lostEvidence || missing) superseded.add(event.id);
@@ -171,10 +174,9 @@ async function conditions(read, readIssue, prior) {
     if (reasons.length) blocked.push({ kind, number, reasons, events });
   }
   collectStops(read, badLink || (links.length && !status.pr_trust.trusted));
-  // A decision on the PR itself needs the same snapshot as one on an
-  // Issue. An earlier answer may become current again after a deletion.
-  const decisions = status.user_requests.some((q) => q.required && ["answered", "withdrawn"].includes(q.state) &&
-    !["verification", "operation"].includes(q.answer_kind));
+  // A required answer on the PR needs the same snapshot as one on an
+  // Issue. An earlier measurement can become current again after deletion.
+  const decisions = status.user_requests.some((q) => q.required && ["answered", "withdrawn"].includes(q.state));
   if (!links.length && !badLink && !decisions) {
     if (blocked.length) status.blocked_targets = blocked;
     return;
@@ -236,7 +238,7 @@ function hasEarlierReview(snapshot) {
   return displacedAnswers(snapshot).size > 0;
 }
 
-export async function noteAttempt(home, snapshot, kind, body) {
+export async function noteAttempt(home, snapshot, kind, body, reference = pending(body)) {
   try {
     await mkdir(join(home, "logs", "latest"), { recursive: true });
     if (kind === "code" && !hasEarlierReview(snapshot)) {
@@ -247,7 +249,7 @@ export async function noteAttempt(home, snapshot, kind, body) {
         if (error.code !== "EEXIST") throw error;
       }
     }
-    await writeFile(latestPath(home, snapshot, kind), pending(body), { mode: 0o600 });
+    await writeFile(latestPath(home, snapshot, kind), reference, { mode: 0o600 });
     return true;
   } catch {
     return false;

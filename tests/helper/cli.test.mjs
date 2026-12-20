@@ -9,6 +9,7 @@ import { main, PROJECT_CHAT_SCHEMA, projectChat, status } from "../../skills/dev
 import { isRevision, noteAsking, readProjectChat, readProjectChatId, RegistryError, removeProjectChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { parseTarget, UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
 import { BASE, BASE2, HEAD, MERGE_BASE, NEWER, OLD, WF2, cleanup, consistency, review } from "./fixtures.mjs";
+import { history } from "./review-history.mjs";
 
 const REPO = "repos/example/project";
 const user = (login, type = "User") => ({ login, type });
@@ -116,10 +117,13 @@ test("accepts the documented target forms and rejects others", () => {
   }
 });
 
-test("reads the records and reports the state", async () => {
-  const gh = fakeGh(routes([comment(1, review("approved"))]));
+test("reports an outside approval but waits for a verified review", async () => {
+  const gh = fakeGh(routes([comment(1, review("approved") + "\n\nReviewer: Codex (model unknown)")]));
   const result = await run(gh);
-  assert.equal(result.state, "approved_waiting_cleanup");
+  assert.equal(result.review.latest.decision, "approved");
+  assert.deepEqual(result.review.unverified_answers, ["issue_comment:1"]);
+  assert.equal(result.state, "waiting_review");
+  assert.deepEqual(result.state_reasons, ["review_basis_unverified"]);
   assert.equal(result.target.repository, "example/project");
   assert.equal(result.target.base_sha, BASE);
   assert.equal(result.project_chat.registered, false);
@@ -150,9 +154,12 @@ test("an edited comment is found through the edit lookup, and through timestamps
   const changed = comment(1, review("approved"), { updated_at: "2026-03-01T00:00:00Z" });
   const fallback = await run(fakeGh(routes([changed]), { graphql: "down" }));
   assert.equal(fallback.state, "waiting_review");
+  assert.deepEqual(fallback.events[0].reasons, ["edited"]);
   assert.ok(fallback.diagnostics.some((item) => item.problem === "edit_status_from_rest_timestamps"));
   const untouched = await run(fakeGh(routes([comment(1, review("approved"))]), { graphql: "down" }));
-  assert.equal(untouched.state, "approved_waiting_cleanup");
+  assert.equal(untouched.events[0].trusted, true);
+  assert.equal(untouched.review.latest.event, "issue_comment:1");
+  assert.equal(untouched.state, "waiting_review");
 });
 
 test("an author who is not a collaborator, or whose permission cannot be read, is not trusted", async () => {
@@ -173,9 +180,9 @@ test("checks that a cleanup commit is still in the history of the head", async (
     comment(3, review("approved", "none", { workflow_id: WF2 })),
   ];
   const inHistory = await run(fakeGh(routes(comments, { [`${REPO}/compare/${NEWER}...${HEAD}`]: { status: "ahead" } })));
-  assert.equal(inHistory.state, "waiting_consistency");
+  assert.equal(inHistory.cleanup.done, true);
   const rewritten = await run(fakeGh(routes(comments, { [`${REPO}/compare/${NEWER}...${HEAD}`]: { status: "diverged" } })));
-  assert.equal(rewritten.state, "approved_waiting_cleanup");
+  assert.equal(rewritten.cleanup.done, false);
   assert.equal(rewritten.cleanup.reason, "not_in_current_history");
   const unknown = await run(fakeGh(routes(comments)));
   assert.equal(unknown.cleanup.reason, "history_unverified");
@@ -185,10 +192,16 @@ const settled = [comment(1, review("approved")), comment(2, cleanup("clean")), c
 const branch = `${REPO}/branches/release%2F1.x`;
 const tip = (sha) => ({ commit: { sha } });
 
-test("a base branch that moves during the read is not answered with the older base", async () => {
-  assert.equal((await run(fakeGh(routes(settled)))).state, "ready");
+test("a base branch that moves during the read is not answered with the older base", async (t) => {
+  const { home, post, add, comments } = await history(t);
+  await post("code", review("approved"));
+  add(cleanup("clean"));
+  await post("consistency", consistency("approved"));
+  const posts = comments.map(({ rest_id, body, created_at }) => comment(rest_id, body, { created_at, updated_at: created_at }));
+  const read = (extra) => status(fakeGh(routes(posts, extra)), { target: parseTarget("7") }, { projectChat: noChat, home });
+  assert.equal((await read()).state, "ready");
   // The first read of the branch sees the older tip; every later read sees the new one.
-  const result = await run(fakeGh(routes(settled, { [branch]: (count) => tip(count === 1 ? BASE : BASE2) })));
+  const result = await read({ [branch]: (count) => tip(count === 1 ? BASE : BASE2) });
   assert.equal(result.state, "waiting_consistency");
   assert.deepEqual(result.state_reasons, ["base_advanced"]);
   assert.equal(result.target.base_sha, BASE2);
@@ -252,7 +265,7 @@ test("the file list is complete only when it has as many entries as the pull req
   // GitHub stops listing at 3,000 files; the 3,001st could be code.
   const capped = await run(fakeGh(table(3000, 3001)));
   assert.equal(capped.cleanup.exempt, null);
-  assert.equal(capped.state, "approved_waiting_cleanup");
+  assert.equal(capped.cleanup.done, false);
   const unknown = table(2, 2);
   delete unknown[`${REPO}/pulls/7`].changed_files;
   assert.equal((await run(fakeGh(unknown))).cleanup.exempt, null);

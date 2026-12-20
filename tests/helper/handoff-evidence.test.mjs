@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
@@ -11,6 +12,54 @@ const reply = (id) => followup("not_applied", id + "=not_applied", { reviewed_he
 const source = (id, event) => ({ id, event: event.id, workflow_id: WF });
 const view = (s) => [s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated];
 const held = (s, report, next = "review") => assert.deepEqual(view(s), [next, false, [], [report]]);
+
+test("losing the sources of a receipt cannot hide a failed measurement", async (t) => {
+  const h = await history(t);
+  const answer = ask(h, "none");
+  answer("V1=failed");
+  const passed = answer("V1=passed");
+  h.add("Please review.");
+  const id = await report(h);
+  const root = join(h.home, "logs", "records");
+  for (const request of await readdir(root)) {
+    const dir = join(root, request);
+    const path = join(dir, (await readdir(dir))[0]);
+    const row = JSON.parse(await readFile(path, "utf8"));
+    delete row.references_used;
+    await writeFile(path, JSON.stringify(row));
+  }
+  h.comments.splice(h.comments.indexOf(passed), 1);
+  held(await h.read(), id);
+});
+
+test("an external verdict is a signal, not independent evidence of resolution", async (t) => {
+  const { add, read } = await history(t);
+  const found = add(review("changes_requested", "F1=open"));
+  add(reply("F1"));
+  add(review("approved", "F1=resolved"));
+  add(cleanup("clean"));
+  add(consistency("approved"));
+  const s = await read();
+  assert.equal(s.next, "review");
+  assert.ok(s.request.code.carried.some((item) => item.id === "F1" && item.event === found.id));
+  assert.equal(s.consistency.valid, false);
+});
+
+test("a new failure before launch displaces a required success even when the latest comment stays", () => lab(async (context) => {
+  const { world, gh } = context;
+  const fields = { head_sha: world.head, verified_sha: world.head };
+  world.comment(checkRequest("V1=not_checked", { head_sha: world.head }));
+  world.comment(userResult("verification", { ...fields, checks: "V1=failed" }));
+  const passed = world.comment(userResult("verification", { ...fields, checks: "V1=passed" }));
+  world.comment("Please review.");
+  const { review_basis, responds_to } = (await context.status()).request;
+  const file = await context.request("code", { responds_to, ...(review_basis ? { review_basis } : {}) });
+  world.comments.splice(world.comments.indexOf(passed), 1);
+  await context.answers();
+  const result = await context.run(file);
+  assert.deepEqual([result.reason, result.stage, (await context.calls()).length, gh.posted.length],
+    ["review_basis_changed", "before_review", 0, 0]);
+}));
 
 async function report({ add, post, read }, findings = "none") {
   await post("code", review("approved", findings));
@@ -136,14 +185,20 @@ for (const linked of [false, true]) {
     const first = await post("code", review("changes_requested", "F1=open"));
     add(reply("F1"));
     const answer = ask(world, "F1");
+    const request = world.comments.at(-1);
+    add("Thanks."); // Keep the review's responds_to intact when the request is edited.
     const second = await post("code", review("changes_requested", "F1=resolved,F2=open"));
     add(reply("F2"));
     const id = await report(world, "F2=resolved");
-    answer("V1=failed");
-    for (const dir of [home, join(home, "empty")]) {
-      const s = await read(dir);
-      held(s, id);
-      assert.deepEqual(s.request.code.carried, [source("F1", first.event), source("F2", second.event)]);
+    const failure = answer("V1=failed");
+    for (const edited of [false, true]) {
+      request.edited = edited;
+      for (const dir of [home, join(home, "empty")]) {
+        const s = await read(dir);
+        held(s, id);
+        if (edited) assert.ok(s.diagnostics.some((d) => d.event === failure.id && d.failed?.[0].check === "V1"));
+        assert.deepEqual(s.request.code.carried, [source("F1", first.event), source("F2", second.event)]);
+      }
     }
   });
 }

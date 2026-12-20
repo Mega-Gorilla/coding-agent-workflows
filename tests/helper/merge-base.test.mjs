@@ -125,7 +125,7 @@ test("a base branch that moves on without changing the merge base keeps the appr
     assert.equal((await review(context)).result, "posted");
     settle(context);
     const now = await context.status();
-    context.world.comment(`${marker("consistency-review", { workflow_id: now.request.consistency.workflow_id, decision: "approved", head_sha: context.world.head, base_sha: B, finding_statuses: "none" })}\n`);
+    await context.approve(now.request.consistency.workflow_id, "consistency");
     assert.equal((await context.status()).state, "ready");
 
     // The base branch gets a commit of its own, apart from H. The merge base
@@ -172,7 +172,8 @@ test("a merge base that changes during a review, or before a run is repeated, do
     const repeated = await context.run(file);
     assert.deepEqual([repeated.result, repeated.comment.id], ["duplicate", late.comment.id]);
     assert.equal(context.gh.posted.length, 1);
-    assert.equal((await context.status()).state, "approved_waiting_cleanup");
+    // The stale post was delivered but never confirmed for use.
+    assert.equal((await context.status()).state, "waiting_review");
   });
 });
 

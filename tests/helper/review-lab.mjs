@@ -9,7 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readProjectChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
-import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
+import { beginDelivery } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
+import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { review } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
@@ -233,11 +235,26 @@ export async function lab(test) {
       review(through, { target: { number: 7 }, repository: null, kind, requestFile }, { home, tmpRoot, source, fetchFrom: origin.path, lock: { pollMs: 50 }, ...extra });
     // What `status` says, with the notes and the settings of this bridge home.
     const status = () => readStatus(gh, { target: { number: 7 }, repository: null }, { home, projectChat: (name) => readProjectChat(name, { home }), searchChoice: (name) => readSearchChoice(name, { home }) });
-    // The lines with which a review posted by hand names the whole diff its
-    // decision is for, as one through the helper does: without them, an
-    // approval does not count.
+    // Seed a confirmed review without a model turn. A hand-written approval
+    // alone cannot establish that a consistency check may start.
+    const approve = async (workflow_id = WORKFLOW, kind = "code") => {
+      const input = await readPullRequest(gh, { owner: "example", repo: "project", number: 7 }, { home });
+      const { target, request: fields } = input.status;
+      const { repository, number, head_sha, merge_base_sha, base_sha } = target;
+      const request = { repository, number, head_sha, kind, ...fields, ...fields[kind], ...(kind === "code" ? { merge_base_sha } : { base_sha }) };
+      const id = requestId(request);
+      const data = { workflow_id, head_sha: world.head, decision: "approved", finding_statuses: "none" };
+      const answer = kind === "code" ? scope() + marker("review", { ...data, origin_event_id: "none" })
+        : marker("consistency-review", { ...data, base_sha: world.base });
+      const body = answer + "\n" + requestIdLine(id) + "\n";
+      const sent = await beginDelivery(home, { ...input, request, id, body, now: () => new Date() });
+      const post = world.comment(body);
+      const { snapshot } = await readPullRequest(gh, { owner: "example", repo: "project", number: 7 }, { home });
+      await sent.readBack(snapshot.events.find((event) => event.rest_id === post.id));
+      return post;
+    };
     const scope = () => `### 確認した範囲\n\n- PR 全体の差分: ${world.mergeBaseOf(world.base, world.head)}..${world.head}\n\n`;
-    return await test({ directory, home, tmpRoot, codexHome, origin, world, gh, source, state, setState, calls, request, answers, run, status, scope });
+    return await test({ directory, home, tmpRoot, codexHome, origin, world, gh, source, state, setState, calls, request, answers, run, status, scope, approve });
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }

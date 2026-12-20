@@ -280,7 +280,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
     // The delimiters may be gone. Unquoted review fields before an intact
     // request footer can reserve the ID, never supply a verdict.
     const remainder = !decides && event.edited === true && footer.id ? withoutFences(footer.body) : "";
-    const fragment = /^decision:/m.test(remainder) && /^finding_statuses:/m.test(remainder);
+    const fragment = /^(?:decision|head_sha):/m.test(remainder) && /^finding_statuses:/m.test(remainder);
     if ((decides || fragment) && reasons.length > 0) {
       const { id } = footer;
       if (id !== null && !answered.has(id)) {
@@ -341,13 +341,24 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           if (marker.type === "review") record.reviewedFrom = reviewedFrom;
           if (posted) record.carried = footer.carried;
           if (decides) {
+            // An older receipt may cite only the last of several replies.
+            // Check each resolution of the preceding review's open items
+            // even if no trace of a deleted reply remains on GitHub.
+            const prior = lastReview.get(marker.data.workflow_id);
+            const previous = marker.type === "review" ? before.previous_review : before.previous_check;
+            if (replies && prior?.event?.id === previous) {
+              const resolved = new Set(parseStatusList(marker.data.finding_statuses).filter((f) => f.status === "resolved").map((f) => f.id));
+              for (const { id, status } of parseStatusList(prior.data.finding_statuses)) {
+                if (status === "open" && resolved.has(id) && !replies.has(prior.answers.get(id))) lostEvidence = true;
+              }
+            }
             // Only a review that actually used each replacement can resolve
             // the findings without another round. Never undo a receipt loss.
             const lost = lostReplies.get(marker.data.workflow_id);
             if (lost && [...lost.values()].some((reply) => !reply || !replies?.has(reply.event.id) ||
                 reply.data.result_head_sha !== marker.data.head_sha)) lostEvidence = true;
             lostReplies.delete(marker.data.workflow_id);
-            lastReview.set(marker.data.workflow_id, record);
+            lastReview.set(marker.data.workflow_id, { ...record, answers: new Map() });
             if (basis.replies) repliesAt.set(event.id, basis.replies);
           }
           if (marker.type === "followup") {
@@ -355,9 +366,11 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             if (source?.event && source.data.head_sha === marker.data.reviewed_head_sha) {
               record.replyTo = source.event.id;
               const lost = lostReplies.get(marker.data.workflow_id);
-              if (lost && marker.data.status !== "blocked") {
+              if (marker.data.status !== "blocked") {
                 for (const { id, status } of parseStatusList(marker.data.finding_statuses)) {
-                  if (lost.has(id) && status !== "blocked") lost.set(id, record);
+                  if (status === "blocked") continue;
+                  source.answers.set(id, event.id);
+                  if (lost?.has(id)) lost.set(id, record);
                 }
               }
             }
@@ -956,6 +969,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   const failures = [];
   const optional = [];
   const waits = new Map();
+  const replays = new Set();
   // A reply accepted before a later collision remains attributable.
   const corrections = (target, since) => targets.get(target)?.filter(({ request, ambiguous, result }) =>
     (!ambiguous || result) && after(request, since)) ?? [];
@@ -1039,9 +1053,11 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     states.push(latest);
     if (outcome || !result) effective.push(outcome === result ? latest : { ...item, ...recordedAt(outcome, head) });
     else if (!required) optional.push(request.event.id);
+    // This wait was real, but every check reused a known measurement.
+    else if (state === "answered") replays.add(request.event.id);
   }
   const failedAfter = (event) => lastFailure && byTime(lastFailure.event, event) > 0;
-  return { states, effective, unresolved, missing, failures, optional, failedAfter, waits, changedChecks };
+  return { states, effective, unresolved, missing, failures, optional, failedAfter, waits, replays, changedChecks };
 }
 
 // Counts, per finding, how many times in a row the sequence "review keeps it

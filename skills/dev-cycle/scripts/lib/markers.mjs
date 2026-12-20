@@ -103,6 +103,10 @@ export function parseStatusList(value) {
   });
 }
 
+export function approvesOrResolves({ decision, finding_statuses }) {
+  return decision === "approved" || parseStatusList(finding_statuses).some((item) => item.status === "resolved");
+}
+
 const sha = matches(SHA, "a complete 40-character lowercase SHA");
 const uuid = matches(UUID, "a lowercase UUID");
 
@@ -485,8 +489,7 @@ const MARKER =/^<!-- coding-agent-([a-z][a-z-]*):v([0-9]+)[ \t]*\n([\s\S]*?)\n--
 // For a valid request, compare the instructions outside its marker, including
 // any fenced examples. withoutFences preserves line numbers, not offsets.
 export function requestText(body, plain) {
-  const lines = body.replace(/\r\n?/g, "\n").split("\n");
-  plain ??= withoutFences(lines.join("\n"));
+  const lines = body.split("\n");
   const [marker] = plain.matchAll(MARKER);
   lines.splice(plain.slice(0, marker.index).split("\n").length - 1, marker[0].split("\n").length);
   return lines.join("\n").trim();

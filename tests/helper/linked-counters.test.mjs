@@ -5,6 +5,7 @@ import { computeStatus, updateReviewCounters } from "../../skills/dev-cycle/scri
 import { carriedLine, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { BASE, checkRequest, cleanup, consistency, finalReport, followup, HEAD, MERGE_BASE, REQ, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
+import { history } from "./review-history.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
 test("editing a later review to reuse the approval's request ID cannot restore its resolution or report", async () => {
@@ -32,18 +33,23 @@ test("editing a later review to reuse the approval's request ID cannot restore i
   assert.deepEqual(held.request.code.carried, [{ id: "F1", event: "issue_comment:100", workflow_id: WORKFLOW }]);
 });
 
-test("only approvals after a required check can resolve a finding and support a report", async () => {
+test("only approvals after a required check can resolve a finding and support a report", async (t) => {
   const ask = checkRequest("V1=not_checked");
   const pass = userResult("verification", { checks: "V1=passed", verified_sha: HEAD });
   for (const [before, after] of [[[], [ask, pass]], [[ask], [pass]], [[ask, pass], []], [[ask, pass], [pass]]]) {
+    const { add, post, read } = await history(t);
+    add(review("changes_requested", "F1=open"));
+    add(followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }));
+    for (const body of before) add(body);
+    // During the wait only an outside reviewer can post an approval.
+    const approve = before.includes(ask) && !before.includes(pass) ? (_, body) => add(body) : post;
+    await approve("code", review("approved", "F1=resolved"));
+    add(cleanup("clean"));
+    await approve("consistency", consistency("approved"));
     const code = 102 + before.length;
-    const data = snapshot([
-      review("changes_requested", "F1=open"), followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD }),
-      ...before, review("approved", "F1=resolved"), cleanup("clean"), consistency("approved"),
-      finalReport({ review_event: `issue_comment:${code}`, consistency_event: `issue_comment:${code + 2}` }), ...after,
-    ]);
-    const status = computeStatus(data);
-    await checkLinkedIssues({ snapshot: data, status });
+    add(finalReport({ review_event: `issue_comment:${code}`, consistency_event: `issue_comment:${code + 2}` }));
+    for (const body of after) add(body);
+    const status = await read();
     const check = status.user_requests[0].verified[0];
     assert.deepEqual([check.result, check.verified_sha], ["passed", HEAD]);
     assert.deepEqual([status.next, status.review.findings[0].status, status.consistency.valid, status.final_reports.current],
@@ -62,23 +68,33 @@ function reissuedChecks(partial, during = []) {
   ];
 }
 
-test("reissuing a required check preserves the original wait across two resolutions", async () => {
+test("reissuing a required check preserves the original wait across two resolutions", async (t) => {
   const reply = (id) => followup("not_applied", `${id}=not_applied`, { reviewed_head_sha: HEAD });
-  const read = async (partial, findings) => {
-    const history = [review("changes_requested", "F1=open"), reply("F1"), ...reissuedChecks(partial, [
+  const read = async (partial, resolved = []) => {
+    const world = await history(t);
+    const prior = [review("changes_requested", "F1=open"), reply("F1"), ...reissuedChecks(partial, [
       review("changes_requested", "F1=resolved,F2=open"), reply("F2"), review("approved", "F2=resolved"),
     ])];
-    const code = 100 + history.length;
-    const data = snapshot(findings ? [...history, review("approved", findings), cleanup("clean"), consistency("approved"),
-      finalReport({ review_event: `issue_comment:${code}`, consistency_event: `issue_comment:${code + 2}` })] : history);
-    const status = computeStatus(data);
-    await checkLinkedIssues({ snapshot: data, status });
+    for (const body of prior) world.add(body);
+    if (resolved.length) {
+      const findings = resolved.map((id) => `${id}=resolved`).join(",");
+      const { carried } = (await world.read()).request.code;
+      const mapped = carried.filter(({ id }) => resolved.includes(id)).map(({ id, event }) => ({ id, event, from: id }));
+      await world.post("code", review("approved", findings, { workflow_id: WF2 }) + "\n" + carriedLine({ carried: mapped }).trimEnd());
+      world.add(cleanup("clean"));
+      const check = consistency("approved", { workflow_id: WF2 });
+      if (resolved.length === 2) await world.post("consistency", check);
+      else world.add(check);
+      const code = 100 + prior.length;
+      world.add(finalReport({ review_event: `issue_comment:${code}`, consistency_event: `issue_comment:${code + 2}` }));
+    }
+    const status = await world.read();
     return [status.next, status.request.code.carried.map(({ id }) => id), status.final_reports.current.length];
   };
   for (const partial of [false, true]) {
     assert.deepEqual(await read(partial), ["review", ["F1", "F2"], 0]);
-    assert.deepEqual(await read(partial, "F2=resolved"), ["review", ["F1"], 0]);
-    assert.deepEqual(await read(partial, "F1=resolved,F2=resolved"), ["final_confirmation", [], 1]);
+    assert.deepEqual(await read(partial, ["F2"]), ["review", ["F1"], 0]);
+    assert.deepEqual(await read(partial, ["F1", "F2"]), ["final_confirmation", [], 1]);
   }
 });
 
@@ -152,9 +168,15 @@ test("an unlinked review must carry a reopened finding from its original post un
     const decide = (decision, findings, workflow_id = WORKFLOW) =>
       world.comment(review(decision, findings, { workflow_id, head_sha: world.head }, { mergeBase: world.base }));
     const first = decide("changes_requested", "F1=open");
-    world.comment(followup("not_applied", "F1=not_applied", { reviewed_head_sha: world.head, result_head_sha: world.head }));
-    decide("approved", "F1=resolved");
-    assert.deepEqual((await status()).request.code.carried, []);
+    const reply = (id, workflow_id) => world.comment(followup("not_applied", `${id}=not_applied`,
+      { workflow_id, reviewed_head_sha: world.head, result_head_sha: world.head }));
+    const answer = reply("F1", WORKFLOW);
+    await answers("approved", { finding_statuses: "F1=resolved" });
+    const initial = await request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${answer.id}` });
+    assert.equal((await run(initial)).result, "posted");
+    const before = (await calls()).length;
+    const approved = await status();
+    assert.deepEqual([approved.next, approved.request.code.carried], ["cleanup", []]);
     const damaged = decide("changes_requested", "F2=open", "44444444-4444-4444-8444-444444444444");
     world.edited.add(damaged.node_id);
     const source = { id: "F1", event: `issue_comment:${first.id}`, workflow_id: WORKFLOW };
@@ -164,7 +186,7 @@ test("an unlinked review must carry a reopened finding from its original post un
     const fields = { responds_to: seen.request.responds_to, outside_decision: seen.request.outside_decision };
     const missing = await run(await request("code", fields));
     assert.deepEqual([missing.result, missing.reason, missing.stage], ["stale", "carried_findings_changed", "before_review"]);
-    assert.deepEqual([await calls(), gh.posted], [[], []]);
+    assert.deepEqual([(await calls()).length, gh.posted.length], [before, 1]);
 
     // The same number in another workflow cannot stand in for this source.
     decide("approved", "F1=resolved", "33333333-3333-4333-8333-333333333333");
@@ -173,15 +195,16 @@ test("an unlinked review must carry a reopened finding from its original post un
     const file = await request("code", { responds_to: later.request.responds_to, carried_findings: `F7=${source.event}/F1` });
     await answers("approved", { workflow_id: WF2 });
     const omitted = await run(file);
-    assert.deepEqual([omitted.result, omitted.reason, gh.posted.length], ["invalid_output", "open_finding_not_named", 0], omitted.detail);
+    assert.deepEqual([omitted.result, omitted.reason, gh.posted.length], ["invalid_output", "open_finding_not_named", 1], omitted.detail);
     await answers("changes_requested", { workflow_id: WF2, finding_statuses: "F7=open" });
     assert.equal((await run(file)).result, "posted");
     const fresh = await status();
     assert.deepEqual([fresh.request.code.carried, fresh.review.findings[0].unchanged_dispute_rounds], [[], 1]);
+    const last = reply("F7", WF2);
     await answers("approved", { workflow_id: WF2, finding_statuses: "F7=resolved" });
-    assert.equal((await run(await request("code", { workflow_id: WF2, responds_to: fresh.request.responds_to }))).result, "posted");
+    assert.equal((await run(await request("code", { workflow_id: WF2, responds_to: `issue_comment:${last.id}` }))).result, "posted");
     const resolved = await status();
-    assert.deepEqual([resolved.next, resolved.request.code.carried, gh.posted.length], ["cleanup", [], 2]);
+    assert.deepEqual([resolved.next, resolved.request.code.carried, gh.posted.length], ["cleanup", [], 3]);
   });
 });
 

@@ -39,8 +39,8 @@ function unlinked(context) {
     ? { code: 0, stdout: JSON.stringify({ user: { permissions: reviewer } }) } : context.gh(args, options);
   const read = async (home = context.home) => (await readPullRequest(through, { owner: "example", repo: "project", number: 7 }, { home })).status;
   const request = async (kind = "code") => {
-    const { responds_to, [kind]: { workflow_id } } = (await read()).request;
-    return context.request(kind, { responds_to, workflow_id });
+    const { responds_to, review_basis, [kind]: { workflow_id } } = (await read()).request;
+    return context.request(kind, { responds_to, workflow_id, ...(review_basis ? { review_basis } : {}) });
   };
   return { read, request, reviewer, run: (file, kind) => context.run(file, kind, { through }) };
 }
@@ -332,6 +332,10 @@ test("a changed requirement cannot validate an unlinked check that raced a manda
     stale(await run(check, "consistency"), "after_post");
     world.onPost = null;
     assert.equal((await read()).next, "user");
+    const wait = world.comments.pop();
+    const erased = await read();
+    assert.deepEqual([erased.next, erased.consistency.valid, erased.final_reports.current], ["consistency", false, []]);
+    world.comments.push(wait);
     world.comment(userResult("criteria_change", { ...fields, state: "withdrawn" }));
     const seen = await read();
     assert.deepEqual([seen.next, seen.consistency.valid, seen.final_reports.current], ["review", false, []]);

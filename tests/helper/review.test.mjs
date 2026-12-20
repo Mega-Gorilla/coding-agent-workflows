@@ -13,7 +13,7 @@ import { isChatId, isRevision, noteAsking, readProjectChat, readProjectChatId, r
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { carriedConflicts, idsInWorkflow, REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
-import { marker } from "./fixtures.mjs";
+import { followup as response, marker } from "./fixtures.mjs";
 import { lab, PROJECT_CHAT, REPOSITORY, sections, WORKFLOW } from "./review-lab.mjs";
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -78,6 +78,9 @@ const posted = async (context, result) =>
 
 const reviewRecord = (context, fields = {}) =>
   marker("review", { workflow_id: WORKFLOW, origin_event_id: "none", decision: "approved", head_sha: context.world.head, finding_statuses: "none", ...fields });
+const appliedF1 = ({ world, origin }, reviewed = origin.previous) => world.comment(response("applied", "F1=applied", {
+  reviewed_head_sha: reviewed, result_head_sha: world.head,
+}));
 
 test("posts the first code review once, from a new temporary chat", async () => {
   await lab(async (context) => {
@@ -228,7 +231,7 @@ test("a review that became outdated while it was being posted is not counted for
 
   // Isolate a base advance from the missing delivery above.
   await lab(async (context) => {
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     const file = await context.request("consistency");
     await context.answers("approved", {}, "consistency-review");
     const base = await context.origin.commit("main", "other.js", "export const other = 1;\n");
@@ -254,7 +257,8 @@ test("a consistency check is not counted once the head or the base branch moves,
       for (const [stage, started, posted] of [["before_review", 0, 0], ["after_review", 1, 0], ["after_post", 1, 1]]) {
         context.world.comments.length = 0;
         Object.assign(context.world, { head, base });
-        context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+        context.world.comment("今回の確認");
+        await context.approve();
         const cleaned = context.world.comment(`${cleanRecord(context)}\n`);
         const file = await context.request("consistency", { responds_to: `issue_comment:${cleaned.id}` });
         await context.answers("approved", {}, "consistency-review");
@@ -300,7 +304,7 @@ test("a review that continues a workflow must carry its id, and a new one must n
   await lab(async (context) => {
     // An earlier review of the previous head asked for changes.
     context.world.comment(`${reviewRecord(context, { decision: "changes_requested", head_sha: context.origin.previous, finding_statuses: "F1=open" })}\n`);
-    const followup = context.world.comment("修正しました。\n");
+    const followup = appliedF1(context);
     const fields = { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` };
     const file = await context.request("code", fields);
 
@@ -473,7 +477,7 @@ test("a later review starts fresh, carries F1 and requires the complete PR diff"
     const chatId = (await context.state()).chats.at(-1);
 
     context.world.head = context.origin.head;
-    const followup = context.world.comment("修正しました。\n");
+    const followup = appliedF1(context);
     const fields = { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` };
     const file = await context.request("code", fields);
     await context.answers("approved", { finding_statuses: "F1=resolved" });
@@ -508,7 +512,7 @@ test("a re-review of a head that was already reviewed reads the whole diff, not 
     await context.answers("changes_requested");
     assert.equal((await context.run(await context.request())).result, "posted");
     context.world.head = context.origin.head;
-    const followup = context.world.comment("修正しました。\n");
+    const followup = appliedF1(context);
     await context.answers("commented", { finding_statuses: "F1=resolved" });
     const second = await context.run(await context.request("code", { workflow_id: WORKFLOW, responds_to: `issue_comment:${followup.id}` }));
     assert.deepEqual([second.result, second.chat, second.diff.required], ["posted", "new", "full"]);
@@ -634,13 +638,15 @@ for (const kind of ["code", "consistency"]) {
   test(`a decision posted from outside while a ${kind} review is on its way makes the answer stale`, async () => {
     await lab(async (context) => {
       const own = kind === "code" ? "review" : "consistency-review";
-      const start = () => {
+      // Keep this series within one hour of the mock comment clock.
+      context.world.nextId = 0;
+      const start = async () => {
         context.world.comments.length = 0;
         // Separate the code requests even when a previous race posted
         // an answer and the mock history has since been cleared.
-        if (kind === "code") context.world.comment("今回の確認");
+        context.world.comment("今回の確認");
         if (kind === "consistency") {
-          context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+          await context.approve();
           context.world.comment(`${marker("cleanup", { status: "clean", before_head_sha: context.world.head, after_head_sha: context.world.head, cleanup_items: "none" })}\n`);
         }
       };
@@ -672,7 +678,7 @@ for (const kind of ["code", "consistency"]) {
             continue;
           }
           const what = `${type} ${decision} ${workflow === WORKFLOW ? "same" : "other"} workflow, time ${when}`;
-          start();
+          await start();
           const file = await request();
           const already = context.gh.posted.length;
           let outside;
@@ -685,7 +691,8 @@ for (const kind of ["code", "consistency"]) {
           // Read again as after an interruption. What the decision from
           // outside found is not lost, and nothing is ready.
           const seen = await context.status();
-          assert.equal(seen.unexpected_decisions.includes(`issue_comment:${outside.id}`), posts > 0, what);
+          // A consistency run always follows a confirmed helper review.
+          assert.equal(seen.unexpected_decisions.includes(`issue_comment:${outside.id}`), kind === "consistency" || posts > 0, what);
           if (decision === "changes_requested") {
             // (A consistency check counts only once the code is approved.)
             assert.equal(seen.state, kind === "code" && type === "consistency-review" && when < 3 ? "waiting_review" : "waiting_fix", what);
@@ -782,21 +789,21 @@ test("loss of local records preserves findings and requires fresh evidence befor
       assert.deepEqual([told, isRevision(revision)], [{ registered: false }, true]);
       return seen;
     };
-    const step = async (kind, decision, fields = {}) => {
+    const reviewCode = async (decision, fields = {}) => {
       const seen = await resetHome();
-      const file = await context.request(kind, { workflow_id: seen.request[kind].workflow_id, responds_to: seen.request.responds_to });
-      await context.answers(decision, fields, kind === "code" ? "review" : "consistency-review");
-      return [seen.next, await context.run(file, kind)];
+      const file = await context.request("code", { workflow_id: seen.request.code.workflow_id, responds_to: seen.request.responds_to });
+      await context.answers(decision, fields);
+      return [seen.next, await context.run(file)];
     };
 
-    const [first, found] = await step("code", "changes_requested");
+    const [first, found] = await reviewCode("changes_requested");
     assert.deepEqual([first, found.result], ["review", "posted"]);
     const reviewed = context.world.head;
     context.world.head = await context.origin.commit("feature", "fix.js", "export const fix = 1;\n");
     context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "applied", reviewed_head_sha: reviewed, result_head_sha: context.world.head, finding_statuses: "F1=applied" })}\n`);
 
     // The same workflow goes on in a new chat, which reads the whole diff.
-    const [second, approved] = await step("code", "approved", { finding_statuses: "F1=resolved" });
+    const [second, approved] = await reviewCode("approved", { finding_statuses: "F1=resolved" });
     assert.deepEqual([second, approved.result, approved.chat, approved.diff.required, approved.workflow_id], ["review", "posted", "new", "full", WORKFLOW]);
     assert.ok((await starts(context)).at(-1).input.includes(join("diff", "full-001-of-")));
     assert.equal((await context.status()).next, "cleanup");
@@ -929,7 +936,7 @@ test("an answer that names its own chat is neither posted nor registered, and it
 
     // The first consistency check, in a project chat it starts.
     await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
     await context.setState({ answer: `## 整合性の確認\n\n{CHAT_ID} で確かめました。\n\n${record}\n` });
     const check = await context.run(await context.request("consistency"), "consistency");
@@ -958,7 +965,7 @@ test("an answer that names its own chat is unsafe also when its record is malfor
     await hides(code, (await context.state()).chats.at(-1));
 
     // A consistency check, in the registered project chat it resumes.
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
     await context.setState({ answer: `## 整合性の確認\n\n${malformed(record)}\n` });
     const resumed = await context.run(await context.request("consistency"), "consistency");
@@ -991,7 +998,7 @@ test("an answer that names its own chat right after other digits of its shape is
     await hides(code, (await context.state()).chats.at(-1));
 
     await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     const record = marker("consistency-review", { workflow_id: WORKFLOW, decision: "approved", head_sha: context.world.head, base_sha: context.world.base, finding_statuses: "none" });
     await context.setState({ answer: answer(record) });
     const check = await context.run(await context.request("consistency"), "consistency");
@@ -1034,7 +1041,7 @@ test("an answer in a workflow that leaves out a finding still open there is not 
 
 test("a consistency check that approves with a finding still open, or leaves out one, is not posted", async () => {
   await lab(async (context) => {
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     const answer = (decision, findings) => `## 整合性の確認\n\n${sections("consistency-review")}${marker("consistency-review", { workflow_id: WORKFLOW, decision, head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings })}\n`;
     await context.setState({ answer: answer("approved", "F1=open") });
     const open = await context.run(await context.request("consistency"), "consistency");
@@ -1127,7 +1134,7 @@ test("a request that gives a carried finding an ID its workflow uses is not run,
     const other = "55555555-5555-4555-8555-555555555555";
     const check = (workflow, decision, findings) => marker("consistency-review", { workflow_id: workflow, decision, head_sha: context.world.head, base_sha: context.world.base, finding_statuses: findings });
     const answered = (workflow) => marker("followup", { workflow_id: workflow, origin_event_id: "none", status: "not_applied", reviewed_head_sha: context.world.head, result_head_sha: context.world.head, finding_statuses: "F1=not_applied" });
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     // A check in another workflow raised F1, and an approval in this one
     // passed over it. A later check here raised another F1. Both were
     // answered.
@@ -1169,7 +1176,7 @@ test("a consistency check carries the open findings of an earlier one in another
     const raised = context.world.comment(`${marker("consistency-review", { workflow_id: WORKFLOW, decision: "changes_requested", head_sha: context.origin.previous, base_sha: context.world.base, finding_statuses: "F1=open,F2=open" })}\n`);
     context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "partially_applied", reviewed_head_sha: context.origin.previous, result_head_sha: context.world.head, finding_statuses: "F1=applied,F2=not_applied" })}\n`);
     // The fix went back to a code review, and a new workflow approved it.
-    context.world.comment(`${context.scope()}${reviewRecord(context, { workflow_id: next })}\n`);
+    await context.approve(next);
     const now = await context.status();
     const from = `issue_comment:${raised.id}`;
     assert.deepEqual(now.request.consistency, { workflow_id: next, previous_review: from, carried: [{ event: from, id: "F1", workflow_id: WORKFLOW }, { event: from, id: "F2", workflow_id: WORKFLOW }] });
@@ -1200,7 +1207,7 @@ test("a consistency check carries the open findings of an earlier one in another
 test("a consistency check that starts no model says that no project chat was started", async () => {
   await lab(async (context) => {
     await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     await context.setState({ ...(await context.state()), behavior: { on: ["apps"] } });
     const before = (await context.state()).chats;
     const result = await context.run(await context.request("consistency"), "consistency");
@@ -1377,7 +1384,7 @@ test("without a registered project chat, a merge that skipped the check starts n
 test("an entry of the project chat that is not understood stops every kind of review and is not replaced", async () => {
   for (const entry of [{ chat_id: "not-a-chat" }, {}, null, "text"]) {
     await lab(async (context) => {
-      context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+      await context.approve();
       const text = JSON.stringify({ version: 1, repositories: { [REPOSITORY]: entry } });
       await writeFile(join(context.home, "project-chats.json"), text);
       for (const kind of ["code", "consistency"]) {
@@ -1398,7 +1405,7 @@ test("a consistency check goes to the project chat and is tied to the head and t
     const early = await context.run(await context.request("consistency"), "consistency");
     assert.deepEqual([early.result, early.reason], ["stale", "head_not_approved"]);
 
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     const file = await context.request("consistency");
     await context.answers("approved", {}, "consistency-review");
     const result = await context.run(file, "consistency");
@@ -1502,7 +1509,7 @@ test("Codex is started with the search setting, and told it, on each new review"
 
 test("a project chat that goes away just before it is asked is replaced only by a new chat whose answer passes", async () => {
   await lab(async (context) => {
-    context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+    await context.approve();
     // Codex loses the registered chat when it is asked.
     const run = async (command, args, options) => {
       if (args.includes("resume")) {
@@ -1610,7 +1617,7 @@ test("a restored legacy PR note prevents reuse of a registered project chat", as
     const before = await readProjectChatId(REPOSITORY, { home });
     const legacy = { repository: "example/other", number: 8, chat_id: PROJECT_CHAT.toUpperCase() };
     await writeFile(join(home, "pr-chats.json"), JSON.stringify({ version: 1, pull_requests: { "example/other#8": legacy } }));
-    context.world.comment(context.scope() + reviewRecord(context) + "\n");
+    await context.approve();
     await context.answers("approved", {}, "consistency-review");
     const check = await context.run(await context.request("consistency"), "consistency");
     const closed = await afterMerge(context);
@@ -1639,7 +1646,7 @@ test("no kind of review is started when the project chat cannot be asked", async
   ];
   for (const [reason, lose, mend] of cases) {
     await lab(async (context) => {
-      context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+      await context.approve();
       const files = { code: await context.request(), consistency: await context.request("consistency") };
       await lose(context);
       const { revision } = await readProjectChatId(REPOSITORY, { home: context.home });
@@ -1668,7 +1675,7 @@ test("no kind of review is started when the project chat cannot be asked", async
 test("a project chat that may not be asked again stops every kind of review, also when Codex no longer has it", async () => {
   for (const [reason, giveUp] of [["chat_saw_outside_tool", stopChat], ["chat_unsettled", noteAsking]]) {
     await lab(async (context) => {
-      context.world.comment(`${context.scope()}${reviewRecord(context)}\n`);
+      await context.approve();
       const files = { code: await context.request(), consistency: await context.request("consistency") };
       await giveUp(PROJECT_CHAT, { home: context.home });
       await context.setState({ ...(await context.state()), chats: (await context.state()).chats.filter((id) => id !== PROJECT_CHAT) });
@@ -1819,7 +1826,7 @@ test("a code review is posted only when the answer names the diff it was asked t
 
     // On a re-review the step alone is a wrong range.
     context.world.head = context.origin.head;
-    context.world.comment("修正しました。\n");
+    appliedF1(context);
     const file = await context.request("code", await nextCode(context));
     const since = `${context.origin.previous}..${context.origin.head}`;
     const right = `- 読んだ差分: ${context.origin.base}..${context.origin.head}`;
@@ -1896,7 +1903,7 @@ test("the current full diff is independent of a missing or rewritten earlier hea
     // The branch is rewritten: the head reviewed last is not in its history.
     context.origin.git("branch", "-q", "rewritten", context.origin.base);
     context.world.head = await context.origin.commit("rewritten", "app.js", "export const one = 1;\nexport const three = 3;\n");
-    context.world.comment("履歴を書き換えました。\n");
+    appliedF1(context, context.origin.head);
     await context.answers("approved", { finding_statuses: "F1=resolved" });
     const rewritten = await context.run(await context.request("code", await nextCode(context)));
     assert.deepEqual([rewritten.result, rewritten.chat, rewritten.diff], ["posted", "new", firstDiff(context, { files: 1 })]);
@@ -1905,6 +1912,7 @@ test("the current full diff is independent of a missing or rewritten earlier hea
     // A review of a commit that cannot be had any more.
     const gone = "f".repeat(40);
     context.world.comment(`### 確認した範囲\n\n- PR 全体の差分: ${context.origin.base}..${gone}\n\n${reviewRecord(context, { head_sha: gone, decision: "changes_requested", finding_statuses: "F1=open" })}\n`);
+    appliedF1(context, gone);
     await context.answers("approved", { finding_statuses: "F1=resolved" });
     const lost = await context.run(await context.request("code", await nextCode(context)));
     assert.deepEqual([lost.result, lost.diff], ["posted", firstDiff(context, { files: 1 })]);

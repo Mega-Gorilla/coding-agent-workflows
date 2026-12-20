@@ -61,16 +61,22 @@ for (const withIssue of [false, true]) {
   test(`the review must cite the replacement reply, linked=${withIssue}`, async (t) => {
     // This fixture records only the most recent follow-up. Even though
     // both are visible, the receipt cannot prove that F1 was reconsidered.
-    const { add, post, read } = await history(t, withIssue);
+    const { add, post, read, comments } = await history(t, withIssue);
     await post("code", review("changes_requested", "F1=open,F2=open"));
     const reply = (id) => add(followup("not_applied", id + "=not_applied", { reviewed_head_sha: HEAD }));
-    reply("F1").edited = true;
-    reply("F1");
+    const edited = reply("F1");
+    edited.edited = true;
+    const replacement = reply("F1");
     reply("F2");
     await post("code", review("approved", "F1=resolved,F2=resolved"));
-    const s = await read();
-    assert.equal(s.next, "review");
-    assert.ok(s.request.code.carried.some((item) => item.id === "F1" && item.event === source("F1").event));
+    // Removing the edited post, then the uncited reply itself, cannot
+    // turn the F2-only receipt into proof for F1.
+    for (const removed of [null, edited, replacement]) {
+      if (removed) comments.splice(comments.indexOf(removed), 1);
+      const s = await read();
+      assert.equal(s.next, "review");
+      assert.ok(s.request.code.carried.some((item) => item.id === "F1" && item.event === source("F1").event));
+    }
   });
 
   scenario("F50 split replies", async ({ world, open, report, read }) => {

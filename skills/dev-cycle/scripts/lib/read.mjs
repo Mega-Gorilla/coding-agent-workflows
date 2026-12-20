@@ -4,7 +4,7 @@
 
 import { api, apiList } from "./gh.mjs";
 import { checkLinkedIssues } from "./basis.mjs";
-import { checkDeliveries } from "./delivery.mjs";
+import { checkDeliveries, pendingDeliveries } from "./delivery.mjs";
 import { bridgeHome } from "./registry.mjs";
 import { ChangedWhileReadingError, collectAncestry, collectIssueSnapshot, collectSnapshot, collectVersion, issueFields, sameVersion } from "./snapshot.mjs";
 import { computeIssueStatus, computeStatus, parsePosts, readRecords } from "./status.mjs";
@@ -29,6 +29,21 @@ export async function readPullRequest(gh, fixed, { projectChat = { registered: f
     // The pull request is already fixed. Its linked Issues supply the
     // requirements and decisions, so no candidate lookup is needed.
     await checkLinkedIssues(read, (number) => readIssue(gh, { ...fixed, number }, { includePullRequests: false }), home);
+    if (snapshot.pr.state === "open") {
+      const pending = await pendingDeliveries(home, snapshot, posts);
+      if (pending.length) {
+        status.pending_deliveries = pending;
+        if (status.state === "stopped" || pending.some(({ kind }) => status.next === (kind === "code" ? "review" : "consistency"))) {
+          if (status.state !== "stopped") {
+            status.state_without_stop = status.state;
+            status.state_reasons = [];
+          }
+          status.state_reasons.push("post_not_verified");
+          status.state = "stopped";
+          status.next = "user";
+        }
+      }
+    }
     // The head, the base tip, the title, and the body were read first and
     // everything else after. Read them once more: an answer is returned only
     // when it was computed for the versions that are still current at the

@@ -6,13 +6,14 @@ import { test } from "node:test";
 import { projectChat, status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { cleanup as cleanScratch } from "../../skills/dev-cycle/scripts/lib/cleanup.mjs";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
-import { beginDelivery, hadAttempt } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
+import { beginDelivery, hadAttempt, pendingDeliveries } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { createGh } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { checkRequest, cleanup, consistency, finalReport, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 import { history } from "./review-history.mjs";
+import { linked } from "./linked-lab.mjs";
 
 const folder = (home, id) => join(home, "logs", "records", id);
 const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
@@ -73,7 +74,7 @@ test("a delivery is recorded before POST, read back, and left alone on duplicate
 const readPR = (gh, home) => readStatus(gh, { target: { number: 7 } }, { home, projectChat: () => ({ registered: false }), searchChoice: () => ({}) });
 
 test("a receipt for the second identical approval cannot promote it when the first reviewer loses permission", async () => {
-  await lab(async ({ home, world, gh, answers, request, run }) => {
+  await lab(async ({ home, world, gh, answers, request, run, approve }) => {
     let push = true;
     let first;
     const through = (args, options) => {
@@ -83,7 +84,7 @@ test("a receipt for the second identical approval cannot promote it when the fir
       if (args.includes("POST")) first = world.comment(JSON.parse(options.input).body, { user: { login: "reviewer", type: "User" } });
       return gh(args, options);
     };
-    world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+    await approve();
     const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
     await answers("approved", {}, "consistency-review");
     const file = await request("consistency", { responds_to: event(clean) });
@@ -94,7 +95,9 @@ test("a receipt for the second identical approval cannot promote it when the fir
     push = false;
     for (const dir of [home, join(home, "other-home")]) {
       const seen = await readPR(through, dir);
-      assert.deepEqual([seen.next, seen.consistency.valid, seen.events.at(-1).used], ["consistency", false, false]);
+      // Only the original home can verify the preceding code approval.
+      assert.deepEqual([seen.next, seen.consistency.valid, seen.events.at(-1).used],
+        [dir === home ? "consistency" : "review", false, false]);
     }
   });
 });
@@ -227,8 +230,8 @@ test("a retry after confirmed cancellation before POST preserves the first attem
 });
 
 test("a 502 after acceptance cannot cause a second check, even if the answer loses its ID", async () => {
-  await lab(async ({ home, answers, request, run, world, gh, calls }) => {
-    world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+  await lab(async ({ home, answers, request, run, world, gh, calls, approve }) => {
+    await approve();
     const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
     await answers("approved", {}, "consistency-review");
     const file = await request("consistency", { responds_to: event(clean) });
@@ -254,12 +257,72 @@ test("a 502 after acceptance cannot cause a second check, even if the answer los
     await held();
     world.comments.pop();
     await held();
+    const later = world.comment("Please repeat the check.");
+    const fresh = await request("consistency", { responds_to: event(later) });
+    const retry = await run(fresh, "consistency");
+    assert.notEqual(first.request_id, retry.request_id);
+    assert.deepEqual([retry.result, retry.reason, gh.posted.length], ["failed", "post_not_verified", 1]);
   });
 });
 
+for (const withIssue of [false, true]) {
+  test(`a new request cannot bypass an uncertain POST, including a damaged record (linked: ${withIssue})`, async () => {
+    await lab(async (context) => {
+      const { home, answers, run, world, gh, calls } = context;
+      const pr = withIssue ? await linked(context) : null;
+      const through = pr?.through ?? gh;
+      const read = () => readPR(through, home);
+      const request = async () => pr ? pr.request() : context.request("code", { responds_to: (await read()).request.responds_to });
+      await answers();
+      const file = await request();
+      const first = await run(file, "code", { through: async (args, options) => {
+        const result = await through(args, options);
+        return args.includes("POST") ? { code: 1, stdout: "", stderr: "gh: Bad Gateway (HTTP 502)" } : result;
+      } });
+      assert.equal(first.reason, "post_failed");
+      const { request_id, attempt_id } = await receipt(home, first);
+      const path = join(folder(home, request_id), attempt_id + ".json");
+      const original = await readFile(path, "utf8");
+      assert.equal((await read()).pending_deliveries, undefined);
+      const accepted = gh.posted[0];
+      const body = accepted.body;
+      accepted.body = "Edited";
+      world.edited.add(accepted.node_id);
+      world.comment("Another request");
+      const next = await request();
+      const blocked = async (input) => {
+        const retry = await run(input, "code", { through });
+        assert.deepEqual([retry.result, retry.reason], ["failed", "post_not_verified"]);
+        assert.deepEqual([(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length], [1, 1]);
+        return retry.request_id;
+      };
+      for (const evidence of ["attempted", "unreadable"]) {
+        if (evidence === "unreadable") await writeFile(path, "{");
+        const seen = await read();
+        assert.equal(seen.next, "user");
+        assert.ok(seen.state_reasons.includes("post_not_verified"));
+        assert.deepEqual(seen.pending_deliveries, [{ kind: "code", request_id, attempt_id, reason: "post_not_verified", evidence }]);
+        assert.deepEqual(await pendingDeliveries(home, snapshot([], { number: 8 }), []), []);
+        assert.notEqual(await blocked(next), request_id);
+        assert.equal(await blocked(file), request_id);
+      }
+      await rename(join(home, "logs", "latest"), join(home, "unavailable"));
+      assert.equal(await blocked(file), request_id);
+      await rename(join(home, "unavailable"), join(home, "logs", "latest"));
+      await writeFile(path, original);
+      accepted.body = body;
+      world.edited.delete(accepted.node_id);
+      assert.equal((await read()).pending_deliveries, undefined);
+      await answers("approved", { workflow_id: WF2 });
+      assert.equal((await run(await request(), "code", { through })).result, "posted");
+      assert.equal(gh.posted.length, 2);
+    });
+  });
+}
+
 test("cancelling a new check before POST cannot settle an earlier unknown outcome", async (t) => {
   const { home, comments, add, post, read } = await history(t);
-  add(review("approved"));
+  await post("code", review("approved"));
   add(cleanup("clean"));
   await post("consistency", consistency("approved"), { stage: "attempted" });
   comments.pop();
@@ -374,7 +437,8 @@ test("losing the record directory after POST does not undo delivery or permit a 
       return response;
     };
     const result = await run(file, "code", { through });
-    assert.deepEqual([result.result, result.delivery_record.saved], ["posted", false]);
+    assert.deepEqual([result.result, result.reason, result.comment.id, result.delivery_record.saved],
+      ["failed", "post_not_verified", event(gh.posted[0]), false]);
     assert.equal((await run(file)).result, "duplicate");
     assert.equal(gh.posted.length, 1);
   });
@@ -416,7 +480,7 @@ test("a later comment does not replace the follow-up or the separate sources of 
     const last = result("V1=not_checked,V2=passed");
     const later = world.comment("A later comment");
     await answers("approved", { finding_statuses: "F1=resolved" });
-    const { responds_to } = (await status()).request;
+    const { responds_to, review_basis } = (await status()).request;
     const through = async (args, options) => {
       if (args.includes("POST")) {
         const { references_used: refs } = await beforePost(home, options.input);
@@ -432,15 +496,15 @@ test("a later comment does not replace the follow-up or the separate sources of 
       }
       return gh(args, options);
     };
-    const file = await request("code", { workflow_id: WORKFLOW, responds_to });
+    const file = await request("code", { workflow_id: WORKFLOW, responds_to, review_basis });
     assert.equal((await run(file, "code", { through })).result, "posted");
   });
 });
 
 test("code re-review after a push keeps the consistency finding and its reply", async () => {
-  await lab(async ({ home, world, origin, answers, request, run, status, gh }) => {
+  await lab(async ({ home, world, origin, answers, request, run, status, gh, approve }) => {
     const head = world.head;
-    world.comment(review("approved", "none", { head_sha: head }, { mergeBase: world.base }));
+    await approve();
     const clean = world.comment(cleanup("clean", { before_head_sha: head, after_head_sha: head }));
     await answers("changes_requested", { finding_statuses: "F3=open" }, "consistency-review");
     const check = await request("consistency", { responds_to: event(clean) });
@@ -490,9 +554,9 @@ test("a plain answer to a reviewer question remains visible after more feedback"
 });
 
 test("the answers to a current consistency finding and a carried one keep their own sources", async () => {
-  await lab(async ({ home, world, answers, request, run, status }) => {
+  await lab(async ({ home, world, answers, request, run, status, approve }) => {
     const head_sha = world.head;
-    world.comment(review("approved", "none", { head_sha }, { mergeBase: world.base }));
+    await approve();
     const check = (workflow_id) => world.comment(consistency("changes_requested", { workflow_id, head_sha, base_sha: world.base, finding_statuses: "F1=open" }));
     const answer = (workflow_id) => world.comment(followup("applied", "F1=applied", { workflow_id, reviewed_head_sha: head_sha, result_head_sha: head_sha }));
     const earlier = check(WF2);
@@ -536,11 +600,11 @@ test("cancellation while recording the attempt prevents starting the POST", asyn
 
 for (const chat of ["project_new", "project"]) {
   test(`cancelling before POST keeps the completed consistency chat usable (${chat})`, async () => {
-    await lab(async ({ home, tmpRoot, source, world, answers, request, run, gh }) => {
+    await lab(async ({ home, tmpRoot, source, world, answers, request, run, gh, approve }) => {
       if (chat === "project_new") {
         await writeFile(join(home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
       }
-      world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+      await approve();
       const clean = world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
       await answers("approved", {}, "consistency-review");
       const file = await request("consistency", { responds_to: event(clean) });
@@ -563,8 +627,8 @@ for (const chat of ["project_new", "project"]) {
 }
 
 test("the consistency stop and its later duplicate are distinct references", async () => {
-  await lab(async ({ home, answers, request, run, world, status }) => {
-    world.comment(review("approved", "none", { head_sha: world.head }, { mergeBase: world.base }));
+  await lab(async ({ home, answers, request, run, world, status, approve }) => {
+    await approve();
     world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
     const check = async (decision) => {
       await answers(decision, {}, "consistency-review");
