@@ -691,7 +691,9 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 
 `references_used` には、Codex の起動前に読んだ参照元の役割、種類付き ID、投稿者、投稿日時、編集の有無、本文のハッシュを残します。整合性の確認で停止の投稿が重複したときは、直近の投稿（`previous_review`）と停止元（`consistency_record`）を区別できます。この JSON には本文やチャット ID、承認の可否は保存しません。
 
-後から通常のコメントが届いて `responds_to` が変わっても、指摘への回答（`followup`）と引き継いだ指摘への回答（`carried_followup`）は別に追えます。修正依頼（`revision_request`）、整理（`cleanup`）、位置づけを確認できなかった審査（`unverified_answer`）の参照元も記録します。PR 上のユーザーへの依頼（`user_request`）と最新の回答（`user_result`）に加え、項目ごとの確認結果（`verification`）には元の依頼と結果の投稿 ID が残ります。同じ投稿が複数の役割を持つこともあります。
+後から通常のコメントが届いて `responds_to` が変わっても、指摘への回答（`followup`）と引き継いだ指摘への回答（`carried_followup`）は別に追えます。質問への回答は通常のコメントで届くため、`status` が `later_feedback` に挙げた信頼済みの投稿も同じ役割名で残します。どれが質問への回答かは実装担当が確認します。
+
+修正依頼（`revision_request`）、整理（`cleanup`）、位置づけを確認できなかった審査（`unverified_answer`）の参照元も記録します。PR 上のユーザーへの依頼（`user_request`）と最新の回答（`user_result`）に加え、項目ごとの確認結果（`verification`）には元の依頼と結果の投稿 ID が残ります。同じ投稿が複数の役割を持つこともあります。
 
 投稿を試みた `review` の結果には `delivery_record` が付き、`attempt_id` と最後に確認できた段階を保存できたかどうか（`saved`）が分かります。送信前に書けなければ `record_not_written` で止まります。送信後に最後の段階を保存できなかった場合は `saved: false` となり、分かっている投稿結果をそのまま返します。途中の保存に失敗しても、読み返した結果まで保存できれば `true` です。
 

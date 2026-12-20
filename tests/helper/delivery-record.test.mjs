@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { cleanup as cleanScratch } from "../../skills/dev-cycle/scripts/lib/cleanup.mjs";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { beginDelivery } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { createGh } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
 import { postedRequestId } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { checkRequest, cleanup, consistency, followup, review, userResult, WF2 } from "./fixtures.mjs";
+import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { checkRequest, cleanup, consistency, followup, review, snapshot, userResult, WF2 } from "./fixtures.mjs";
 import { lab, REPOSITORY, WORKFLOW } from "./review-lab.mjs";
 
 const folder = (home, id) => join(home, "logs", "records", id);
@@ -245,6 +247,28 @@ test("a later comment does not replace the follow-up or the separate sources of 
     };
     const file = await request("code", { workflow_id: WORKFLOW, responds_to });
     assert.equal((await run(file, "code", { through })).result, "posted");
+  });
+});
+
+test("a plain answer to a reviewer question remains visible after more feedback", async () => {
+  await lab(async ({ home }) => {
+    const question = review("commented");
+    const inline = { id: "review_comment:102", kind: "review_comment", body: "More feedback" };
+    const reply = "The requested explanation";
+    const input = snapshot([question, reply, inline, { author: "outsider", body: "Untrusted" }]);
+    const status = computeStatus(input);
+    assert.deepEqual(computeStatus(snapshot([question, inline])).state_reasons, ["question_open"]);
+    assert.deepEqual(status.state_reasons, ["answer_recorded"]);
+    const { responds_to, code } = status.request;
+    assert.equal(responds_to, inline.id);
+    const request = { ...code, kind: "code", head_sha: input.pr.head_sha, merge_base_sha: input.merge_base_sha, responds_to };
+    const id = "a".repeat(32);
+    const delivery = await beginDelivery(home, { snapshot: input, status, request, id, body: "Answer", now: () => new Date() });
+    const saved = await receipt(home, { request_id: id, delivery_record: delivery.info });
+    assert.equal(saved.stage, "attempted");
+    const refs = saved.references_used.filter((ref) => ref.role === "later_feedback");
+    assert.deepEqual(refs.map((ref) => ref.id), ["issue_comment:101", inline.id]);
+    assert.equal(refs[0].body_hash, digest(reply));
   });
 });
 

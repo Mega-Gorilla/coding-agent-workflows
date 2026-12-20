@@ -27,6 +27,7 @@ function references(snapshot, status, request) {
   add("cleanup", status.cleanup.record?.event);
   add("revision_request", status.cleanup.round_started_by);
   // A newer comment can advance responds_to without answering any finding.
+  for (const event of status.later_feedback) add("later_feedback", event);
   const consistency = request.kind === "consistency";
   if (consistency) add("consistency_record", status.consistency.record?.event);
   add("followup", consistency ? status.consistency.followup?.event : status.followup.latest?.event);
