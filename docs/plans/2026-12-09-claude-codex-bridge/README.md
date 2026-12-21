@@ -16,11 +16,11 @@
 | --- | --- | --- |
 | この文書 | 全体像、設計方針、段階と子 Issue、決定事項、参考資料 | 1、2、8、12、13 |
 | [helper.md](helper.md) | ヘルパーの仕様、Codex への依頼の組み立て、記録の形式 | 3、6、7 |
-| [stop-and-resume.md](stop-and-resume.md) | ヘルパーと各担当の責務、止める操作、再開に必要な根拠 | 3.3 補足 |
+| [stop-and-resume.md](stop-and-resume.md) | ヘルパーと各担当の責務、[コメントの扱い](stop-and-resume.md#コメントの扱い)、止める操作、再開に必要な根拠 | 3.3 補足 |
 | [permissions.md](permissions.md) | 権限と作業場所 | 4 |
 | [flow.md](flow.md) | 基本フロー | 5 |
 | [chats-and-sessions.md](chats-and-sessions.md) | チャットの構成、既存の Skill の扱い | 10、11 |
-| [acceptance-tests.md](acceptance-tests.md) | 受け入れ試験 | 9 |
+| [acceptance-tests.md](acceptance-tests.md) | 受け入れ試験と[投稿者や履歴を変える比較](acceptance-tests.md#投稿者と記録を変える比較) | 9 |
 | [verification-log.md](verification-log.md) | 実機試験、確認、調査の記録 | 4.2 と 12 から分けた記録 |
 
 ## 1. 一枚で分かる全体像
