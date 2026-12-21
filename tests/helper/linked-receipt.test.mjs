@@ -258,6 +258,10 @@ for (const withIssue of [true, false]) {
         assert.equal(held.next, code ? "review" : "consistency");
         assert.equal(held.consistency.valid, false);
         assert.ok(held.final_reports.outdated.includes(report));
+        world.edited.add(later.node_id);
+        later.body = "Removed";
+        assert.deepEqual((await read()).final_reports.current, []);
+        world.edited.delete(later.node_id);
         world.comments.pop();
         world.comments.pop();
       }

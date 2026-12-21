@@ -54,15 +54,11 @@ export const confirmed = (event) => createHash("sha256").update(JSON.stringify([
 // just a pointer in the run result. Use it only to identify a lost post,
 // never to accept a verdict or to reconstruct the message.
 async function findEarlierReferences(home, snapshot, revoked) {
-  const prefixes = new Set();
-  for (const { referenced, footer } of revoked.values()) {
-    if (!referenced && footer.id) prefixes.add(footer.id.slice(0, 8));
-  }
-  if (!prefixes.size) return;
+  if (![...revoked.values()].some(({ event, referenced }) => !referenced && event.kind === "issue_comment")) return;
   const logs = join(home, "logs");
   for (const name of await readdir(logs).catch(() => [])) {
     const [, kind, number, prefix] = /^\d{8}T\d{6}Z-(code|consistency)-(\d+)-([a-f0-9]{8})-[a-f0-9]{4}$/.exec(name) ?? [];
-    if (Number(number) !== snapshot.number || !prefixes.has(prefix)) continue;
+    if (Number(number) !== snapshot.number) continue;
     try {
       const row = JSON.parse(await readFile(join(logs, name, "result.json"), "utf8"));
       if (row.schema !== "coding-agent-bridge/review:v1" || !(row.result === "posted" ||
@@ -70,8 +66,11 @@ async function findEarlierReferences(home, snapshot, revoked) {
           (row.result === "duplicate" && row.superseded_comment?.id) ||
           (row.result === "failed" && row.reason === "post_not_verified"))) continue;
       const post = revoked.get(row.comment?.id);
-      if (post && post.footer.id === row.request_id && row.kind === kind && row.target?.number === snapshot.number &&
-          row.target.repository.toLowerCase() === snapshot.repository.toLowerCase()) post.referenced = true;
+      // An edit can remove the entire body. Match GitHub's immutable ID
+      // against the log's own request and target, never the edited footer.
+      if (post && /^[a-f0-9]{32}$/.test(row.request_id) && row.request_id.startsWith(prefix) &&
+          row.kind === kind && row.target?.number === snapshot.number &&
+          row.target.repository.toLowerCase() === snapshot.repository.toLowerCase()) post.reviewSource = true;
     } catch {
       // Absent or incomplete diagnostic output supplies no reference.
     }
@@ -133,9 +132,12 @@ export async function deliveryHistory(home, snapshot, posts) {
   // a former contributor's delivery from an unrelated copy of its text.
   const revoked = new Map(posts.filter((post) => post.reasons.includes("no_push_permission"))
     .map((post) => [post.event.id, post]));
-  const remember = (id) => {
+  const remember = (id, review = false) => {
     const post = revoked.get(id);
-    if (post) post.referenced = true;
+    if (post) {
+      post.referenced = true;
+      if (review) post.reviewSource = true;
+    }
   };
   for (const kind of ["code", "consistency"]) {
     const proof = await latestProof(home, snapshot, kind);
@@ -143,7 +145,7 @@ export async function deliveryHistory(home, snapshot, posts) {
     const bound = /^[a-f0-9]{64}$/.test(proof);
     if (bound) for (const post of revoked.values()) {
       if (post.event.kind === "issue_comment" && confirmed(post.event) === proof) {
-        post.referenced = true;
+        remember(post.event.id, true);
         superseded[kind] = post.event.id;
       }
     }
@@ -156,7 +158,7 @@ export async function deliveryHistory(home, snapshot, posts) {
     for (const row of await attempts(home, snapshot, null, id)) {
       const scan = history.get(row.kind);
       if (!scan) continue;
-      remember(row.posted_comment_id);
+      remember(row.posted_comment_id, true);
       if (Array.isArray(row.references_used)) for (const ref of row.references_used) remember(ref?.id);
       if (scan.id === id && scan.attempt === row.attempt_id) scan.indexed = row;
       if (row.stage === "attempted") {

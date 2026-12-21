@@ -206,7 +206,8 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   // A trusted report or handoff names the exact earlier comment. An
   // identical request ID, marker or workflow alone proves no such link.
   const sources = new Set();
-  for (const { reasons, markers, footer, kind } of posts) {
+  for (const { event, reasons, markers, footer, kind, reviewSource } of posts) {
+    if (reviewSource) sources.add(event.id);
     if (reasons.length) continue;
     if (isReport(markers)) {
       const { review_event, consistency_event } = markers[0].data;
@@ -311,6 +312,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
     // request footer can reserve the ID, never supply a verdict.
     const remainder = !decides && event.edited === true && footer.id ? withoutFences(footer.body) : "";
     const fragment = /^(?:decision|head_sha):/m.test(remainder) && /^finding_statuses:/m.test(remainder);
+    if (sources.has(event.id) && event.edited !== false) displaced.set(event.id, null);
     if ((decides || fragment) && reasons.length > 0) {
       const { id } = footer;
       if (id !== null && !answered.has(id)) {
@@ -399,7 +401,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             const previous = marker.type === "review" ? before.previous_review : before.previous_check;
             const reconsidered = new Set();
             if (replySource && !prior && replySource === previous && last?.type === marker.type && last.answers.size) {
-              for (const [id, reply] of last.answers) if (reply) reconsidered.add(id);
+              for (const [id, reply] of last.answers) if (replies.has(reply)) reconsidered.add(id);
               for (const row of records) {
                 if (row.replyTo !== last.event.id || !replies.has(row.event.id) || row.data.status === "blocked") continue;
                 for (const { id, status } of parseStatusList(row.data.finding_statuses)) if (status !== "blocked") reconsidered.add(id);

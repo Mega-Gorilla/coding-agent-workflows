@@ -137,6 +137,26 @@ for (const withIssue of [false, true]) {
       return { post, target, comments, answer, approve, check };
     }
 
+    test(`F6 a prior reply cannot resolve a reopened ${kind} finding, linked=${withIssue}`, async (t) => {
+      const { post, add, read } = await history(t, withIssue);
+      if (!code) {
+        await post("code", review("approved"));
+        add(cleanup("clean"));
+      }
+      const reopen = () => post(kind, decision("changes_requested", "F1=open,F2=open"));
+      await reopen();
+      add(followup("not_applied", "F1=not_applied,F2=not_applied", { reviewed_head_sha: HEAD }));
+      const second = await reopen();
+      add(followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD }));
+      await post(kind, decision("approved", "F1=resolved,F2=resolved"));
+      for (const edited of [false, true]) {
+        second.event.edited = edited;
+        const s = await read();
+        assert.equal(s.next, code ? "review" : "consistency");
+        assert.equal((code ? s.review : s.consistency).findings.find((f) => f.id === "F1").status, "open");
+      }
+    });
+
     test(`F6 losing the original ${kind} request target cannot answer F1, linked=${withIssue}`, async (t) => {
       const { target, comments, answer, approve, check } = await partial(t, true);
       await approve([]);

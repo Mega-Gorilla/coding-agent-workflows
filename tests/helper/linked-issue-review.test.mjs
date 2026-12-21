@@ -444,6 +444,16 @@ for (const [change, approval] of [
       assert.ok(seen.review.unverified_answers.includes(fresh.comment.id));
       assert.equal(seen.review.rework_basis, null);
       assert.deepEqual(seen.final_reports.current, []);
+      if (deleted) {
+        const answer = world.comments.at(-1);
+        world.edited.add(answer.node_id);
+        for (const body of [answer.body.replace(requestIdLine(last.request_id), ""), "edited"]) {
+          answer.body = body;
+          const changed = await read();
+          assert.ok(changed.review.unverified_answers.includes(fresh.comment.id));
+          assert.deepEqual([changed.next, changed.final_reports.current], ["review", []]);
+        }
+      }
       if (approval) {
         assert.equal(seen.next, "review");
       } else {
