@@ -32,16 +32,25 @@ test("F33 an intact delivery with a matching result and latest pointer permits a
   });
 });
 
-test("F33 a lost receipt and revoked push access allow only a new review of an identified delivery", async () => {
-  await lab(async ({ home, world, answers, request, run, status, gh, calls }) => {
+for (const outcome of ["posted", "stale", "failed"]) {
+  test(`F33 revoked push access allows only a new review of an identified delivery (${outcome})`, () => lab(async (context) => {
+    const { home, world, origin, answers, request, run, status, gh, calls } = context;
     world.poster = "outsider";
-    const through = (args, options) => args.at(-1).endsWith("/collaborators/outsider/permission")
-      ? { code: 0, stdout: JSON.stringify({ user: { permissions: { push: true } } }) } : gh(args, options);
+    if (outcome === "stale") world.onPost = () => (world.head = origin.previous);
+    const through = (args, options) => {
+      if (outcome === "failed" && gh.posted.length) return { code: 1, stdout: "", stderr: "gh: Server Error (HTTP 502)" };
+      return args.at(-1).endsWith("/collaborators/outsider/permission")
+        ? { code: 0, stdout: JSON.stringify({ user: { permissions: { push: true } } }) } : gh(args, options);
+    };
     await answers();
     const file = await request();
     const first = await run(file, "code", { through });
-    assert.equal(first.result, "posted", JSON.stringify(first));
+    assert.equal(first.result, outcome, JSON.stringify(first));
+    if (outcome === "stale") assert.equal(first.stage, "after_post");
+    if (outcome === "failed") assert.equal(first.reason, "post_not_verified");
     await rename(join(home, "logs", "records", first.request_id, first.delivery_record.attempt_id + ".json"), join(home, "receipt"));
+    world.onPost = null;
+    world.head = origin.head;
     world.poster = "maintainer";
 
     const state = await status();
@@ -65,12 +74,13 @@ test("F33 a lost receipt and revoked push access allow only a new review of an i
     assert.deepEqual([fresh.result, (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length],
       ["posted", 2, 2]);
     assert.equal((await status()).review.latest?.event, fresh.comment.id);
-  });
-});
+  }));
+}
 
 for (const kind of ["code", "consistency"]) {
   test(`a saved ${kind} result alone reserves the original request after editing or deletion`, async () => {
     await lab(async ({ home, approve, world, answers, request, run, status, calls, gh }) => {
+      const ordinary = world.comment("Please review this change.");
       if (kind === "consistency") {
         await approve();
         clean(world);
@@ -99,6 +109,14 @@ for (const kind of ["code", "consistency"]) {
       };
       const posted = world.comments.pop();
       await held();
+      // F43: an unrelated, unedited comment cannot identify this delivery.
+      const row = JSON.parse(saved);
+      row.comment.id = `issue_comment:${ordinary.id}`;
+      await writeFile(result, JSON.stringify(row));
+      assert.ok((await status()).state_reasons.includes("record_damaged"));
+      const retry = await run(file, kind);
+      assert.deepEqual([retry.result, retry.reason, ...await counts()], ["failed", "record_damaged", 1, 1]);
+      await writeFile(result, saved);
       posted.body = "Edited";
       world.edited.add(posted.node_id);
       world.comments.push(posted);
@@ -166,8 +184,14 @@ test("a linked request stays reserved by its run result or its old receipt alone
 
     // The earlier result format carried the comment ID without a receipt.
     const { schema, target, kind, request_id, comment } = first;
-    await writeFile(result, JSON.stringify({ schema, target, kind, request_id, result: "posted", comment }));
+    const legacy = { schema, target, kind, request_id, result: "posted", comment };
+    await writeFile(result, JSON.stringify(legacy));
     await held();
+    // F42: a posted result required an ID even before receipts existed.
+    await writeFile(result, JSON.stringify({ ...legacy, comment: { ...comment, id: undefined } }));
+    assert.ok((await read()).state_reasons.includes("record_damaged"));
+    const retry = await run(file);
+    assert.deepEqual([retry.result, retry.reason, await starts(), gh.posted.length], ["failed", "record_damaged", 1, 1]);
     await rename(result, join(home, "saved-result"));
     await mkdir(dir, { recursive: true });
     await writeFile(path, JSON.stringify({ ...receipt, version: 99, pr_number: 8 }));

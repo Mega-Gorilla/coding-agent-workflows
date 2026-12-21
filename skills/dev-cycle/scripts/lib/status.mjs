@@ -3,7 +3,7 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { adoptedDecisions, digest as bodyHash, stopFingerprint } from "./delivery.mjs";
+import { adoptedDecisions, confirmsDecision, digest as bodyHash, stopFingerprint } from "./delivery.mjs";
 import { isIssueNumber, isIssueVersion, markersIn, parseMarkers, parseStatusList, requestText, statedMergeBase, withoutFences } from "./markers.mjs";
 import { KINDS, requestFooter, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
@@ -192,8 +192,11 @@ function parseHistory(snapshot, posts = parsePosts(snapshot), deliveries) {
   const sentIds = new Set();
   const untrustedQuestions = new Map();
   const adoptedQuestions = new Map();
-  for (const { request } of adoptedDecisions(deliveries, snapshot.issue ? snapshot.number : undefined)) {
-    if (request?.body_hash) adoptedQuestions.set(request.id, request);
+  for (const { request, result, kind } of adoptedDecisions(deliveries, snapshot.issue ? snapshot.number : undefined)) {
+    if (!request?.body_hash) continue;
+    const saved = adoptedQuestions.get(request.id) ?? { ...request, results: new Map() };
+    saved.results.set(result.id, { result, kind });
+    adoptedQuestions.set(request.id, saved);
   }
   const displaced = new Map();
   const priorTargets = [];
@@ -257,7 +260,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot), deliveries) {
         const scope = markers.length === 1 && event.edited === false ? requestScope(data, body, plain) : {};
         const saved = adoptedQuestions.get(event.id);
         if (event.edited === true && saved && saved.author === event.author && saved.created_at === event.created_at) {
-          scope.body_hash = saved.body_hash;
+          scope.adopted = saved;
         }
         // A malformed field cannot rule out a candidate by itself. The full
         // target still identifies a later, correctly formatted copy.
@@ -474,7 +477,10 @@ function parseHistory(snapshot, posts = parsePosts(snapshot), deliveries) {
               const lost = untrustedQuestions.get(data.request_id);
               if (lost?.length && data.required === "yes") {
                 const hash = bodyHash(body);
-                untrustedQuestions.set(data.request_id, lost.filter((item) => item.body_hash !== hash));
+                // Earlier replies still refer to these candidates. They can
+                // be reassessed once we know which new answers were accepted.
+                for (const item of lost) if (item.adopted?.body_hash === hash) item.reissue = record;
+                untrustedQuestions.set(data.request_id, lost.filter((item) => !item.reissue));
               }
             } else {
               record.subject = requestSubject(data);
@@ -1014,6 +1020,19 @@ function corrected(data, event, requests) {
     entry.result && after({ event }, entry.request) && after(entry.result, { event });
 }
 
+// Only the old reply paired with this edited question in a verified
+// receipt can lose its hold. It never becomes an answer to the reissue.
+function reconfirmedReply({ event, lost }, answers) {
+  if (lost?.length !== 1 || !lost[0].reissue) return;
+  const { adopted, reissue } = lost[0];
+  const saved = adopted.results.get(event.id);
+  if (!saved) return;
+  const { result, kind } = saved;
+  if (result.author !== event.author || result.created_at !== event.created_at || result.body_hash !== bodyHash(event.body)) return;
+  return answers.get(reissue.event.id)?.findLast((reply) => after(reply, reissue) &&
+    reply.data.state !== "declined" && confirmsDecision(result, kind, reply));
+}
+
 // Match replies by ID and subject before comparing measurements. A change
 // of posting head alone is harmless. On an Issue there is no head.
 function userRequestStates(requestRecords, diagnostics, head, events, accepted) {
@@ -1122,6 +1141,12 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       failures.push(event.id);
       if (!lastFailure || after(record, lastFailure)) lastFailure = record;
       diagnostic.failed = failed.map(({ id }) => ({ check: id, verified_sha: data.verified_sha }));
+    } else if (ambiguous && !matches.length && data.state !== "declined") {
+      const reply = reconfirmedReply(record, answers);
+      if (reply) {
+        diagnostic.reconfirmed_by = reply.event.id;
+        continue;
+      }
     }
     // A later answer can correct one distinct target. Matching results on
     // different operations still cannot tell us which one this reply meant.

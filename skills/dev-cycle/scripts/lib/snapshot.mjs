@@ -170,7 +170,10 @@ export async function collectIssueSnapshot(gh, { owner, repo, number }, { includ
   }
 
   const permissions = {};
-  const logins = new Set([...events.map((item) => item.author), ...mentions.map((item) => item.pull?.author)].filter(Boolean));
+  // A known bot's comments can never supply a decision or change the Issue
+  // version. Keep the events for diagnostics without depending on its push access.
+  const candidates = events.filter((item) => item.author_type !== "Bot");
+  const logins = new Set([...candidates.map((item) => item.author), ...mentions.map((item) => item.pull?.author)].filter(Boolean));
   for (const name of logins) {
     permissions[name] = await pushPermission(gh, repository, name);
   }
@@ -178,7 +181,7 @@ export async function collectIssueSnapshot(gh, { owner, repo, number }, { includ
   // counts, and with it the state and the version. When that cannot be
   // checked, neither is known: a request to the user would drop out, and a
   // plan would change the version.
-  const unchecked = new Set(events.filter((item) => item.author && permissions[item.author] === null && parseMarkers(item.body).length > 0).map((item) => item.author));
+  const unchecked = new Set(candidates.filter((item) => item.author && permissions[item.author] === null && parseMarkers(item.body).length > 0).map((item) => item.author));
   if (unchecked.size > 0) {
     throw new GhError(`could not check whether ${[...unchecked].join(", ")} can push to ${repository}`);
   }

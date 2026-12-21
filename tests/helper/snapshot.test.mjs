@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { conditionStops } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { collectIssueSnapshot, collectSnapshot } from "../../skills/dev-cycle/scripts/lib/snapshot.mjs";
+import { computeIssueStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { BASE, HEAD, MERGE_BASE, userRequest } from "./fixtures.mjs";
 
 const target = { owner: "example", repo: "project", number: 7 };
@@ -37,6 +39,28 @@ function github(path, list) {
   };
   return { gh, calls };
 }
+
+test("F41 a linked Issue needs no permission lookup for a known bot's question", async () => {
+  const body = userRequest("waiting", { workflow_id: "none", head_sha: "sha256:" + "0".repeat(64) });
+  const at = "2026-01-01T00:00:00Z";
+  async function read(type, push) {
+    const user = { login: "someone", type };
+    const { gh } = github(comments, () => type ? [{ id: 1, body, user, created_at: at, updated_at: at }] : []);
+    let checks = 0;
+    const snapshot = await collectIssueSnapshot(async (args) => {
+      if (!args.at(-1).endsWith("/collaborators/someone/permission")) return gh(args);
+      checks++;
+      if (push === 403) return { code: 1, stderr: "HTTP 403" };
+      return { code: 0, stdout: JSON.stringify({ user: { permissions: { push } } }) };
+    }, target, { includePullRequests: false });
+    const status = computeIssueStatus(snapshot);
+    return { checks, version: status.target.issue_version, stops: conditionStops({ snapshot, status }) };
+  }
+  const empty = await read();
+  for (const permission of [true, false, 403]) assert.deepEqual(await read("Bot", permission), empty);
+  await assert.rejects(read("User", 403), { code: "github" });
+  assert.deepEqual((await read("User", true)).stops.reasons, ["user_request_waiting"]);
+});
 
 for (const [name, collect, path, kind] of [
   ["PR comments", collectSnapshot, comments, "issue_comment"],

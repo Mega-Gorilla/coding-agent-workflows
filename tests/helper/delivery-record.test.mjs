@@ -419,31 +419,35 @@ for (const withIssue of [false, true]) {
       // The result alone still identifies an uncertain send.
       await rename(path, join(home, "damaged-attempt"));
       world.comments.splice(world.comments.indexOf(accepted), 1);
-      for (const reason of ["post_failed", "post_not_verified"]) {
-        if (reason !== first.reason) await writeFile(join(first.log, "result.json"), JSON.stringify({ ...first, reason }));
-        assert.equal((await read()).pending_deliveries?.[0].attempt_id, attempt_id);
-        assert.equal(await blocked(file), request_id);
-        assert.notEqual(await blocked(next), request_id);
-      }
       const log = join(first.log, "result.json");
-      for (const [field, changes] of [
-        ["attempt_id", { delivery_record: { saved: true } }],
-        ["attempt_id", { reason: "post_not_verified", delivery_record: { saved: true } }],
-        ["result", { result: undefined }],
-        ["reason", { reason: undefined }],
-      ]) {
+      const damaged = async (changes, field) => {
         const broken = JSON.stringify({ ...first, ...changes });
         await writeFile(log, broken);
         const seen = await read();
         assert.equal(seen.next, "user");
         assert.ok(seen.state_reasons.includes("record_damaged"));
-        assert.equal(seen.record_errors[0].field, field);
+        if (field) assert.equal(seen.record_errors[0].field, field);
         assert.equal(seen.record_errors[0].request_id, request_id);
         assert.deepEqual((await deliveryHistory(home, otherPR, [])).errors, []);
         assert.equal(await blocked(file, "record_damaged"), request_id);
         assert.notEqual(await blocked(next, "record_damaged"), request_id);
         assert.equal(await readFile(log, "utf8"), broken);
+      };
+      const failures = ["post_failed", "post_not_verified"];
+      for (const reason of failures) {
+        await writeFile(log, JSON.stringify({ ...first, reason }));
+        assert.equal((await read()).pending_deliveries?.[0].attempt_id, attempt_id);
+        assert.equal(await blocked(file), request_id);
+        assert.notEqual(await blocked(next), request_id);
+        await damaged({ reason, delivery_record: { saved: true } }, "attempt_id");
+        await damaged({ result: "cancelled", reason }, "reason");
+        for (const stage of ["before_review", "after_review"]) await damaged({ reason, stage });
       }
+      await damaged({ result: undefined }, "result");
+      await damaged({ reason: undefined }, "reason");
+      // F39: keep the same kind and attempt. Only the claimed cancellation conflicts.
+      await writeFile(path, JSON.stringify({ ...JSON.parse(original), not_sent: true }));
+      for (const reason of failures) await damaged({ reason });
       await writeFile(log, JSON.stringify(first));
       await writeFile(path, JSON.stringify({ ...JSON.parse(original), kind: "consistency", not_sent: true }));
       const conflict = await read();
@@ -544,17 +548,32 @@ test("a different body at the same ID leaves only the acknowledgement", async ()
   });
 });
 
-test("a comment read back after a push is still a stale review", async () => {
-  await lab(async ({ home, answers, request, run, world, gh, origin, status }) => {
+test("F40 a comment read back after a push reserves the request even when only the stale result remains", async () => {
+  await lab(async ({ home, answers, request, run, world, gh, origin, status, calls }) => {
     await answers();
     const moved = await origin.commit("feature", "late.js", "export const late = true;\n");
     world.onPost = () => (world.head = moved);
-    const result = await run(await request());
+    const file = await request();
+    const result = await run(file);
     assert.deepEqual([result.result, result.reason], ["stale", "head_changed"]);
     const saved = await receipt(home, result);
     assert.deepEqual([saved.stage, saved.head_sha], ["read_back", origin.head]);
     matches(saved.posted, gh.posted[0]);
     assert.equal((await status()).next, "review");
+    world.head = origin.head;
+    world.onPost = null;
+    world.comments.pop();
+    await rename(folder(home, result.request_id), join(home, "receipts"));
+    await rename(latestPath(home, result.target, "code"), join(home, "latest"));
+    const log = join(result.log, "result.json");
+    const original = JSON.parse(await readFile(log, "utf8"));
+    for (const field of [null, "stage", "comment"]) {
+      if (field) await writeFile(log, JSON.stringify({ ...original, [field]: undefined }));
+      assert.equal((await status()).state_reasons.includes("record_damaged"), Boolean(field));
+      const retry = await run(file);
+      assert.deepEqual([retry.result, retry.reason], field ? ["failed", "record_damaged"] : ["stale", "review_basis_changed"]);
+      assert.deepEqual([(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length], [1, 1]);
+    }
   });
 });
 

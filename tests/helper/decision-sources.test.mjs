@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { confirmed, latestPath } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { finalReport, HEAD, OLD, review, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { history } from "./review-history.mjs";
@@ -19,16 +20,82 @@ async function decisions(t, where) {
   return { h, side, ask, answer, adopt };
 }
 
+async function lostCorrection(t, where) {
+  const { h, side, ask, answer, adopt } = await decisions(t, where);
+  answer("decision", "A");
+  const b = answer("decision", "B");
+  const { id, event } = await adopt();
+  const dir = join(h.home, "logs", "records", id);
+  const path = join(dir, (await readdir(dir))[0]);
+  const receipt = JSON.parse(await readFile(path, "utf8"));
+  side.comments.splice(side.comments.indexOf(b), 1);
+  return { h, ask, answer, b, id, event, dir, path, receipt };
+}
+
+for (const where of ["pr", "linked pr"]) {
+  test(`F36 a v1 answer still needs its role and original request (${where})`, async (t) => {
+    const { h, b, path, receipt } = await lostCorrection(t, where);
+    receipt.version = 1;
+    delete receipt.checked_hash;
+    delete receipt.pending;
+    const refs = receipt.references_used;
+    const result = refs.find((r) => r.role === "user_result");
+    delete result.required_kind;
+    await writeFile(path, JSON.stringify(receipt));
+    const intact = await h.read();
+    assert.equal(intact.next, "user");
+    assert.equal(intact.record_errors, undefined);
+    assert.ok(intact.blocked_targets.some((target) => target.events.includes(b.id)));
+    const changed = (fields) => refs.map((r) => r === result ? { ...r, ...fields } : r);
+    for (const references_used of [
+      undefined, refs.filter((r) => r.role !== "user_request"), changed({ request_event: undefined }),
+      changed({ role: undefined }), changed({ role: "followup" }), changed({ role: "verification" }),
+    ]) {
+      await writeFile(path, JSON.stringify({ ...receipt, references_used }));
+      const state = await h.read();
+      assert.equal(state.next, "user");
+      assert.ok(state.state_reasons.includes("record_damaged"));
+    }
+  });
+}
+
 for (const where of ["pr", "linked pr", "issue"]) {
+  test(`F38 only the exact attempt named by latest or result must match this PR (${where})`, async (t) => {
+    const { h, id, event, dir, path, receipt } = await lostCorrection(t, where);
+    const { repository, attempt_id } = receipt;
+    const other = "e".repeat(24);
+    await writeFile(join(dir, other + ".json"), JSON.stringify({ ...receipt, attempt_id: other, pr_number: 8 }));
+    const check = async () => {
+      await writeFile(path, JSON.stringify(receipt));
+      const intact = await h.read();
+      assert.equal(intact.next, "user");
+      assert.equal(intact.record_errors, undefined);
+      for (const change of [{ pr_number: 8 }, { repository: "example/other" }]) {
+        await writeFile(path, JSON.stringify({ ...receipt, ...change }));
+        const state = await h.read();
+        assert.equal(state.next, "user");
+        assert.ok(state.state_reasons.includes("record_damaged"));
+        assert.deepEqual(state.record_errors, [{
+          file: `records/${id}/${attempt_id}.json`, kind: "code", request_id: id, attempt_id, field: "target",
+        }]);
+      }
+    };
+    const latest = latestPath(h.home, { repository, number: 7 }, "code");
+    await writeFile(latest, id + "/" + attempt_id);
+    await check();
+    // With only the comment hash in latest, the result alone names the attempt.
+    await writeFile(latest, confirmed(event));
+    const log = join(h.home, "logs", `20260101T000000Z-code-7-${id.slice(0, 8)}-aaaa`);
+    await mkdir(log);
+    await writeFile(join(log, "result.json"), JSON.stringify({
+      schema: "coding-agent-bridge/review:v1", kind: "code", request_id: id, target: { repository, number: 7, head_sha: HEAD },
+      result: "posted", comment: { id: event.id }, delivery_record: { attempt_id, saved: true },
+    }));
+    await check();
+  });
+
   test(`F31 F36 a damaged source cannot reinstate a superseded permission (${where})`, async (t) => {
-    const { h, side, ask, answer, adopt } = await decisions(t, where);
-    answer("decision", "A");
-    const b = answer("decision", "B");
-    const { id } = await adopt();
-    const dir = join(h.home, "logs", "records", id);
-    const path = join(dir, (await readdir(dir))[0]);
-    const receipt = JSON.parse(await readFile(path, "utf8"));
-    side.comments.splice(side.comments.indexOf(b), 1);
+    const { h, ask, answer, b, id, path, receipt } = await lostCorrection(t, where);
     for (const damage of [
       (row) => { delete row.references_used.find((r) => r.id === ask.id).body_hash; },
       (row) => { delete row.references_used.find((r) => r.id === b.id).role; },
@@ -96,10 +163,12 @@ for (const where of ["pr", "linked pr", "issue"]) {
     const original = ask.body;
     const a = answer("decision", "A");
     await adopt();
-    side.comments.splice(side.comments.indexOf(a), 1);
+    const b = answer("decision", "B");
+    await adopt(WF2);
+    side.comments.splice(side.comments.indexOf(b), 1);
     ask.edited = true;
     ask.body += " On another machine?";
-    answer("decision", "C");
+    const unadopted = answer("decision", "C");
     assert.equal((await h.read()).next, "user");
     side.comments.pop();
     const other = side === h ? OLD : "sha256:" + "0".repeat(64);
@@ -120,6 +189,9 @@ for (const where of ["pr", "linked pr", "issue"]) {
     conflict.edited = true;
     assert.equal((await h.read()).next, "user");
     side.comments.splice(side.comments.indexOf(conflict), 1);
+    side.comments.splice(side.comments.indexOf(copy), 0, unadopted);
+    assert.deepEqual((await h.read()).blocked_targets[0].events, [unadopted.id]);
+    side.comments.splice(side.comments.indexOf(unadopted), 1);
     for (const body of [ask.body, original]) {
       ask.body = body;
       assert.equal((await h.read(join(h.home, "empty"))).next, "user");
@@ -127,6 +199,19 @@ for (const where of ["pr", "linked pr", "issue"]) {
       assert.equal(resumed.next, "review");
       if (side === h) assert.deepEqual([resumed.user_requests[0].request_event, resumed.user_requests[0].result_event], [copy.id, c.id]);
     }
+    const fields = { workflow_id: "none", request_id: WF2, head_sha: side === h ? HEAD : side.read().target.issue_version };
+    for (const body of [
+      userResult("decision", { ...fields, state: "declined" }),
+      userResult("verification", { ...fields, checks: "V1=failed", verified_sha: HEAD }),
+    ]) {
+      const unrelated = side.add(body);
+      assert.deepEqual((await h.read()).blocked_targets[0].events, [unrelated.id]);
+      side.comments.pop();
+    }
+    a.author = "reviewer"; // Still trusted, but no longer the recorded author.
+    assert.deepEqual((await h.read()).blocked_targets[0].events, [a.id]);
+    side.comments.splice(side.comments.indexOf(a), 1);
+    assert.equal((await h.read()).next, "review");
     await adopt(WF2);
     assert.equal((await h.read()).next, "cleanup");
   });
