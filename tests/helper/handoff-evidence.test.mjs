@@ -13,6 +13,40 @@ const source = (id, event) => ({ id, event: event.id, workflow_id: WF });
 const view = (s) => [s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated];
 const held = (s, report, next = "review") => assert.deepEqual(view(s), [next, false, [], [report]]);
 
+test("F22 a missing kind in older receipts cannot make an operation count as a decision", async (t) => {
+  const h = await history(t);
+  const ask = h.add(userRequest("waiting"));
+  const result = h.add(userResult("decision"));
+  const id = await report(h);
+  const root = join(h.home, "logs", "records");
+  for (const request of await readdir(root)) {
+    const dir = join(root, request);
+    const path = join(dir, (await readdir(dir))[0]);
+    const row = JSON.parse(await readFile(path, "utf8"));
+    delete row.checked_hash;
+    delete row.references_used.find((ref) => ref.role === "user_result").required_kind;
+    await writeFile(path, JSON.stringify(row));
+  }
+  h.comments.splice(0, 2);
+  h.add(ask.body);
+  h.add(userResult("operation"));
+  held(await h.read(), id, "user");
+  h.add(result.body);
+  held(await h.read(), id);
+});
+
+for (const [kind, request, answer] of [
+  ["untyped", userRequest("waiting"), userRequest("answered")],
+  ["withdrawn", checkRequest("V1=not_checked"), userResult("verification", { checks: "V1=not_checked", state: "withdrawn" })],
+]) test(`F22 a lost ${kind} required answer still needs the user`, async (t) => {
+  const h = await history(t);
+  h.add(request);
+  h.add(answer);
+  const id = await report(h);
+  h.comments.splice(0, 2);
+  held(await h.read(), id, "user");
+});
+
 test("losing the sources of a receipt cannot hide a failed measurement", async (t) => {
   const h = await history(t);
   const answer = ask(h, "none");
@@ -122,7 +156,8 @@ for (const [stage, starts, posts] of [["before_review", 0, 0], ["after_review", 
     const calls = (await context.calls()).filter((call) => call.args[0] === "exec");
     assert.equal(s.user_requests[0].result_event, "issue_comment:" + a.id);
     assert.deepEqual([result.result, result.stage, calls.length - 1, gh.posted.length - 1, s.next, s.consistency.valid],
-      ["stale", stage, starts, posts, "review", false]);
+      ["stale", stage, starts, posts, "user", false]);
+    assert.ok(s.blocked_targets[0].events.includes("issue_comment:" + b.id));
   }));
 }
 
@@ -202,7 +237,10 @@ for (const linked of [false, true]) {
       else world.comments.splice(world.comments.indexOf(b), 1);
       const s = await world.read();
       assert.equal(s.user_requests[0].result_event, a.id);
-      held(s, id);
+      held(s, id, "user");
+      assert.ok(s.blocked_targets[0].events.includes(b.id));
+      world.add(userResult("decision", { workflow_id: "none" }) + "\nConfirmed again.");
+      held(await world.read(), id);
     });
   }
 

@@ -268,13 +268,14 @@ export function missingDecisions({ snapshot, status, deliveries }) {
       // permission. Otherwise an absent pair alone cannot prove consent.
       if (!result.required_kind && refs.some((r) => r?.role === "verification" && r.request_event === request.id)) continue;
       const current = answers.get(request.body_hash);
-      if (current?.request_event === request.id && current.result_event === result.id &&
-          digest(events.get(result.id).body) === result.body_hash) continue;
-      // A later explicit answer can replace the lost one. An older reply
-      // or a different kind of answer cannot.
-      if (current?.answer_kind && (!result.required_kind || current.answer_kind === result.required_kind) &&
-          commentNumber(current.result_event) > commentNumber(result.id) &&
-          (current.request_event === request.id || commentNumber(current.request_event) > commentNumber(result.id))) continue;
+      if (current) {
+        const sameAnswer = digest(events.get(current.result_event).body) === result.body_hash;
+        if (current.request_event === request.id && current.result_event === result.id && sameAnswer) continue;
+        // Without the original kind, only an exact reissue is verifiable.
+        const sameKind = result.required_kind && current.answer_kind === result.required_kind;
+        if ((sameAnswer || sameKind) && commentNumber(current.result_event) > commentNumber(result.id) &&
+            (current.request_event === request.id || commentNumber(current.request_event) > commentNumber(result.id))) continue;
+      }
       missing.add(request.id);
       missing.add(result.id);
     }
@@ -320,9 +321,11 @@ function references(snapshot, status, request, replies, replaced) {
     add("carried_followup", followup, { review_event: event, from: id });
   }
   for (const { event, id, from } of request.carried) add("carried", event, { id_in_request: id, from });
-  for (const { request_event, result_event, verified, required, answer_kind } of status.user_requests) {
+  for (const { request_event, result_event, verified, required, answer_kind, state } of status.user_requests) {
     add("user_request", request_event);
-    add("user_result", result_event, { request_event, required_kind: required && answer_kind !== "verification" ? answer_kind : null });
+    const measured = answer_kind === "verification" && state !== "withdrawn";
+    const required_kind = required && !measured ? answer_kind ?? "unknown" : null;
+    add("user_result", result_event, { request_event, required_kind });
     for (const item of verified) {
       add("verification", item.result_event, { request_event, check: item.check });
     }
