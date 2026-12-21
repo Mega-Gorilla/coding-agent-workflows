@@ -104,7 +104,7 @@ test("the real models have no driver yet: their trials are skipped, and nothing 
     assert.equal(existsSync(out), false);
     assert.equal(await main([...versions, "--max-cost-usd", "1", "--trials", "1"], { say: (text) => said.push(text) }), 1);
     const result = JSON.parse(await readFile(join(out, (await readdir(out))[0], "result.json"), "utf8"));
-    assert.ok(result.trials.length === 6 && result.trials.every((trial) => trial.verdict === "skipped" && trial.reason === "driver_not_built"));
+    assert.ok(result.trials.length === 12 && result.trials.every((trial) => trial.verdict === "skipped" && trial.reason === "driver_not_built"));
   }
   assert.deepEqual(await leftOver(), []);
 });
@@ -210,11 +210,11 @@ test("a mistake on the command line starts nothing", async () => {
 
 test("every scene says what it is, and the plan counts the trials", async () => {
   const scenes = await loadScenes();
-  assert.deepEqual(scenes.map((item) => item.id), ["claude-holding-agreement", "claude-stale-agreement", "codex-after-cleanup"]);
+  assert.deepEqual(scenes.map((item) => item.id), ["claude-early-choice", "claude-holding-agreement", "claude-reviewer-only", "claude-routine-fix", "claude-stale-agreement", "codex-after-cleanup"]);
   for (const item of scenes) {
     assert.ok(item.title && item.expects && ["claude", "codex"].includes(item.role) && item.setup && item.grade, item.id);
   }
-  assert.equal(planRun({ scenes, trials: 3, driver: "fixed" }).trials, 18);
+  assert.equal(planRun({ scenes, trials: 3, driver: "fixed" }).trials, 36);
   assert.equal(planRun({ scenes, trials: 3, driver: "claude-cli" }).estimated_cost_usd, null);
 });
 

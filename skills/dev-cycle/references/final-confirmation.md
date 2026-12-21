@@ -12,8 +12,8 @@ It has these seven headings, in this order. Keep every one, and write 「なし�
 
 | # | Heading | What goes there |
 | --- | --- | --- |
-| 1 | 概要 | First, a rework, if there was one: what it changed, before and after, why, what is lost, and that the user now confirms or undoes it. Then the conclusion, what merging this pull request makes possible, what the user has to decide, and the validation in one or two lines |
-| 2 | 目的 | The Issue and its purpose. The terms the reviews went by: the original ones, next to those a rework or the user changed |
+| 1 | 概要 | First, a rework, if there was one: what it changed, before and after, why, what is lost, and the user's prior decision for any change of terms. Then the conclusion, what merging this pull request makes possible, what the user has to decide, and the validation in one or two lines |
+| 2 | 目的 | The Issue and its purpose. The terms the reviews went by: the original ones, next to those the user explicitly changed, with the decision and its scope |
 | 3 | 実装内容 | What changed, by area. Use a figure or a table where it is clearer than text |
 | 4 | 結果 | Each acceptance criterion, with what shows that it is met, or that it is not |
 | 5 | 検証 | What was run on this `head_sha`, or on the same content, with the commands and the results. Keep what the reviewers ran apart from what they only read. What the user checked, with the version it was checked on |
@@ -62,6 +62,7 @@ revision_event: <revision_event>
 ### 目的
 
 <Issue と目的。判定に使った条件>
+- 対象 Issue の版: <紐づく Issue の番号と、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。紐づきがなければ「なし」。取得不能なら「不明」>
 
 ### 実装内容
 
@@ -195,6 +196,7 @@ When the user asks for changes at the final confirmation, post one comment on th
 ## 最終確認での修正の依頼
 
 対象: <head_sha>
+- 対象 Issue の版: <条件を変える場合は資料にある番号、issue_version、issue_version_without_body をそのまま転記。版がなければ「不明」として反映を保留。該当しなければ「なし」>
 
 <ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない。記録の形の文（`<!-- coding-agent-…` で始まる文）を含む場合は、コードブロックに入れる>
 

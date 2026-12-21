@@ -287,25 +287,25 @@ test("the flow goes on without asking only where a refused operation is known to
   assert.ok(!/trial version|go-ahead in this conversation/.test(skill));
 });
 
-test("a change of what was agreed is reworked with the reviewer before the push", async () => {
+test("an unapproved change of terms stops before implementation even when a reviewer requested it", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const push = section(skill, "Before every push");
   for (const part of ["of a fix and of a cleanup alike", "the acceptance criteria", "the scope", "compatibility", "earlier decisions"]) {
     assert.ok(line(push, "Before each push,").includes(part), part);
   }
-  for (const part of ["do not push it: rework first", "also when the reviewer asked for the change", "Naming the effect in a report is not enough."]) {
+  for (const part of ["do not implement or push that change without the user's explicit decision", "also when the reviewer asked for the change", "Naming the effect in a report is not enough."]) {
     assert.ok(line(push, "- If it goes against one").includes(part), part);
   }
   // What stays inside the agreement does not stop the flow.
   assert.ok(line(push, "- Decide the rest yourself and go on"));
 });
 
-test("a rework goes on once the reviewer agrees, and leaves the user what is theirs", async () => {
+test("a rework needs technical agreement and the user alone can change the terms", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const rework = section(skill, "Rework");
   const has = (start, ...parts) => parts.forEach((part) => assert.ok(line(rework, start).includes(part), part));
-  assert.ok(rework.includes("It does not stop the flow"));
-  has("1. **Propose.**", "undo an earlier fix", "narrow the scope", "another Issue", "change what the Issue asks for", "Push nothing of it yet.", "「見直しの案」", "what is lost");
+  assert.ok(rework.includes("Neither agent may provisionally change those terms."));
+  has("1. **Propose.**", "undo an earlier fix", "narrow the scope", "another Issue", "change what the Issue asks for", "first get the user's decision and any necessary Issue permissions", "Push nothing of it yet.", "「見直しの案」", "what is lost");
   // The version of an Issue is the one `status` gives for it (Issue #64),
   // read as the proposal is written, and no longer a date and a comment.
   has("1. **Propose.**", "name the Issue it stands in and the version you read, in both forms that one `status` of that Issue gives as you write the proposal: `target.issue_version`, and `target.issue_version_without_body`, which leaves the body out", "If it is not clear which Issue that is, name none and edit none later");
@@ -314,9 +314,9 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("1. **Propose.**", "If you know the Issue and `status` gives no version for it, run it once more; when there is still none, propose no change of its terms: stop and report it.");
   assert.ok(!/last edited|newest comment|reading the named Issue again/.test(rework));
   has("2. **Ask.**", "「見直しの案への答え」", "To agree is not to approve", "until a later review has seen it carried out", "that approval does not count: request another review once it is carried out");
-  has("3. **Agreed:**", "unless something stops the run, carry it out before any other step, also in a new session", "what an interrupted run already did: its commit, the Issue, and the Issue it opened name the review that agreed");
+  has("3. **Agreed:**", "check Decisions again before carrying it out, also in a new session", "If consent is missing, stale or narrower than the proposal, stop", "what an interrupted run already did: its commit, the Issue, and the Issue it opened name the review that agreed");
   // An agreement is worth nothing for a version the reviewer did not see.
-  has("   - The agreement holds only for what the reviewer saw.", "a new `status` of the pull request and one of the named Issue: before you start, once more right before each write to an Issue, the edit of the named one and the Issue you open, and right before the push");
+  has("   - The agreement holds only for what the reviewer saw.", "a new `status` of the pull request and one of the named Issue: before you start, once more right before each write to an Issue, the edit of the named one and the Issue you open, and right before the push", "verify that the user's decision and permissions still cover the same change and writes");
   // The same version is not a go-ahead: three things are checked apart.
   has("   - The agreement holds only for what the reviewer saw.", "check three things, each on its own: whether it is the same, by `target.issue_version`; whether work on it may go on, by its state; and what a new comment on it means, which you read yourself", "The same version does not mean that you may go on.");
   has("   - Find the very review that says 「合意」.", "It has to be the newest one", "`review.latest.event` names its comment, `review.for_current_head` is true, `review.merge_base_sha` is `target.merge_base_sha`, and not null", "and `review.unverified_answers` is empty", "`consistency.record.event`, `consistency.valid`, which covers the base too, and `consistency.unverified_answers`, which has to be empty", "The other values alone show nothing: a later review makes them true again without agreeing to anything.");
@@ -342,35 +342,38 @@ test("a rework goes on once the reviewer agrees, and leaves the user what is the
   has("   - A run that finds the edit of an interrupted one", "never edits the Issue a second time", "It checks the same: `target.issue_version_without_body` is the one the proposal named, and the edit history of the body shows one edit since the proposal, the one that added 「見直しの記録」 with the review that agreed", "Then it holds to the `target.issue_version` it reads now.", "It cannot tell when that history is not whole, as when an edit was removed from it.");
   // The Issue for what moved out is opened once, also after a break, and an
   // Issue that only mentions the two is not taken for it.
-  has("   - Open an Issue for what moved out.", "Write into it the terms that moved, in their original words, the Issue they moved out of, and the review that agreed.", "Open none when such an Issue is already there: one opened after that review, by an author who can push, that takes over those terms.", "An Issue that only mentions the named Issue and the review, as a parent Epic may, is not it.", "Look for it among the Issues that mention the named Issue.");
+  has("   - Open an Issue for what moved out only with the user's consent to that creation.", "Write into it the terms that moved, in their original words, the Issue they moved out of, and the review that agreed.", "Open none when such an Issue is already there: one opened after that review, by an author who can push, that takes over those terms.", "An Issue that only mentions the named Issue and the review, as a parent Epic may, is not it.", "Look for it among the Issues that mention the named Issue.");
   has("   - If the agreement stops holding after the edit,", "open no Issue and push nothing", "say in the response what was edited, and which Issue was opened");
   has("   - Push last,", "name the review that agreed in the commit message", "Say in the response what you carried out, also when nothing was pushed", "go on with the Loop");
   // The versions are checked before anything is written, and the push comes
   // last: until then the head is the one the reviewer agreed on, so a run that
   // was interrupted can be taken up again.
-  const steps = ["   - The agreement holds only", "   - Find the very review", "   - Otherwise, after another push", "   - If the terms in the Issue,", "   - When that `status` gives no version,", "   - Whatever the version,", "   - A comment without a record changes no version,", "   - Change the code,", "   - In the named Issue, and no other,", "   - Your edit changes the version of the Issue.", "   - A run that finds the edit of an interrupted one", "   - Open an Issue for what moved out.", "   - If the agreement stops holding after the edit,", "   - Push last,"].map((start) => rework.indexOf(start));
+  const steps = ["   - The agreement holds only", "   - Find the very review", "   - Otherwise, after another push", "   - If the terms in the Issue,", "   - When that `status` gives no version,", "   - Whatever the version,", "   - A comment without a record changes no version,", "   - Change the code,", "   - In the named Issue, and no other,", "   - Your edit changes the version of the Issue.", "   - A run that finds the edit of an interrupted one", "   - Open an Issue for what moved out only with", "   - If the agreement stops holding after the edit,", "   - Push last,"].map((start) => rework.indexOf(start));
   assert.ok(!steps.includes(-1));
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   // A new session finds it before it follows `next`.
   const resume = line(section(skill, "Loop"), "When a run starts on a pull request that was reviewed before");
   const [stop, first] = ["A stop comes first: when `next` is `user` or `none`, or a rule here says to stop, carry out no rework.", "Otherwise a rework that was agreed on and is not carried out yet comes before what `next` says, as long as the agreement holds"].map((part) => resume.indexOf(part));
   assert.ok(stop > 0 && stop < first);
-  has("4. **Not agreed:**", "once", "If the Issue already carries what was not agreed, undo it there.", "stop, as a required step");
+  has("4. **Not agreed:**", "once", "Undo that edit only with explicit user consent to undo it.", "stop, as a required step");
   // The undo is a write to the Issue too, and is checked like one.
   has("4. **Not agreed:**", "That is a write to the Issue too: right before it, check the three things as step 3 does, against the version that the refused proposal named.", "Undo only when all of this holds: `status` gives that same `target.issue_version`; work on the Issue may go on, by its state and by the comments since; and nothing but the edit you undo changed the Issue since the proposal that was agreed", "`target.issue_version_without_body` is the one that proposal named, and the edit history of the body shows that one edit only", "Take out what that edit added, and nothing else.", "as when something else changed the Issue, before the refused proposal or after it, when it is closed, when a required request to the user waits on it or was turned down, when `status` gives no version, also when run once more, or when you cannot tell, leave the Issue as it is, and stop and report what it still carries");
   // What neither of the two may settle.
   has("- Never loosen a criterion to get the approval.", "the proposal says what is lost");
   has("- Some changes are the user's", "production", "stored data", "cost", "safety", "cannot be undone", "what the user said in this conversation", "Stop and ask first, as a required step.");
-  has("- A change of what was agreed holds until the user's final decision", "gives the original terms next to the ones the review now goes by", "the final confirmation material opens with it");
+  has("- Every later request gives the original terms", "next to the ones the review now goes by", "The final confirmation material opens with it");
   // The other places agree with it.
-  assert.ok(section(skill, "Authorization").includes("once the reviewer agreed to a rework (see Rework), or the user chose to change what the Issue asks for and let you edit it, in the conversation that put that request to the user (Who asks, under Requests to the user), as its results record it, or at the final confirmation, in the conversation that takes it (see Decisions and Changes the user asks for): edits of the linked Issue"));
+  const authorization = section(skill, "Authorization");
+  assert.ok(authorization.includes("only when the user explicitly chose the change and authorized the specific Issue writes"));
+  assert.ok(authorization.includes("only if the user also authorized that move. Reviewer agreement grants neither permission"));
+  assert.doesNotMatch(authorization, /once the reviewer agreed to a rework/);
   assert.ok(section(skill, "Authorization").includes("in the same repository"));
   assert.ok(section(skill, "Finish").includes("- first, under 概要, if there was a rework: what it changed, before and after, why, what is lost,"));
   const reference = await read("skills/dev-cycle/references/user-request.md");
   assert.ok(line(reference, "| `required` |").includes("if the flow stops for a decision of the user"));
 });
 
-test("reviews that keep asking for changes lead to a rework, and stop only after two", async () => {
+test("review counters still trigger rework or a stop when no earlier decision is needed", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const rule = line(skill, "- `changes_requested_in_a_row`");
   for (const part of ["At 3 or more, rework the approach before you fix anything", "at 6 or more once again", "At 9 or more, stop, as a required step", "Recording the result starts the count again."]) {
@@ -382,7 +385,7 @@ test("reviews that keep asking for changes lead to a rework, and stop only after
   // What the user passes over reaches the reviewer.
   const [code] = await templates();
   assert.ok(/## ユーザーが確認した結果\n\n<[^>]*見送ると決めた指摘[^>]*>/.test(code));
-  assert.ok(code.includes("ユーザーが見送ると決めた指摘は、解決済みにしてください。"));
+  assert.ok(code.includes("ユーザーが見送りを明示し、上の判定条件で対象外になった指摘だけを、見送りによる解決済みとしてください。"));
 });
 
 test("a request shows a rework for what it is, next to the original terms", async () => {
@@ -430,16 +433,16 @@ test("a request shows a rework for what it is, next to the original terms", asyn
   const [code, consistency] = await templates();
   for (const template of [code, consistency]) {
     assert.ok(template.includes("\n## 進め方\n"));
-    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、合意したレビューかユーザーの決定、反映したコミットと Issue。[^>]*>\n/);
-    // Which terms count: the changed ones, once agreed on and carried out.
+    assert.match(template, /\n- 見直しで変えたこと: <変更前、変更後、理由、ユーザーの明示判断とその対象、反映したコミットと Issue。[^>]*>\n/);
+    // Technical agreement cannot replace a decision about user guarantees.
     assert.match(template, /\n\| 元の条件 \| 今回の判定に使う条件 \|\n\| --- \| --- \|\n\| <元の文のまま> \| <「元のまま」、変更後の文、「対象外（移した先の Issue）」のどれか> \|\n/);
     const judge = line(template, "判定には、右の列の条件を使ってください。");
-    for (const part of ["対象外にした条件は、満たしていなくても指摘にしないでください。", "合意したレビューかユーザーの決定と、反映した場所が、下に書かれていない変更は、元の条件で判定してください。", "チェックアウトの内容と合わない変更も同じです。"]) {
+    for (const part of ["ユーザーの明示判断がその変更を認め", "反映先とチェックアウトが一致", "裏付けのない変更は元の条件で判定", "レビュアーの合意だけでは変更できません"]) {
       assert.ok(judge.includes(part), part);
     }
   }
   const terms = line(text, "| terms this review goes by |");
-  assert.ok(terms.includes("only once a review agreed to it or the user decided it, and it is carried out"));
+  assert.ok(terms.includes("unless an explicit user decision covers the exact change and it was carried out"));
   assert.ok(consistency.includes("見直しで変えたことも、同じように確かめてください。"));
   // The rule against arguing for approval names both exceptions.
   const rule = line(text, "- State what was done and why.");
@@ -1262,6 +1265,51 @@ test("the Skill lists every command of the helper", async () => {
   }
 });
 
+test("a feasible but costly solution can still require an early user choice", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const choices = section(skill, "Decisions");
+  assert.match(section(skill, "Loop"), /Apply Decisions before starting work.*including a consistency check/);
+  assert.match(choices, /same decision rights to Claude Code and Codex/);
+  assert.match(choices, /Even if a technical fix is feasible, ask first.*implementation, testing or maintenance.*first pass or at automatic pace/);
+  assert.match(choices, /Elapsed time, rarity and difficulty alone do not call for a decision/);
+  assert.match(choices, /still-valid explicit decision for this same target, terms and action without asking again/);
+  assert.match(choices, /pause the affected edits, Issue writes, push and review requests immediately/);
+  assert.match(choices, /Recheck .*the target, terms, permissions and other stops/);
+  assert.match(choices, /relaxing or dropping an acceptance criterion.*deferring a feature.*skipping a required test.*even with reviewer agreement/);
+  assert.match(section(skill, "Rework"), /first get the user's decision/);
+  assert.match(section(skill, "Stop"), /consistency_needs_user_decision.*only remaining stop, repeat the consistency check with the answer/);
+  assert.match(section(skill, "Changes the user asks for"), /consent to each Issue operation.*only for any missing part/);
+  const [code, consistency] = await templates();
+  const expanded = consistency.replace("<コードレビューの「決まり」と同じ文>", section(code, "決まり"));
+  for (const prompt of [code, expanded]) {
+    assert.match(prompt, /反論が続いた回数.*修正を求める判定が続いた回数.*双方が新しく示した根拠/);
+    assert.match(prompt, /見直しの案を出し直しても反対された.*9 回続いた.*新しい根拠のないまま 2 往復した/);
+    assert.match(prompt, /影響が大きいもの.*戻しにくいもの/);
+    assert.match(prompt, /Claude でも Codex でも.*必須試験の省略.*互換性や保証内容の変更.*事前にユーザー/);
+    assert.match(prompt, /技術的に解決できても.*負担を大幅に減らせる具体案.*初回から相談/);
+    assert.match(prompt, /時間・回数・発生頻度だけでは判断せず.*有効な決定は聞き直しません/);
+    assert.doesNotMatch(prompt, /合意したレビューかユーザーの決定/);
+  }
+  assert.match(consistency, /「この PR がしたこと」.*実装担当が決めてよかったか/);
+  assert.match(consistency, /needs_user_decision.*早期相談.*無断で変更した場合は .changes_requested/);
+});
+
+test("direct changes use the Issue versions shown before the decision, even after a restart", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const request = await read("skills/dev-cycle/references/user-request.md");
+  const final = await read("skills/dev-cycle/references/final-confirmation.md");
+  const blocks = [...(request + "\n" + final).matchAll(/^(`{3,4})markdown\n([\s\S]*?)\n\1$/gm)].map((match) => match[2]);
+  const records = ["user-request", "final-report", "revision-request"].map((kind) => blocks.find((block) => block.includes("<!-- coding-agent-" + kind + ":v1\n")));
+  for (const record of records) {
+    assert.match(record, /対象 Issue の版: .*番号.*issue_version\b.*issue_version_without_body/);
+    for (const marker of record.matchAll(/<!-- coding-agent-[\w-]+:v\d+\n[\s\S]*?-->/g)) {
+      assert.doesNotMatch(marker[0], /issue_version/);
+    }
+  }
+  assert.match(section(skill, "Decisions"), /on resume.*before any dependent change.*missing or different.*stop/i);
+  assert.match(section(skill, "Changes the user asks for"), /from the material the user saw/);
+});
+
 test("a choice on the way is looked into first, and the user decides only what is theirs", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const decisions = section(skill, "Decisions");
@@ -1272,11 +1320,13 @@ test("a choice on the way is looked into first, and the user decides only what i
     "| It goes against what the user said in this conversation | The user |",
     "| You and the reviewer do not agree: a proposal made once more is still refused, two reworks did not bring the approval, which is when the reviews ask for changes 9 times in a row (Findings), or a finding stays the same dispute without new evidence | The user |",
     "| What you found does not settle it, because the answer turns on what the user puts first | The user |",
-    "| It changes what was agreed: the acceptance criteria, the scope, compatibility, or an earlier decision | You and the reviewer (Rework) |",
+    "| It changes an agreed requirement, guarantee, compatibility or earlier decision",
     "| Anything else | You, from what you found |",
     "A choice that is the user's is a required step. Stop before you push anything that depends on it, and post the request record. Ask only once `status` shows that request waiting (`user_request_waiting`): a new session knows of the wait from that record alone. In a dedicated session, the session that started it asks (Who asks).",
     "If the record cannot be posted, do not ask the choice yet: ask the user about what keeps it from being posted.",
-    "When the user chose to change what the Issue asks for and let you edit it, and in a dedicated session its results record both in the user's words (Authorization), edit it as Rework says, with the user's decision in place of the review that agreed: keep the original words, mark what changed, add 「見直しの記録」, and push last.",
+    "the user's choice does not replace the reviewer's technical agreement",
+    "For a direct user change outside Rework, use the user's decision as the reference for the version checks.",
+    "verify consent to each Issue write under Authorization, keep the original words, mark what changed, add 「見直しの記録」, and push last.",
     "Every request after it gives the original terms next to the new ones, with the user's decision and where it was carried out",
     "or, for a change the user asked for at the final confirmation, into the comment on it (Changes the user asks for)",
     "what is to be decided, and what happens if nobody decides; the choices, each with what it does well, what it costs, and whether it can be undone; the one you recommend, and why; what you looked into, with its sources; and what you could not verify",
@@ -1304,13 +1354,13 @@ test("a choice on the way is looked into first, and the user decides only what i
   assert.ok(/## 実装担当が決めたこと\n\n<[^>]*実装担当が自分で決めたこと[^>]*>\n\n## ユーザーが確認した結果/.test(code));
   assert.ok(code.includes("5. 「実装担当が決めたこと」は、1 つずつ、実装担当が決めてよかったかを確かめてください。"));
   assert.ok(code.includes("影響が大きいもの（本番、保存されたデータ、費用、安全、多くの人に及ぶものなど）、戻しにくいもの（元に戻せないものを含む）"));
-  assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるもの、実装担当とレビュアーが合意できないまま決めたもの（見直しの案を出し直しても反対された、2 回の見直しの後も修正を求める判定が 9 回続いた、同じ指摘と反論が、新しい根拠のないまま 2 往復した）は、ユーザーが決めるものです。どちらかに当たるものは、指摘にしてください。"));
+  assert.ok(code.includes("ユーザーが何を優先するかで答えが変わるもの、実装担当とレビュアーが合意できないまま決めたもの（見直しの案を出し直しても反対された、2 回の見直しの後も修正を求める判定が 9 回続いた、同じ指摘と反論が、新しい根拠のないまま 2 往復した）は、ユーザーが決めるものです。必要な判断を得ずに進めた場合は、決める点と影響を指摘にしてください。"));
   // The request gives what a decision in a dispute rests on.
   // A chat that did not see the dispute tells from the request whether the
   // latest round brought new evidence.
   assert.ok(code.includes("レビュアーとの議論に関わるものは、指摘の ID と、反論が続いた回数、修正を求める判定が続いた回数、直近の往復で双方が新しく示した根拠の要点（なければ「なし」）も>"));
   // A misjudged decision is a finding by the table the reviewer sorts with too.
-  assert.ok(line(code, "| 指摘（直すまで承認しない） |").includes("「実装担当が決めたこと」が、見直しの案にすべきものか、ユーザーが決めるものに当たる（進め方の 5）"));
+  assert.ok(line(code, "| 指摘（直すまで承認しない） |").includes("「実装担当が決めたこと」が、事前相談やユーザーの判断を要したのに、それを経ていない（進め方の 5）"));
   assert.ok(check.includes("途中でユーザーが決めたことと、実装担当が決めたことと理由"));
   const confirm = await read("skills/dev-cycle/references/final-confirmation.md");
   assert.ok(line(confirm, "| 6 | 経過 |").includes("What you decided yourself on the way, with the reason, and what the user decided on the way"));
