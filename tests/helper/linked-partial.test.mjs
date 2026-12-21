@@ -94,11 +94,17 @@ for (const kind of ["code", "consistency"]) {
             world.edited.add(comment.node_id);
           }
           const seen = await read();
-          assert.deepEqual(seen.request[kind].carried, repeat ? [] : [first]);
-          if (repeat) {
+          // A repeated resolution can cover a missing local receipt while
+          // the intermediate review still shows that only F2 was open.
+          // After an edit, this round's F2 reply cannot account for F1.
+          const confirmed = repeat && loss === "receipt";
+          assert.deepEqual(seen.request[kind].carried, confirmed ? [] : [first]);
+          if (confirmed) {
             assert.deepEqual([seen.next, seen.final_reports.current], ["final_confirmation", [report]]);
-            if (loss === "receipt") assert.equal((await run(file, kind)).result, "duplicate");
+            assert.equal((await run(file, kind)).result, "duplicate");
           } else {
+            const side = kind === "code" ? seen.review : seen.consistency;
+            if (repeat) assert.equal(side.findings.find(({ id }) => id === "F1")?.status, "open");
             assert.equal(seen.next, kind === "code" ? "review" : "consistency");
             assert.equal(seen.ready_if_consistency_is_skipped, false);
             assert.equal(seen.consistency.valid, false);
