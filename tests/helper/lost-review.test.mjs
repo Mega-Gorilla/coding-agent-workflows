@@ -1,13 +1,110 @@
 import assert from "node:assert/strict";
-import { cp } from "node:fs/promises";
+import { cp, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { cleanup, consistency, finalReport, review, WF2 } from "./fixtures.mjs";
 import { history } from "./review-history.mjs";
 
 const rejected = () => consistency("changes_requested", { finding_statuses: "F1=open" });
 
+async function logResult(home, kind, id, event, copy) {
+  const dir = join(home, "logs", `20260101T000000Z-${kind}-7-${id.slice(0, 8)}-aaaa`);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "result.json"), JSON.stringify({
+    schema: "coding-agent-bridge/review:v1", kind, request_id: id, target: { repository: "example/project", number: 7 },
+    result: copy ? "duplicate" : "posted", comment: { id: event.id }, superseded_comment: copy && { id: copy.id },
+  }));
+}
+
 for (const linked of [false, true]) {
+  for (const kind of ["code", "consistency"]) {
+    test(`losing a 0.18.0 ${kind} answer with its posted result cannot restore a report (linked: ${linked})`, async (t) => {
+      const { home, add, post, read, comments } = await history(t, linked);
+      const code = kind === "code";
+      await post("code", review("approved"));
+      add(cleanup("clean"));
+      await post("consistency", consistency("approved"));
+      const report = add(finalReport());
+      const { target, request, final_reports } = await read();
+      assert.deepEqual(final_reports.current, [report.id]);
+      // The old helper left a result.json, no attempt or review basis.
+      const id = requestId({ ...target, ...request, ...request[kind], kind, review_basis: null,
+        ...(code ? { base_sha: null } : { merge_base_sha: null }) });
+      const answer = add((code ? review("changes_requested", "F1=open", { workflow_id: WF2 }) : rejected()) +
+        "\n" + requestIdLine(id), "reviewer");
+      await logResult(home, kind, id, answer);
+      assert.equal((await read()).next, "followup");
+      const held = async () => {
+        const s = await read();
+        assert.deepEqual([s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated],
+          [code ? "review" : "consistency", false, [], [report.id]]);
+      };
+      Object.assign(answer, { edited: true, body: "" });
+      await held();
+      comments.pop();
+      await held();
+      add("Please review again.");
+      if (code) {
+        const fresh = await post("code", review("approved", "none", { workflow_id: WF2 }));
+        assert.notEqual(fresh.id, id);
+        add(cleanup("clean"));
+      }
+      await post("consistency", consistency("approved", code ? { workflow_id: WF2 } : {}));
+      const resumed = await read();
+      assert.deepEqual([resumed.next, resumed.consistency.valid, resumed.final_reports.current], ["final_confirmation", true, []]);
+    });
+  }
+
+  for (const recorded of [false, true]) {
+    test(`retiring a duplicate check leaves only the first eligible (linked: ${linked}, recorded: ${recorded})`, async (t) => {
+      const { home, add, post, read, comments } = await history(t, linked);
+      await post("code", review("approved"));
+      add(cleanup("clean"));
+      const other = join(home, "other");
+      if (recorded) await cp(join(home, "logs"), join(other, "logs"), { recursive: true });
+      const first = await post("consistency", consistency("approved"));
+      let copy;
+      if (recorded) {
+        comments.pop(); // Two homes started from the same request.
+        const second = await post("consistency", "Checked independently.\n" + consistency("approved"), { dir: other });
+        assert.equal(second.id, first.id);
+        comments.splice(2, 0, first.event);
+        copy = second.event;
+        const records = join("logs", "records", first.id);
+        await cp(join(other, records), join(home, records), { recursive: true });
+        await logResult(home, "consistency", first.id, first.event, copy);
+      } else copy = add(first.event.body);
+      const report = add(finalReport());
+      const ready = async () => {
+        const s = await read();
+        assert.deepEqual([s.next, s.consistency.valid, s.consistency.record.event, s.final_reports.current],
+          ["final_confirmation", true, first.event.id, [report.id]]);
+      };
+      await ready();
+      const body = copy.body;
+      Object.assign(copy, { edited: true, body: body + "\n重複です。" });
+      await ready();
+      if (recorded) {
+        copy.body = "重複です。";
+        await ready();
+      }
+      comments.splice(3, 1);
+      await ready();
+      comments.splice(3, 0, { ...copy, body, edited: false });
+      const held = async () => {
+        const s = await read();
+        assert.notEqual(s.next, "final_confirmation");
+        assert.deepEqual([s.consistency.valid, s.events.find((e) => e.id === copy.id).used, s.final_reports.current],
+          [false, false, []]);
+      };
+      Object.assign(first.event, { edited: true, body: "" });
+      await held();
+      comments.splice(2, 1);
+      await held();
+    });
+  }
+
   test(`a revoked first answer with an edited delimiter still reserves the request (linked: ${linked})`, async (t) => {
     const { home, post, add, read, permissions } = await history(t, linked);
     const { event, footer } = await post("code", review("changes_requested", "F1=open"), { author: "reviewer" });

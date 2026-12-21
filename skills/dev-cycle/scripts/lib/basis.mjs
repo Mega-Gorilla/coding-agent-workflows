@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { commentNumber, confirmed, deliveryHistory, hadAttempt, latestPath, latestProof } from "./delivery.mjs";
+import { commentNumber, confirmed, deliveryHistory, hadAttempt, latestPath, latestProof, missingDecisions } from "./delivery.mjs";
 import { approvesOrResolves, parseStatusList } from "./markers.mjs";
 import { displacedAnswers, parsePosts, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
@@ -11,15 +11,17 @@ const hash = (value) => createHash("sha256").update(JSON.stringify(value)).diges
 
 // An explicit PR settles the selection among several PRs. It never
 // settles a required question, even on a closed Issue.
-export function conditionStops({ status, snapshot }) {
+export function conditionStops(read) {
+  const { status, snapshot } = read;
   const { missing = [], unresolved = [], failures = [] } = readRecords(snapshot).questions ?? {};
   const reasons = requestStops(status.user_requests, unresolved);
   const events = status.user_requests.filter((item) => item.blocking).map((item) => item.result_event ?? item.request_event);
   const unknown = status.events.filter((event) => event.reasons.includes("permission_unverified") && !event.reasons.includes("bot"));
   if (snapshot.events_truncated) reasons.push("events_incomplete");
   if (unknown.length) reasons.push("permission_unverified");
-  if (missing.length) reasons.push("unverified_record");
-  events.push(...unknown.map((event) => event.id), ...missing, ...unresolved);
+  const decisions = missingDecisions(read);
+  if (missing.length || decisions.length) reasons.push("unverified_record");
+  events.push(...unknown.map((event) => event.id), ...missing, ...unresolved, ...decisions);
   return { reasons, events: [...new Set(events)], failures };
 }
 
@@ -45,7 +47,8 @@ async function reviewChanges({ status, snapshot, deliveries }, home) {
   const { waits, replays, changedChecks } = questions;
   const prior = [];
   const later = new Set();
-  const seen = new Set();
+  const seen = new Map();
+  const { missing, copies } = deliveries ?? await deliveryHistory(home, snapshot, parsePosts(snapshot));
   const previous = new Map();
   const superseded = new Set();
   const accepted = new Set();
@@ -115,9 +118,14 @@ async function reviewChanges({ status, snapshot, deliveries }, home) {
       else if (!basis) accepted.add(event.id);
     }
     if (status.consistency.pending_decisions?.includes(event.id)) awaitingDecision = true;
-    // An edit can have replaced a different request ID with a known one.
-    if (id && seen.has(id) && event.edited === false) continue;
-    if (id && (summary.used || displaced.has(event.id))) seen.add(id);
+    // An edit can replace a different request ID with a known one.
+    // Require the recorded pair of posts or a verbatim copy through
+    // the original footer before ignoring an edited duplicate.
+    const copy = copies?.get(event.id);
+    if (copy && seen.get(copy.request_id) === copy.posted_comment_id) continue;
+    if (id && seen.has(id) && (event.edited === false ||
+        (!displaced.has(event.id) && footers.get(seen.get(id)).body.trimEnd() === body.trimEnd()))) continue;
+    if (id && (summary.used || displaced.has(event.id))) seen.set(id, event.id);
     if (!summary.trusted) {
       // An edit before the first review may be a copy from another PR.
       // Give the retry a fresh basis without invalidating a nonexistent decision.
@@ -142,7 +150,6 @@ async function reviewChanges({ status, snapshot, deliveries }, home) {
   }
   // Losing the target or starting a new code workflow cannot erase the
   // delivery of a later check. Its receipt can displace, never approve.
-  const { missing } = deliveries ?? await deliveryHistory(home, snapshot, parsePosts(snapshot));
   for (const [kind, lost] of missing) {
     const source = kind === "code" ? status.review.latest : status.consistency.record;
     // A later, different request must still pass its own eligibility

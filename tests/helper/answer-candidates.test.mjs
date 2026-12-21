@@ -225,6 +225,70 @@ async function approve({ add, post, read }, workflow_id = WF) {
   return report.id;
 }
 
+for (const linked of [false, true]) {
+  for (const loss of ["permission", "deleted"]) {
+    test(`F22 a review cannot replace a required user decision (${loss}, linked: ${linked})`, async (t) => {
+      const world = await history(t, linked);
+      const { add, comments, permissions, read } = world;
+      const ask = add(userRequest("waiting") + "\nAllow the trial?", "reviewer");
+      const answer = add(userResult("decision"), "reviewer");
+      const report = await approve(world);
+      if (loss === "permission") permissions.reviewer = false;
+      else comments.splice(0, 2);
+
+      const held = await read();
+      assert.equal(held.next, "user");
+      assert.deepEqual(held.final_reports.outdated, [report]);
+      assert.deepEqual(held.blocked_targets[0].events, [ask.id, answer.id]);
+      assert.equal(held.consistency.valid, false);
+      if (loss === "permission") {
+        permissions.reviewer = true;
+        assert.deepEqual((await read()).final_reports.current, [report]);
+      } else {
+        add(userRequest("waiting", { request_id: WF2 }));
+        add(userResult("decision", { request_id: WF2 }));
+        assert.equal((await read()).next, "user");
+        add(ask.body);
+        assert.equal((await read()).next, "user");
+        add(userResult("decision"));
+        assert.equal((await read()).next, "review");
+        await approve(world, WF2);
+      }
+    });
+  }
+}
+
+test("F22 a different question or an older answer cannot restore permission", async (t) => {
+  const world = await history(t);
+  const { add, comments, read } = world;
+  const ask = add(userRequest("waiting") + "\nAllow the trial?");
+  add(userResult("decision"));
+  const latest = add(userResult("decision") + "\nUpdated scope");
+  await approve(world);
+  comments.splice(comments.indexOf(latest), 1);
+  assert.equal((await read()).next, "user");
+  comments.splice(0, 2);
+  add(ask.body + " On another machine?");
+  add(userResult("decision"));
+  assert.equal((await read()).next, "user");
+  comments.splice(-2);
+  add(ask.body);
+  add(userResult("operation"));
+  assert.equal((await read()).next, "user");
+  add(userResult("decision"));
+  assert.equal((await read()).next, "review");
+});
+
+test("F22 an optional answer does not create a required decision", async (t) => {
+  const world = await history(t);
+  const optional = { required: "no" };
+  world.add(userRequest("waiting", optional));
+  world.add(userResult("decision", optional));
+  await approve(world);
+  world.comments.splice(0, 2);
+  assert.equal((await world.read()).blocked_targets, undefined);
+});
+
 test("a later failure supersedes an unlinked approval, including when the optional request ID was reused", async (t) => {
   const fields = { required: "no" };
   const ask = (action) => checkRequest("V1=not_checked", fields) + "\nV1: " + action;

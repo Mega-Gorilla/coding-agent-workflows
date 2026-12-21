@@ -1146,13 +1146,21 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   // only the outstanding work, never a refusal.
   const states = [];
   const effective = [];
+  let lastDecided = null;
   for (const entry of requests.values()) {
-    const { request, result, outcome, reissue } = entry;
+    const { request, result, outcome, reissue, settled } = entry;
     const latest = describe(entry);
     const { required, state } = latest;
     // A replacement takes over the wait. Hiding the original request
     // must not validate resolutions posted before that handoff.
-    if (required) waits.set(request.event.id, WAITING.includes(state) ? reissue?.request.event.id : entry.settled.event.id);
+    if (required) {
+      waits.set(request.event.id, WAITING.includes(state) ? reissue?.request.event.id : settled.event.id);
+      // A reply can complete an answer containing new evidence even if
+      // its own checks are replays. Count from completion in either order.
+      if (outcome && ["answered", "withdrawn"].includes(state) && (!lastDecided || after(settled, lastDecided))) {
+        lastDecided = settled;
+      }
+    }
     if (reissue && !result) continue;
     states.push(latest);
     if (!result || outcome?.result === result) effective.push(latest);
@@ -1162,7 +1170,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     else if (state === "answered") replays.add(request.event.id);
   }
   const failedAfter = (event) => lastFailure && byTime(lastFailure.event, event) > 0;
-  return { states, effective, unresolved, missing, failures, optional, failedAfter, waits, replays, changedChecks };
+  return { states, effective, lastDecided, unresolved, missing, failures, optional, failedAfter, waits, replays, changedChecks };
 }
 
 // Counts, per finding, how many times in a row the sequence "review keeps it
@@ -1224,11 +1232,6 @@ function changesRequestedInARow(reviews, lastDecided, verifiedEvents) {
   return count;
 }
 
-function lastRequiredDecision(requests, records) {
-  const decided = requests.filter((request) => request.required && ["answered", "withdrawn"].includes(request.state)).map((request) => request.result_event);
-  return records.filter((record) => decided.includes(record.event.id)).at(-1) ?? null;
-}
-
 // On a linked PR a trusted request for changes still counts, but approval
 // and resolution only reset the counts once the post has been verified.
 export function updateReviewCounters(snapshot, status, verifiedEvents) {
@@ -1239,7 +1242,7 @@ export function updateReviewCounters(snapshot, status, verifiedEvents) {
   const of = (type) => history.filter((record) => record.type === type);
   const placed = new Set(records.map((record) => record.event.id));
   const confirmed = new Set([...verifiedEvents].filter((id) => placed.has(id)));
-  const lastDecided = lastRequiredDecision(questions.effective, of("user-request"));
+  const { lastDecided } = questions;
   const update = (side, type, workflowId) => {
     const reviews = of(type);
     const counted = reviews.filter((record) => placed.has(record.event.id) || record.data.decision === "changes_requested");
@@ -1459,9 +1462,7 @@ export function computeStatus(snapshot, { ancestry = {}, projectChat = { registe
   unverified.consistency = unverifiedAfter("consistency-review", consistencyRecord);
   const consistency = consistencyState(snapshot, consistencyReviews, of("followup"), unverified.consistency, boundary);
   diagnostics.push(...questionDiagnostics);
-  const { states: userRequests, unresolved } = questions;
-  // The user's latest answer to a required request.
-  const lastDecided = lastRequiredDecision(questions.effective, of("user-request"));
+  const { states: userRequests, unresolved, lastDecided } = questions;
   const closing = closingIssues(snapshot);
 
   const result = {

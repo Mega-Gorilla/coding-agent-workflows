@@ -53,8 +53,8 @@ export const confirmed = (event) => createHash("sha256").update(JSON.stringify([
 // An older helper (or a duplicate discovered at read-back) can leave
 // just a pointer in the run result. Use it only to identify a lost post,
 // never to accept a verdict or to reconstruct the message.
-async function findEarlierReferences(home, snapshot, revoked) {
-  if (![...revoked.values()].some(({ event, referenced }) => !referenced && event.kind === "issue_comment")) return;
+async function findEarlierReferences(home, snapshot) {
+  const references = [];
   const logs = join(home, "logs");
   for (const name of await readdir(logs).catch(() => [])) {
     const [, kind, number, prefix] = /^\d{8}T\d{6}Z-(code|consistency)-(\d+)-([a-f0-9]{8})-[a-f0-9]{4}$/.exec(name) ?? [];
@@ -65,16 +65,21 @@ async function findEarlierReferences(home, snapshot, revoked) {
           (row.result === "stale" && row.stage === "after_post") ||
           (row.result === "duplicate" && row.superseded_comment?.id) ||
           (row.result === "failed" && row.reason === "post_not_verified"))) continue;
-      const post = revoked.get(row.comment?.id);
+      const id = row.comment?.id;
+      const copy = row.result === "duplicate" ? row.superseded_comment.id : null;
       // An edit can remove the entire body. Match GitHub's immutable ID
       // against the log's own request and target, never the edited footer.
-      if (post && /^[a-f0-9]{32}$/.test(row.request_id) && row.request_id.startsWith(prefix) &&
+      if (commentNumber(id) && (!copy || commentNumber(copy) > commentNumber(id)) &&
+          /^[a-f0-9]{32}$/.test(row.request_id) && row.request_id.startsWith(prefix) &&
           row.kind === kind && row.target?.number === snapshot.number &&
-          row.target.repository.toLowerCase() === snapshot.repository.toLowerCase()) post.reviewSource = true;
+          row.target.repository.toLowerCase() === snapshot.repository.toLowerCase()) {
+        references.push({ kind, request_id: row.request_id, posted_comment_id: id, copy });
+      }
     } catch {
       // Absent or incomplete diagnostic output supplies no reference.
     }
   }
+  return references;
 }
 
 function lost(snapshot, row) {
@@ -130,11 +135,10 @@ export async function deliveryHistory(home, snapshot, posts) {
   const superseded = {};
   // A request ID is public. Only an exact post reference distinguishes
   // a former contributor's delivery from an unrelated copy of its text.
-  const revoked = new Map(posts.filter((post) => post.reasons.includes("no_push_permission"))
-    .map((post) => [post.event.id, post]));
+  const byId = new Map(posts.map((post) => [post.event.id, post]));
   const remember = (id, review = false) => {
-    const post = revoked.get(id);
-    if (post) {
+    const post = byId.get(id);
+    if (post?.reasons.includes("no_push_permission")) {
       post.referenced = true;
       if (review) post.reviewSource = true;
     }
@@ -143,8 +147,8 @@ export async function deliveryHistory(home, snapshot, posts) {
     const proof = await latestProof(home, snapshot, kind);
     const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
     const bound = /^[a-f0-9]{64}$/.test(proof);
-    if (bound) for (const post of revoked.values()) {
-      if (post.event.kind === "issue_comment" && confirmed(post.event) === proof) {
+    if (bound) for (const post of posts) {
+      if (post.reasons.includes("no_push_permission") && post.event.kind === "issue_comment" && confirmed(post.event) === proof) {
         remember(post.event.id, true);
         superseded[kind] = post.event.id;
       }
@@ -152,15 +156,37 @@ export async function deliveryHistory(home, snapshot, posts) {
     if (!id && !bound && proof !== null) missing.set(kind, null);
     history.set(kind, { id, attempt });
   }
+  const copies = new Map();
+  const rows = new Map();
+  for (const id of await readdir(join(home, "logs", "records")).catch(() => [])) {
+    const saved = await attempts(home, snapshot, null, id);
+    if (saved.length) rows.set(id, saved);
+  }
+  for (const ref of await findEarlierReferences(home, snapshot)) {
+    const post = byId.get(ref.posted_comment_id);
+    remember(ref.posted_comment_id, true);
+    if (ref.copy && post?.kind === ref.kind && post.footer.id === ref.request_id) copies.set(ref.copy, ref);
+    // Only use a bare pointer for a missing or edited post that has
+    // no delivery record. It cannot stand in for a read-back.
+    const group = rows.get(ref.request_id) ?? [];
+    if (post?.event.edited === false || group.some((row) => row.posted_comment_id === ref.posted_comment_id)) continue;
+    group.push(ref);
+    rows.set(ref.request_id, group);
+  }
+  const duplicate = (row) => {
+    const first = copies.get(row.posted_comment_id);
+    return first?.request_id === row.request_id && first.kind === row.kind;
+  };
   // Only acknowledged deliveries have an ordering independent of local
   // clocks. A receipt cannot date an unknown send. Scan both kinds once.
-  for (const id of await readdir(join(home, "logs", "records")).catch(() => [])) {
-    for (const row of await attempts(home, snapshot, null, id)) {
+  for (const [id, group] of rows) {
+    for (const row of group) {
       const scan = history.get(row.kind);
       if (!scan) continue;
       remember(row.posted_comment_id, true);
       if (Array.isArray(row.references_used)) for (const ref of row.references_used) remember(ref?.id);
       if (scan.id === id && scan.attempt === row.attempt_id) scan.indexed = row;
+      if (duplicate(row)) continue;
       if (row.stage === "attempted") {
         if (row.not_sent !== true) hold(row.kind, id, row.attempt_id, row);
       } else if (commentNumber(row.posted_comment_id) > (scan.latest ? commentNumber(scan.latest.posted_comment_id) : 0)) {
@@ -175,10 +201,9 @@ export async function deliveryHistory(home, snapshot, posts) {
     if (id && (!indexed || (indexed.stage !== "attempted" && !commentNumber(indexed.posted_comment_id)))) {
       hold(kind, id, attempt, indexed);
     } else if (latest && lost(snapshot, latest)) missing.set(kind, latest);
-    else if (indexed && lost(snapshot, indexed)) missing.set(kind, indexed);
+    else if (indexed && !duplicate(indexed) && lost(snapshot, indexed)) missing.set(kind, indexed);
   }
-  await findEarlierReferences(home, snapshot, revoked);
-  return { missing, pending, superseded };
+  return { missing, pending, superseded, copies, rows };
 }
 
 // Use the same parsed footer as history, including on edited posts.
@@ -194,7 +219,8 @@ export async function checkDeliveries(home, snapshot, posts) {
   for (const post of posts) {
     const { event, kind, footer: { id } } = post;
     if (!kind || post.reasons.length) continue;
-    const rows = await attempts(home, snapshot, kind, id);
+    const rows = deliveries?.rows ? (deliveries.rows.get(id) ?? []).filter((row) => row.kind === kind)
+      : await attempts(home, snapshot, kind, id);
     // A verbatim blocked copy still stops the workflow. Its own event
     // fingerprint cannot satisfy a resumption tied to the missing original.
     const blocked = post.markers[0]?.data?.decision === "blocked";
@@ -218,6 +244,42 @@ export async function checkDeliveries(home, snapshot, posts) {
     }
   }
   return deliveries;
+}
+
+// A review cannot substitute for an adopted user decision. The request
+// hash covers the workflow, ID, target and actual question, not just its ID.
+export function missingDecisions({ snapshot, status, deliveries }) {
+  if (!deliveries?.rows) return [];
+  const events = new Map(snapshot.events.map((e) => [e.id, e]));
+  const answers = new Map();
+  for (const item of status.user_requests) {
+    if (item.result_event) answers.set(digest(events.get(item.request_event).body), item);
+  }
+  const missing = new Set();
+  for (const group of deliveries.rows.values()) for (const row of group) {
+    if (row.stage !== "read_back" || row.pending || !Array.isArray(row.references_used) ||
+        deliveries.copies?.has(row.posted_comment_id)) continue;
+    const refs = row.references_used;
+    for (const result of refs) {
+      if (result?.role !== "user_result" || result.required_kind === null) continue;
+      const request = refs.find((r) => r?.role === "user_request" && r.id === result.request_event);
+      if (!request?.body_hash) continue;
+      // Older receipts omit the kind. A recorded measurement is not a
+      // permission. Otherwise an absent pair alone cannot prove consent.
+      if (!result.required_kind && refs.some((r) => r?.role === "verification" && r.request_event === request.id)) continue;
+      const current = answers.get(request.body_hash);
+      if (current?.request_event === request.id && current.result_event === result.id &&
+          digest(events.get(result.id).body) === result.body_hash) continue;
+      // A later explicit answer can replace the lost one. An older reply
+      // or a different kind of answer cannot.
+      if (current?.answer_kind && (!result.required_kind || current.answer_kind === result.required_kind) &&
+          commentNumber(current.result_event) > commentNumber(result.id) &&
+          (current.request_event === request.id || commentNumber(current.request_event) > commentNumber(result.id))) continue;
+      missing.add(request.id);
+      missing.add(result.id);
+    }
+  }
+  return [...missing];
 }
 
 // Preserve the roles from the initial read. In particular the last delivery
@@ -258,9 +320,9 @@ function references(snapshot, status, request, replies, replaced) {
     add("carried_followup", followup, { review_event: event, from: id });
   }
   for (const { event, id, from } of request.carried) add("carried", event, { id_in_request: id, from });
-  for (const { request_event, result_event, verified } of status.user_requests) {
+  for (const { request_event, result_event, verified, required, answer_kind } of status.user_requests) {
     add("user_request", request_event);
-    add("user_result", result_event, { request_event });
+    add("user_result", result_event, { request_event, required_kind: required && answer_kind !== "verification" ? answer_kind : null });
     for (const item of verified) {
       add("verification", item.result_event, { request_event, check: item.check });
     }
