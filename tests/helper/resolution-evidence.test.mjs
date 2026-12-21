@@ -3,6 +3,7 @@ import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
+import { carriedLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { checkRequest, cleanup, consistency, finalReport, followup, HEAD, review, userResult, WF, WF2 } from "./fixtures.mjs";
 import { clean, linked } from "./linked-lab.mjs";
 import { history } from "./review-history.mjs";
@@ -104,8 +105,68 @@ for (const withIssue of [false, true]) {
   });
 
   for (const kind of ["code", "consistency"]) {
+    const code = kind === "code";
+    const decision = (value, finding_statuses, workflow_id = WF) => code
+      ? review(value, finding_statuses, { workflow_id }) : consistency(value, { finding_statuses });
+    async function partial(t, withTarget = false) {
+      const { add, post, read, comments } = await history(t, withIssue);
+      if (!code) {
+        await post("code", review("approved"));
+        add(cleanup("clean"));
+      }
+      const target = withTarget && add("Please check this too.");
+      if (target) assert.equal((await read()).request.responds_to, target.id);
+      const { event: original } = await post(kind, decision("changes_requested", "F1=open,F2=open"));
+      const answer = (items) => add(followup("not_applied", items, { reviewed_head_sha: HEAD }));
+      answer("F2=not_applied");
+      const approve = (ids, workflow = WF) => {
+        const carried = ids.map((id) => ({ id, event: original.id, from: id }));
+        const body = decision("approved", "F1=resolved,F2=resolved", workflow);
+        return post(kind, ids.length ? body + "\n" + carriedLine({ carried }).trimEnd() : body);
+      };
+      const check = async (resolved) => {
+        const s = await read();
+        if (resolved) {
+          assert.equal(s.next, code ? "cleanup" : "final_confirmation");
+          assert.deepEqual(s.request[kind].carried, []);
+        } else {
+          assert.equal(s.next, code ? "review" : "consistency");
+          assert.ok(s.request[kind].carried.some((item) => item.id === "F1" && item.event === original.id));
+        }
+      };
+      return { post, target, comments, answer, approve, check };
+    }
+
+    test(`F6 losing the original ${kind} request target cannot answer F1, linked=${withIssue}`, async (t) => {
+      const { target, comments, answer, approve, check } = await partial(t, true);
+      await approve([]);
+      await check(false);
+      await approve(["F1", "F2"], WF2);
+      await check(false);
+      target.edited = true;
+      await check(false);
+      comments.splice(comments.indexOf(target), 1);
+      await check(false);
+      answer("F1=not_applied");
+      await check(false);
+      await approve(["F1", "F2"], "33333333-3333-4333-8333-333333333333");
+      await check(true);
+    });
+
+    test(`F19 a fresh ${kind} review can resolve F1 after an intermediate request, linked=${withIssue}`, async (t) => {
+      const f1 = "F1=not_applied";
+      const f2 = "F2=not_applied";
+      for (const [replies, complete] of [[[f2], false], [[f1 + "," + f2], true], [[f1, f2], true]]) {
+        const { post, answer, approve, check } = await partial(t);
+        await post(kind, decision("changes_requested", "F1=resolved,F2=open"));
+        for (const reply of replies) answer(reply);
+        await check(false);
+        await approve(["F1"]);
+        await check(complete);
+      }
+    });
+
     scenario(`a repeated ${kind} approval still needs the missing reply to a carried finding`, async ({ world, post, read }) => {
-      const code = kind === "code";
       if (!code) {
         await post("approved");
         clean(world);
@@ -145,7 +206,6 @@ for (const withIssue of [false, true]) {
 
     for (const late of [false, true]) {
       scenario(`an overtaken ${kind} approval with F1 ${late ? "answered on retry" : "still unanswered"}`, async ({ world, run, post, read }) => {
-        const code = kind === "code";
         if (!code) {
           await post("approved");
           clean(world);
@@ -173,8 +233,6 @@ for (const withIssue of [false, true]) {
     }
 
     test(`a duplicate cannot replace the lost ${kind} review behind a resolution, linked=${withIssue}`, async (t) => {
-      const code = kind === "code";
-      const decision = (value, finding_statuses) => code ? review(value, finding_statuses) : consistency(value, { finding_statuses });
       const { add, post, read, permissions, comments } = await history(t, withIssue);
       if (!code) {
         await post("code", review("approved"));

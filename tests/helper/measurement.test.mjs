@@ -131,6 +131,36 @@ for (const linked of [false, true]) for (const reissueLogin of [false, true]) {
 }
 
 for (const linked of [false, true]) {
+  for (const loss of ["edit", "delete", "revoke"]) test(`losing the first login result cannot answer a later V2 (${loss}, linked: ${linked})`, async (t) => {
+    const world = await history(t, linked);
+    const { add, comments, permissions, read } = world;
+    add(ask(REQ));
+    const first = add(answer(REQ, v1), "reviewer");
+    const second = add(answer(REQ, v2));
+    add(ask(REQ, "logout"));
+    add(ask(WF2, "logout"));
+    add(answer(WF2, both));
+    const { id } = await report(world);
+    add(ask(OTHER));
+    const latest = add(answer(OTHER, v1));
+    const pending = async (source) => {
+      const seen = await read();
+      const { state, blocking, verified } = request(seen, OTHER);
+      assert.deepEqual([state, blocking, verified[1].result], ["partial", true, "not_checked"]);
+      assert.deepEqual(sources(seen, OTHER), [source.id, null]);
+      assert.deepEqual(view(seen), ["user", false, [], [id]]);
+    };
+    await pending(first);
+    if (loss === "edit") first.edited = true;
+    if (loss === "delete") comments.splice(comments.indexOf(first), 1);
+    if (loss === "revoke") permissions.reviewer = false;
+    await pending(latest);
+    add(answer(OTHER, v2));
+    const complete = await read();
+    assert.deepEqual(sources(complete, OTHER), [latest.id, second.id]);
+    assert.deepEqual(view(complete), ["review", false, [], [id]]);
+  });
+
   test(`a split replay of required checks preserves the approval from before the wait (linked: ${linked})`, async (t) => {
     const world = await history(t, linked);
     const { add, read } = world;
@@ -178,7 +208,9 @@ test("another reissue cannot reopen the original wait after a partial answer was
     ask(REQ), answer(REQ, v1), ask(REQ, "logout"), ask(WF), answer(WF, v2),
     ask(WF2, "logout"), answer(WF2, both),
   ];
-  assert.equal((await read(posts)).status.next, "review");
+  const completed = (await read(posts)).status;
+  assert.equal(completed.next, "review");
+  assert.deepEqual(sources(completed, WF), [at(101), at(104)]);
   // A later collision on the replacement ID cannot undo the completion.
   const laterCollision = await read(posts.toSpliced(5, 0, ask(WF, "logout")));
   assert.equal(laterCollision.status.next, "review");

@@ -174,6 +174,16 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   const answered = new Set();
   const lastReview = new Map();
   const reviewsByEvent = new Map();
+  // A withheld resolution cannot retire the original reply targets.
+  // Keep those separate from the review that directs the workflow.
+  const pending = new Map();
+  function rememberReview(event, data, open, withheld) {
+    const current = { event, data, answers: open };
+    reviewsByEvent.set(event.id, current);
+    if (!withheld || !pending.has(data.workflow_id)) pending.set(data.workflow_id, []);
+    if (open.size) pending.get(data.workflow_id).push(current);
+    return current;
+  }
   const lostReplies = new Map();
   const footers = new Map();
   // Capture the replies available before each review. A later follow-up
@@ -270,12 +280,12 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
         if (!prior) continue;
         // An edited SHA cannot rule out a reply to an open finding in this workflow.
         const named = new Set(parseStatusList(data.finding_statuses ?? "none").map(({ id }) => id.trim()));
-        const affected = parseStatusList(prior.finding_statuses).filter(({ id, status }) => status === "open" && named.has(id));
+        const affected = [...named].filter((id) => pending.get(workflow)?.some((source) => source.answers.has(id)));
         if (prior.head_sha !== data.reviewed_head_sha && !(event.edited !== false && affected.length)) continue;
         const lost = lostReplies.get(workflow) ?? new Map();
         // An unidentified reply cannot be repaired by guessing a finding.
         if (!affected.length) lost.set(null, null);
-        for (const { id } of affected) lost.set(id, null);
+        for (const id of affected) lost.set(id, null);
         lostReplies.set(workflow, lost);
       }
     }
@@ -325,9 +335,12 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
         } else if (posted !== null && (lostFirst || !possibleRequestIds(snapshot, marker, before, footer.basis, reviewedFrom).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
-          // A stale post cannot redirect replies from an accepted review.
-          // Without one, keep only the head for identifying a lost reply.
-          if (!lastReview.get(marker.data.workflow_id)?.event) lastReview.set(marker.data.workflow_id, { data: marker.data });
+          // A stale verdict cannot redirect replies from an accepted review,
+          // but its open findings still need replies when carried forward.
+          const open = new Map(parseStatusList(marker.data.finding_statuses)
+            .filter(({ status }) => status === "open").map(({ id }) => [id, null]));
+          if (open.size) rememberReview(event, marker.data, open, true);
+          if (!lastReview.has(marker.data.workflow_id)) lastReview.set(marker.data.workflow_id, { data: marker.data });
           unverified.push({ type: marker.type, data: marker.data, event });
         } else {
           if (posted !== null) answered.add(posted);
@@ -376,20 +389,23 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             if (lost && [...lost.values()].some((reply) => !reply || !replies?.has(reply.event.id) ||
                 reply.data.result_head_sha !== marker.data.head_sha)) lostEvidence = true;
             lostReplies.delete(marker.data.workflow_id);
-            const current = { event, data: marker.data, answers: open };
-            reviewsByEvent.set(event.id, current);
+            const current = rememberReview(event, marker.data, open, lostEvidence);
             if (!lostEvidence || open.size) lastReview.set(marker.data.workflow_id, current);
             if (basis.replies) repliesAt.set(event.id, basis.replies);
           }
           if (marker.type === "followup") {
-            const source = lastReview.get(marker.data.workflow_id);
-            if (source?.event && source.data.head_sha === marker.data.reviewed_head_sha) {
-              record.replyTo = source.event.id;
-              const lost = lostReplies.get(marker.data.workflow_id);
-              if (marker.data.status !== "blocked") {
-                for (const { id, status } of parseStatusList(marker.data.finding_statuses)) {
-                  if (status === "blocked") continue;
-                  if (source.answers.has(id)) source.answers.set(id, event.id);
+            const { workflow_id, reviewed_head_sha } = marker.data;
+            const last = lastReview.get(workflow_id);
+            if (last?.data.head_sha === reviewed_head_sha) record.replyTo = last.event?.id;
+            if (marker.data.status !== "blocked") {
+              const lost = lostReplies.get(workflow_id);
+              const items = parseStatusList(marker.data.finding_statuses);
+              for (const source of pending.get(workflow_id) ?? []) {
+                if (source.data.head_sha !== reviewed_head_sha) continue;
+                for (const { id, status } of items) {
+                  if (status === "blocked" || !source.answers.has(id)) continue;
+                  source.answers.set(id, event.id);
+                  (record.replySources ??= new Set()).add(source.event.id);
                   if (lost?.has(id)) lost.set(id, record);
                 }
               }
@@ -450,7 +466,9 @@ export function usedRecords(snapshot) {
 export function replyEvents(snapshot, carried, answered) {
   const sources = new Set(carried.map((item) => item.event));
   if (answered) sources.add(answered.event);
-  return usedRecords(snapshot).filter((row) => row.type === "followup" && sources.has(row.replyTo)).map((row) => row.event.id);
+  return usedRecords(snapshot).filter((row) => row.type === "followup" &&
+    (sources.has(row.replyTo) || (row.replySources && [...row.replySources].some((id) => sources.has(id)))))
+    .map((row) => row.event.id);
 }
 
 // Include trusted answers whose requests no longer match history. A later
@@ -899,7 +917,7 @@ const correctionAfter = (since) => ({ request, ambiguous, result }) =>
 
 // Only exact targets share evidence. Copies keep the original measurement
 // object, so a second reference to the same source is still a single source.
-function recordChecks(entry, peers, record, changedChecks) {
+function recordChecks(entry, peers, record, changedChecks, events) {
   const checks = checksOf(record);
   if (record.data.state !== "answered" || !checks.length) return false;
   const prior = new Map();
@@ -916,7 +934,12 @@ function recordChecks(entry, peers, record, changedChecks) {
     const original = peers.find((other) => other.ambiguous && other.result?.data.state === "answered" &&
       peers.find(correctionAfter(other.ambiguous)) === entry &&
       unique.every(([id, source]) => other.checked.get(id) === source));
-    if (original && original.checked.size < checks.length) entry.checked = new Map(unique);
+    // A correction may come in either order. Do not infer one across an
+    // approval, even if an earlier split answer has since disappeared.
+    const separate = original && events.some((post) => post.summary.trusted &&
+      after(post, original.ambiguous) && after(entry.request, post) &&
+      post.markers.some(({ type, data, valid }) => valid && REVIEW_SIDE.includes(type) && data.decision === "approved"));
+    if (original && !separate && original.checked.size < checks.length) entry.checked = new Map(unique);
     // A previous failure is still visible, but does not answer this request.
     else if (original) entry.previousFailures = new Map(unique.filter(([, check]) => check.status === "failed"));
   }
@@ -1004,7 +1027,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       // at that reply without counting the same measurements as a new
       // decision or letting later deliveries move the end of the wait.
       const previous = first.checked.size;
-      const replay = recordChecks(first, targets.get(first.request.target), record, changedChecks);
+      const replay = recordChecks(first, targets.get(first.request.target), record, changedChecks, events);
       first.result = record;
       if (!replay || first.checked.size > previous) first.settled = record;
       if (!replay) {
