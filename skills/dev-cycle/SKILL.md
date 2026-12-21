@@ -306,7 +306,7 @@ When a choice comes up on the way, such as how to fix a finding, find out before
 **When to consult early.** Apply the same decision rights to Claude Code and Codex as implementers. This does not enable a Codex start. The reviewer checks the decision independently and never decides for the user.
 
 - Reassess when fixes repeat across finding IDs, effort stops buying progress, or work and maintenance grow out of proportion. Look for the specific decision that would change what you do next.
-- Even if a technical fix is feasible, ask first when a concrete choice of priorities or guarantees could substantially reduce implementation, testing or maintenance work. For example, compare keeping an expensive compatibility path with dropping it. This takes precedence over trying another fix or asking the reviewer to agree, even on the first pass or at automatic pace.
+- Even if a technical fix is feasible, ask first when a concrete choice of priorities or guarantees could unblock the work or substantially reduce implementation, testing or maintenance work. For example, compare keeping an expensive compatibility path with dropping it. This takes precedence over trying another fix or asking the reviewer to agree, even on the first pass or at automatic pace.
 - Otherwise, keep going while making progress, and try another in-scope method if stuck. Elapsed time, rarity and difficulty alone do not call for a decision. Keep all existing stops, including safety, required permissions, the 3/6/9 review rules and two rounds of a dispute without new evidence.
 
 | The choice | Who decides |
