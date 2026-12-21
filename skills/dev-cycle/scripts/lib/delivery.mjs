@@ -127,6 +127,8 @@ async function findEarlierReferences(home, snapshot, errors, known) {
     let field;
     if (row.schema !== "coding-agent-bridge/review:v1" || row.kind !== kind) field = "schema/kind";
     else if (!validId) field = "request_id";
+    else if (!["posted", "duplicate", "failed", "cancelled", "stale"].includes(row.result)) field = "result";
+    else if (row.result === "failed" && !["post_failed", "post_not_verified", "record_not_written", "record_damaged"].includes(row.reason)) field = "reason";
     else if ((uncertain || row.delivery_record) && !attemptId(ref.attempt_id)) field = "attempt_id";
     else if ((uncertain || row.delivery_record) && !sha(ref.head_sha)) field = "head_sha";
     else if (row.delivery_record && typeof row.delivery_record.saved !== "boolean") field = "saved";
@@ -139,7 +141,7 @@ async function findEarlierReferences(home, snapshot, errors, known) {
       references.push({ ...ref, stage: "attempted" });
     }
     // An edit can remove the entire body. Match GitHub's immutable ID.
-    if (commentNumber(id) && (uncertain || row.result === "posted" ||
+    if (commentNumber(id) && (uncertain || row.result === "posted" || row.reason === "record_damaged" ||
         (row.result === "stale" && row.stage === "after_post") || commentNumber(copy) > commentNumber(id))) {
       references.push({ ...ref, posted_comment_id: id, copy, posted: row.result === "posted" });
     }

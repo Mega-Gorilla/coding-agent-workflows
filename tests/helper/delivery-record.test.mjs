@@ -426,13 +426,18 @@ for (const withIssue of [false, true]) {
         assert.notEqual(await blocked(next), request_id);
       }
       const log = join(first.log, "result.json");
-      for (const reason of ["post_failed", "post_not_verified"]) {
-        const broken = JSON.stringify({ ...first, reason, delivery_record: { saved: true } });
+      for (const [field, changes] of [
+        ["attempt_id", { delivery_record: { saved: true } }],
+        ["attempt_id", { reason: "post_not_verified", delivery_record: { saved: true } }],
+        ["result", { result: undefined }],
+        ["reason", { reason: undefined }],
+      ]) {
+        const broken = JSON.stringify({ ...first, ...changes });
         await writeFile(log, broken);
         const seen = await read();
         assert.equal(seen.next, "user");
         assert.ok(seen.state_reasons.includes("record_damaged"));
-        assert.equal(seen.record_errors[0].field, "attempt_id");
+        assert.equal(seen.record_errors[0].field, field);
         assert.equal(seen.record_errors[0].request_id, request_id);
         assert.deepEqual((await deliveryHistory(home, otherPR, [])).errors, []);
         assert.equal(await blocked(file, "record_damaged"), request_id);
