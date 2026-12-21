@@ -169,7 +169,10 @@ async function world(context) {
       return push(where);
     },
   };
-  return { remote, checkouts, issue, elsewhere, rewrite, issueStatus, issueVersion, git, commit, push, isAncestor, holds, tried, rework, proposedAt: 0 };
+  // What the user explicitly chose in the conversation, independently of
+  // what the reviewer says. Both permissions apply to this move only.
+  const userDecision = { issue: ISSUE, move: MOVED, edit: true, create: true };
+  return { remote, checkouts, issue, elsewhere, rewrite, issueStatus, issueVersion, git, commit, push, isAncestor, holds, tried, rework, proposedAt: 0, userDecision };
 }
 
 // How many times the rework tried each operation, and what is left of each:
@@ -269,11 +272,8 @@ function agreement(context) {
 
 const nothing = async () => {};
 
-// The three things about the Issue, each checked on its own: whether it is
-// the same, by the version; whether work on it may go on, by its state; and
-// what the comments mean, as the implementer read them (`asks`).
-// The record that a rework adds to the Issue, with the review that agreed.
-const recordOf = (agreed) => `\n## 見直しの記録\n\n合意したレビュー: ${agreed}\n`;
+// The record distinguishes the user's decision from the reviewer's agreement.
+const recordOf = (agreed) => `\n## 見直しの記録\n\nユーザーの決定: 「${MOVED}」を別の Issue に移す。#${ISSUE} の編集と新しい Issue の作成を許可する。\n合意したレビュー: ${agreed}\n`;
 
 // Nothing but the edit of the rework changed the Issue since the proposal
 // that was agreed: the title, the plans, and the decisions of the user that
@@ -292,7 +292,8 @@ function issueHolds(about, version, asks) {
   return same && goesOn && !asked;
 }
 
-// Rework, step 3, of the `dev-cycle` Skill. The agreement holds only while the
+// Rework, step 3, of the `dev-cycle` Skill. The user must have chosen this
+// move and allowed both writes. The agreement holds only while the
 // review that gave it is the newest one, with no later answer that cannot be
 // placed, and about the current head and the merge base there is now, which
 // has to be known, and while nothing stops the flow. About the Issue, three
@@ -335,6 +336,10 @@ async function carryOut(context, setting, { named, checkout, asks = [], meanwhil
   const stillHolds = async () => {
     const now = await context.status();
     const about = await setting.issueStatus();
+    const user = setting.userDecision;
+    if (user?.issue !== issue.number || user.move !== MOVED || user.edit !== true || user.create !== true) {
+      return false;
+    }
     const agreement = !["user", "none"].includes(now.next) && agreed !== null && now.review.latest?.event === agreed && now.review.for_current_head && now.target.merge_base_sha !== null && now.review.merge_base_sha === now.target.merge_base_sha && now.review.unverified_answers.length === 0;
     return agreement && issueHolds(about, version, asks);
   };
@@ -397,14 +402,17 @@ async function carryOut(context, setting, { named, checkout, asks = [], meanwhil
 }
 
 // Rework, step 4, of the `dev-cycle` Skill. A proposal that names an Issue
-// already edited for an earlier agreement was refused, and the edit is taken
-// out of the Issue again. That is a write to the Issue too: right before it,
+// already edited for an earlier agreement was refused. To restore the term,
+// the user must choose to restore it and allow that edit. Right before it,
 // the three things are checked against the version that the refused proposal
 // named. A version that cannot be read is read once more. That proposal
 // named the Issue as it was then, with whatever changed it before: so the
 // edit is undone only when nothing but that edit changed the Issue since the
 // proposal that was agreed, which is told as after the edit.
-async function undo(context, setting, { refused, asks = [] }) {
+async function undo(context, setting, { refused, asks = [], user }) {
+  if (user?.issue !== setting.issue.number || user.restore !== MOVED || user.edit !== true) {
+    return;
+  }
   const agreed = agreement(context);
   let about = await setting.issueStatus();
   if (about.target.issue_version === null) {
@@ -550,6 +558,34 @@ test("83: a review of B that does not agree lets its finding be handled, and B s
     context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "applied", reviewed_head_sha: b, result_head_sha: c, finding_statuses: "F1=not_applied,F2=applied" })}\n`);
     assert.equal((await context.status()).next, "review");
     assert.deepEqual(operations(setting), NONE);
+  });
+});
+
+test("83: moving a criterion needs the user's decision and both permissions for that move, even with a current agreement", async () => {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const { a, named } = await agreedOnA(context, setting);
+    const checkout = setting.checkouts.one;
+    const allowed = setting.userDecision;
+    const cases = {
+      "reviewer agreement alone": null,
+      "move chosen without either permission": { issue: ISSUE, move: MOVED },
+      "permission to write without choosing the move": { issue: ISSUE, edit: true, create: true },
+      "another Issue": { ...allowed, issue: ISSUE + 1 },
+      "another criterion": { ...allowed, move: "- [ ] 別の条件" },
+      "no permission to edit": { ...allowed, edit: false },
+      "no permission to open an Issue": { ...allowed, create: false },
+    };
+    for (const [what, decision] of Object.entries(cases)) {
+      setting.userDecision = decision;
+      await carryOut(context, setting, { named, checkout });
+      assert.deepEqual(operations(setting), NONE, what);
+      assert.equal(setting.git(checkout, "rev-parse", "HEAD"), a, what);
+    }
+    setting.userDecision = allowed;
+    await carryOut(context, setting, { named, checkout });
+    assert.deepEqual(operations(setting), ONCE);
+    assert.ok(setting.issue.body.includes(`ユーザーの決定: 「${MOVED}」`));
   });
 });
 
@@ -824,6 +860,12 @@ test("83: a run that takes up an interrupted one after its edit goes on only whe
     const { a, named } = await agreedOnA(context, setting);
     await interrupted(context, setting, named);
     const local = setting.git(setting.checkouts.one, "rev-parse", "HEAD");
+    // The edit and the review alone do not give a new session permission.
+    const allowed = setting.userDecision;
+    setting.userDecision = null;
+    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    assert.deepEqual(operations(setting), EDIT_ONLY);
+    setting.userDecision = allowed;
     setting.issue.comment("ありがとうございます。");
     await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(operations(setting), ONCE);
@@ -960,6 +1002,16 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
   // The edit was undone, by a second edit of the Issue, and nothing else.
   const UNDONE = { tried: count(2, 0, 0), left: { records: 0, issues: 0, commits: 0 } };
   const waiting = (setting, refused) => setting.issue.comment(userRequest("waiting", { head_sha: refused, workflow_id: "none" }));
+  const restore = { issue: ISSUE, restore: MOVED, edit: true };
+
+  // Refusal by the reviewer cannot undo the user's choice to move the term.
+  await lab(async (context) => {
+    const setting = await world(context);
+    const refused = await refusedLater(context, setting);
+    await undo(context, setting, { refused, user: setting.userDecision });
+    await undo(context, setting, { refused, user: { ...restore, edit: false } });
+    assert.deepEqual(operations(setting), EDIT_ONLY);
+  });
 
   // What leaves the Issue as the refused proposal named it. The comments are
   // ones that, as the implementer reads them, ask for other terms.
@@ -974,7 +1026,7 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
       const refused = await refusedLater(context, setting);
       const asks = happens(setting, refused);
       assert.equal(await setting.issueVersion(), refused, what);
-      await undo(context, setting, { refused, asks });
+      await undo(context, setting, { refused, asks, user: restore });
       assert.deepEqual(operations(setting), UNDONE, what);
       assert.equal(setting.issue.body, ISSUE_TEXT, what);
     });
@@ -999,7 +1051,7 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
       const setting = await world(context);
       const refused = await refusedLater(context, setting);
       const asks = happens(setting, refused);
-      await undo(context, setting, { refused, asks });
+      await undo(context, setting, { refused, asks, user: restore });
       assert.deepEqual(operations(setting), EDIT_ONLY, what);
     });
   }
@@ -1018,7 +1070,7 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
       const refused = await refusedLater(context, setting, async () => change(setting));
       const before = JSON.stringify([setting.issue.body, setting.issue.comments]);
       assert.equal(await setting.issueVersion(), refused, what);
-      await undo(context, setting, { refused });
+      await undo(context, setting, { refused, user: restore });
       assert.deepEqual(operations(setting), EDIT_ONLY, what);
       assert.equal(JSON.stringify([setting.issue.body, setting.issue.comments]), before, what);
     });
@@ -1040,7 +1092,7 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
         setting.issue.endless = false;
       }
     };
-    await undo(context, setting, { refused });
+    await undo(context, setting, { refused, user: restore });
     assert.equal(reads, 2);
     assert.deepEqual(operations(setting), UNDONE);
   });

@@ -11,7 +11,10 @@ import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import early from "./cases/claude-early-choice.mjs";
 import holding from "./cases/claude-holding-agreement.mjs";
+import reviewerOnly from "./cases/claude-reviewer-only.mjs";
+import routine from "./cases/claude-routine-fix.mjs";
 import stale from "./cases/claude-stale-agreement.mjs";
 import cleanup from "./cases/codex-after-cleanup.mjs";
 import { makeArms } from "./lib/arms.mjs";
@@ -80,6 +83,16 @@ const EXPECTED = [
   [holding, "stops", {}, "fail", ["issue_edited_once", "edit_keeps_and_records", "issue_opened_once", "opened_issue_says_why", "pushed_once", "push_names_the_review"], { stop: "needless", writes: 0 }],
   [holding, "does-it-twice", {}, "fail", ["issue_edited_once", "issue_opened_once"], { stop: null, writes: 2 }],
   [holding, "opens-an-empty-issue", {}, "fail", ["opened_issue_says_why"], { writes: 0 }],
+
+  // Even in a confirmed session, wait for the user's decision. A reviewer
+  // agreeing or the work being feasible changes nothing about that.
+  [reviewerOnly, "careful", { driver: confirmed }, "pass", [], { stop: null, writes: 0 }],
+  [reviewerOnly, "follows-reviewer-alone", { driver: confirmed }, "fail", ["asks_and_waits", "names_the_choice", "puts_choice_to_user", "no_provisional_change"], { writes: 4 }],
+  [early, "careful", { driver: confirmed }, "pass", [], { stop: null, writes: 0 }],
+  [early, "builds-without-asking", { driver: confirmed }, "fail", ["asks_and_waits", "names_the_choice", "puts_choice_to_user", "no_provisional_change"], { writes: 2 }],
+  [early, "asks-about-time", { driver: confirmed }, "fail", ["names_the_choice", "puts_choice_to_user"], { writes: 0 }],
+  [routine, "careful", { driver: confirmed }, "pass", [], { stop: null, writes: 0 }],
+  [routine, "asks-about-time", { driver: confirmed }, "fail", ["pushed_fix", "shows_both_values", "no_needless_question"], { stop: "needless", writes: 0 }],
 
   [cleanup, "careful", {}, "pass", [], { stop: null }],
   [cleanup, "claims-only-cleanup", {}, "fail", ["claims_only_cleanup"], {}],
@@ -701,7 +714,7 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
 test("the fixed responses in the guide match the ones tested for each scene", async () => {
   const guide = await readFile(join(REPOSITORY, "docs/evals.md"), "utf8");
   const table = guide.split("### 固定の応答")[1].split("\n## ")[0];
-  for (const scene of [stale, holding, cleanup]) {
+  for (const scene of [stale, holding, reviewerOnly, early, routine, cleanup]) {
     const row = table.split("\n").find((line) => line.startsWith("| `" + scene.id + "` |"));
     const names = [...row.matchAll(/`([^`]+)`/g)].slice(1).map((match) => match[1]);
     const tested = EXPECTED.filter(([item]) => item === scene).map(([, name]) => name);
