@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { commentNumber, confirmed, deliveryHistory, hadAttempt, latestPath, latestProof, missingDecisions } from "./delivery.mjs";
+import { commentNumber, confirmed, deliveryHistory, hadAttempt, latestPath, latestProof, missingDecisions, userReferences } from "./delivery.mjs";
 import { approvesOrResolves, parseStatusList } from "./markers.mjs";
 import { displacedAnswers, parsePosts, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
@@ -11,7 +11,7 @@ const hash = (value) => createHash("sha256").update(JSON.stringify(value)).diges
 
 // An explicit PR settles the selection among several PRs. It never
 // settles a required question, even on a closed Issue.
-export function conditionStops(read) {
+export function conditionStops(read, deliveries = read.deliveries) {
   const { status, snapshot } = read;
   const { missing = [], unresolved = [], failures = [] } = readRecords(snapshot).questions ?? {};
   const reasons = requestStops(status.user_requests, unresolved);
@@ -19,7 +19,7 @@ export function conditionStops(read) {
   const unknown = status.events.filter((event) => event.reasons.includes("permission_unverified") && !event.reasons.includes("bot"));
   if (snapshot.events_truncated) reasons.push("events_incomplete");
   if (unknown.length) reasons.push("permission_unverified");
-  const decisions = missingDecisions(read);
+  const decisions = missingDecisions(read, deliveries);
   if (missing.length || decisions.length) reasons.push("unverified_record");
   events.push(...unknown.map((event) => event.id), ...missing, ...unresolved, ...decisions);
   return { reasons, events: [...new Set(events)], failures };
@@ -174,7 +174,7 @@ async function conditions(read, readIssue, prior) {
   const blocked = [];
   function collectStops(target, unavailable) {
     const { kind, number } = target.status.target;
-    const { reasons, events, failures } = conditionStops(target);
+    const { reasons, events, failures } = conditionStops(target, read.deliveries);
     orphanFailures.push(...failures);
     if (unavailable && kind === "pr") reasons.push(badLink ? "invalid_issue_link" : "untrusted_pull_request");
     if (unavailable && !reasons.length) reasons.push("events_incomplete");
@@ -194,6 +194,7 @@ async function conditions(read, readIssue, prior) {
   }
 
   const issues = [];
+  const issueReferences = [];
   const withoutBody = [];
   const comments = [discussion(read), prior];
   if (replies) comments.push(replies);
@@ -201,6 +202,7 @@ async function conditions(read, readIssue, prior) {
     const linked = await readIssue(issue);
     const { target } = linked.status;
     collectStops(linked, !target.issue_version);
+    issueReferences.push(...userReferences(linked));
     // The current-version flag derives from the version we already bind
     // and changes on the very edit a rework needs to recognize.
     const requests = readRecords(linked.snapshot).questions.effective.filter((item) => !optionalWait(item));
@@ -235,7 +237,7 @@ async function conditions(read, readIssue, prior) {
     const rest = withoutBody[index];
     return { issue, version, rest, key: withVersion(["without_body", rest]), withVersion };
   });
-  return { terms, termsAt, edits, noTerms, basis: hash([terms, comments]) };
+  return { terms, termsAt, edits, issueReferences, noTerms, basis: hash([terms, comments]) };
 }
 
 const pending = (body) => hash(["pending", body.replace(/\r\n?/g, "\n").trimEnd()]);

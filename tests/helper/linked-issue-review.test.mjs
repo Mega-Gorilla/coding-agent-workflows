@@ -173,7 +173,17 @@ test("an edited or deleted Issue answer no longer supports a confirmed approval"
 
     context.world.edited.add(comments[1].node_id);
     assert.equal((await read()).next, "user");
-    comments.length = 0;
+    const ids = comments.map((c) => "issue_comment:" + c.id);
+    const deleted = comments.splice(0);
+    const missing = await read();
+    assert.equal(missing.next, "user");
+    const target = missing.blocked_targets.find((t) => t.kind === "issue" && t.number === 45);
+    assert.ok(ids.every((id) => target.events.includes(id)));
+    // The fixture numbers comments by array length. Never reuse deleted IDs.
+    comments.push(...deleted);
+    record("waiting");
+    record("answered");
+    comments.splice(0, deleted.length);
     assert.equal((await read()).next, "review");
   });
 });
@@ -313,8 +323,8 @@ for (const kind of ["code", "consistency"]) {
   test(`a ${kind} answer missing its record or ID after a handoff cannot revive a report`, (t) => reviewInAnotherHome(t, kind));
 }
 
-async function withOlder(t, exercise) {
-  const revision = "09de9a434712c58aa361c3df22d01a2884f6310e";
+test("after upgrading from 0.18.1 a fresh review replaces the earlier approval without converting it", async (t) => {
+  const revision = "2021a77a2d6484885e3b3678a86c15fdce812a01";
   const root = fileURLToPath(new URL("../..", import.meta.url));
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   let files;
@@ -330,44 +340,39 @@ async function withOlder(t, exercise) {
     const oldModule = (name) => import(pathToFileURL(join(context.directory, name)).href);
     const { readPullRequest } = await oldModule("read.mjs");
     const { review } = await oldModule("review.mjs");
-    const { issue, read, request, run, through, reviewer } = await linked(context);
-    const older = async () => (await readPullRequest(through, { owner: "example", repo: "project", number: 7 })).status;
-
-    const oldRun = async (file) => review(through, { target: { number: 7 }, kind: "code", requestFile: file },
-      { home: context.home, tmpRoot: context.tmpRoot, source: context.source, fetchFrom: context.origin.path });
-    await exercise(context, { older, oldRun, issue, read, request, run, reviewer });
-  });
-}
-
-test("0.18.0 and the new reader keep a required v1 question after another push", async (t) => {
-  await withOlder(t, async ({ world, origin }, { older, read }) => {
-    const fields = { workflow_id: WORKFLOW, head_sha: world.head };
-    world.comment(consistency("needs_user_decision", { ...fields, base_sha: world.base }));
-    const question = world.comment(userRequest("waiting", fields));
-    world.head = await origin.commit("feature", "app.js", "// new head\n");
-    for (const seen of [await older(), await read()]) {
-      assert.equal(seen.next, "user");
-      assert.equal(seen.user_requests[0].request_event, `issue_comment:${question.id}`);
-      assert.ok(seen.state_reasons.includes("user_request_waiting"));
-    }
-  });
-});
-
-test("0.18.0 cannot accept a new approval, and the new reader cannot reuse the older approval", async (t) => {
-  await withOlder(t, async (context, { older, oldRun, read, request, run }) => {
-    // Both helpers see the same linked Issue and the same run logs.
+    const { read, request, run, through } = await linked(context);
     await context.answers();
-    const previous = await oldRun(await context.request());
+    const previous = await review(through, { target: { number: 7 }, kind: "code", requestFile: await context.request() },
+      { home: context.home, tmpRoot: context.tmpRoot, source: context.source, fetchFrom: context.origin.path });
     assert.equal(previous.result, "posted");
-    assert.equal((await older()).next, "cleanup");
+    const before = await readPullRequest(through, { owner: "example", repo: "project", number: 7 });
+    assert.equal(before.status.next, "cleanup");
+    const path = (result) => join(context.home, "logs", "records", result.request_id, result.delivery_record.attempt_id + ".json");
+    const original = await readFile(path(previous), "utf8");
+    assert.equal(JSON.parse(original).version, 1);
+
     assert.equal((await read()).next, "review");
     await context.answers("approved", { workflow_id: WF2 });
     const fresh = await run(await request());
     assert.equal(fresh.result, "posted");
+    assert.equal(JSON.parse(await readFile(path(fresh), "utf8")).version, 2);
     assert.equal((await read()).next, "cleanup");
-    const mixed = await older();
-    assert.equal(mixed.next, "review");
-    assert.deepEqual(mixed.review.unverified_answers, [fresh.comment.id]);
+    assert.equal(await readFile(path(previous), "utf8"), original);
+  });
+});
+
+test("a required v1 question survives upgrade and another push", async () => {
+  await lab(async (context) => {
+    const { world, origin } = context;
+    const { read } = await linked(context);
+    const fields = { workflow_id: WORKFLOW, head_sha: world.head };
+    world.comment(consistency("needs_user_decision", { ...fields, base_sha: world.base }));
+    const question = world.comment(userRequest("waiting", fields));
+    world.head = await origin.commit("feature", "app.js", "// new head\n");
+    const seen = await read();
+    assert.equal(seen.next, "user");
+    assert.equal(seen.user_requests[0].request_event, `issue_comment:${question.id}`);
+    assert.ok(seen.state_reasons.includes("user_request_waiting"));
   });
 });
 
@@ -382,8 +387,9 @@ for (const [change, approval] of [
   ["deleted target and revoked author", true],
   ["PR comment during POST and revoked author", true],
 ]) {
-  test(`a subsequent 0.18.0 request cannot resurrect an earlier decision (${change})`, async (t) => {
-    await withOlder(t, async (context, { older, oldRun, issue, read, request, run, reviewer }) => {
+  test(`losing a subsequent review cannot resurrect an earlier decision (${change})`, async () => {
+    await lab(async (context) => {
+      const { issue, read, request, run, reviewer } = await linked(context);
       const { world } = context;
       await context.answers(approval ? "approved" : "changes_requested");
       const fresh = await run(await request());
@@ -399,14 +405,14 @@ for (const [change, approval] of [
       const question = both || deleted || raced || change === "edited question and revoked author"
         ? world.comment("Please check this again.", { user: { login: both ? "reviewer" : "maintainer", type: "User" } })
         : null;
-      const fields = (await older()).request;
+      const fields = (await read()).request;
       if (question) assert.equal(fields.responds_to, `issue_comment:${question.id}`);
       const { workflow_id, previous_review } = fields.code;
       world.poster = "reviewer";
       await context.answers("changes_requested", { workflow_id: workflow_id === "new" ? WF2 : workflow_id, finding_statuses: "F1=open,F2=open" });
       const carried_findings = fields.code.carried.map(({ id, event }) => `${id}=${event}/${id}`).join(",") || "none";
       if (raced) world.beforePost = () => world.comment("One more detail.");
-      const last = await oldRun(await context.request("code", { workflow_id, previous_review, carried_findings, responds_to: fields.responds_to }));
+      const last = await run(await context.request("code", { workflow_id, previous_review, carried_findings, responds_to: fields.responds_to, review_basis: fields.review_basis }));
       assert.equal(last.result, raced ? "stale" : "posted", last.reason);
       if (!raced) assert.equal((await read()).review.latest.event, last.comment.id);
       if (raced || deleted) {

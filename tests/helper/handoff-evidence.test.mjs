@@ -13,20 +13,25 @@ const source = (id, event) => ({ id, event: event.id, workflow_id: WF });
 const view = (s) => [s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated];
 const held = (s, report, next = "review") => assert.deepEqual(view(s), [next, false, [], [report]]);
 
-test("F22 a missing kind in older receipts cannot make an operation count as a decision", async (t) => {
-  const h = await history(t);
-  const ask = h.add(userRequest("waiting"));
-  const result = h.add(userResult("decision"));
-  const id = await report(h);
+async function previousReceipts(h) {
   const root = join(h.home, "logs", "records");
   for (const request of await readdir(root)) {
     const dir = join(root, request);
     const path = join(dir, (await readdir(dir))[0]);
     const row = JSON.parse(await readFile(path, "utf8"));
+    row.version = 1;
     delete row.checked_hash;
     delete row.references_used.find((ref) => ref.role === "user_result").required_kind;
     await writeFile(path, JSON.stringify(row));
   }
+}
+
+test("F22 a missing kind in older receipts cannot make an operation count as a decision", async (t) => {
+  const h = await history(t);
+  const ask = h.add(userRequest("waiting"));
+  const result = h.add(userResult("decision"));
+  const id = await report(h);
+  await previousReceipts(h);
   h.comments.splice(0, 2);
   h.add(ask.body);
   h.add(userResult("operation"));
@@ -34,6 +39,43 @@ test("F22 a missing kind in older receipts cannot make an operation count as a d
   h.add(result.body);
   held(await h.read(), id);
 });
+
+for (const linked of [false, true]) {
+  for (const withdrawal of [false, true]) {
+    test(`F26 a legacy measurement cannot replace a lost ${withdrawal ? "withdrawal" : "untyped answer"} (linked: ${linked})`, async (t) => {
+      const h = await history(t, linked);
+      if (withdrawal) {
+        h.add(checkRequest("V1=not_checked,V2=not_checked"), "reviewer");
+        h.add(userResult("verification", { checks: "V1=passed,V2=not_checked", verified_sha: HEAD }), "reviewer");
+      } else h.add(userRequest("waiting"), "reviewer");
+      const result = h.add(withdrawal
+        ? userResult("verification", { checks: "V1=not_checked,V2=not_checked", state: "withdrawn" })
+        : userRequest("answered"), "reviewer");
+      const id = await report(h);
+      await previousReceipts(h);
+      h.permissions.reviewer = false;
+      const state = await h.read();
+      held(state, id, "user");
+      assert.ok(state.blocked_targets.some((block) => block.events.includes(result.id)));
+      h.add(h.comments[0].body);
+      h.add(result.body);
+      held(await h.read(), id);
+      await report(h, "none", [id]);
+    });
+  }
+
+  test(`F28 losing a current optional answer does not require a decision (linked: ${linked})`, async (t) => {
+    const h = await history(t, linked);
+    h.add(userRequest("waiting", { required: "no" }));
+    h.add(userResult("decision", { required: "no" }));
+    const id = await report(h);
+    h.comments.splice(1, 1);
+    held(await h.read(), id);
+    await previousReceipts(h);
+    // The original, still authenticated question itself establishes optionality.
+    held(await h.read(), id);
+  });
+}
 
 for (const [kind, request, answer] of [
   ["untyped", userRequest("waiting"), userRequest("answered")],
@@ -105,12 +147,12 @@ for (const required of ["yes", "no"]) {
   }));
 }
 
-async function report({ add, post, read }, findings = "none") {
+async function report({ add, post, read }, findings = "none", outdated = []) {
   await post("code", review("approved", findings));
   add(cleanup("clean"));
   await post("consistency", consistency("approved"));
   const id = add(finalReport((await read()).final_reports.basis)).id;
-  assert.deepEqual(view(await read()), ["final_confirmation", true, [id], []]);
+  assert.deepEqual(view(await read()), ["final_confirmation", true, [id], outdated]);
   return id;
 }
 

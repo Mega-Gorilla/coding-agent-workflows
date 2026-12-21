@@ -25,7 +25,7 @@ async function receipt(home, { request_id, delivery_record }) {
   const text = await readFile(join(folder(home, request_id), delivery_record.attempt_id + ".json"), "utf8");
   assert.doesNotMatch(text, /本文です|レビュー結果|coding-agent-review:v1|https?:|"(decision|body|findings)"\s*:/);
   const row = JSON.parse(text);
-  assert.deepEqual([row.version, row.repository, row.pr_number], [1, REPOSITORY, 7]);
+  assert.deepEqual([row.version, row.repository, row.pr_number], [2, REPOSITORY, 7]);
   assert.deepEqual([row.request_id, row.attempt_id], [request_id, delivery_record.attempt_id]);
   assert.ok(Number.isFinite(Date.parse(row.attempted_at)));
   return row;

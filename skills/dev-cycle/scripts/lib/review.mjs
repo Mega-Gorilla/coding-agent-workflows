@@ -337,8 +337,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
       return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
     }
-    const pending = status.pending_deliveries?.find((item) => item.kind === kind);
-    const missing = !existing && (pending ?? await lostDelivery(home, snapshot, kind, id));
+    const missing = !existing && lostDelivery(read, kind, id);
     if (missing?.reason === "post_not_verified" || missing?.stage === "attempted") {
       return ["failed", { reason: "post_not_verified", stage,
         detail: `The outcome of posting attempt ${missing.attempt_id} is unknown. Check the pull request before retrying.` }];
@@ -426,7 +425,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, status, deliveries, search, model, source, root, read, mustName, sources }) => {
+  const run = async ({ snapshot, status, deliveries, conditions, search, model, source, root, read, mustName, sources }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -611,7 +610,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${carriedLine(request)}${basis}${requestIdLine(id)}\n`;
     const answered = kind === "code" ? status.review.latest : status.consistency.record;
     const replies = replyEvents(snapshot, request.carried, answered);
-    const delivery = await beginDelivery(home, { snapshot, status, request, id, body, now, replies,
+    const delivery = await beginDelivery(home, { snapshot, status, request, id, body, now, replies, conditions,
       replaced: deliveries?.superseded?.[kind] });
     about.delivery_record = delivery.info;
     if (!delivery.info.saved) return done("failed", { reason: "record_not_written" });

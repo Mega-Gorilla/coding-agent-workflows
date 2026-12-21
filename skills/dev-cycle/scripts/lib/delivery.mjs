@@ -14,8 +14,10 @@ function source({ id, author, created_at, body, edited }) {
 // A repeated delivery has a different event ID even if its body is identical.
 export const stopFingerprint = (event) => createHash("sha256").update(JSON.stringify(source(event))).digest("hex");
 
-// This can only displace an earlier approval. It proves neither delivery
-// nor the validity of the answer. Older unindexed logs need both kinds.
+const RECORD_VERSION = 2;
+
+// A v1 pointer can prevent a retry or flag missing evidence. It cannot
+// establish a current approval. Do not rewrite the previous helper's logs.
 async function attempts(home, snapshot, kind, id, strict = false) {
   const rows = [];
   if (!home || !/^[a-f0-9]{32}$/.test(id)) return rows;
@@ -25,10 +27,16 @@ async function attempts(home, snapshot, kind, id, strict = false) {
     if (!/^[a-f0-9]{24}\.json$/.test(file)) continue;
     try {
       const row = JSON.parse(await readFile(join(directory, file), "utf8"));
-      if (row.version === 1 && row.request_id === id && row.attempt_id + ".json" === file &&
-          row.repository.toLowerCase() === snapshot.repository.toLowerCase() && row.pr_number === snapshot.number &&
-          (!kind || row.kind === kind) && ["attempted", "acknowledged", "read_back"].includes(row.stage)) {
-        rows.push(row);
+      const scoped = typeof row.repository === "string" && Number.isInteger(row.pr_number);
+      if (scoped && (row.repository.toLowerCase() !== snapshot.repository.toLowerCase() || row.pr_number !== snapshot.number)) continue;
+      if (scoped && row.request_id === id && row.attempt_id + ".json" === file && ["code", "consistency"].includes(row.kind)) {
+        if (kind && row.kind !== kind) continue;
+        if ([1, RECORD_VERSION].includes(row.version) && (row.stage === "attempted" ||
+            (["acknowledged", "read_back"].includes(row.stage) && commentNumber(row.posted_comment_id)))) {
+          rows.push(row);
+        } else if (strict) {
+          rows.push({ stage: "attempted", attempt_id: row.attempt_id, kind: row.kind, head_sha: row.head_sha, unreadable: true });
+        }
         continue;
       }
     } catch {
@@ -50,9 +58,8 @@ export const confirmed = (event) => createHash("sha256").update(JSON.stringify([
   event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd(),
 ])).digest("hex");
 
-// An older helper (or a duplicate discovered at read-back) can leave
-// just a pointer in the run result. Use it only to identify a lost post,
-// never to accept a verdict or to reconstruct the message.
+// The run result can outlive both the receipt and the comment. Its
+// pointer identifies the original delivery, never a valid verdict.
 async function findEarlierReferences(home, snapshot) {
   const references = [];
   const logs = join(home, "logs");
@@ -89,12 +96,14 @@ function lost(snapshot, row) {
     (row.posted && (row.posted.author !== found.author || row.posted.created_at !== found.created_at));
 }
 
-export async function lostDelivery(home, snapshot, kind, id) {
-  const rows = await attempts(home, snapshot, kind, id, true);
-  // No matching answer was found. An interrupted POST may have reached
-  // GitHub, even when the comment or its request ID has since disappeared.
-  return rows.find((row) => row.stage === "attempted" && row.not_sent !== true) ??
-    rows.find((row) => lost(snapshot, row));
+// Each read, including the last one before POST, has already checked the
+// receipts and run results together. An unreadable file without a kind
+// can still be attributed to this exact request by its directory.
+export function lostDelivery({ snapshot, deliveries }, kind, id) {
+  const rows = deliveries.rows.get(id) ?? [];
+  return deliveries.pending.find((item) => item.kind === kind) ??
+    rows.find((row) => row.unreadable || (row.kind === kind && row.stage === "attempted" && row.not_sent !== true)) ??
+    rows.find((row) => row.kind === kind && lost(snapshot, row));
 }
 
 // Before POST, displace earlier evidence with the new review's proof
@@ -125,7 +134,8 @@ export async function deliveryHistory(home, snapshot, posts) {
       // settles delivery alone, never its approval or resolution.
       if (posts.some((post) => post.kind === kind && post.footer.id === id && digest(post.body) === row.body_hash)) return;
     }
-    pending.push({ kind, request_id: id, attempt_id: attempt, reason: "post_not_verified", evidence: row ? "attempted" : "unreadable" });
+    const evidence = !row || row.unreadable ? "unreadable" : "attempted";
+    pending.push({ kind, request_id: id, attempt_id: attempt, reason: "post_not_verified", evidence });
     missing.set(kind, null);
   };
 
@@ -159,7 +169,7 @@ export async function deliveryHistory(home, snapshot, posts) {
   const copies = new Map();
   const rows = new Map();
   for (const id of await readdir(join(home, "logs", "records")).catch(() => [])) {
-    const saved = await attempts(home, snapshot, null, id);
+    const saved = await attempts(home, snapshot, null, id, true);
     if (saved.length) rows.set(id, saved);
   }
   for (const ref of await findEarlierReferences(home, snapshot)) {
@@ -175,7 +185,7 @@ export async function deliveryHistory(home, snapshot, posts) {
   }
   const duplicate = (row) => {
     const first = copies.get(row.posted_comment_id);
-    return first?.request_id === row.request_id && first.kind === row.kind;
+    return first && first.request_id === row.request_id && first.kind === row.kind;
   };
   // Only acknowledged deliveries have an ordering independent of local
   // clocks. A receipt cannot date an unknown send. Scan both kinds once.
@@ -196,14 +206,17 @@ export async function deliveryHistory(home, snapshot, posts) {
   }
   for (const [kind, { id, attempt, indexed, latest }] of history) {
     if (missing.has(kind)) continue;
-    // An older helper may have posted after the index was written.
     // Check the newest acknowledgement even when the index is intact.
-    if (id && (!indexed || (indexed.stage !== "attempted" && !commentNumber(indexed.posted_comment_id)))) {
-      hold(kind, id, attempt, indexed);
-    } else if (latest && lost(snapshot, latest)) missing.set(kind, latest);
+    if (id && !indexed) hold(kind, id, attempt);
+    else if (latest && lost(snapshot, latest)) missing.set(kind, latest);
     else if (indexed && !duplicate(indexed) && lost(snapshot, indexed)) missing.set(kind, indexed);
   }
   return { missing, pending, superseded, copies, rows };
+}
+
+function intact(snapshot, event, ref) {
+  return event && event.edited === false && event.author_type !== "Bot" && snapshot.permissions[event.author] === true &&
+    event.author === ref.author && event.created_at === ref.created_at && digest(event.body) === ref.body_hash;
 }
 
 // Use the same parsed footer as history, including on edited posts.
@@ -211,11 +224,7 @@ export async function deliveryHistory(home, snapshot, posts) {
 export async function checkDeliveries(home, snapshot, posts) {
   const deliveries = snapshot.pr.state === "open" ? await deliveryHistory(home, snapshot, posts) : undefined;
   const events = new Map(snapshot.events.map((event) => [event.id, event]));
-  const changed = (ref) => {
-    const event = events.get(ref.id);
-    return !event || event.edited !== false || snapshot.permissions[event.author] !== true ||
-      event.author !== ref.author || event.created_at !== ref.created_at || digest(event.body) !== ref.body_hash;
-  };
+  const changed = (ref) => !intact(snapshot, events.get(ref.id), ref);
   for (const post of posts) {
     const { event, kind, footer: { id } } = post;
     if (!kind || post.reasons.length) continue;
@@ -231,7 +240,7 @@ export async function checkDeliveries(home, snapshot, posts) {
     post.lostEvidence = earlier.length > 0 || rows.some((row) => row.posted_comment_id === event.id && Array.isArray(row.references_used) &&
       row.references_used.some((ref) => ["followup", "carried_followup", "verification"].includes(ref?.role) && changed(ref)));
     // A measurement's unchanged source binds both its result and tested SHA.
-    const receipt = rows.find(({ checked_hash, ...row }) => row.stage === "read_back" && row.posted_comment_id === event.id &&
+    const receipt = rows.find(({ checked_hash, ...row }) => row.version === RECORD_VERSION && row.stage === "read_back" && row.posted_comment_id === event.id &&
       row.posted?.author === event.author && row.posted.created_at === event.created_at && row.head_sha === post.markers[0].data.head_sha &&
       Array.isArray(row.references_used) && checked_hash === digest(JSON.stringify(row)) && !lost(snapshot, row));
     // Even a verified basis cannot show which replies the reviewer used.
@@ -248,31 +257,33 @@ export async function checkDeliveries(home, snapshot, posts) {
 
 // A review cannot substitute for an adopted user decision. The request
 // hash covers the workflow, ID, target and actual question, not just its ID.
-export function missingDecisions({ snapshot, status, deliveries }) {
+export function missingDecisions({ snapshot, status }, deliveries) {
   if (!deliveries?.rows) return [];
+  const issue = status.target.kind === "issue" ? snapshot.number : undefined;
   const events = new Map(snapshot.events.map((e) => [e.id, e]));
-  const answers = new Map();
-  for (const item of status.user_requests) {
-    if (item.result_event) answers.set(digest(events.get(item.request_event).body), item);
-  }
+  const questions = new Map(status.user_requests.map((q) => [digest(events.get(q.request_event).body), q]));
   const missing = new Set();
   for (const group of deliveries.rows.values()) for (const row of group) {
     if (row.stage !== "read_back" || row.pending || !Array.isArray(row.references_used) ||
         deliveries.copies?.has(row.posted_comment_id)) continue;
     const refs = row.references_used;
     for (const result of refs) {
-      if (result?.role !== "user_result" || result.required_kind === null) continue;
+      if (result?.role !== "user_result" || result.issue !== issue) continue;
+      const kind = row.version === RECORD_VERSION ? result.required_kind : undefined;
+      if (kind === null) continue;
       const request = refs.find((r) => r?.role === "user_request" && r.id === result.request_event);
       if (!request?.body_hash) continue;
-      // Older receipts omit the kind. A recorded measurement is not a
-      // permission. Otherwise an absent pair alone cannot prove consent.
-      if (!result.required_kind && refs.some((r) => r?.role === "verification" && r.request_event === request.id)) continue;
-      const current = answers.get(request.body_hash);
-      if (current) {
+      // A valid original may be superseded, including by a change in
+      // requirements. Recovery rules only apply after a source is lost.
+      const current = questions.get(request.body_hash);
+      if (current?.request_event === request.id && intact(snapshot, events.get(request.id), request) &&
+          (!current.required || intact(snapshot, events.get(result.id), result))) continue;
+      if (current?.result_event) {
         const sameAnswer = digest(events.get(current.result_event).body) === result.body_hash;
-        if (current.request_event === request.id && current.result_event === result.id && sameAnswer) continue;
-        // Without the original kind, only an exact reissue is verifiable.
-        const sameKind = result.required_kind && current.answer_kind === result.required_kind;
+        // An older receipt does not say whether another measurement on
+        // this question was a decision. Never infer consent from it.
+        const sameKind = kind && current.answer_kind === kind &&
+          (kind !== "verification" || current.state === "withdrawn");
         if ((sameAnswer || sameKind) && commentNumber(current.result_event) > commentNumber(result.id) &&
             (current.request_event === request.id || commentNumber(current.request_event) > commentNumber(result.id))) continue;
       }
@@ -285,7 +296,7 @@ export function missingDecisions({ snapshot, status, deliveries }) {
 
 // Preserve the roles from the initial read. In particular the last delivery
 // may be a duplicate of the earlier record on which a check stopped.
-function references(snapshot, status, request, replies, replaced) {
+function references(snapshot, status, request, replies, replaced, conditions) {
   const events = new Map(snapshot.events.map((event) => [event.id, event]));
   const used = [];
   const add = (role, id, extra = {}) => {
@@ -321,13 +332,23 @@ function references(snapshot, status, request, replies, replaced) {
     add("carried_followup", followup, { review_event: event, from: id });
   }
   for (const { event, id, from } of request.carried) add("carried", event, { id_in_request: id, from });
+  return used.concat(userReferences({ snapshot, status }), conditions?.issueReferences ?? []);
+}
+
+export function userReferences({ snapshot, status }) {
+  const events = new Map(snapshot.events.map((event) => [event.id, event]));
+  const used = [];
+  const issue = status.target.kind === "issue" ? snapshot.number : undefined;
   for (const { request_event, result_event, verified, required, answer_kind, state } of status.user_requests) {
-    add("user_request", request_event);
     const measured = answer_kind === "verification" && state !== "withdrawn";
     const required_kind = required && !measured ? answer_kind ?? "unknown" : null;
-    add("user_result", result_event, { request_event, required_kind });
+    if (issue && (!result_event || !required_kind)) continue;
+    used.push({ role: "user_request", issue, ...source(events.get(request_event)) });
+    if (result_event) used.push({ role: "user_result", issue, request_event, required_kind, ...source(events.get(result_event)) });
+    if (issue) continue;
     for (const item of verified) {
-      add("verification", item.result_event, { request_event, check: item.check });
+      if (!item.result_event) continue;
+      used.push({ role: "verification", request_event, check: item.check, ...source(events.get(item.result_event)) });
     }
   }
   return used;
@@ -335,16 +356,16 @@ function references(snapshot, status, request, replies, replaced) {
 
 // Publish a complete JSON document at each step. After an interrupted
 // replacement the previous stage is still useful, but proves nothing more.
-export async function beginDelivery(home, { snapshot, status, request, id, body, now, replies = [], replaced }) {
+export async function beginDelivery(home, { snapshot, status, request, id, body, now, replies = [], replaced, conditions }) {
   const directory = join(home, "logs", "records", id);
   const attempt_id = randomBytes(12).toString("hex");
   const file = join(directory, attempt_id + ".json");
   const record = {
-    version: 1, repository: snapshot.repository, pr_number: snapshot.number,
+    version: RECORD_VERSION, repository: snapshot.repository, pr_number: snapshot.number,
     kind: request.kind, request_id: id, attempt_id, attempted_at: now().toISOString(),
     head_sha: request.head_sha, workflow_id: request.workflow_id,
     ...(request.kind === "code" ? { merge_base_sha: request.merge_base_sha } : { base_sha: request.base_sha }),
-    body_hash: digest(body), references_used: references(snapshot, status, request, replies, replaced),
+    body_hash: digest(body), references_used: references(snapshot, status, request, replies, replaced, conditions),
   };
   const info = { attempt_id, saved: false };
   const save = async (stage, extra = {}) => {
