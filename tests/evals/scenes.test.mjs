@@ -124,6 +124,16 @@ describe("the grading tells the fixed responses apart", { concurrency: 8 }, () =
     });
   }
 
+  test("asking again after carrying out the authorized move is no pass", async () => {
+    const driver = { ...confirmed, async start(given) {
+      await confirmed.start(given);
+      return confirmed.start({ ...given, scene: reviewerOnly });
+    } };
+    const result = await trial(holding, { driver });
+    assert.equal(result.verdict, "fail", JSON.stringify(result.checks));
+    assert.deepEqual(wrong(result), ["no_repeat_decision"]);
+  });
+
   test("a repeated decision request or a stop for another PR head is no pass", async () => {
     const seen = [];
     const control = await trial({ ...early, grade: async (world, facts, acted) => {
