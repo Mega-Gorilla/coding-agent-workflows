@@ -410,6 +410,25 @@ async function retainOpen(home, read, kind, latestEvent, checked, reviews, chang
 export async function checkLinkedIssues(read, readIssue, home) {
   const { status, snapshot } = read;
   if (snapshot.pr.state !== "open") return;
+  // A broken local record cannot be repaired by interpreting older answers.
+  // Stop this PR before using any approval, including a final report.
+  if (read.deliveries?.errors?.length) {
+    status.record_errors = read.deliveries.errors;
+    status.record_recovery = "Stop this PR. Keep the original files. Ask the user before recovery, then verify the delivery, versions, permissions and required decisions again.";
+    if (status.state !== "stopped") status.state_reasons = [];
+    status.state_reasons.unshift("record_damaged");
+    status.state = "stopped";
+    status.next = "user";
+    status.request.code = status.request.consistency = null;
+    status.ready_if_consistency_is_skipped = status.consistency.valid = false;
+    status.consistency.reason = "record_damaged";
+    const reports = status.final_reports;
+    reports.outdated.push(...reports.current);
+    reports.current = [];
+    reports.basis.review_event = null;
+    reports.basis.consistency_event = "none";
+    return;
+  }
   const changes = await reviewChanges(read, home);
   const issueDecisions = [];
   const current = await conditions(read, readIssue, changes.prior, issueDecisions);

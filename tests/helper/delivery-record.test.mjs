@@ -395,9 +395,9 @@ for (const withIssue of [false, true]) {
       world.edited.add(accepted.node_id);
       world.comment("Another request");
       const next = await request();
-      const blocked = async (input) => {
+      const blocked = async (input, reason = "post_not_verified") => {
         const retry = await run(input, "code", { through });
-        assert.deepEqual([retry.result, retry.reason], ["failed", "post_not_verified"]);
+        assert.deepEqual([retry.result, retry.reason], ["failed", reason]);
         assert.deepEqual([(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length], [1, 1]);
         return retry.request_id;
       };
@@ -408,12 +408,13 @@ for (const withIssue of [false, true]) {
         assert.ok(seen.state_reasons.includes("post_not_verified"));
         assert.deepEqual(seen.pending_deliveries, [{ kind: "code", request_id, attempt_id, reason: "post_not_verified", evidence }]);
         assert.deepEqual((await deliveryHistory(home, otherPR, [])).pending, []);
-        assert.notEqual(await blocked(next), request_id);
-        assert.equal(await blocked(file), request_id);
+        const reason = evidence === "unreadable" ? "record_damaged" : "post_not_verified";
+        assert.notEqual(await blocked(next, reason), request_id);
+        assert.equal(await blocked(file, reason), request_id);
       }
       const latest = latestPath(home, snapshot(), "code");
       await rename(latest, latest + ".unavailable");
-      assert.equal(await blocked(file), request_id);
+      assert.equal(await blocked(file, "record_damaged"), request_id);
       // F30: neither the attempt, the latest pointer nor the post survived.
       // The result alone still identifies an uncertain send.
       await rename(path, join(home, "damaged-attempt"));
@@ -424,8 +425,25 @@ for (const withIssue of [false, true]) {
         assert.equal(await blocked(file), request_id);
         assert.notEqual(await blocked(next), request_id);
       }
+      const log = join(first.log, "result.json");
+      for (const reason of ["post_failed", "post_not_verified"]) {
+        const broken = JSON.stringify({ ...first, reason, delivery_record: { saved: true } });
+        await writeFile(log, broken);
+        const seen = await read();
+        assert.equal(seen.next, "user");
+        assert.ok(seen.state_reasons.includes("record_damaged"));
+        assert.equal(seen.record_errors[0].field, "attempt_id");
+        assert.equal(seen.record_errors[0].request_id, request_id);
+        assert.deepEqual((await deliveryHistory(home, otherPR, [])).errors, []);
+        assert.equal(await blocked(file, "record_damaged"), request_id);
+        assert.notEqual(await blocked(next, "record_damaged"), request_id);
+        assert.equal(await readFile(log, "utf8"), broken);
+      }
+      await writeFile(log, JSON.stringify(first));
       await writeFile(path, JSON.stringify({ ...JSON.parse(original), kind: "consistency", not_sent: true }));
-      assert.equal((await read()).pending_deliveries?.[0].kind, "code");
+      const conflict = await read();
+      assert.ok(conflict.state_reasons.includes("record_damaged"));
+      assert.ok(conflict.pending_deliveries.some((item) => item.kind === "code"));
       world.comments.unshift(accepted);
       await writeFile(path, original);
       const held = await read();
@@ -543,6 +561,30 @@ test("a delivery that cannot be recorded is never sent", async () => {
     const result = await run(await request());
     assert.deepEqual([result.result, result.reason], ["failed", "record_not_written"]);
     assert.equal(gh.posted.length, 0);
+  });
+});
+
+test("a damaged receipt during POST survives; the known comment ID is returned without retry", async () => {
+  await lab(async ({ home, answers, request, run, gh, status, calls }) => {
+    await answers();
+    const file = await request();
+    let path;
+    const result = await run(file, "code", { through: async (args, options) => {
+      const response = await gh(args, options);
+      if (args.includes("POST")) {
+        const [id] = await readdir(join(home, "logs", "records"));
+        const dir = folder(home, id);
+        path = join(dir, (await readdir(dir))[0]);
+        await writeFile(path, "{");
+      }
+      return response;
+    } });
+    assert.deepEqual([result.result, result.reason, result.comment.id], ["failed", "record_damaged", event(gh.posted[0])]);
+    const seen = await status();
+    assert.equal(seen.next, "user");
+    assert.equal(seen.record_errors[0].field, "JSON");
+    assert.equal((await run(file)).reason, "record_damaged");
+    assert.deepEqual([await readFile(path, "utf8"), (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length], ["{", 1, 1]);
   });
 });
 

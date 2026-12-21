@@ -3,7 +3,7 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { stopFingerprint } from "./delivery.mjs";
+import { adoptedDecisions, digest as bodyHash, stopFingerprint } from "./delivery.mjs";
 import { isIssueNumber, isIssueVersion, markersIn, parseMarkers, parseStatusList, requestText, statedMergeBase, withoutFences } from "./markers.mjs";
 import { KINDS, requestFooter, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
@@ -146,8 +146,8 @@ function possibleRequestIds(snapshot, marker, before, reviewBasis, reviewedFrom,
 // Only share the parsed history for this particular GitHub read. A later
 // read has its own snapshot, including fresh permissions and edited bodies.
 const histories = new WeakMap();
-export function readRecords(snapshot, posts) {
-  if (!histories.has(snapshot)) histories.set(snapshot, parseHistory(snapshot, posts));
+export function readRecords(snapshot, posts, deliveries) {
+  if (!histories.has(snapshot)) histories.set(snapshot, parseHistory(snapshot, posts, deliveries));
   return histories.get(snapshot);
 }
 
@@ -165,7 +165,7 @@ export function parsePosts(snapshot) {
   });
 }
 
-function parseHistory(snapshot, posts = parsePosts(snapshot)) {
+function parseHistory(snapshot, posts = parsePosts(snapshot), deliveries) {
   const diagnostics = [];
   const records = [];
   // Answers the helper posted whose request is not the one the records before
@@ -191,6 +191,10 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   const repliesAt = new Map();
   const sentIds = new Set();
   const untrustedQuestions = new Map();
+  const adoptedQuestions = new Map();
+  for (const { request } of adoptedDecisions(deliveries, snapshot.issue ? snapshot.number : undefined)) {
+    if (request?.body_hash) adoptedQuestions.set(request.id, request);
+  }
   const displaced = new Map();
   const priorTargets = [];
   let sinceTarget = 0;
@@ -251,6 +255,10 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
         const id = data.request_id?.trim();
         const lost = untrustedQuestions.get(id) ?? [];
         const scope = markers.length === 1 && event.edited === false ? requestScope(data, body, plain) : {};
+        const saved = adoptedQuestions.get(event.id);
+        if (event.edited === true && saved && saved.author === event.author && saved.created_at === event.created_at) {
+          scope.body_hash = saved.body_hash;
+        }
         // A malformed field cannot rule out a candidate by itself. The full
         // target still identifies a later, correctly formatted copy.
         if (!valid) delete scope.subject;
@@ -461,6 +469,13 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             const { data } = marker;
             if (data.state === "waiting") {
               Object.assign(record, requestScope(data, body, plain));
+              // A trusted reissue of the exact adopted question rules out
+              // that edited source as a separate target for later replies.
+              const lost = untrustedQuestions.get(data.request_id);
+              if (lost?.length && data.required === "yes") {
+                const hash = bodyHash(body);
+                untrustedQuestions.set(data.request_id, lost.filter((item) => item.body_hash !== hash));
+              }
             } else {
               record.subject = requestSubject(data);
               record.lost = untrustedQuestions.get(data.request_id)?.filter(({ subject }) => !subject || subject === record.subject);
@@ -1673,8 +1688,8 @@ function issueQuestions(snapshot, records, events, diagnostics) {
 // The state of an Issue: whether it is open, its version, the pull requests
 // linked to it, and the requests to the user posted on it. The helper decides
 // neither the size nor the plan; that is for the Skill.
-export function computeIssueStatus(snapshot) {
-  const { events, diagnostics: initial, questions } = readRecords(snapshot);
+export function computeIssueStatus(snapshot, deliveries) {
+  const { events, diagnostics: initial, questions } = readRecords(snapshot, undefined, deliveries);
   const diagnostics = [...initial];
   const { states: userRequests, version, withoutBody } = questions;
 

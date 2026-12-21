@@ -1286,7 +1286,7 @@ test("a feasible but costly solution can still require an early user choice", as
   assert.match(choices, /Recheck .*the target, terms, permissions and other stops/);
   assert.match(choices, /relaxing or dropping an acceptance criterion.*deferring a feature.*skipping a required test.*even with reviewer agreement/);
   assert.match(section(skill, "Rework"), /first get the user's decision/);
-  assert.match(section(skill, "Stop"), /consistency_needs_user_decision.*only remaining stop, repeat the consistency check with the answer/);
+  assert.match(section(skill, "Stop"), /consistency_needs_user_decision.*check for a valid answer.*Reuse a matching required request.*cannot tie it to a particular consistency check.*stop.*Do not infer a link or repeat the question/);
   assert.match(section(skill, "Changes the user asks for"), /consent to each Issue operation.*only for any missing part/);
   const [code, consistency] = await templates();
   const expanded = consistency.replace("<コードレビューの「決まり」と同じ文>", section(code, "決まり"));

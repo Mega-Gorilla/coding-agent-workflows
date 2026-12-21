@@ -105,7 +105,9 @@ test("losing the sources of a receipt cannot hide a failed measurement", async (
     await writeFile(path, JSON.stringify(row));
   }
   h.comments.splice(h.comments.indexOf(passed), 1);
-  held(await h.read(), id);
+  const stopped = await h.read();
+  held(stopped, id, "user");
+  assert.ok(stopped.state_reasons.includes("record_damaged"));
 });
 
 test("an external verdict is a signal, not independent evidence of resolution", async (t) => {

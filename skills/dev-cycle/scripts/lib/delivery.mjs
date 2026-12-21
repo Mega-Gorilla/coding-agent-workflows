@@ -4,8 +4,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { approvesOrResolves } from "./markers.mjs";
+import { KINDS } from "./request.mjs";
 
-const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
+export const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
 
 function source({ id, author, created_at, body, edited }) {
   return { id, author, created_at, edited, body_hash: digest(body) };
@@ -16,6 +17,43 @@ export const stopFingerprint = (event) => createHash("sha256").update(JSON.strin
 
 const RECORD_VERSION = 2;
 
+const attemptId = (id) => typeof id === "string" && /^[a-f0-9]{24}$/.test(id);
+const sha = (id) => typeof id === "string" && /^[a-f0-9]{40}$/.test(id);
+const hash = (value) => typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
+
+// Check the saved evidence, not whether the GitHub sources are still valid.
+// Only a completed v2 read-back has a checksum covering the whole receipt.
+function receiptProblem({ checked_hash, ...row }, id, file) {
+  if (row.request_id !== id) return "request_id";
+  if (!attemptId(row.attempt_id) || row.attempt_id + ".json" !== file) return "attempt_id";
+  if (!["code", "consistency"].includes(row.kind)) return "kind";
+  if (![1, RECORD_VERSION].includes(row.version)) return "version";
+  if (!["attempted", "acknowledged", "read_back"].includes(row.stage)) return "stage";
+  if (row.stage !== "attempted" && !commentNumber(row.posted_comment_id)) return "posted_comment_id";
+  if (row.version === 1) return null;
+  if (!sha(row.head_sha) || !sha(row.kind === "code" ? row.merge_base_sha : row.base_sha)) return "target";
+  if (typeof row.workflow_id !== "string" || !row.workflow_id) return "workflow_id";
+  if (!Number.isFinite(Date.parse(row.attempted_at))) return "attempted_at";
+  if (!hash(row.body_hash)) return "body_hash";
+  if (!Array.isArray(row.references_used)) return "references_used";
+  for (const ref of row.references_used) {
+    if (!ref?.role || typeof ref.role !== "string" || typeof ref.id !== "string") return "references_used.role";
+    if (ref.missing !== true && !hash(ref.body_hash)) return "references_used.body_hash";
+    if (ref.role !== "user_result") continue;
+    if (![null, "unknown", "decision", "criteria_change", "operation", "verification"].includes(ref.required_kind) ||
+        (ref.issue != null && ref.required_kind === null)) return "user_result.required_kind";
+    if (!row.references_used.some((r) => r?.role === "user_request" && r.id === ref.request_event && r.issue === ref.issue)) return "user_result.request_event";
+  }
+  if (row.stage === "attempted" && row.not_sent !== undefined && row.not_sent !== true) return "not_sent";
+  if (row.stage === "read_back") {
+    if (row.posted?.id !== row.posted_comment_id || row.posted.body_hash !== row.body_hash) return "posted";
+    if (typeof row.pending !== "boolean") return "pending";
+    if (!row.pending && checked_hash !== digest(JSON.stringify(row))) return "checked_hash";
+  }
+  if ((row.stage !== "read_back" || row.pending) && checked_hash !== undefined) return "stage";
+  return null;
+}
+
 // A v1 pointer can prevent a retry or flag missing evidence. It cannot
 // establish a current approval. Do not rewrite the previous helper's logs.
 async function attempts(home, snapshot, kind, id, strict = false) {
@@ -25,24 +63,21 @@ async function attempts(home, snapshot, kind, id, strict = false) {
   const files = await readdir(directory).catch(() => []);
   for (const file of files) {
     if (!/^[a-f0-9]{24}\.json$/.test(file)) continue;
+    let row;
     try {
-      const row = JSON.parse(await readFile(join(directory, file), "utf8"));
-      const scoped = typeof row.repository === "string" && Number.isInteger(row.pr_number);
-      if (scoped && (row.repository.toLowerCase() !== snapshot.repository.toLowerCase() || row.pr_number !== snapshot.number)) continue;
-      if (scoped && row.request_id === id && row.attempt_id + ".json" === file && ["code", "consistency"].includes(row.kind)) {
-        if (kind && row.kind !== kind) continue;
-        if ([1, RECORD_VERSION].includes(row.version) && (row.stage === "attempted" ||
-            (["acknowledged", "read_back"].includes(row.stage) && commentNumber(row.posted_comment_id)))) {
-          rows.push(row);
-        } else if (strict) {
-          rows.push({ stage: "attempted", attempt_id: row.attempt_id, kind: row.kind, head_sha: row.head_sha, unreadable: true });
-        }
-        continue;
-      }
+      row = JSON.parse(await readFile(join(directory, file), "utf8"));
     } catch {
-      // An unreadable attempt does not rule out another one.
+      // Only attribute an unreadable file when another source identifies it.
     }
-    if (strict) rows.push({ stage: "attempted", attempt_id: file.slice(0, -5), unreadable: true });
+    const scoped = typeof row?.repository === "string" && Number.isInteger(row.pr_number);
+    if (scoped && (row.repository.toLowerCase() !== snapshot.repository.toLowerCase() || row.pr_number !== snapshot.number)) continue;
+    const field = scoped ? receiptProblem(row, id, file) : row ? "target" : "JSON";
+    if (!field) {
+      if (!kind || row.kind === kind) rows.push(row);
+    } else if (strict) {
+      rows.push({ stage: "attempted", attempt_id: file.slice(0, -5), unreadable: true, field, scoped,
+        kind: scoped && ["code", "consistency"].includes(row.kind) ? row.kind : undefined });
+    }
   }
   return rows;
 }
@@ -60,32 +95,53 @@ export const confirmed = (event) => createHash("sha256").update(JSON.stringify([
 
 // The run result can outlive both the receipt and the comment. Its
 // pointer identifies the original delivery, never a valid verdict.
-async function findEarlierReferences(home, snapshot) {
+async function findEarlierReferences(home, snapshot, errors, known) {
   const references = [];
   const logs = join(home, "logs");
   for (const name of await readdir(logs).catch(() => [])) {
     const [, kind, number, prefix] = /^\d{8}T\d{6}Z-(code|consistency)-(\d+)-([a-f0-9]{8})-[a-f0-9]{4}$/.exec(name) ?? [];
     if (Number(number) !== snapshot.number) continue;
+    const file = name + "/result.json";
+    let row;
     try {
-      const row = JSON.parse(await readFile(join(logs, name, "result.json"), "utf8"));
-      if (row.schema !== "coding-agent-bridge/review:v1" || row.kind !== kind ||
-          row.target?.number !== snapshot.number || row.target.repository.toLowerCase() !== snapshot.repository.toLowerCase() ||
-          !/^[a-f0-9]{32}$/.test(row.request_id) || !row.request_id.startsWith(prefix)) continue;
-      const id = row.comment?.id;
-      const copy = row.result === "duplicate" ? row.superseded_comment?.id : null;
-      const uncertain = row.result === "failed" && ["post_failed", "post_not_verified"].includes(row.reason);
-      const ref = { kind, request_id: row.request_id, head_sha: row.target.head_sha, attempt_id: row.delivery_record?.attempt_id };
-      if (uncertain && !commentNumber(id) && /^[a-f0-9]{24}$/.test(ref.attempt_id)) {
-        references.push({ ...ref, stage: "attempted" });
-      }
-      // An edit can remove the entire body. Match GitHub's immutable ID
-      // against the log's own request and target, never the edited footer.
-      if (commentNumber(id) && (uncertain || row.result === "posted" ||
-          (row.result === "stale" && row.stage === "after_post") || commentNumber(copy) > commentNumber(id))) {
-        references.push({ ...ref, posted_comment_id: id, copy });
-      }
-    } catch {
-      // Absent or incomplete diagnostic output supplies no reference.
+      row = JSON.parse(await readFile(join(logs, file), "utf8"));
+    } catch (error) {
+      const ids = [...known].filter((id) => id.startsWith(prefix));
+      if (error.code !== "ENOENT" && ids.length === 1) errors.push({ file, kind, request_id: ids[0], field: "JSON" });
+      continue;
+    }
+    const scoped = Number.isInteger(row?.target?.number) && typeof row.target.repository === "string";
+    if (!scoped) {
+      if (known.has(row?.request_id)) errors.push({ file, kind, request_id: row.request_id, field: "target" });
+      continue;
+    }
+    if (row.target.number !== snapshot.number || row.target.repository.toLowerCase() !== snapshot.repository.toLowerCase()) continue;
+    const id = row.comment?.id;
+    const copy = row.result === "duplicate" ? row.superseded_comment?.id : null;
+    // A failed pre-flight check has no delivery of its own.
+    const uncertain = row.result === "failed" && ["post_failed", "post_not_verified"].includes(row.reason) &&
+      !["before_review", "after_review"].includes(row.stage);
+    if (!uncertain && !row.delivery_record && !commentNumber(id)) continue;
+    const validId = typeof row.request_id === "string" && /^[a-f0-9]{32}$/.test(row.request_id) && row.request_id.startsWith(prefix);
+    const ref = { kind, request_id: validId ? row.request_id : null, head_sha: row.target.head_sha, attempt_id: row.delivery_record?.attempt_id };
+    let field;
+    if (row.schema !== "coding-agent-bridge/review:v1" || row.kind !== kind) field = "schema/kind";
+    else if (!validId) field = "request_id";
+    else if ((uncertain || row.delivery_record) && !attemptId(ref.attempt_id)) field = "attempt_id";
+    else if ((uncertain || row.delivery_record) && !sha(ref.head_sha)) field = "head_sha";
+    else if (row.delivery_record && typeof row.delivery_record.saved !== "boolean") field = "saved";
+    else if (row.result === "posted" && !commentNumber(id)) field = "comment.id";
+    if (field) {
+      errors.push({ file, kind, request_id: ref.request_id, attempt_id: attemptId(ref.attempt_id) ? ref.attempt_id : null, field });
+      continue;
+    }
+    if (uncertain && !commentNumber(id)) {
+      references.push({ ...ref, stage: "attempted" });
+    }
+    // An edit can remove the entire body. Match GitHub's immutable ID.
+    if (commentNumber(id) && (uncertain || row.result === "posted" ||
+        (row.result === "stale" && row.stage === "after_post") || commentNumber(copy) > commentNumber(id))) {
+      references.push({ ...ref, posted_comment_id: id, copy, posted: row.result === "posted" });
     }
   }
   return references;
@@ -174,8 +230,19 @@ export async function deliveryHistory(home, snapshot, posts) {
     const saved = await attempts(home, snapshot, null, id, true);
     if (saved.length) rows.set(id, saved);
   }
-  for (const ref of await findEarlierReferences(home, snapshot)) {
+  const errors = [];
+  const known = new Set([...history.values()].map((scan) => scan.id).filter(Boolean));
+  for (const [id, group] of rows) if (group.some((row) => !row.unreadable || row.scoped)) known.add(id);
+  for (const post of posts) if (post.kind && post.footer.id) known.add(post.footer.id);
+  for (const ref of await findEarlierReferences(home, snapshot, errors, known)) {
+    known.add(ref.request_id);
     const group = rows.get(ref.request_id) ?? [];
+    const saved = ref.attempt_id && group.find((row) => row.attempt_id === ref.attempt_id && !row.unreadable);
+    if (saved && (saved.kind !== ref.kind || saved.head_sha !== ref.head_sha ||
+        (saved.posted_comment_id && ref.posted_comment_id && saved.posted_comment_id !== (ref.copy || ref.posted_comment_id)))) {
+      errors.push({ file: "records/" + ref.request_id + "/" + ref.attempt_id + ".json", kind: ref.kind,
+        request_id: ref.request_id, attempt_id: ref.attempt_id, field: "result.json mismatch" });
+    }
     if (ref.stage === "attempted") {
       // Prefer the actual attempt: it can also prove cancellation or bind a visible post.
       const attempt = group.find((row) => row.attempt_id === ref.attempt_id && (!row.kind || row.kind === ref.kind));
@@ -189,11 +256,15 @@ export async function deliveryHistory(home, snapshot, posts) {
     }
     const post = byId.get(ref.posted_comment_id);
     remember(ref.posted_comment_id, true);
-    if (post?.kind === ref.kind && post.footer.id === ref.request_id) {
-      if (ref.copy) copies.set(ref.copy, ref);
-      const scan = history.get(ref.kind);
-      if (!ref.copy && scan.id === ref.request_id && scan.attempt === ref.attempt_id &&
-          post.markers[0].data.head_sha === ref.head_sha) scan.delivered = true;
+    if (post?.kind === ref.kind && post.footer.id === ref.request_id && ref.copy) copies.set(ref.copy, ref);
+    // Revocation invalidates a verdict, not the identity of an unedited POST.
+    // Never let the delivery-only match confer trust on the marker.
+    const scan = history.get(ref.kind);
+    if (!ref.copy && scan.id === ref.request_id && scan.attempt === ref.attempt_id &&
+        post?.footer.id === ref.request_id && post.markers[0]?.data?.head_sha === ref.head_sha) {
+      const revoked = ref.posted && post.reasons.length === 1 && post.reasons[0] === "no_push_permission" &&
+        post.markers.length === 1 && post.markers[0].valid && post.markers[0].type === KINDS[ref.kind].record;
+      if (post.kind === ref.kind || revoked) scan.delivered = true;
     }
     // Only use a bare pointer for a missing or edited post that has
     // no delivery record. It cannot stand in for a read-back.
@@ -209,11 +280,15 @@ export async function deliveryHistory(home, snapshot, posts) {
   // clocks. A receipt cannot date an unknown send. Scan both kinds once.
   for (const [id, group] of rows) {
     for (const row of group) {
+      if (row.unreadable && known.has(id)) {
+        errors.push({ file: "records/" + id + "/" + row.attempt_id + ".json", kind: row.kind,
+          request_id: id, attempt_id: row.attempt_id, field: row.field });
+      }
       const scan = history.get(row.kind);
       if (!scan) continue;
       remember(row.posted_comment_id, true);
       if (Array.isArray(row.references_used)) for (const ref of row.references_used) remember(ref?.id);
-      if (scan.id === id && scan.attempt === row.attempt_id) scan.indexed = row;
+      if (row.stage && scan.id === id && scan.attempt === row.attempt_id) scan.indexed = row;
       if (duplicate(row)) continue;
       if (row.stage === "attempted") {
         if (row.not_sent !== true) hold(row.kind, id, row.attempt_id, row);
@@ -229,7 +304,7 @@ export async function deliveryHistory(home, snapshot, posts) {
     else if (latest && lost(snapshot, latest)) missing.set(kind, latest);
     else if (indexed && !duplicate(indexed) && lost(snapshot, indexed)) missing.set(kind, indexed);
   }
-  return { missing, pending, superseded, copies, rows };
+  return { missing, pending, superseded, copies, rows, errors };
 }
 
 function intact(snapshot, event, ref) {
@@ -258,9 +333,8 @@ export async function checkDeliveries(home, snapshot, posts) {
     post.lostEvidence = earlier.length > 0 || rows.some((row) => row.posted_comment_id === event.id && Array.isArray(row.references_used) &&
       row.references_used.some((ref) => ["followup", "carried_followup", "verification"].includes(ref?.role) && changed(ref)));
     // A measurement's unchanged source binds both its result and tested SHA.
-    const receipt = rows.find(({ checked_hash, ...row }) => row.version === RECORD_VERSION && row.stage === "read_back" && row.posted_comment_id === event.id &&
-      row.posted?.author === event.author && row.posted.created_at === event.created_at && row.head_sha === post.markers[0].data.head_sha &&
-      Array.isArray(row.references_used) && checked_hash === digest(JSON.stringify(row)) && !lost(snapshot, row));
+    const receipt = rows.find((row) => row.version === RECORD_VERSION && row.stage === "read_back" && !row.pending &&
+      row.posted_comment_id === event.id && row.head_sha === post.markers[0].data.head_sha && !lost(snapshot, row));
     // Even a verified basis cannot show which replies the reviewer used.
     if (!receipt && approvesOrResolves(post.markers[0].data)) post.lostEvidence = true;
     if (Array.isArray(receipt?.references_used)) {
@@ -271,6 +345,23 @@ export async function checkDeliveries(home, snapshot, posts) {
     }
   }
   return deliveries;
+}
+
+// Share the same set of adopted decisions with request disambiguation.
+export function* adoptedDecisions(deliveries, issue) {
+  if (!deliveries?.rows) return;
+  for (const group of deliveries.rows.values()) for (const row of group) {
+    if (row.stage !== "read_back" || row.pending || !Array.isArray(row.references_used) ||
+        deliveries.copies?.has(row.posted_comment_id)) continue;
+    const refs = row.references_used;
+    for (const result of refs) {
+      if (result?.role !== "user_result" || result.issue !== issue) continue;
+      const kind = row.version === RECORD_VERSION ? result.required_kind : undefined;
+      if (kind === null) continue;
+      const request = refs.find((r) => r?.role === "user_request" && r.id === result.request_event);
+      yield { request, result, kind };
+    }
+  }
 }
 
 // A review cannot substitute for an adopted user decision. The request
@@ -288,9 +379,8 @@ export function missingDecisions({ snapshot, status }, deliveries, answers) {
   const optional = new Set(status.user_requests.filter((q) => !q.required).map((q) => q.request_event));
   const confirmedAgain = (request, result, kind) => {
     if (!request) return false;
-    // With no saved hash, only the original, still trusted question can
-    // receive a fresh answer. Never infer the target from its request ID.
-    const candidates = request.body_hash ? copies.get(request.body_hash) ?? [] : [request.id];
+    // Never infer the target from its request ID.
+    const candidates = copies.get(request.body_hash) ?? [];
     const prior = commentNumber(result.id);
     return candidates.some((id) => {
       const event = events.get(id);
@@ -306,23 +396,14 @@ export function missingDecisions({ snapshot, status }, deliveries, answers) {
     });
   };
   const missing = new Set();
-  for (const group of deliveries.rows.values()) for (const row of group) {
-    if (row.stage !== "read_back" || row.pending || !Array.isArray(row.references_used) ||
-        deliveries.copies?.has(row.posted_comment_id)) continue;
-    const refs = row.references_used;
-    for (const result of refs) {
-      if (result?.role !== "user_result" || result.issue !== issue) continue;
-      const kind = row.version === RECORD_VERSION ? result.required_kind : undefined;
-      if (kind === null) continue;
-      const request = refs.find((r) => r?.role === "user_request" && r.id === result.request_event);
-      // A valid original may be superseded, including by a change in
-      // requirements. Recovery rules only apply after a source is lost.
-      if (request && answers.has(request.id) && intact(snapshot, events.get(request.id), request) &&
-          (optional.has(request.id) || intact(snapshot, events.get(result.id), result))) continue;
-      if (confirmedAgain(request, result, kind)) continue;
-      missing.add(result.request_event);
-      missing.add(result.id);
-    }
+  for (const { request, result, kind } of adoptedDecisions(deliveries, issue)) {
+    // A valid original may be superseded, including by a change in
+    // requirements. Recovery rules only apply after a source is lost.
+    if (request && answers.has(request.id) && intact(snapshot, events.get(request.id), request) &&
+        (optional.has(request.id) || intact(snapshot, events.get(result.id), result))) continue;
+    if (confirmedAgain(request, result, kind)) continue;
+    missing.add(result.request_event);
+    missing.add(result.id);
   }
   return [...missing];
 }
@@ -401,14 +482,22 @@ export async function beginDelivery(home, { snapshot, status, request, id, body,
     body_hash: digest(body), references_used: references(snapshot, status, request, replies, replaced, conditions),
   };
   const info = { attempt_id, saved: false };
+  let previous;
   const save = async (stage, extra = {}) => {
     const temporary = file + "." + randomBytes(6).toString("hex") + ".tmp";
     try {
       if (stage === "attempted") await mkdir(directory, { recursive: true });
       const row = { ...record, stage, ...extra };
       if (stage === "read_back" && !extra.pending) row.checked_hash = digest(JSON.stringify(row));
-      await writeFile(temporary, JSON.stringify(row, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+      // A later stage must not overwrite a damaged file found after POST.
+      if (previous && await readFile(file, "utf8") !== previous) {
+        info.saved = false;
+        return;
+      }
+      const text = JSON.stringify(row, null, 2) + "\n";
+      await writeFile(temporary, text, { flag: "wx", mode: 0o600 });
       await rename(temporary, file);
+      previous = text;
       info.saved = true;
     } catch {
       info.saved = false;

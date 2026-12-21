@@ -8,7 +8,7 @@
 
 import { randomBytes } from "node:crypto";
 import { noteAttempt, noteVerified, verified } from "./basis.mjs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askFreshChat, askProjectChat, whyNoProjectChat, withPullRequestLock } from "./chats.mjs";
@@ -231,7 +231,8 @@ async function keepLog({ home, now, kind, number, id, events, answer, result }) 
     if (typeof answer === "string") {
       await writeFile(join(directory, "last-message.md"), answer);
     }
-    await writeFile(join(directory, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+    await writeFile(join(directory, "result.tmp"), `${JSON.stringify(result, null, 2)}\n`);
+    await rename(join(directory, "result.tmp"), join(directory, "result.json"));
     return directory;
   } catch {
     return null;
@@ -310,6 +311,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
 
   // Check before preparing input, again at launch and before posting.
   // An existing answer can be reported even when a new run is forbidden.
+  const damaged = ({ record_errors, record_recovery }, stage) =>
+    ({ reason: "record_damaged", stage, record_errors, detail: record_recovery });
   let approvedEvent;
   const mismatch = async (read, stage) => {
     const { snapshot, status } = read;
@@ -317,6 +320,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (snapshot.pr.state !== "open") {
       return ["failed", { reason: "pull_request_not_open", current }];
     }
+    if (status.record_errors) return ["failed", damaged(status, stage)];
     const found = answerTo(snapshot, id);
     const existing = found && found.type === KINDS[kind].record ? found : null;
     // Only one side posts decisions on a pull request. When another one did
@@ -649,6 +653,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let again;
     try {
       again = await read();
+      if (again.status.record_errors) return done("failed", { ...damaged(again.status, "after_post"), comment: mine });
       first = answerTo(again.snapshot, id);
       stored = again.snapshot.events.find((event) => event.id === mine.id) ?? null;
       latest = { head_sha: again.snapshot.pr.head_sha, base_sha: again.snapshot.base_sha, ...(kind === "code" ? { merge_base_sha: again.snapshot.merge_base_sha ?? null } : {}), responds_to: again.status.request.responds_to, outside_decision: again.status.request.outside_decision };

@@ -22,18 +22,18 @@ export async function history(t, linked = false) {
     target.push(event);
     return event;
   }
-  function readIssue(number = 45) {
+  function readIssue(number = 45, deliveries) {
     const issue = { ...snapshot(issueComments, { permissions }), number, issue: { title: "Conditions", body: "Scope", state: "open" }, mentions: [] };
-    return { snapshot: issue, status: computeIssueStatus(issue) };
+    return { snapshot: issue, status: computeIssueStatus(issue, deliveries) };
   }
   async function read(dir) {
     const data = snapshot(comments, { permissions });
     if (linked) data.pr.body = marker("issue-link", { issue: 45, scope: "partial" });
     const posts = parsePosts(data);
     const deliveries = await checkDeliveries(dir, data, posts);
-    readRecords(data, posts);
+    readRecords(data, posts, deliveries);
     const input = { snapshot: data, status: computeStatus(data), deliveries };
-    await checkLinkedIssues(input, readIssue, dir);
+    await checkLinkedIssues(input, (number) => readIssue(number, deliveries), dir);
     return input;
   }
   async function post(kind, answer, { author, dir = home, stage = "read_back", resume = false } = {}) {

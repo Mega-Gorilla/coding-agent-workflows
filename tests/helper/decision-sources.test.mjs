@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { finalReport, HEAD, review, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
+import { finalReport, HEAD, OLD, review, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { history } from "./review-history.mjs";
 import { lab } from "./review-lab.mjs";
@@ -20,7 +20,7 @@ async function decisions(t, where) {
 }
 
 for (const where of ["pr", "linked pr", "issue"]) {
-  test(`F31 a missing question hash cannot reinstate a superseded permission (${where})`, async (t) => {
+  test(`F31 F36 a damaged source cannot reinstate a superseded permission (${where})`, async (t) => {
     const { h, side, ask, answer, adopt } = await decisions(t, where);
     answer("decision", "A");
     const b = answer("decision", "B");
@@ -28,15 +28,28 @@ for (const where of ["pr", "linked pr", "issue"]) {
     const dir = join(h.home, "logs", "records", id);
     const path = join(dir, (await readdir(dir))[0]);
     const receipt = JSON.parse(await readFile(path, "utf8"));
-    delete receipt.references_used.find((r) => r.role === "user_request").body_hash;
-    await writeFile(path, JSON.stringify(receipt));
     side.comments.splice(side.comments.indexOf(b), 1);
-    const state = await h.read();
-    assert.equal(state.next, "user");
-    const [block] = state.blocked_targets;
-    assert.ok(block.reasons.includes("unverified_record"));
-    assert.deepEqual(new Set(block.events), new Set([ask.id, b.id]));
+    for (const damage of [
+      (row) => { delete row.references_used.find((r) => r.id === ask.id).body_hash; },
+      (row) => { delete row.references_used.find((r) => r.id === b.id).role; },
+      (row) => { row.references_used.find((r) => r.id === b.id).required_kind = null; },
+      (row) => { delete row.checked_hash; },
+    ]) {
+      const copy = structuredClone(receipt);
+      damage(copy);
+      const broken = JSON.stringify(copy);
+      await writeFile(path, broken);
+      const state = await h.read();
+      assert.equal(state.next, "user");
+      assert.ok(state.state_reasons.includes("record_damaged"));
+      assert.equal(state.record_errors[0].request_id, id);
+      assert.equal(state.ready_if_consistency_is_skipped, false);
+      assert.deepEqual(state.final_reports.current, []);
+      assert.equal(await readFile(path, "utf8"), broken);
+    }
     answer("decision", "C");
+    assert.equal((await h.read()).next, "user");
+    await writeFile(path, JSON.stringify(receipt));
     assert.equal((await h.read()).next, "review");
   });
 
@@ -75,6 +88,47 @@ for (const where of ["pr", "linked pr", "issue"]) {
     assert.equal((await h.read()).next, "user");
     side.add(a.body);
     assert.equal((await h.read()).next, "review");
+  });
+
+  test(`F37 an edited question needs a matching reissue and an unambiguous new reply (${where})`, async (t) => {
+    const { h, side, ask, answer, adopt } = await decisions(t, where);
+    ask.body += "\nAllow the trial?";
+    const original = ask.body;
+    const a = answer("decision", "A");
+    await adopt();
+    side.comments.splice(side.comments.indexOf(a), 1);
+    ask.edited = true;
+    ask.body += " On another machine?";
+    answer("decision", "C");
+    assert.equal((await h.read()).next, "user");
+    side.comments.pop();
+    const other = side === h ? OLD : "sha256:" + "0".repeat(64);
+    for (const body of [ask.body, original.replace(/head_sha: .+/, "head_sha: " + other)]) {
+      side.add(body);
+      answer("decision", "C");
+      assert.equal((await h.read()).next, "user");
+      side.comments.splice(-2);
+    }
+
+    const copy = side.add(original);
+    answer("operation", "other");
+    assert.equal((await h.read()).next, "user");
+    side.comments.pop();
+    const conflict = side.add(ask.body);
+    const c = answer("decision", "C");
+    assert.equal((await h.read()).next, "user");
+    conflict.edited = true;
+    assert.equal((await h.read()).next, "user");
+    side.comments.splice(side.comments.indexOf(conflict), 1);
+    for (const body of [ask.body, original]) {
+      ask.body = body;
+      assert.equal((await h.read(join(h.home, "empty"))).next, "user");
+      const resumed = await h.read();
+      assert.equal(resumed.next, "review");
+      if (side === h) assert.deepEqual([resumed.user_requests[0].request_event, resumed.user_requests[0].result_event], [copy.id, c.id]);
+    }
+    await adopt(WF2);
+    assert.equal((await h.read()).next, "cleanup");
   });
 }
 
@@ -118,6 +172,29 @@ async function recheck(context, project, report) {
 }
 
 for (const where of ["pr", "issue"]) {
+  test(`F36 a damaged ${where} decision holds the final report and blocks a new run`, () => lab(async (context) => {
+    const { project, answer, comments } = await question(context, where);
+    const b = await answer("B");
+    const report = await approve(context, project);
+    comments.splice(comments.indexOf(b), 1);
+    const root = join(context.home, "logs", "records");
+    for (const id of await readdir(root)) {
+      const dir = join(root, id);
+      const file = join(dir, (await readdir(dir))[0]);
+      const row = JSON.parse(await readFile(file, "utf8"));
+      const result = row.references_used.find((ref) => ref.role === "user_result" && ref.id === event(b));
+      if (row.kind === "code") delete result.role;
+      else result.required_kind = null;
+      await writeFile(file, JSON.stringify(row));
+    }
+    const state = await project.read();
+    assert.deepEqual([state.next, state.consistency.valid, state.final_reports.current, state.final_reports.outdated],
+      ["user", false, [], [report]]);
+    assert.equal(state.record_errors.length, 2);
+    const held = await project.run(await context.request());
+    assert.deepEqual([held.reason, await project.starts(), context.gh.posted.length], ["record_damaged", 2, 2]);
+  }));
+
   test(`F25 losing the adopted correction on the ${where} cannot authorize another review with A`, () => lab(async (context) => {
     const { project, answer, read, comments } = await question(context, where);
     const { world, gh } = context;

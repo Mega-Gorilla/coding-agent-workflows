@@ -32,6 +32,42 @@ test("F33 an intact delivery with a matching result and latest pointer permits a
   });
 });
 
+test("F33 a lost receipt and revoked push access allow only a new review of an identified delivery", async () => {
+  await lab(async ({ home, world, answers, request, run, status, gh, calls }) => {
+    world.poster = "outsider";
+    const through = (args, options) => args.at(-1).endsWith("/collaborators/outsider/permission")
+      ? { code: 0, stdout: JSON.stringify({ user: { permissions: { push: true } } }) } : gh(args, options);
+    await answers();
+    const file = await request();
+    const first = await run(file, "code", { through });
+    assert.equal(first.result, "posted", JSON.stringify(first));
+    await rename(join(home, "logs", "records", first.request_id, first.delivery_record.attempt_id + ".json"), join(home, "receipt"));
+    world.poster = "maintainer";
+
+    const state = await status();
+    assert.deepEqual([state.next, state.events[0].id, state.events[0].used, state.events[0].reasons],
+      ["review", first.comment.id, false, ["no_push_permission"]]);
+    stale(await run(file), "before_review");
+    const reason = world.comment("The reviewer lost push access. Please review this version independently.");
+    const { responds_to } = (await status()).request;
+    assert.equal(responds_to, `issue_comment:${reason.id}`);
+    const freshFile = await request("code", { responds_to });
+    const original = gh.posted[0];
+    world.edited.add(original.node_id);
+    assert.equal((await status()).pending_deliveries?.[0].reason, "post_not_verified");
+    const held = await run(freshFile);
+    assert.deepEqual([held.result, held.reason, held.stage], ["failed", "post_not_verified", "before_review"]);
+
+    world.edited.delete(original.node_id);
+    await answers("approved", { workflow_id: WF2 });
+    const fresh = await run(freshFile);
+    assert.notEqual(fresh.request_id, first.request_id);
+    assert.deepEqual([fresh.result, (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length],
+      ["posted", 2, 2]);
+    assert.equal((await status()).review.latest?.event, fresh.comment.id);
+  });
+});
+
 for (const kind of ["code", "consistency"]) {
   test(`a saved ${kind} result alone reserves the original request after editing or deletion`, async () => {
     await lab(async ({ home, approve, world, answers, request, run, status, calls, gh }) => {
@@ -138,10 +174,12 @@ test("a linked request stays reserved by its run result or its old receipt alone
     assert.equal((await read()).pending_deliveries, undefined);
     for (const damaged of ["{", JSON.stringify({ ...receipt, version: 99 }), JSON.stringify({ ...receipt, posted_comment_id: null })]) {
       await writeFile(path, damaged);
-      if (damaged !== "{") assert.equal((await read()).pending_deliveries[0].evidence, "unreadable");
+      // Only the request itself can identify a syntax error after all three
+      // other pointers to this PR have been removed.
+      if (damaged !== "{") assert.equal((await read()).record_errors[0].request_id, first.request_id);
       const retry = await run(file);
       assert.deepEqual([retry.result, retry.reason, await starts(), gh.posted.length],
-        ["failed", "post_not_verified", 1, 1]);
+        ["failed", damaged === "{" ? "post_not_verified" : "record_damaged", 1, 1]);
     }
     const { checked_hash, posted, pending, ...acknowledged } = receipt;
     await writeFile(path, JSON.stringify({ ...acknowledged, stage: "acknowledged", version: 1 }));
