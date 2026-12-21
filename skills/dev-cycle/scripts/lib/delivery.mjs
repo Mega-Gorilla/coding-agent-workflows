@@ -46,6 +46,38 @@ export async function hadAttempt(home, snapshot, kind, id, body) {
 
 export const commentNumber = (id) => Number(/^issue_comment:([1-9]\d*)$/.exec(id)?.[1]);
 
+export const confirmed = (event) => createHash("sha256").update(JSON.stringify([
+  event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd(),
+])).digest("hex");
+
+// An older helper (or a duplicate discovered at read-back) can leave
+// just a pointer in the run result. Use it only to identify a lost post,
+// never to accept a verdict or to reconstruct the message.
+async function findEarlierReferences(home, snapshot, revoked) {
+  const prefixes = new Set();
+  for (const { referenced, footer } of revoked.values()) {
+    if (!referenced && footer.id) prefixes.add(footer.id.slice(0, 8));
+  }
+  if (!prefixes.size) return;
+  const logs = join(home, "logs");
+  for (const name of await readdir(logs).catch(() => [])) {
+    const [, kind, number, prefix] = /^\d{8}T\d{6}Z-(code|consistency)-(\d+)-([a-f0-9]{8})-[a-f0-9]{4}$/.exec(name) ?? [];
+    if (Number(number) !== snapshot.number || !prefixes.has(prefix)) continue;
+    try {
+      const row = JSON.parse(await readFile(join(logs, name, "result.json"), "utf8"));
+      if (row.schema !== "coding-agent-bridge/review:v1" || !(row.result === "posted" ||
+          (row.result === "stale" && row.stage === "after_post") ||
+          (row.result === "duplicate" && row.superseded_comment?.id) ||
+          (row.result === "failed" && row.reason === "post_not_verified"))) continue;
+      const post = revoked.get(row.comment?.id);
+      if (post && post.footer.id === row.request_id && row.kind === kind && row.target?.number === snapshot.number &&
+          row.target.repository.toLowerCase() === snapshot.repository.toLowerCase()) post.referenced = true;
+    } catch {
+      // Absent or incomplete diagnostic output supplies no reference.
+    }
+  }
+}
+
 function lost(snapshot, row) {
   if (row.stage === "attempted" || !commentNumber(row.posted_comment_id)) return false;
   const found = snapshot.events.find((event) => event.id === row.posted_comment_id);
@@ -96,10 +128,25 @@ export async function deliveryHistory(home, snapshot, posts) {
   // The latest review can be for another head. Even a successful review
   // there cannot settle an uncertain send when the original head returns.
   const history = new Map();
+  const superseded = {};
+  // A request ID is public. Only an exact post reference distinguishes
+  // a former contributor's delivery from an unrelated copy of its text.
+  const revoked = new Map(posts.filter((post) => post.reasons.includes("no_push_permission"))
+    .map((post) => [post.event.id, post]));
+  const remember = (id) => {
+    const post = revoked.get(id);
+    if (post) post.referenced = true;
+  };
   for (const kind of ["code", "consistency"]) {
     const proof = await latestProof(home, snapshot, kind);
     const [, id, attempt] = /^([a-f0-9]{32})\/([a-f0-9]{24})$/.exec(proof) ?? [];
     const bound = /^[a-f0-9]{64}$/.test(proof);
+    if (bound) for (const post of revoked.values()) {
+      if (post.event.kind === "issue_comment" && confirmed(post.event) === proof) {
+        post.referenced = true;
+        superseded[kind] = post.event.id;
+      }
+    }
     if (!id && !bound && proof !== null) missing.set(kind, null);
     history.set(kind, { id, attempt });
   }
@@ -109,6 +156,8 @@ export async function deliveryHistory(home, snapshot, posts) {
     for (const row of await attempts(home, snapshot, null, id)) {
       const scan = history.get(row.kind);
       if (!scan) continue;
+      remember(row.posted_comment_id);
+      if (Array.isArray(row.references_used)) for (const ref of row.references_used) remember(ref?.id);
       if (scan.id === id && scan.attempt === row.attempt_id) scan.indexed = row;
       if (row.stage === "attempted") {
         if (row.not_sent !== true) hold(row.kind, id, row.attempt_id, row);
@@ -126,12 +175,14 @@ export async function deliveryHistory(home, snapshot, posts) {
     } else if (latest && lost(snapshot, latest)) missing.set(kind, latest);
     else if (indexed && lost(snapshot, indexed)) missing.set(kind, indexed);
   }
-  return { missing, pending };
+  await findEarlierReferences(home, snapshot, revoked);
+  return { missing, pending, superseded };
 }
 
 // Use the same parsed footer as history, including on edited posts.
 // A receipt can disprove a match or a resolution, never grant approval.
 export async function checkDeliveries(home, snapshot, posts) {
+  const deliveries = snapshot.pr.state === "open" ? await deliveryHistory(home, snapshot, posts) : undefined;
   const events = new Map(snapshot.events.map((event) => [event.id, event]));
   const changed = (ref) => {
     const event = events.get(ref.id);
@@ -164,11 +215,12 @@ export async function checkDeliveries(home, snapshot, posts) {
       post.replies = new Set(receipt.references_used.filter((ref) => ref?.role === "followup").map((ref) => ref.id));
     }
   }
+  return deliveries;
 }
 
 // Preserve the roles from the initial read. In particular the last delivery
 // may be a duplicate of the earlier record on which a check stopped.
-function references(snapshot, status, request, replies) {
+function references(snapshot, status, request, replies, replaced) {
   const events = new Map(snapshot.events.map((event) => [event.id, event]));
   const used = [];
   const add = (role, id, extra = {}) => {
@@ -195,6 +247,9 @@ function references(snapshot, status, request, replies) {
   const latest = consistency ? status.consistency.followup : status.followup.latest;
   for (const id of replies) if (id !== latest?.event) add("followup", id);
   for (const event of review.unverified_answers) add("unverified_answer", event);
+  // Posting will replace latest, sometimes the last reference to an
+  // answer whose author lost access. Preserve it through read-back.
+  if (replaced && !review.unverified_answers.includes(replaced)) add("unverified_answer", replaced);
   for (const { event, id, followup } of [...status.review.passed_over, ...status.consistency.passed_over]) {
     if (!followup) continue;
     add("passed_over", event, { from: id });
@@ -213,7 +268,7 @@ function references(snapshot, status, request, replies) {
 
 // Publish a complete JSON document at each step. After an interrupted
 // replacement the previous stage is still useful, but proves nothing more.
-export async function beginDelivery(home, { snapshot, status, request, id, body, now, replies = [] }) {
+export async function beginDelivery(home, { snapshot, status, request, id, body, now, replies = [], replaced }) {
   const directory = join(home, "logs", "records", id);
   const attempt_id = randomBytes(12).toString("hex");
   const file = join(directory, attempt_id + ".json");
@@ -222,7 +277,7 @@ export async function beginDelivery(home, { snapshot, status, request, id, body,
     kind: request.kind, request_id: id, attempt_id, attempted_at: now().toISOString(),
     head_sha: request.head_sha, workflow_id: request.workflow_id,
     ...(request.kind === "code" ? { merge_base_sha: request.merge_base_sha } : { base_sha: request.base_sha }),
-    body_hash: digest(body), references_used: references(snapshot, status, request, replies),
+    body_hash: digest(body), references_used: references(snapshot, status, request, replies, replaced),
   };
   const info = { attempt_id, saved: false };
   const save = async (stage, extra = {}) => {

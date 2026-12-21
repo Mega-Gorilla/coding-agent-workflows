@@ -236,6 +236,10 @@ async function reviewInAnotherHome(t, kind, race) {
     const later = await run(file, kind, { home });
     if (race) stale(later, "after_post");
     else assert.equal(later.result, "posted", later.reason);
+    // Both readers can identify this exact delivery even after a later
+    // edit removes its request ID. Neither may infer it from the marker.
+    const records = join("logs", "records", later.request_id);
+    await cp(join(home, records), join(context.home, records), { recursive: true });
 
     const answer = world.comments.at(-1);
     const { body } = answer;
@@ -472,16 +476,16 @@ test("a missing range can only invalidate a decision for a matching PR, version 
   }
 });
 
-test("an edited or revoked target stops being a candidate at the next trusted request", () => {
+test("an edited target stops being a candidate at the next trusted request and outsiders cannot displace it", () => {
   const id = requestId({
     repository: REPOSITORY, number: 7, kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE,
     workflow_id: "new", responds_to: "issue_comment:100", previous_review: "none", outside_decision: "none",
   });
-  const answer = { body: `${review("approved")}\n${requestIdLine(id)}`, author: "outsider" };
-  for (const target of [{ body: "Please check.", edited: true }, { body: "Please check.", author: "outsider" }]) {
-    assert.equal(displacedAnswers(snapshot([target, answer])).get("issue_comment:101"), "code");
-    assert.equal(displacedAnswers(snapshot([target, "A newer question.", answer])).size, 0);
-  }
+  const answer = { body: `${review("approved")}\n${requestIdLine(id)}`, edited: true };
+  const target = { body: "Please check.", edited: true };
+  assert.equal(displacedAnswers(snapshot([target, answer])).get("issue_comment:101"), "code");
+  assert.equal(displacedAnswers(snapshot([target, "A newer question.", answer])).size, 0);
+  assert.equal(displacedAnswers(snapshot([target, { ...answer, author: "outsider" }])).size, 0);
 });
 
 test("multiple markers displace only the kind and PR identified by the original request", () => {

@@ -84,7 +84,7 @@ test("an edited example neither invalidates a report nor counts as a sent reques
     world.edited.delete(note.node_id);
     note.user.login = "outsider";
     note.body += `\n${id}`;
-    assert.equal((await read()).next, "review");
+    assert.deepEqual((await read()).final_reports.current, [`issue_comment:${report.id}`]);
     note.body = quoted;
     assert.equal((await run(file, "consistency")).result, "posted");
   });
@@ -127,7 +127,14 @@ for (const kind of ["code", "consistency"]) {
       world.poster = "reviewer";
       await context.answers("changes_requested", { workflow_id: code ? WF2 : WORKFLOW, finding_statuses: "F2=open" }, type);
       const file = await request(kind);
-      assert.equal((await run(file, kind, { home })).result, "posted");
+      const later = await run(file, kind, { home });
+      assert.equal(later.result, "posted");
+      // Both checkouts retain the exact latest reference. Only home has
+      // the corresponding delivery record. Neither may reuse the report.
+      await cp(join(home, "logs", "latest"), join(context.home, "logs", "latest"), { recursive: true });
+      for (const seen of [await read(), await read(7, home)]) {
+        assert.equal((code ? seen.review.latest : seen.consistency.record).event, later.comment.id);
+      }
       reviewer.push = false;
       world.poster = "maintainer";
       world.comments = world.comments.filter((comment) => comment !== target);
@@ -147,7 +154,8 @@ for (const kind of ["code", "consistency"]) {
       const fresh = await context.request(kind, { review_basis, responds_to, outside_decision, workflow_id, previous_review,
         carried_findings: `F1=${first.comment.id}/F1` });
       await context.answers("approved", { workflow_id: code ? "33333333-3333-4333-8333-333333333333" : WORKFLOW, finding_statuses: "F1=resolved" }, type);
-      assert.equal((await run(fresh, kind)).result, "posted");
+      const resumed = await run(fresh, kind);
+      assert.equal(resumed.result, "posted", resumed.reason);
       const seen = await read();
       assert.deepEqual(seen.request[kind].carried, []);
       assert.equal(seen.next, code ? "consistency" : "final_confirmation");

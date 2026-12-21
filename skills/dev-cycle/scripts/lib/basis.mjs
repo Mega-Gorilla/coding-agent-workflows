@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { commentNumber, deliveryHistory, hadAttempt, latestPath, latestProof } from "./delivery.mjs";
+import { commentNumber, confirmed, deliveryHistory, hadAttempt, latestPath, latestProof } from "./delivery.mjs";
 import { approvesOrResolves, parseStatusList } from "./markers.mjs";
 import { displacedAnswers, parsePosts, readRecords, requestStops, reviewHistory, updateReviewCounters, withoutRecord } from "./status.mjs";
 
@@ -66,7 +66,8 @@ async function reviewChanges({ status, snapshot, deliveries }, home) {
   let awaitingDecision = false;
   const disputedChecks = [];
   const unplaced = new Set(unverified.map(({ event }) => event.id));
-  for (const { event, summary, markers, lostEvidence, measurements } of events) {
+  for (const { event, summary, markers, lostEvidence, measurements, ignored } of events) {
+    if (ignored) continue;
     // An answer permits a new review, never a resolution posted while
     // this or another required request was still waiting.
     pending.delete(event.id);
@@ -230,7 +231,6 @@ async function conditions(read, readIssue, prior) {
   return { terms, termsAt, edits, noTerms, basis: hash([terms, comments]) };
 }
 
-const confirmed = (event) => hash([event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd()]);
 const pending = (body) => hash(["pending", body.replace(/\r\n?/g, "\n").trimEnd()]);
 const unused = hash("no consistency check");
 

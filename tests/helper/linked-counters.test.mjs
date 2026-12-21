@@ -60,7 +60,8 @@ function reissuedChecks(partial, during = []) {
   return [
     ask("login"), ...(partial ? [passed(REQ, "V1=passed,V2=not_checked")] : []), ...during,
     ask("logout"), ask("login", WORKFLOW), ask("logout", WF2),
-    passed(WORKFLOW, partial ? "V1=not_checked,V2=passed" : undefined), passed(WF2),
+    ...(partial ? [passed(WORKFLOW, "V1=not_checked,V2=passed"), passed(WORKFLOW, "V1=passed,V2=not_checked")] : [passed(WORKFLOW)]),
+    passed(WF2),
   ];
 }
 

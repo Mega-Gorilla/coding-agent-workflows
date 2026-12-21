@@ -146,7 +146,8 @@ test("a receipt for the second identical approval cannot promote it when the fir
       const seen = await readPR(through, dir);
       // Only the original home can verify the preceding code approval.
       assert.deepEqual([seen.next, seen.consistency.valid, seen.events.at(-1).used],
-        [dir === home ? "consistency" : "review", false, false]);
+        [dir === home ? "consistency" : "review", false, dir !== home]);
+      if (dir !== home) assert.ok(seen.consistency.unverified_answers.includes(seen.events.at(-1).id));
     }
   });
 });
@@ -161,7 +162,7 @@ test("editing the first review's head field and losing permission cannot promote
     const first = gh.posted[0];
     world.comment(first.body.replace("decision: changes_requested", "decision: approved").replace("F1=open", "none"));
     world.comment(cleanup("clean", { before_head_sha: world.head, after_head_sha: world.head }));
-    const read = () => readPR(gh, join(home, "other-home"));
+    const read = () => readPR(gh, home);
     assert.equal((await read()).events[1].used, false);
     const original = first.body;
     world.edited.add(first.node_id);
@@ -169,6 +170,9 @@ test("editing the first review's head field and losing permission cannot promote
       first.body = body;
       const seen = await read();
       assert.deepEqual([seen.next, seen.events[1].used, seen.ready_if_consistency_is_skipped === true], ["review", false, false]);
+      const away = await readPR(gh, join(home, "other-home"));
+      assert.equal(away.next, "review");
+      assert.ok(away.review.unverified_answers.includes(away.events[1].id));
     }
   });
 });

@@ -4,7 +4,7 @@
 
 import { api, apiList } from "./gh.mjs";
 import { checkLinkedIssues } from "./basis.mjs";
-import { checkDeliveries, deliveryHistory } from "./delivery.mjs";
+import { checkDeliveries } from "./delivery.mjs";
 import { bridgeHome } from "./registry.mjs";
 import { ChangedWhileReadingError, collectAncestry, collectIssueSnapshot, collectSnapshot, collectVersion, issueFields, sameVersion } from "./snapshot.mjs";
 import { computeIssueStatus, computeStatus, parsePosts, readRecords } from "./status.mjs";
@@ -18,17 +18,14 @@ export async function readPullRequest(gh, fixed, { projectChat = { registered: f
   for (let attempt = 1; attempt <= READ_ATTEMPTS; attempt += 1) {
     const snapshot = await collectSnapshot(gh, fixed);
     const posts = parsePosts(snapshot);
-    await checkDeliveries(home, snapshot, posts);
+    const deliveries = await checkDeliveries(home, snapshot, posts);
     const { compare } = readRecords(snapshot, posts).cleanup;
     const ancestry = {};
     if (snapshot.pr.state === "open" && compare) {
       ancestry[compare] = await collectAncestry(gh, snapshot, compare);
     }
     const status = computeStatus(snapshot, { ancestry, projectChat, search });
-    const read = { snapshot, status };
-    if (snapshot.pr.state === "open") {
-      read.deliveries = await deliveryHistory(home, snapshot, posts);
-    }
+    const read = { snapshot, status, deliveries };
     // The pull request is already fixed. Its linked Issues supply the
     // requirements and decisions, so no candidate lookup is needed.
     await checkLinkedIssues(read, (number) => readIssue(gh, { ...fixed, number }, { includePullRequests: false }), home);

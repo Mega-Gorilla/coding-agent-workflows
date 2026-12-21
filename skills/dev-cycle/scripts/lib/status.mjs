@@ -177,8 +177,8 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   // A withheld resolution cannot retire the original reply targets.
   // Keep those separate from the review that directs the workflow.
   const pending = new Map();
-  function rememberReview(event, data, open, withheld) {
-    const current = { event, data, answers: open };
+  function rememberReview(event, { type, data }, open, withheld) {
+    const current = { event, type, data, answers: open };
     reviewsByEvent.set(event.id, current);
     if (!withheld || !pending.has(data.workflow_id)) pending.set(data.workflow_id, []);
     if (open.size) pending.get(data.workflow_id).push(current);
@@ -203,8 +203,39 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
   // of each kind there is. A final confirmation report is nothing to respond
   // to: it is written for the user, and says nothing to the reviewer.
   const basis = { responds_to: "none", outside_decision: "none", previous_review: "none", previous_check: "none" };
-  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence, measurements, replies, replySource }) => {
+  // A trusted report or handoff names the exact earlier comment. An
+  // identical request ID, marker or workflow alone proves no such link.
+  const sources = new Set();
+  for (const { reasons, markers, footer, kind } of posts) {
+    if (reasons.length) continue;
+    if (isReport(markers)) {
+      const { review_event, consistency_event } = markers[0].data;
+      sources.add(review_event);
+      sources.add(consistency_event);
+    }
+    if (kind && footer.id) for (const item of footer.carried ?? []) sources.add(item.event);
+  }
+  const events = posts.map(({ event, reasons, body, plain, markers, footer, lostFirst, lostEvidence, measurements, replies, replySource, referenced }) => {
     footers.set(event.id, footer);
+    const summary = {
+      id: event.id,
+      author: event.author,
+      created_at: event.created_at,
+      trusted: reasons.length === 0,
+      reasons,
+      records: markers.map((marker) => marker.type),
+      used: false,
+    };
+    if (event.kind === "pull_review") {
+      summary.review_state = event.review_state;
+      summary.commit_id = event.commit_id;
+    }
+    // Keep untrusted posts visible, without reserving IDs or making
+    // them candidates for a reply. Unknown permissions are not a denial.
+    if (reasons.includes("bot") || (reasons.includes("no_push_permission") && !referenced && !sources.has(event.id))) {
+      for (const marker of markers) diagnostics.push({ event: event.id, problem: "untrusted_record", record: marker.type, detail: reasons });
+      return { event, summary, markers: [], ignored: true };
+    }
     // Use the very same scope to place a helper answer and to assess its approval.
     const scopeOf = (marker) => marker.type === "review" ? statedMergeBase(footer.body, marker.data.head_sha) : null;
     const decides = markers.some((marker) => REVIEW_SIDE.includes(marker.type));
@@ -213,7 +244,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
     if (footer.id && (decides || footer.basis || event.edited !== false)) sentIds.add(footer.id);
     // A rejected question cannot authorize an answer, but may be its target.
     // Only an intact unedited question can rule out a different subject.
-    if (!reasons.includes("bot") && (reasons.length || markers.length !== 1 || !markers[0].valid)) {
+    if (reasons.length || markers.length !== 1 || !markers[0].valid) {
       for (const { type, data, valid } of markers) {
         if (type !== "user-request" || data.state?.trim() !== "waiting") continue;
         const id = data.request_id?.trim();
@@ -256,23 +287,10 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
         basis.previous_check = event.id;
       }
     }
-    const summary = {
-      id: event.id,
-      author: event.author,
-      created_at: event.created_at,
-      trusted: reasons.length === 0,
-      reasons,
-      records: markers.map((marker) => marker.type),
-      used: false,
-    };
-    if (event.kind === "pull_review") {
-      summary.review_state = event.review_state;
-      summary.commit_id = event.commit_id;
-    }
     // Negative evidence only. Even when edits break a finding list or add
     // another record, an original request ID can identify the PR and kind.
     // Never use these extra candidates to accept a decision.
-    if (reasons.length && !reasons.includes("bot")) {
+    if (reasons.length) {
       for (const { type, data } of markers) {
         if (type !== "followup") continue;
         const workflow = data.workflow_id?.trim();
@@ -331,15 +349,24 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
         // become the latest decision: it is not used, and the post stays
         // unanswered.
         const reviewedFrom = scopeOf(marker);
+        const missingSource = (source, finding) => diagnostics.push({ event: event.id, problem: "unverified_finding_source",
+          record: marker.type, source, finding, replies: [...(replies ?? [])] });
         if (posted !== null && answered.has(posted)) {
           diagnostics.push({ event: event.id, problem: "repeated_request", record: marker.type });
         } else if (posted !== null && (lostFirst || !possibleRequestIds(snapshot, marker, before, footer.basis, reviewedFrom).includes(posted))) {
           diagnostics.push({ event: event.id, problem: "outdated_request", record: marker.type, responds_to: before.responds_to, outside_decision: before.outside_decision });
           // A stale verdict cannot redirect replies from an accepted review,
           // but its open findings still need replies when carried forward.
-          const open = new Map(parseStatusList(marker.data.finding_statuses)
-            .filter(({ status }) => status === "open").map(({ id }) => [id, null]));
-          if (open.size) rememberReview(event, marker.data, open, true);
+          const open = new Map();
+          for (const { id, status } of parseStatusList(marker.data.finding_statuses)) {
+            if (status === "open") open.set(id, null);
+            else {
+              const item = footer.carried.find((entry) => entry.id === id);
+              const source = item?.event ?? replySource;
+              if (source && !reviewsByEvent.has(source)) missingSource(source, item?.from ?? id);
+            }
+          }
+          if (open.size) rememberReview(event, marker, open, true);
           if (!lastReview.has(marker.data.workflow_id)) lastReview.set(marker.data.workflow_id, { data: marker.data });
           unverified.push({ type: marker.type, data: marker.data, event });
         } else {
@@ -366,11 +393,18 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             // changing which review the receipt says was answered.
             const last = lastReview.get(marker.data.workflow_id);
             const prior = replySource ? reviewsByEvent.get(replySource) : last;
-            const answers = prior?.data.workflow_id === marker.data.workflow_id ? prior.answers : null;
-            // A direct re-review can reconsider a lost intermediate decision.
-            // A copy alone cannot establish the original findings.
+            const answers = prior?.type === marker.type && prior.data.workflow_id === marker.data.workflow_id ? prior.answers : null;
+            // A direct re-review can reconsider a lost intermediate decision
+            // only with an earlier finding of the same kind and actual replies.
             const previous = marker.type === "review" ? before.previous_review : before.previous_check;
-            const lostSource = replySource && !prior && (!last?.event || replySource !== previous);
+            const reconsidered = new Set();
+            if (replySource && !prior && replySource === previous && last?.type === marker.type && last.answers.size) {
+              for (const [id, reply] of last.answers) if (reply) reconsidered.add(id);
+              for (const row of records) {
+                if (row.replyTo !== last.event.id || !replies.has(row.event.id) || row.data.status === "blocked") continue;
+                for (const { id, status } of parseStatusList(row.data.finding_statuses)) if (status !== "blocked") reconsidered.add(id);
+              }
+            }
             const open = new Map();
             for (const { id, status } of parseStatusList(marker.data.finding_statuses)) {
               if (status === "open") open.set(id, null);
@@ -378,9 +412,16 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
                 // A retry can renumber an open finding after a withheld
                 // approval. Use the original review, including split replies.
                 const source = record.carried?.find((item) => item.id === id);
-                const required = source ? reviewsByEvent.get(source.event)?.answers : answers;
+                const original = source && reviewsByEvent.get(source.event);
+                const required = source ? original?.answers : answers;
                 const from = source?.from ?? id;
-                if (lostSource || (replies && required?.has(from) && !replies.has(required.get(from)))) lostEvidence = true;
+                const missing = source ? original?.type !== marker.type || !required.has(from)
+                  : replySource && prior?.type !== marker.type && !reconsidered.has(id);
+                if (missing) missingSource(source?.event ?? replySource, from);
+                if (missing || (replies && required?.has(from) && !replies.has(required.get(from)))) {
+                  (record.unconfirmed ??= new Set()).add(id);
+                  lostEvidence = true;
+                }
               }
             }
             // Only a review that actually used each replacement can resolve
@@ -389,7 +430,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot)) {
             if (lost && [...lost.values()].some((reply) => !reply || !replies?.has(reply.event.id) ||
                 reply.data.result_head_sha !== marker.data.head_sha)) lostEvidence = true;
             lostReplies.delete(marker.data.workflow_id);
-            const current = rememberReview(event, marker.data, open, lostEvidence);
+            const current = rememberReview(event, marker, open, lostEvidence);
             if (!lostEvidence || open.size) lastReview.set(marker.data.workflow_id, current);
             if (basis.replies) repliesAt.set(event.id, basis.replies);
           }
@@ -486,9 +527,7 @@ export function answerTo(snapshot, requestId) {
 
 const EDIT_REASONS = ["edited", "edit_status_unknown"];
 
-// Every workflow id that appears in a record on the pull request, whether
-// the record is used or not. A review that starts a new workflow must not
-// take one of these.
+// Reserve workflow IDs from project records, never from unrelated copies.
 export function knownWorkflowIds(snapshot) {
   const ids = new Set();
   for (const { markers } of readRecords(snapshot).events) {
@@ -883,7 +922,7 @@ const recordedAt = (result, head) => ({
 // request does not tell when the answers came one by one. An answer of version 1
 // does not say what kind it is, nor what was checked. Other answers check
 // nothing. On an Issue there is no head to compare with.
-function verifiedBy({ request, result, checked, previousFailures }, head) {
+function verifiedBy({ request, result, checked }, head) {
   const entry = (check, status, record) => {
     const named = record?.data.verified_sha ?? "unknown";
     const sha = named === "unknown" ? null : named;
@@ -893,7 +932,7 @@ function verifiedBy({ request, result, checked, previousFailures }, head) {
   const checks = checksOf(request);
   if (checks.length > 0) {
     return checks.map(({ id }) => {
-      const check = checked.get(id) ?? previousFailures?.get(id);
+      const check = checked.get(id);
       return entry(id, check?.status ?? "not_checked", check?.record ?? null);
     });
   }
@@ -915,9 +954,9 @@ function requestScope(data, body, plain) {
 const correctionAfter = (since) => ({ request, ambiguous, result }) =>
   (!ambiguous || result) && after(request, since);
 
-// Only exact targets share evidence. Copies keep the original measurement
-// object, so a second reference to the same source is still a single source.
-function recordChecks(entry, peers, record, changedChecks, events) {
+// Only an explicit answer can reuse a measurement from another request.
+// Copies keep the original object, so references to it count as one source.
+function recordChecks(entry, peers, record, changedChecks) {
   const checks = checksOf(record);
   if (record.data.state !== "answered" || !checks.length) return false;
   const prior = new Map();
@@ -926,22 +965,6 @@ function recordChecks(entry, peers, record, changedChecks, events) {
     for (const [id, source] of other.checked) {
       prior.set(id, prior.has(id) && prior.get(id) !== source ? null : source);
     }
-  }
-  // Only the first replacement for a partial answer can inherit checks.
-  // Later requests must acknowledge each measurement themselves.
-  const unique = [...prior].filter(([, source]) => source);
-  if (!entry.checked.size) {
-    const original = peers.find((other) => other.ambiguous && other.result?.data.state === "answered" &&
-      peers.find(correctionAfter(other.ambiguous)) === entry &&
-      unique.every(([id, source]) => other.checked.get(id) === source));
-    // A correction may come in either order. Do not infer one across an
-    // approval, even if an earlier split answer has since disappeared.
-    const separate = original && events.some((post) => post.summary.trusted &&
-      after(post, original.ambiguous) && after(entry.request, post) &&
-      post.markers.some(({ type, data, valid }) => valid && REVIEW_SIDE.includes(type) && data.decision === "approved"));
-    if (original && !separate && original.checked.size < checks.length) entry.checked = new Map(unique);
-    // A previous failure is still visible, but does not answer this request.
-    else if (original) entry.previousFailures = new Map(unique.filter(([, check]) => check.status === "failed"));
   }
   let replay = !entry.result || entry.result.data.state === "answered";
   for (const { id, status } of checks) {
@@ -1027,14 +1050,16 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       // at that reply without counting the same measurements as a new
       // decision or letting later deliveries move the end of the wait.
       const previous = first.checked.size;
-      const replay = recordChecks(first, targets.get(first.request.target), record, changedChecks, events);
+      const replay = recordChecks(first, targets.get(first.request.target), record, changedChecks);
       first.result = record;
       if (!replay || first.checked.size > previous) first.settled = record;
       if (!replay) {
-        first.outcome = record;
+        // Bind the review to the checks at the last new decision. A later
+        // replay may complete this request without adding any evidence.
+        first.outcome = { result: record, checked: new Map(first.checked) };
         if ([...first.checked.values()].some((item) => item.record === record && item.status === "failed")) lastFailure = record;
-        accepted?.(record, first.request.event.id, first.checked);
       }
+      accepted?.(record, first.request.event.id, replay ? undefined : first.checked);
     }
   }
   const unresolved = [];
@@ -1096,20 +1121,12 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     if (!summary.trusted || summary.used) continue;
     if (markers.some(({ type, data }) => type === "user-request" && !corrected(data, event, requests))) missing.push(event.id);
   }
-  // Keep prior results, including partial failures. A reissue transfers
-  // only the outstanding work, never a refusal.
-  const states = [];
-  const effective = [];
-  for (const entry of requests.values()) {
-    const { request, result, checked, outcome, reissue } = entry;
+  const describe = (entry) => {
+    const { request, result, checked, reissue } = entry;
     const required = request.data.required === "yes";
     const recorded = result ? result.data.state : "waiting";
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
-    // A replacement takes over the wait. Hiding the original request
-    // must not validate resolutions posted before that handoff.
-    if (required) waits.set(request.event.id, WAITING.includes(state) ? reissue?.request.event.id : entry.settled.event.id);
-    if (reissue && !result) continue;
-    const item = {
+    return {
       request_id: request.data.request_id,
       workflow_id: request.data.workflow_id,
       head_sha: request.data.head_sha,
@@ -1120,10 +1137,24 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       answer_kind: result?.data.answer_kind ?? null,
       verified: verifiedBy(entry, head),
       request_event: request.event.id,
+      ...recordedAt(result, head),
     };
-    const latest = { ...item, ...recordedAt(result, head) };
+  };
+  // Keep prior results, including partial failures. A reissue transfers
+  // only the outstanding work, never a refusal.
+  const states = [];
+  const effective = [];
+  for (const entry of requests.values()) {
+    const { request, result, outcome, reissue } = entry;
+    const latest = describe(entry);
+    const { required, state } = latest;
+    // A replacement takes over the wait. Hiding the original request
+    // must not validate resolutions posted before that handoff.
+    if (required) waits.set(request.event.id, WAITING.includes(state) ? reissue?.request.event.id : entry.settled.event.id);
+    if (reissue && !result) continue;
     states.push(latest);
-    if (outcome || !result) effective.push(outcome === result ? latest : { ...item, ...recordedAt(outcome, head) });
+    if (!result || outcome?.result === result) effective.push(latest);
+    else if (outcome) effective.push(describe({ ...entry, ...outcome }));
     else if (!required) optional.push(request.event.id);
     // This wait was real, but every check reused a known measurement.
     else if (state === "answered") replays.add(request.event.id);
@@ -1234,7 +1265,7 @@ function findingStates({ workflow, latestReview, answer }) {
   const answers = new Map(answer ? parseStatusList(answer.data.finding_statuses).map((item) => [item.id, item.status]) : []);
   return parseStatusList(latestReview.data.finding_statuses).map((item) => ({
     id: item.id,
-    status: item.status,
+    status: latestReview.unconfirmed?.has(item.id) ? "open" : item.status,
     followup: answers.get(item.id) ?? null,
     unchanged_dispute_rounds: disputes.get(item.id)?.rounds ?? 0,
   }));
@@ -1602,7 +1633,7 @@ function issueQuestions(snapshot, records, events, diagnostics) {
   // decision. Never replay a prefix of the history to infer an answer.
   const plans = planComments(snapshot, events);
   const taken = new Map();
-  // A partial answer can also be cited by the request that took it over.
+  // Explicit replies may cite the same measurement on several requests.
   const decisions = () => [...new Set([...taken.values()].flat())].sort(byTime).map((event) => ({ id: event.rest_id, body: event.body }));
   let version = snapshot.events_truncated ? null : versionOf(snapshot.issue, plans, []);
   const givenFor = new Map();
@@ -1615,8 +1646,8 @@ function issueQuestions(snapshot, records, events, diagnostics) {
       taken.set(requestEvent, [...used]);
       version = versionOf(snapshot.issue, plans, decisions());
     }
-    // The post must name the version before its own decision and nothing
-    // since may have changed the version that includes that decision.
+    // Even a replay that leaves the version intact has its own posting
+    // version. Compare the latest reply with the version just before it.
     givenFor.set(requestEvent, data.head_sha === before ? version : null);
   });
   const withoutBody = version && versionWithoutBody(snapshot.issue, plans, decisions());

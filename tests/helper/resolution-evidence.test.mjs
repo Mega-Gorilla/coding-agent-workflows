@@ -232,30 +232,54 @@ for (const withIssue of [false, true]) {
       });
     }
 
-    test(`a duplicate cannot replace the lost ${kind} review behind a resolution, linked=${withIssue}`, async (t) => {
+    for (const copy of [false, true]) test(`F6 loss of the original ${kind} review, copy=${copy}, linked=${withIssue}`, async (t) => {
       const { add, post, read, permissions, comments } = await history(t, withIssue);
       if (!code) {
         await post("code", review("approved"));
         add(cleanup("clean"));
       }
       const { event: original } = await post(kind, decision("changes_requested", "F1=open,F2=open"), { author: "reviewer" });
-      add(original.body);
-      add(followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD }));
-      await post(kind, decision("approved", "F1=resolved,F2=resolved"));
-      const check = async () => {
+      if (copy) add(original.body);
+      const reply = add(followup("not_applied", "F2=not_applied", { reviewed_head_sha: HEAD }));
+      const check = async (report) => {
         const s = await read();
         assert.equal(s.next, code ? "review" : "consistency");
         assert.equal(s.consistency.valid, false);
         assert.notEqual(s.ready_if_consistency_is_skipped, true);
+        assert.ok(s.final_reports.outdated.includes(report));
+        return s;
       };
-      await check();
-      permissions.reviewer = false;
-      await check();
-      permissions.reviewer = true;
-      original.edited = true;
-      await check();
-      comments.splice(comments.indexOf(original), 1);
-      await check();
+      for (const retry of [false, true]) {
+        const carried = ["F1", "F2"].map((from, i) => ({ event: original.id, from, id: retry && code ? "F" + (i + 7) : from }));
+        const body = decision("approved", carried.map(({ id }) => id + "=resolved").join(","), retry ? WF2 : WF);
+        const { event } = await post(kind, retry ? body + "\n" + carriedLine({ carried }).trimEnd() : body);
+        const report = add(finalReport(code ? { review_event: event.id, consistency_event: "none" } : { consistency_event: event.id })).id;
+        await check(report);
+        permissions.reviewer = false;
+        await check(report);
+        permissions.reviewer = true;
+        original.edited = true;
+        const held = await check(report);
+        assert.equal((code ? held.review : held.consistency).findings[0].status, "open");
+        const missing = (d) => d.problem === "unverified_finding_source" && d.event === event.id &&
+          d.source === original.id && d.finding === "F1" && d.replies.includes(reply.id);
+        assert.ok(held.diagnostics.some(missing));
+        original.edited = false;
+        const index = comments.indexOf(original);
+        comments.splice(index, 1);
+        assert.ok((await check(report)).diagnostics.some(missing));
+        if (!retry) comments.splice(index, 0, original);
+      }
+      // An independent review can establish a new decision. If another
+      // post still names the open findings, answer and carry those too.
+      const { workflow_id, carried: remaining } = (await read()).request[kind];
+      assert.equal(remaining.length, copy ? 2 : 0);
+      if (copy) add(followup("not_applied", "F1=not_applied,F2=not_applied", { reviewed_head_sha: HEAD }));
+      const carried = remaining.map(({ event, id: from }, i) => ({ event, from, id: code ? "F" + (i + 9) : from }));
+      const named = copy ? carried.map(({ id }) => id + "=resolved").join(",") : code ? "none" : "F1=resolved,F2=resolved";
+      const fresh = decision("approved", named, workflow_id === "new" ? "33333333-3333-4333-8333-333333333333" : workflow_id);
+      await post(kind, copy ? fresh + "\n" + carriedLine({ carried }).trimEnd() : fresh);
+      assert.equal((await read()).next, code ? "cleanup" : "final_confirmation");
     });
   }
 

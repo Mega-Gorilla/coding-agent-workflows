@@ -15,23 +15,25 @@ export async function history(t, linked = false) {
   t.after(() => rm(home, { recursive: true, force: true }));
   const permissions = { ...snapshot().permissions, reviewer: true };
   const comments = [];
+  const issueComments = [];
   let count = 0;
-  function add(body, author = "maintainer") {
+  function add(body, author = "maintainer", target = comments) {
     const event = snapshot([...Array(count++).fill(""), { body, author }]).events.at(-1);
-    comments.push(event);
+    target.push(event);
     return event;
+  }
+  function readIssue(number = 45) {
+    const issue = { ...snapshot(issueComments, { permissions }), number, issue: { title: "Conditions", body: "Scope", state: "open" }, mentions: [] };
+    return { snapshot: issue, status: computeIssueStatus(issue) };
   }
   async function read(dir) {
     const data = snapshot(comments, { permissions });
     if (linked) data.pr.body = marker("issue-link", { issue: 45, scope: "partial" });
     const posts = parsePosts(data);
-    await checkDeliveries(dir, data, posts);
+    const deliveries = await checkDeliveries(dir, data, posts);
     readRecords(data, posts);
-    const input = { snapshot: data, status: computeStatus(data) };
-    await checkLinkedIssues(input, (number) => {
-      const issue = { ...snapshot(), number, issue: { title: "Conditions", body: "Scope", state: "open" }, mentions: [] };
-      return { snapshot: issue, status: computeIssueStatus(issue) };
-    }, dir);
+    const input = { snapshot: data, status: computeStatus(data), deliveries };
+    await checkLinkedIssues(input, readIssue, dir);
     return input;
   }
   async function post(kind, answer, { author, dir = home, stage = "read_back", resume = false } = {}) {
@@ -61,5 +63,6 @@ export async function history(t, linked = false) {
     assert.ok(receipt.info.saved);
     return { event, footer, id };
   }
-  return { home, comments, add, post, permissions, read: async (dir = home) => (await read(dir)).status };
+  const issue = { comments: issueComments, add: (body, author) => add(body, author, issueComments), read: () => readIssue().status };
+  return { home, comments, add, post, permissions, issue, read: async (dir = home) => (await read(dir)).status };
 }

@@ -131,9 +131,16 @@ for (const where of ["pr", "issue"]) {
       const states = async () => (await read(issue ? 45 : undefined)).user_requests.map(({ state, result_event }) => [state, result_event]);
       records[2].user.login = "reviewer";
       reviewer.push = false;
-      assert.equal((await read()).next, "user");
-      assert.equal((await states())[0][0], "declined");
+      // No evidence links the second question to an accepted operation.
+      // Only the trusted answer with the original subject can end the refusal.
+      const [unrelated] = records.splice(2, 1);
+      const control = await states();
+      assert.deepEqual(control, [["answered", `issue_comment:${records[2].id}`]]);
+      records.splice(2, 0, unrelated);
+      assert.deepEqual(await states(), control);
+      assert.equal((await read()).next, "review");
       reviewer.push = true;
+      assert.equal((await states())[0][0], "declined");
       for (const question of [records[0], records[2]]) {
         world.edited.add(question.node_id);
         assert.equal((await read()).next, "user");

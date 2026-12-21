@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -219,6 +218,7 @@ for (const withIssue of [true, false]) {
       ask("logout", WF2);
       const v2 = completed ? answer(WORKFLOW, "V1=not_checked,V2=passed") : null;
       answer(WF2, both);
+      if (required === "yes") answer(WORKFLOW, first);
       const { read, report } = await reported(context, true, withIssue);
       for (const checks of completed ? [first, both] : [first]) {
         const latest = answer(WORKFLOW, checks);
@@ -235,7 +235,7 @@ for (const withIssue of [true, false]) {
     });
   });
 
-  test(`a later outside verdict loses permission without reviving a report (linked: ${withIssue})`, async () => {
+  test(`only a referenced outside verdict can displace a verified report after permission loss (linked: ${withIssue})`, async () => {
     await lab(async (context) => {
       const { read, report, reviewer } = await reported(context, true, withIssue);
       const { world } = context;
@@ -249,10 +249,16 @@ for (const withIssue of [true, false]) {
         assert.equal((await read()).next, "followup");
         if (reviewer) reviewer.push = false;
         else later.user.login = "outsider";
+        // No receipt or handoff identifies the outside verdict. The
+        // independent approval still has all its own evidence.
+        assert.deepEqual((await read()).final_reports.current, [report]);
+        const basis = (await read()).final_reports.basis;
+        world.comment(finalReport({ ...basis, [code ? "review_event" : "consistency_event"]: `issue_comment:${later.id}` }));
         const held = await read();
         assert.equal(held.next, code ? "review" : "consistency");
         assert.equal(held.consistency.valid, false);
-        assert.deepEqual(held.final_reports.outdated, [report]);
+        assert.ok(held.final_reports.outdated.includes(report));
+        world.comments.pop();
         world.comments.pop();
       }
     });
@@ -544,7 +550,7 @@ for (const kind of ["code", "consistency"]) {
 }
 
 for (const kind of ["code", "consistency"]) {
-  test(`a new ${kind} request can replace a revoked post after losing the local logs`, async () => {
+  test(`a new ${kind} request can replace a revoked post when only the latest reference remains`, async () => {
     await lab(async (context) => {
       const { read, request, run, reviewer } = await linked(context);
       if (kind === "consistency") {
@@ -560,14 +566,8 @@ for (const kind of ["code", "consistency"]) {
       assert.equal(lost.result, "posted");
       reviewer.push = false;
       context.world.poster = "maintainer";
-      if (kind === "code") {
-        await rename(join(context.home, "logs"), join(context.home, "previous"));
-      } else {
-        await rename(join(context.home, "logs", "records", lost.request_id), join(context.home, "attempted"));
-        // Preserve the preceding code review, lose only the check's latest proof.
-        const key = createHash("sha256").update(JSON.stringify([REPOSITORY, 7, kind])).digest("hex");
-        await rename(join(context.home, "logs", "latest", key), join(context.home, "lost-check"));
-      }
+      await rename(join(context.home, "logs", "records", lost.request_id), join(context.home, "attempted"));
+      await rename(lost.log, join(context.home, "previous"));
       const count = context.gh.posted.length;
       stale(await run(original, kind), "before_review");
       assert.equal(context.gh.posted.length, count);
@@ -597,7 +597,9 @@ test("a trusted comment lets a new reviewer replace a revoked approval missing i
     world.edited.add(event.node_id);
     reviewer.push = false;
     world.poster = "maintainer";
-    await rename(join(context.home, "logs"), join(context.home, "previous"));
+    // Keep the exact delivery reference even when the edited text no
+    // longer matches latest and the diagnostic log is unavailable.
+    await rename(first.log, join(context.home, "previous"));
 
     // Replaying the original request must not send it twice, even if a
     // newly built request would already have a different ID.

@@ -199,13 +199,15 @@ test("an ambiguous reply cannot overwrite partial measurements made before the c
         posts.push(ask(actions[i], id), answer(i === 0 ? later : all, id));
       }
       const read = (history) => where === "issue" ? statusOf([], true, history) : statusOf(history, where === "linked");
+      assert.equal((await read(posts)).next, "user");
+      posts.push(answer(early, { request_id: WF }));
       assert.equal((await read(posts)).next, "review");
       for (const verified_sha of [HEAD, OLD, "unknown"]) {
         posts[1] = answer(early, { verified_sha });
         const held = await read([...posts, answer(all)]);
         assert.equal(held.next, "user");
         if (where !== "issue") {
-          const login = held.user_requests.find((r) => r.request_id === WF);
+          const login = held.user_requests.find((r) => r.request_event === "issue_comment:100");
           const first = login.verified.find((v) => v.result_event === "issue_comment:101");
           assert.equal(first.verified_sha, verified_sha === "unknown" ? null : verified_sha);
         }

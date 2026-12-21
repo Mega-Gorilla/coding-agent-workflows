@@ -231,9 +231,9 @@ test("when a request was answered twice, only the first answer is used", () => {
   assert.equal(result.review.latest.request_id, id);
   assert.equal(result.review.latest.decision, "changes_requested");
   assert.deepEqual(result.diagnostics, [{ event: "issue_comment:101", problem: "repeated_request", record: "review" }]);
-  // A complete earlier answer may have lost its author's permission.
-  // A copied ID alone or a later untrusted post cannot claim that slot.
-  assert.equal(computeStatus(snapshot([{ body: first, author: "outsider" }, second])).review.latest, null);
+  // Even a complete copy cannot claim this slot without an independent
+  // reference to the exact earlier post.
+  assert.equal(computeStatus(snapshot([{ body: first, author: "outsider" }, second])).review.latest.event, "issue_comment:101");
   assert.equal(computeStatus(snapshot([{ body: requestIdLine(id), author: "outsider" }, second])).review.latest.decision, "approved");
   assert.equal(computeStatus(snapshot([second, { body: first, author: "outsider" }])).review.latest.decision, "approved");
   // A consistency record is covered by the same rule.

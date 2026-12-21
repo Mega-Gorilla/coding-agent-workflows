@@ -27,8 +27,9 @@ for (const linked of [false, true]) {
       event.body = body;
       for (const dir of [home, join(home, "other")]) {
         const s = await read(dir);
-        assert.deepEqual([s.next, s.events[0].used, s.events[1].used, s.ready_if_consistency_is_skipped === true], ["review", false, false, false]);
-        assert.ok(s.diagnostics.some((d) => d.event === s.events[1].id && d.problem === "repeated_request"));
+        assert.deepEqual([s.next, s.events[0].used, s.events[1].used, s.ready_if_consistency_is_skipped === true], ["review", false, dir !== home, false]);
+        if (dir === home) assert.ok(s.diagnostics.some((d) => d.event === s.events[1].id && d.problem === "repeated_request"));
+        else assert.ok(s.review.unverified_answers.includes(s.events[1].id));
       }
     }
   });

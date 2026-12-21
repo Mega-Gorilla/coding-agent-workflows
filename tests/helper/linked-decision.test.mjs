@@ -127,9 +127,12 @@ test("losing the first answer cannot promote a second answer to the same unlinke
 
     push = false;
     const away = join(context.directory, "other-home");
-    const heldForReview = (seen, home = context.home) => assert.deepEqual(
-      [seen.next, seen.consistency.valid, seen.events.at(-1).used, seen.ready_if_consistency_is_skipped],
-      [home === context.home ? "consistency" : "review", false, false, false]);
+    const heldForReview = (seen, home = context.home) => {
+      const local = home === context.home;
+      assert.deepEqual([seen.next, seen.consistency.valid, seen.events.at(-1).used, seen.ready_if_consistency_is_skipped],
+        [local ? "consistency" : "review", false, !local, false]);
+      if (!local) assert.ok(seen.consistency.unverified_answers.includes(`issue_comment:${copy.id}`));
+    };
     const initial = stop.body;
     for (const edit of [false, true]) {
       if (edit) {
@@ -258,9 +261,10 @@ for (const where of ["pr", "issue"]) {
       assert.deepEqual([partial.state, partial.verified[0].result], ["partial", "failed"]);
       assert.deepEqual(partial.verified[0], failed);
       post(userResult("verification", { ...fields, request_id: WORKFLOW, checks: "V1=not_checked,V2=passed", verified_sha: world.head }));
-      const corrected = (await requests()).find((item) => item.request_id === WORKFLOW);
-      assert.equal(corrected.state, "answered");
-      assert.deepEqual(corrected.verified[0], failed);
+      const answers = await requests();
+      const corrected = answers.find((item) => item.request_id === WORKFLOW);
+      assert.deepEqual([corrected.state, corrected.verified[0].result], ["partial", "not_checked"]);
+      assert.deepEqual(answers[0].verified[0], failed);
       assert.deepEqual((await read()).final_reports.current, []);
 
       // Editing only the question leaves the failure for a fresh review.

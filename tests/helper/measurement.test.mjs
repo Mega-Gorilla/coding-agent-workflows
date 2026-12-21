@@ -92,6 +92,64 @@ const v2 = "V1=not_checked,V2=passed";
 const ask = (request_id, action = "login") => checkRequest("V1=not_checked,V2=not_checked", { request_id }) + "\nV1: " + action;
 const answer = (request_id, checks, verified_sha = HEAD) => userResult("verification", { request_id, checks, verified_sha });
 
+async function checksOn(t, where, required) {
+  const world = await history(t, where !== "pr");
+  const issue = where === "issue";
+  const { add, comments } = issue ? world.issue : world;
+  const version = () => issue ? world.issue.read().target.issue_version : HEAD;
+  // Ask about the same target, but post each result at its own version.
+  const fields = { required, workflow_id: "none", head_sha: version() };
+  const ask = (request_id, action = "login") =>
+    add(checkRequest("V1=not_checked,V2=not_checked", { ...fields, request_id }) + "\nV1: " + action + "\nV2: refresh");
+  const reply = (request_id, checks, verified_sha = HEAD, author) =>
+    add(userResult("verification", { ...fields, request_id, checks, verified_sha, head_sha: version() }), author);
+  return { world, comments, ask, reply, status: (pr) => issue ? world.issue.read() : pr };
+}
+
+for (const where of ["pr", "linked pr", "issue"]) for (const bFirst of [false, true]) {
+  test(`a replay can complete B without changing the review of A and B (${where}, B first: ${bFirst})`, async (t) => {
+    const { world, comments, ask, reply, status } = await checksOn(t, where, "no");
+    const measure = (request_id) => {
+      ask(request_id);
+      return reply(request_id, request_id === REQ ? v1 : v2);
+    };
+    const [a, b] = bFirst ? [measure(WF), measure(REQ)].reverse() : [measure(REQ), measure(WF)];
+    const { before, id } = await report(world);
+    const initial = status(before);
+    assert.equal(request(initial, WF).state, "partial");
+    assert.deepEqual(sources(initial, WF), [null, b.id]);
+    for (const checks of [v1, v2, both]) {
+      const latest = reply(WF, checks);
+      const after = await world.read();
+      const answered = status(after);
+      assert.equal(request(answered, WF).result_event, latest.id);
+      assert.equal(request(answered, WF).state, checks === v2 ? "partial" : "answered");
+      assert.deepEqual(sources(answered, WF), [checks === v2 ? null : a.id, b.id]);
+      if (where === "issue") {
+        assert.deepEqual(answered.target, initial.target);
+        assert.equal(request(answered, WF).for_current_version, true);
+      }
+      assert.deepEqual(view(after), view(before));
+      assert.equal(after.request.review_basis, before.request.review_basis);
+      comments.pop();
+    }
+    for (const [checks, sha] of [[v1, OLD], [v1, "unknown"], ["V1=failed,V2=not_checked", HEAD]]) {
+      const latest = reply(WF, checks, sha);
+      const after = await world.read();
+      const changed = status(after);
+      assert.deepEqual(sources(changed, WF), [latest.id, b.id]);
+      if (where === "issue") assert.notEqual(changed.target.issue_version, initial.target.issue_version);
+      assert.deepEqual(view(after), ["review", false, [], [id]]);
+      comments.pop();
+    }
+    const latest = reply(WF, v1);
+    comments.splice(comments.indexOf(a), 1);
+    const after = await world.read();
+    assert.deepEqual(sources(status(after), WF), [latest.id, b.id]);
+    assert.deepEqual(view(after), ["review", false, [], [id]]);
+  });
+}
+
 test("an Implementer line in instructions or an example remains part of the check", () => {
   for (const line of ["Implementer: login", "Implementer: Codex (login)\nMore steps", "> Implementer: Codex (login)", "~~~\nImplementer: Codex (login)"]) {
     const data = snapshot([ask(REQ) + "\n" + line, answer(REQ, both),
@@ -130,37 +188,61 @@ for (const linked of [false, true]) for (const reissueLogin of [false, true]) {
   });
 }
 
-for (const linked of [false, true]) {
-  for (const loss of ["edit", "delete", "revoke"]) test(`losing the first login result cannot answer a later V2 (${loss}, linked: ${linked})`, async (t) => {
-    const world = await history(t, linked);
-    const { add, comments, permissions, read } = world;
-    add(ask(REQ));
-    const first = add(answer(REQ, v1), "reviewer");
-    const second = add(answer(REQ, v2));
-    add(ask(REQ, "logout"));
-    add(ask(WF2, "logout"));
-    add(answer(WF2, both));
-    const { id } = await report(world);
-    add(ask(OTHER));
-    const latest = add(answer(OTHER, v1));
+for (const where of ["pr", "linked pr", "issue"]) for (const loss of ["edit", "delete", "revoke"]) {
+  for (const early of [false, true]) test(`lost V1 cannot fill a reissued V2 (${where}, ${loss}, early approval: ${early})`, async (t) => {
+    const { world, comments, ask, reply, status } = await checksOn(t, where, "yes");
+    ask(REQ);
+    const first = reply(REQ, v1, HEAD, "reviewer");
+    const second = reply(REQ, v2);
+    const approved = early && await report(world);
+    ask(REQ, "logout");
+    ask(WF2, "logout");
+    reply(WF2, both);
+    const { id } = approved || await report(world);
+    ask(OTHER);
+    const latest = reply(OTHER, v1);
     const pending = async (source) => {
-      const seen = await read();
-      const { state, blocking, verified } = request(seen, OTHER);
+      const seen = await world.read();
+      const { state, blocking, verified } = request(status(seen), OTHER);
       assert.deepEqual([state, blocking, verified[1].result], ["partial", true, "not_checked"]);
-      assert.deepEqual(sources(seen, OTHER), [source.id, null]);
+      assert.deepEqual(sources(status(seen), OTHER), [source.id, null]);
       assert.deepEqual(view(seen), ["user", false, [], [id]]);
     };
     await pending(first);
     if (loss === "edit") first.edited = true;
     if (loss === "delete") comments.splice(comments.indexOf(first), 1);
-    if (loss === "revoke") permissions.reviewer = false;
+    if (loss === "revoke") world.permissions.reviewer = false;
     await pending(latest);
-    add(answer(OTHER, v2));
-    const complete = await read();
-    assert.deepEqual(sources(complete, OTHER), [latest.id, second.id]);
+    reply(OTHER, v2);
+    const complete = await world.read();
+    assert.deepEqual(sources(status(complete), OTHER), [latest.id, second.id]);
     assert.deepEqual(view(complete), ["review", false, [], [id]]);
   });
+}
 
+for (const where of ["pr", "linked pr", "issue"]) {
+  test(`an old V2 alone cannot answer a reissue or restore approval during the wait (${where})`, async (t) => {
+    const { world, ask, reply, status } = await checksOn(t, where, "yes");
+    ask(REQ);
+    const second = reply(REQ, v2);
+    ask(REQ, "logout");
+    ask(WF2, "logout");
+    reply(WF2, both);
+    ask(OTHER);
+    const first = reply(OTHER, v1);
+    const held = await world.read();
+    assert.deepEqual([held.next, request(status(held), OTHER).state], ["user", "partial"]);
+    assert.deepEqual(sources(status(held), OTHER), [first.id, null]);
+    const during = world.add(review("approved"));
+    reply(OTHER, v2);
+    const complete = await world.read();
+    assert.deepEqual(sources(status(complete), OTHER), [first.id, second.id]);
+    assert.equal(complete.next, "review");
+    assert.ok(complete.review.unverified_answers.includes(during.id));
+  });
+}
+
+for (const linked of [false, true]) {
   test(`a split replay of required checks preserves the approval from before the wait (linked: ${linked})`, async (t) => {
     const world = await history(t, linked);
     const { add, read } = world;
@@ -205,14 +287,14 @@ test("a required reissue finishes on the last acknowledged item, even when both 
 
 test("another reissue cannot reopen the original wait after a partial answer was completed", async () => {
   const posts = [
-    ask(REQ), answer(REQ, v1), ask(REQ, "logout"), ask(WF), answer(WF, v2),
+    ask(REQ), answer(REQ, v1), ask(REQ, "logout"), ask(WF), answer(WF, v2), answer(WF, v1),
     ask(WF2, "logout"), answer(WF2, both),
   ];
   const completed = (await read(posts)).status;
   assert.equal(completed.next, "review");
   assert.deepEqual(sources(completed, WF), [at(101), at(104)]);
   // A later collision on the replacement ID cannot undo the completion.
-  const laterCollision = await read(posts.toSpliced(5, 0, ask(WF, "logout")));
+  const laterCollision = await read(posts.toSpliced(6, 0, ask(WF, "logout")));
   assert.equal(laterCollision.status.next, "review");
   assert.equal(laterCollision.waits.get(at(100)), at(103));
   posts.push(ask(OTHER), answer(OTHER, both));
@@ -222,13 +304,14 @@ test("another reissue cannot reopen the original wait after a partial answer was
   assert.deepEqual(sources(status, OTHER), [at(101), at(104)]);
 });
 
-test("only a partial answer transfers to the first replacement even if a later request is answered first", () => {
+test("each replacement needs an explicit answer even if a later request is answered first", () => {
   for (const first of [v1, both]) {
     const posts = [ask(REQ), answer(REQ, first), ask(REQ, "logout"), ask(WF), ask(WF2, "logout"), answer(WF2, both),
       ask(OTHER), answer(OTHER, v1), answer(WF, v2)];
     const status = computeStatus(snapshot(posts));
-    assert.deepEqual(sources(status, WF), first === v1 ? [at(101), at(108)] : [null, at(101)]);
+    assert.deepEqual(sources(status, WF), [null, first === v1 ? at(108) : at(101)]);
     assert.deepEqual(sources(status, OTHER), [at(101), null]);
+    for (const id of [WF, OTHER]) assert.equal(request(status, id).state, "partial");
     assert.equal(status.diagnostics.find((item) => item.reissued_as).reissued_as, WF);
   }
 });
@@ -255,7 +338,7 @@ test("a mixed reply keeps the source of the replay and adds just the newly measu
   }
 });
 
-test("changing V1 keeps a failure on V2 and its source, transferring it only for unfinished work", () => {
+test("a failure stays on the original request and cannot answer V2 on a new ID", () => {
   for (const partial of [false, true]) {
     const check = (id, action) => partial ? ask(id, action).replace("V2=not_checked", "V2=not_checked,V3=not_checked") : ask(id, action);
     const first = answer(REQ, "V1=passed,V2=failed" + (partial ? ",V3=not_checked" : ""));
@@ -266,9 +349,9 @@ test("changing V1 keeps a failure on V2 and its source, transferring it only for
     const failure = ["failed", HEAD, at(101)];
     assert.deepEqual(summary(request(status, REQ).verified[1]), failure);
     assert.deepEqual(summary(request(status, WF).verified[0]), ["passed", OLD, at(104)]);
-    assert.deepEqual(summary(request(status, WF).verified[1]), failure);
-    assert.equal(request(status, WF).state, partial ? "answered" : "partial");
-    assert.equal(request(status, WF).blocking, !partial);
+    assert.deepEqual(summary(request(status, WF).verified[1]), ["not_checked", null, null]);
+    assert.equal(request(status, WF).state, "partial");
+    assert.equal(request(status, WF).blocking, true);
     assert.deepEqual([...readRecords(data).questions.changedChecks], [at(104)]);
   }
 });

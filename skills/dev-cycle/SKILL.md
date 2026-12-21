@@ -150,6 +150,9 @@ Use `--conditions-only` for Issue checks once the pull request is fixed. If `tar
 
 For any PR, including one without a linked Issue, keep the detailed `status` results. Explain which records are valid, which changed or lost trust, and which you cannot verify. Name each affected action, the sources, the reason for the hold and what would clear it. Clearing one hold leaves other holds and the user's limits in force.
 
+- Ignore unrelated copies by accounts without push access and by bots. A matching request ID alone cannot reserve a review or identify a former reviewer. If an exact source lost trust, hold the dependent action. Retry an unavailable permission check.
+- On `unverified_finding_source`, show the source, finding and replies. Ask for an independent review of the affected scope. Only the user can supply missing permission or intent.
+- For a new request ID, count only explicitly answered checks. A repeated measurement can update the displayed answer while preserving the original evidence, including on a linked Issue. Keep outstanding required checks on hold.
 - On `user_request_ambiguous`, show all possible requests, their source comments and the consequences. Even identical results on the same commit cannot identify the operation. Ask in the designated conversation if the user's intent is unclear. Keep dependent work on hold until the records establish the link.
 - On `review_basis_unverified`, check first for unfinished work under Rework, step 3. Follow `next` for the affected review with the original findings, replies, carried IDs and failed checks. A signature or a change of implementer cannot establish approval. Never repost a decision yourself.
 - If the first answer lost trust, do not substitute a later copy. A missing reply may invalidate a resolution even when a later comment remains. If a receipt points to an erased answer, check that comment and request a fresh review before relying on any earlier report.

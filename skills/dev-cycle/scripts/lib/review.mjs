@@ -419,14 +419,14 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, status, search, model, source, root: scratch.path, read, ...findingsToName(status, kind, request) });
+      finished = await run({ ...initial, search, model, source, root: scratch.path, read, ...findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, status, search, model, source, root, read, mustName, sources }) => {
+  const run = async ({ snapshot, status, deliveries, search, model, source, root, read, mustName, sources }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -611,7 +611,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     const body = `${asked.last_message}${asked.last_message.endsWith("\n") ? "" : "\n"}\n${reviewerLine(used)}\n\n${carriedLine(request)}${basis}${requestIdLine(id)}\n`;
     const answered = kind === "code" ? status.review.latest : status.consistency.record;
     const replies = replyEvents(snapshot, request.carried, answered);
-    const delivery = await beginDelivery(home, { snapshot, status, request, id, body, now, replies });
+    const delivery = await beginDelivery(home, { snapshot, status, request, id, body, now, replies,
+      replaced: deliveries?.superseded?.[kind] });
     about.delivery_record = delivery.info;
     if (!delivery.info.saved) return done("failed", { reason: "record_not_written" });
     if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body, id + "/" + delivery.info.attempt_id))) {
