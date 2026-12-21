@@ -328,10 +328,12 @@ test("acknowledging known measurements on a new ID does not restart the review c
   }
 });
 
-for (const where of ["pr", "linked pr"]) for (const v2First of [false, true]) {
+const counts = (status) => [status.review.changes_requested_in_a_row, status.consistency.changes_requested_in_a_row];
+
+for (const where of ["pr", "linked pr", "issue"]) for (const v2First of [false, true]) {
   for (const change of ["replay", "different SHA", "failure"]) {
     test(`required checks restart the count only on a new complete answer (${where}, V2 first: ${v2First}, ${change})`, async (t) => {
-      const { world, ask, reply } = await checksOn(t, where, "yes");
+      const { world, ask, reply, status } = await checksOn(t, where, "yes");
       ask(REQ);
       const original = reply(REQ, both);
       const open = review("changes_requested", "F1=open");
@@ -343,14 +345,13 @@ for (const where of ["pr", "linked pr"]) for (const v2First of [false, true]) {
       // Distinguish the time of completion from that of the first measurement.
       world.add(consistency("changes_requested", { finding_statuses: "F2=open" }));
       const partial = await world.read();
-      const counts = (status) => [status.review.changes_requested_in_a_row, status.consistency.changes_requested_in_a_row];
-      assert.equal(request(partial, WF2).state, "partial");
+      assert.equal(request(status(partial), WF2).state, "partial");
       assert.deepEqual(counts(partial), [3, 1]);
       const last = v2First ? reply(WF2, v1) : sendV2();
       const done = await world.read();
       const source = change === "replay" ? original : v2First ? first : last;
-      assert.deepEqual(sources(done, WF2), [original.id, source.id]);
-      assert.equal(request(done, WF2).state, "answered");
+      assert.deepEqual(sources(status(done), WF2), [original.id, source.id]);
+      assert.equal(request(status(done), WF2).state, "answered");
       assert.deepEqual(counts(done), change === "replay" ? [3, 1] : [0, 0]);
       world.add(open);
       reply(WF2, v1);
@@ -358,6 +359,22 @@ for (const where of ["pr", "linked pr"]) for (const v2First of [false, true]) {
     });
   }
 }
+
+test("a complete answer on the linked Issue resets both counts even during a later wait", async (t) => {
+  const { world, ask, reply } = await checksOn(t, "issue", "yes");
+  const open = review("changes_requested", "F1=open");
+  world.add(open);
+  world.add(consistency("changes_requested", { finding_statuses: "F2=open" }));
+  ask(REQ);
+  reply(REQ, both);
+  assert.deepEqual(counts(await world.read()), [0, 0]);
+  world.add(open);
+  ask(WF2);
+  reply(WF2, v1, OLD);
+  assert.deepEqual(counts(await world.read()), [1, 0]);
+  reply(WF2, v2);
+  assert.deepEqual(counts(await world.read()), [0, 0]);
+});
 
 test("a mixed reply keeps the source of the replay and adds just the newly measured item", () => {
   for (const id of [REQ, WF]) {

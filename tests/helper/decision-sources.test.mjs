@@ -1,10 +1,82 @@
 import assert from "node:assert/strict";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
-import { finalReport, userRequest, userResult, WF2 } from "./fixtures.mjs";
+import { finalReport, HEAD, review, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
+import { history } from "./review-history.mjs";
 import { lab } from "./review-lab.mjs";
 
 const event = (post) => `issue_comment:${post.id}`;
+
+async function decisions(t, where) {
+  const h = await history(t, where !== "pr");
+  const side = where === "issue" ? h.issue : h;
+  const fields = () => ({ workflow_id: "none", head_sha: side === h ? HEAD : side.read().target.issue_version });
+  const ask = side.add(userRequest("waiting", fields()));
+  const answer = (kind, text) => side.add(userResult(kind, fields()) + "\n" + text);
+  const adopt = (workflow_id = WF) => h.post("code", review("approved", "none", { workflow_id }));
+  return { h, side, ask, answer, adopt };
+}
+
+for (const where of ["pr", "linked pr", "issue"]) {
+  test(`F31 a missing question hash cannot reinstate a superseded permission (${where})`, async (t) => {
+    const { h, side, ask, answer, adopt } = await decisions(t, where);
+    answer("decision", "A");
+    const b = answer("decision", "B");
+    const { id } = await adopt();
+    const dir = join(h.home, "logs", "records", id);
+    const path = join(dir, (await readdir(dir))[0]);
+    const receipt = JSON.parse(await readFile(path, "utf8"));
+    delete receipt.references_used.find((r) => r.role === "user_request").body_hash;
+    await writeFile(path, JSON.stringify(receipt));
+    side.comments.splice(side.comments.indexOf(b), 1);
+    const state = await h.read();
+    assert.equal(state.next, "user");
+    const [block] = state.blocked_targets;
+    assert.ok(block.reasons.includes("unverified_record"));
+    assert.deepEqual(new Set(block.events), new Set([ask.id, b.id]));
+    answer("decision", "C");
+    assert.equal((await h.read()).next, "review");
+  });
+
+  for (const reverse of [false, true]) {
+    test(`F32 each adopted answer can be confirmed independently (${where}, reversed: ${reverse})`, async (t) => {
+      const { h, side, answer, adopt } = await decisions(t, where);
+      const a = answer("decision", "A");
+      await adopt();
+      const b = answer("criteria_change", "B");
+      await adopt(WF2);
+      a.edited = b.edited = true;
+      const [first, last] = reverse ? [b, a] : [a, b];
+      side.add(first.body);
+      const partial = await h.read();
+      assert.equal(partial.next, "user");
+      const missing = partial.blocked_targets[0].events;
+      assert.ok(missing.includes(last.id) && !missing.includes(first.id));
+      const reply = side.add(last.body);
+      assert.equal((await side.read()).user_requests[0].result_event, reply.id);
+      assert.equal((await h.read()).next, "review");
+    });
+  }
+
+  test(`F35 an earlier duplicate cannot hide a later reissue and answer (${where})`, async (t) => {
+    const { h, side, ask, answer, adopt } = await decisions(t, where);
+    side.add(ask.body);
+    const a = answer("decision", "A");
+    await adopt();
+    // Keep the duplicate from before A. A reply alone must not recover it.
+    side.comments.splice(side.comments.indexOf(a), 1);
+    side.comments.shift();
+    side.add(a.body);
+    assert.equal((await h.read()).next, "user");
+    side.add(ask.body);
+    answer("operation", "other");
+    assert.equal((await h.read()).next, "user");
+    side.add(a.body);
+    assert.equal((await h.read()).next, "review");
+  });
+}
 
 async function question(context, where) {
   const project = await linked(context);

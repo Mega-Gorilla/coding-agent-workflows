@@ -7,6 +7,30 @@ import { latestPath } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab } from "./review-lab.mjs";
+import { WF2 } from "./fixtures.mjs";
+
+test("F33 an intact delivery with a matching result and latest pointer permits a fresh review only", async () => {
+  await lab(async ({ home, world, answers, request, run, status, gh, calls }) => {
+    await answers();
+    const file = await request();
+    const first = await run(file);
+    assert.equal(first.result, "posted");
+    await rename(join(home, "logs", "records", first.request_id), join(home, "receipts"));
+    const latest = latestPath(home, first.target, "code");
+    const saved = await readFile(latest);
+    await writeFile(latest, first.request_id + "/" + "a".repeat(24));
+    assert.equal((await status()).pending_deliveries?.[0].reason, "post_not_verified");
+    await writeFile(latest, saved);
+    assert.equal((await status()).next, "review");
+    assert.equal((await run(file)).result, "duplicate");
+    world.comment("Please check again.");
+    await answers("approved", { workflow_id: WF2 });
+    const fresh = await run(await request("code", { responds_to: (await status()).request.responds_to }));
+    assert.notEqual(fresh.request_id, first.request_id);
+    assert.deepEqual([fresh.result, (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length],
+      ["posted", 2, 2]);
+  });
+});
 
 for (const kind of ["code", "consistency"]) {
   test(`a saved ${kind} result alone reserves the original request after editing or deletion`, async () => {

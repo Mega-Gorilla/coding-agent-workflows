@@ -1003,6 +1003,9 @@ function corrected(data, event, requests) {
 // of posting head alone is harmless. On an Issue there is no head.
 function userRequestStates(requestRecords, diagnostics, head, events, accepted) {
   const requests = new Map();
+  // Keep the accepted replies for each trusted copy of a question. The
+  // current decision still comes from the latest reply alone.
+  const answers = new Map();
   const targets = new Map();
   const unmatched = [];
   let lastFailure = null;
@@ -1032,9 +1035,12 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
           diagnostic.conflicts_with = first.request.event.id;
           first.collisions.push({ diagnostic, record });
           if (record.subject === first.request.subject) first.ambiguous ??= record;
+        } else {
+          answers.set(record.event.id, answers.get(first.request.event.id));
         }
       } else {
         const entry = { request: record, result: null, outcome: null, checked: new Map(), collisions: [] };
+        answers.set(record.event.id, []);
         if (separate) diagnostics.push({ event: record.event.id, problem: "repeated_user_request", conflicts_with: original.event.id });
         requests.set(key, entry);
         if (!targets.has(record.target)) targets.set(record.target, []);
@@ -1053,6 +1059,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       // decision or letting later deliveries move the end of the wait.
       const previous = first.checked.size;
       const replay = recordChecks(first, targets.get(first.request.target), record, changedChecks);
+      answers.get(first.request.event.id).push(record);
       first.result = record;
       if (!replay || first.checked.size > previous) first.settled = record;
       if (!replay) {
@@ -1170,7 +1177,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     else if (state === "answered") replays.add(request.event.id);
   }
   const failedAfter = (event) => lastFailure && byTime(lastFailure.event, event) > 0;
-  return { states, effective, lastDecided, unresolved, missing, failures, optional, failedAfter, waits, replays, changedChecks };
+  return { states, effective, answers, lastDecided, unresolved, missing, failures, optional, failedAfter, waits, replays, changedChecks };
 }
 
 // Counts, per finding, how many times in a row the sequence "review keeps it
@@ -1234,7 +1241,7 @@ function changesRequestedInARow(reviews, lastDecided, verifiedEvents) {
 
 // On a linked PR a trusted request for changes still counts, but approval
 // and resolution only reset the counts once the post has been verified.
-export function updateReviewCounters(snapshot, status, verifiedEvents) {
+export function updateReviewCounters(snapshot, status, verifiedEvents, issueDecisions = []) {
   // As in reviewHistory, keep trusted findings even when an edit prevents
   // matching a request. An old receipt cannot validate such a resolution.
   const { records, unverified, questions } = readRecords(snapshot);
@@ -1242,7 +1249,10 @@ export function updateReviewCounters(snapshot, status, verifiedEvents) {
   const of = (type) => history.filter((record) => record.type === type);
   const placed = new Set(records.map((record) => record.event.id));
   const confirmed = new Set([...verifiedEvents].filter((id) => placed.has(id)));
-  const { lastDecided } = questions;
+  let { lastDecided } = questions;
+  for (const answer of issueDecisions) {
+    if (!lastDecided || after(answer, lastDecided)) lastDecided = answer;
+  }
   const update = (side, type, workflowId) => {
     const reviews = of(type);
     const counted = reviews.filter((record) => placed.has(record.event.id) || record.data.decision === "changes_requested");

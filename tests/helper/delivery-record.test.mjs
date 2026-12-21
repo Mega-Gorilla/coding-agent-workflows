@@ -414,6 +414,19 @@ for (const withIssue of [false, true]) {
       const latest = latestPath(home, snapshot(), "code");
       await rename(latest, latest + ".unavailable");
       assert.equal(await blocked(file), request_id);
+      // F30: neither the attempt, the latest pointer nor the post survived.
+      // The result alone still identifies an uncertain send.
+      await rename(path, join(home, "damaged-attempt"));
+      world.comments.splice(world.comments.indexOf(accepted), 1);
+      for (const reason of ["post_failed", "post_not_verified"]) {
+        if (reason !== first.reason) await writeFile(join(first.log, "result.json"), JSON.stringify({ ...first, reason }));
+        assert.equal((await read()).pending_deliveries?.[0].attempt_id, attempt_id);
+        assert.equal(await blocked(file), request_id);
+        assert.notEqual(await blocked(next), request_id);
+      }
+      await writeFile(path, JSON.stringify({ ...JSON.parse(original), kind: "consistency", not_sent: true }));
+      assert.equal((await read()).pending_deliveries?.[0].kind, "code");
+      world.comments.unshift(accepted);
       await writeFile(path, original);
       const held = await read();
       assert.deepEqual([held.next, held.pending_deliveries?.[0]?.request_id], ["user", request_id]);

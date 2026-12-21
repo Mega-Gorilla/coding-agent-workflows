@@ -616,7 +616,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (!delivery.info.saved) return done("failed", { reason: "record_not_written" });
     if (request.review_basis && !(await noteAttempt(home, snapshot, kind, body, id + "/" + delivery.info.attempt_id))) {
       await delivery.notSent();
-      return done("failed", { reason: "post_not_verified", detail: "could not record the attempt, nothing was posted" });
+      return done("failed", { reason: "record_not_written", detail: "could not record the attempt, nothing was posted" });
     }
     let posted;
     try {

@@ -13,13 +13,13 @@ const hash = (value) => createHash("sha256").update(JSON.stringify(value)).diges
 // settles a required question, even on a closed Issue.
 export function conditionStops(read, deliveries = read.deliveries) {
   const { status, snapshot } = read;
-  const { missing = [], unresolved = [], failures = [] } = readRecords(snapshot).questions ?? {};
+  const { missing = [], unresolved = [], failures = [], answers } = readRecords(snapshot).questions ?? {};
   const reasons = requestStops(status.user_requests, unresolved);
   const events = status.user_requests.filter((item) => item.blocking).map((item) => item.result_event ?? item.request_event);
   const unknown = status.events.filter((event) => event.reasons.includes("permission_unverified") && !event.reasons.includes("bot"));
   if (snapshot.events_truncated) reasons.push("events_incomplete");
   if (unknown.length) reasons.push("permission_unverified");
-  const decisions = missingDecisions(read, deliveries);
+  const decisions = missingDecisions(read, deliveries, answers);
   if (missing.length || decisions.length) reasons.push("unverified_record");
   events.push(...unknown.map((event) => event.id), ...missing, ...unresolved, ...decisions);
   return { reasons, events: [...new Set(events)], failures };
@@ -164,7 +164,7 @@ async function reviewChanges({ status, snapshot, deliveries }, home) {
   return { prior, later, superseded, accepted };
 }
 
-async function conditions(read, readIssue, prior) {
+async function conditions(read, readIssue, prior, issueDecisions) {
   const { status, snapshot } = read;
   const { issue_links: links, repository, number, base_ref, head_ref } = status.target;
   const badLink = status.diagnostics.some((d) => d.problem === "repeated_issue_link" || (!d.event && d.record === "issue-link"));
@@ -205,7 +205,10 @@ async function conditions(read, readIssue, prior) {
     issueReferences.push(...userReferences(linked));
     // The current-version flag derives from the version we already bind
     // and changes on the very edit a rework needs to recognize.
-    const requests = readRecords(linked.snapshot).questions.effective.filter((item) => !optionalWait(item));
+    const { effective, lastDecided } = readRecords(linked.snapshot).questions;
+    const requests = effective.filter((item) => !optionalWait(item));
+    // A later wait can block review without undoing an earlier answer.
+    if (lastDecided && target.issue_version && !badLink && status.pr_trust.trusted) issueDecisions.push(lastDecided);
     issues.push([issue, scope, target.state, target.issue_version, requests]);
     withoutBody.push(target.issue_version_without_body);
     comments.push(discussion(linked));
@@ -408,7 +411,8 @@ export async function checkLinkedIssues(read, readIssue, home) {
   const { status, snapshot } = read;
   if (snapshot.pr.state !== "open") return;
   const changes = await reviewChanges(read, home);
-  const current = await conditions(read, readIssue, changes.prior);
+  const issueDecisions = [];
+  const current = await conditions(read, readIssue, changes.prior, issueDecisions);
   if (current !== undefined) {
     read.conditions = current;
     status.request.review_basis = current?.basis ?? null;
@@ -464,7 +468,7 @@ export async function checkLinkedIssues(read, readIssue, home) {
   const check = await usable(consistency.record, "consistency");
   // Recompute the safeguards for long-running reviews with the same
   // historical evidence as the open findings.
-  if (current !== undefined || changes.superseded.size) updateReviewCounters(snapshot, status, checked);
+  if (current !== undefined || changes.superseded.size) updateReviewCounters(snapshot, status, checked, issueDecisions);
   const blocked = status.blocked_targets;
   // A blocked check still identifies the workflow when its code
   // approval (or just the proof behind it) is no longer usable.

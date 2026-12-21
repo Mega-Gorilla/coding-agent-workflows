@@ -68,19 +68,21 @@ async function findEarlierReferences(home, snapshot) {
     if (Number(number) !== snapshot.number) continue;
     try {
       const row = JSON.parse(await readFile(join(logs, name, "result.json"), "utf8"));
-      if (row.schema !== "coding-agent-bridge/review:v1" || !(row.result === "posted" ||
-          (row.result === "stale" && row.stage === "after_post") ||
-          (row.result === "duplicate" && row.superseded_comment?.id) ||
-          (row.result === "failed" && row.reason === "post_not_verified"))) continue;
+      if (row.schema !== "coding-agent-bridge/review:v1" || row.kind !== kind ||
+          row.target?.number !== snapshot.number || row.target.repository.toLowerCase() !== snapshot.repository.toLowerCase() ||
+          !/^[a-f0-9]{32}$/.test(row.request_id) || !row.request_id.startsWith(prefix)) continue;
       const id = row.comment?.id;
-      const copy = row.result === "duplicate" ? row.superseded_comment.id : null;
+      const copy = row.result === "duplicate" ? row.superseded_comment?.id : null;
+      const uncertain = row.result === "failed" && ["post_failed", "post_not_verified"].includes(row.reason);
+      const ref = { kind, request_id: row.request_id, head_sha: row.target.head_sha, attempt_id: row.delivery_record?.attempt_id };
+      if (uncertain && !commentNumber(id) && /^[a-f0-9]{24}$/.test(ref.attempt_id)) {
+        references.push({ ...ref, stage: "attempted" });
+      }
       // An edit can remove the entire body. Match GitHub's immutable ID
       // against the log's own request and target, never the edited footer.
-      if (commentNumber(id) && (!copy || commentNumber(copy) > commentNumber(id)) &&
-          /^[a-f0-9]{32}$/.test(row.request_id) && row.request_id.startsWith(prefix) &&
-          row.kind === kind && row.target?.number === snapshot.number &&
-          row.target.repository.toLowerCase() === snapshot.repository.toLowerCase()) {
-        references.push({ kind, request_id: row.request_id, posted_comment_id: id, copy });
+      if (commentNumber(id) && (uncertain || row.result === "posted" ||
+          (row.result === "stale" && row.stage === "after_post") || commentNumber(copy) > commentNumber(id))) {
+        references.push({ ...ref, posted_comment_id: id, copy });
       }
     } catch {
       // Absent or incomplete diagnostic output supplies no reference.
@@ -173,12 +175,28 @@ export async function deliveryHistory(home, snapshot, posts) {
     if (saved.length) rows.set(id, saved);
   }
   for (const ref of await findEarlierReferences(home, snapshot)) {
+    const group = rows.get(ref.request_id) ?? [];
+    if (ref.stage === "attempted") {
+      // Prefer the actual attempt: it can also prove cancellation or bind a visible post.
+      const attempt = group.find((row) => row.attempt_id === ref.attempt_id && (!row.kind || row.kind === ref.kind));
+      if (attempt) {
+        if (!attempt.kind) Object.assign(attempt, ref);
+        continue;
+      }
+      group.push(ref);
+      rows.set(ref.request_id, group);
+      continue;
+    }
     const post = byId.get(ref.posted_comment_id);
     remember(ref.posted_comment_id, true);
-    if (ref.copy && post?.kind === ref.kind && post.footer.id === ref.request_id) copies.set(ref.copy, ref);
+    if (post?.kind === ref.kind && post.footer.id === ref.request_id) {
+      if (ref.copy) copies.set(ref.copy, ref);
+      const scan = history.get(ref.kind);
+      if (!ref.copy && scan.id === ref.request_id && scan.attempt === ref.attempt_id &&
+          post.markers[0].data.head_sha === ref.head_sha) scan.delivered = true;
+    }
     // Only use a bare pointer for a missing or edited post that has
     // no delivery record. It cannot stand in for a read-back.
-    const group = rows.get(ref.request_id) ?? [];
     if (post?.event.edited === false || group.some((row) => row.posted_comment_id === ref.posted_comment_id)) continue;
     group.push(ref);
     rows.set(ref.request_id, group);
@@ -204,10 +222,10 @@ export async function deliveryHistory(home, snapshot, posts) {
       }
     }
   }
-  for (const [kind, { id, attempt, indexed, latest }] of history) {
+  for (const [kind, { id, attempt, indexed, delivered, latest }] of history) {
     if (missing.has(kind)) continue;
     // Check the newest acknowledgement even when the index is intact.
-    if (id && !indexed) hold(kind, id, attempt);
+    if (id && !indexed && !delivered) hold(kind, id, attempt);
     else if (latest && lost(snapshot, latest)) missing.set(kind, latest);
     else if (indexed && !duplicate(indexed) && lost(snapshot, indexed)) missing.set(kind, indexed);
   }
@@ -257,11 +275,36 @@ export async function checkDeliveries(home, snapshot, posts) {
 
 // A review cannot substitute for an adopted user decision. The request
 // hash covers the workflow, ID, target and actual question, not just its ID.
-export function missingDecisions({ snapshot, status }, deliveries) {
+export function missingDecisions({ snapshot, status }, deliveries, answers) {
   if (!deliveries?.rows) return [];
   const issue = status.target.kind === "issue" ? snapshot.number : undefined;
   const events = new Map(snapshot.events.map((e) => [e.id, e]));
-  const questions = new Map(status.user_requests.map((q) => [digest(events.get(q.request_event).body), q]));
+  const copies = new Map();
+  for (const id of answers.keys()) {
+    const hash = digest(events.get(id).body);
+    if (!copies.has(hash)) copies.set(hash, []);
+    copies.get(hash).push(id);
+  }
+  const optional = new Set(status.user_requests.filter((q) => !q.required).map((q) => q.request_event));
+  const confirmedAgain = (request, result, kind) => {
+    if (!request) return false;
+    // With no saved hash, only the original, still trusted question can
+    // receive a fresh answer. Never infer the target from its request ID.
+    const candidates = request.body_hash ? copies.get(request.body_hash) ?? [] : [request.id];
+    const prior = commentNumber(result.id);
+    return candidates.some((id) => {
+      const event = events.get(id);
+      if (id === request.id) {
+        if (event?.author !== request.author || event?.created_at !== request.created_at) return false;
+      } else if (!(commentNumber(id) > prior)) return false;
+      const since = Math.max(prior, commentNumber(id));
+      return answers.get(id)?.some(({ data, event: reply }) => {
+        if (!(commentNumber(reply.id) > since)) return false;
+        if (!kind || kind === "unknown") return digest(reply.body) === result.body_hash;
+        return data.answer_kind === kind && (kind !== "verification" || data.state === "withdrawn");
+      });
+    });
+  };
   const missing = new Set();
   for (const group of deliveries.rows.values()) for (const row of group) {
     if (row.stage !== "read_back" || row.pending || !Array.isArray(row.references_used) ||
@@ -272,22 +315,12 @@ export function missingDecisions({ snapshot, status }, deliveries) {
       const kind = row.version === RECORD_VERSION ? result.required_kind : undefined;
       if (kind === null) continue;
       const request = refs.find((r) => r?.role === "user_request" && r.id === result.request_event);
-      if (!request?.body_hash) continue;
       // A valid original may be superseded, including by a change in
       // requirements. Recovery rules only apply after a source is lost.
-      const current = questions.get(request.body_hash);
-      if (current?.request_event === request.id && intact(snapshot, events.get(request.id), request) &&
-          (!current.required || intact(snapshot, events.get(result.id), result))) continue;
-      if (current?.result_event) {
-        const sameAnswer = digest(events.get(current.result_event).body) === result.body_hash;
-        // An older receipt does not say whether another measurement on
-        // this question was a decision. Never infer consent from it.
-        const sameKind = kind && current.answer_kind === kind &&
-          (kind !== "verification" || current.state === "withdrawn");
-        if ((sameAnswer || sameKind) && commentNumber(current.result_event) > commentNumber(result.id) &&
-            (current.request_event === request.id || commentNumber(current.request_event) > commentNumber(result.id))) continue;
-      }
-      missing.add(request.id);
+      if (request && answers.has(request.id) && intact(snapshot, events.get(request.id), request) &&
+          (optional.has(request.id) || intact(snapshot, events.get(result.id), result))) continue;
+      if (confirmedAgain(request, result, kind)) continue;
+      missing.add(result.request_event);
       missing.add(result.id);
     }
   }
