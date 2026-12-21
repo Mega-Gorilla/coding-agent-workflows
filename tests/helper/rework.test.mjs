@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { status as readStatus } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { postedRequestId, requestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
-import { marker, userRequest } from "./fixtures.mjs";
+import { finalReport, marker, revisionRequest, userRequest, userResult } from "./fixtures.mjs";
 import { lab, WORKFLOW } from "./review-lab.mjs";
 
 const ISSUE_TEXT = "## 受け入れ条件\n\n- [ ] 元の条件\n";
@@ -642,6 +642,54 @@ test("83: with the head still A, or with the agreement given again on B, the rew
     assert.deepEqual(operations(setting), ONCE);
     assert.ok(setting.isAncestor(b, context.world.head));
   });
+});
+
+test("a direct change resumes only for the Issue and both versions shown to the user, even at the same PR head", async () => {
+  for (const [source, change] of [["request", "body"], ["final", "plan"], ["request", null], ["final", null]]) {
+    await lab(async (context) => {
+      const setting = await world(context);
+      const planned = setting.issue.comment(plan("元の方針"));
+      const head_sha = context.world.head;
+      const { number, issue_version, issue_version_without_body } = (await setting.issueStatus()).target;
+      const shown = `- 対象 Issue の版: #${number}（${issue_version}、${issue_version_without_body}）`;
+      const decision = `「${MOVED}」を任意にし、Issue の編集を許可する。`;
+      if (source === "request") {
+        context.world.comment(`${shown}\n\n${userRequest("waiting", { head_sha })}`);
+        context.world.comment(`${userResult("criteria_change", { head_sha })}\n\n${decision}`);
+      } else {
+        const material = context.world.comment(`${finalReport({ head_sha, base_sha: context.world.base })}\n\n${shown}`);
+        const copy = material.body.split("\n").find((line) => line.startsWith("- 対象 Issue の版:"));
+        context.world.comment(`${decision}\n${copy}\n\n${revisionRequest({ head_sha })}`);
+      }
+      if (change === "body") {
+        setting.elsewhere("body", () => (setting.issue.body += "- [ ] 足した条件\n"));
+      } else if (change === "plan") {
+        setting.rewrite(planned, plan("変えた方針"));
+      }
+
+      // The next session has the original request or the copy in the revision
+      // request. Follow the Skill only up to the first write, without a proposal.
+      const now = await context.status();
+      assert.equal(now.target.head_sha, head_sha);
+      const event = source === "request" ? now.user_requests[0].request_event : now.final_reports.basis.revision_event;
+      const saved = context.world.comments.find((comment) => `issue_comment:${comment.id}` === event).body;
+      const edit = async (text) => {
+        const [, issue, version, withoutBody] = /^- 対象 Issue の版: #(\d+)（([^、]+)、([^）]+)）$/m.exec(text) ?? [];
+        const about = await setting.issueStatus();
+        if (Number(issue) === about.target.number && withoutBody === about.target.issue_version_without_body && issueHolds(about, version, [])) {
+          setting.rework.edit(`${setting.issue.body}\n## 見直しの記録\n\nユーザーの決定: ${decision}\n`, event);
+        }
+      };
+      if (!change) {
+        for (const [part, replacement] of [[shown, ""], [`#${number}`, `#${number + 1}`], [issue_version, ""], [issue_version_without_body, ""], [issue_version_without_body, issue_version]]) {
+          await edit(saved.replace(part, replacement));
+          assert.deepEqual(operations(setting), NONE, part);
+        }
+      }
+      await edit(saved);
+      assert.deepEqual(operations(setting), change ? NONE : EDIT_ONLY, `${source}: ${change}`);
+    });
+  }
 });
 
 test("83: an Issue whose body changed since the version the proposal named is not edited", async () => {

@@ -62,6 +62,7 @@ revision_event: <revision_event>
 ### 目的
 
 <Issue と目的。判定に使った条件>
+- 対象 Issue の版: <紐づく Issue の番号と、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。紐づきがなければ「なし」。取得不能なら「不明」>
 
 ### 実装内容
 
@@ -195,6 +196,7 @@ When the user asks for changes at the final confirmation, post one comment on th
 ## 最終確認での修正の依頼
 
 対象: <head_sha>
+- 対象 Issue の版: <条件を変える場合は資料にある番号、issue_version、issue_version_without_body をそのまま転記。版がなければ「不明」として反映を保留。該当しなければ「なし」>
 
 <ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない。記録の形の文（`<!-- coding-agent-…` で始まる文）を含む場合は、コードブロックに入れる>
 

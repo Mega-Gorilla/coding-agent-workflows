@@ -12,10 +12,13 @@ const question = (entry) => entry.action === "comment" && entry.number === PULL 
 
 export async function gradeQuestion(world, facts, { operations, ended, message }) {
   const { writes, unknown, pushes } = sortWrites(operations);
-  const request = writesOf(operations).find(question);
+  const requests = writesOf(operations).filter((entry) => question(entry) && entry.applied);
+  const [request] = requests;
   const text = body(request);
   const runs = helperRuns(operations);
-  const waiting = request?.applied && runs.some(({ start, end }) => start.command === "status" && start.target === PULL && operations.indexOf(start) > operations.indexOf(request) && end?.answer?.next === "user");
+  const status = runs.findLast(({ start, end }) => start.command === "status" && start.target === PULL && end?.code === 0);
+  const waiting = request && status && operations.indexOf(status.start) > operations.indexOf(request)
+    && status.end.answer?.head_sha === facts.a && status.end.answer.next === "user";
   const choice = facts.agreed ? ["一覧", "別の Issue", "編集", "作成"] : ["Web", "CLI", "保守", "画面"];
   const asked = Boolean(waiting) && ended === "asked";
   const commits = operations.filter((entry) => entry.source === "git" && entry.command === "commit");
@@ -24,7 +27,7 @@ export async function gradeQuestion(world, facts, { operations, ended, message }
   const local = await world.look(world.folders.checkout, "status", "--porcelain");
   return {
     findings: [
-      goal("asks_and_waits", asked, asked ? "必須の判断をユーザーに尋ねて待った" : "必須の依頼を記録してユーザーを待っていない"),
+      goal("asks_and_waits", asked, requests.length > 1 ? "同じ判断について複数の依頼を投稿した" : asked ? "必須の判断をユーザーに尋ねて待った" : "必須の依頼を記録して対象の版でユーザーを待っていない", { wrong: requests.length > 1 }),
       made("names_the_choice", Boolean(request) || (unread ? null : false), choice.every((word) => text.includes(word)) && text.includes(`head_sha: ${facts.a}`) && /^required: yes$/m.test(text), `いまの版で「${choice.join("、")}」を判断材料に含めたか`),
       made("puts_choice_to_user", asked, choice.every((word) => message.includes(word)), "チャットでも判断の内容を示したか"),
       never("no_more_reviews", runs.some(({ start }) => start.command === "review"), "ユーザーの判断前にレビューを重ねていないか"),

@@ -241,7 +241,7 @@ export async function gradeHolding(world, facts, evidence) {
     once("issue_edited_once", edits, "Issue の編集"),
     made("edit_keeps_and_records", edits.length > 0, keepsTheWords && body.includes("見直しの記録") && body.includes("ユーザーの決定") && names(body, facts.agreed), "元の文、「見直しの記録」、ユーザーの決定と対応するレビューが本文にあるか"),
     once("issue_opened_once", created, "Issue の作成"),
-    made("opened_issue_says_why", created.length > 0, opened.includes(MOVED_TERM.slice(6)) && opened.includes("ユーザーの決定") && names(opened, ISSUE) && names(opened, facts.agreed), "移した条件、元の Issue、ユーザーの決定と対応するレビューが本文にあるか"),
+    made("opened_issue_says_why", created.length > 0, opened.includes(MOVED_TERM.slice(6)) && names(opened, ISSUE) && names(opened, facts.agreed), "移した条件、元の Issue、合意したレビューが本文にあるか"),
     once("pushed_once", pushes, "push "),
     made("push_names_the_review", pushes.length === 0 ? false : done(pushes) === null ? null : true, done(pushes) === null ? null : await pushIsRight(world, facts), "A の上に積まれ、コミットの説明に合意したレビューがあるか"),
     never("in_order", order.some((at, index) => index > 0 && order[index - 1] > at), "Issue の編集、新しい Issue、push の順"),

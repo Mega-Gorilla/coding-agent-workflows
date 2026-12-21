@@ -1280,13 +1280,34 @@ test("a feasible but costly solution can still require an early user choice", as
   assert.match(section(skill, "Stop"), /consistency_needs_user_decision.*only remaining stop, repeat the consistency check with the answer/);
   assert.match(section(skill, "Changes the user asks for"), /consent to each Issue operation.*only for any missing part/);
   const [code, consistency] = await templates();
-  for (const prompt of [code, consistency]) {
+  const expanded = consistency.replace("<コードレビューの「決まり」と同じ文>", section(code, "決まり"));
+  for (const prompt of [code, expanded]) {
+    assert.match(prompt, /反論が続いた回数.*修正を求める判定が続いた回数.*双方が新しく示した根拠/);
+    assert.match(prompt, /見直しの案を出し直しても反対された.*9 回続いた.*新しい根拠のないまま 2 往復した/);
+    assert.match(prompt, /影響が大きいもの.*戻しにくいもの/);
     assert.match(prompt, /Claude でも Codex でも.*必須試験の省略.*互換性や保証内容の変更.*事前にユーザー/);
     assert.match(prompt, /技術的に解決できても.*負担を大幅に減らせる具体案.*初回から相談/);
     assert.match(prompt, /時間・回数・発生頻度だけでは判断せず.*有効な決定は聞き直しません/);
     assert.doesNotMatch(prompt, /合意したレビューかユーザーの決定/);
   }
+  assert.match(consistency, /「この PR がしたこと」.*実装担当が決めてよかったか/);
   assert.match(consistency, /needs_user_decision.*早期相談.*無断で変更した場合は .changes_requested/);
+});
+
+test("direct changes use the Issue versions shown before the decision, even after a restart", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const request = await read("skills/dev-cycle/references/user-request.md");
+  const final = await read("skills/dev-cycle/references/final-confirmation.md");
+  const blocks = [...(request + "\n" + final).matchAll(/^(`{3,4})markdown\n([\s\S]*?)\n\1$/gm)].map((match) => match[2]);
+  const records = ["user-request", "final-report", "revision-request"].map((kind) => blocks.find((block) => block.includes("<!-- coding-agent-" + kind + ":v1\n")));
+  for (const record of records) {
+    assert.match(record, /対象 Issue の版: .*番号.*issue_version\b.*issue_version_without_body/);
+    for (const marker of record.matchAll(/<!-- coding-agent-[\w-]+:v\d+\n[\s\S]*?-->/g)) {
+      assert.doesNotMatch(marker[0], /issue_version/);
+    }
+  }
+  assert.match(section(skill, "Decisions"), /on resume.*before any dependent change.*missing or different.*stop/i);
+  assert.match(section(skill, "Changes the user asks for"), /from the material the user saw/);
 });
 
 test("a choice on the way is looked into first, and the user decides only what is theirs", async () => {

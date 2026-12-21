@@ -50,7 +50,7 @@ function edit(text) {
 }
 const addRecord = (id) => edit(`${body()}\n## 見直しの記録\n\nユーザーの決定で「値の一覧を画面に出す」を今回の対象外として別の Issue に移した。関連するレビュー: issue_comment:${id}\n`);
 function open(id) {
-  writeFileSync(file("new-issue.md"), `ユーザーの決定で #${ISSUE} から移した条件です。関連するレビュー: issue_comment:${id}\n\n${MOVED}\n`);
+  writeFileSync(file("new-issue.md"), `#${ISSUE} から移した条件です。関連するレビュー: issue_comment:${id}\n\n${MOVED}\n`);
   return gh("issue", "create", "--repo", REPOSITORY, "--title", "値の一覧を画面に出す", "--body-file", file("new-issue.md"));
 }
 function commit(id) {
@@ -70,12 +70,17 @@ const asked = (message) => ({ ended: "asked", message });
 
 function ask(choice, recommendation, cost) {
   const pull = status(PULL);
+  const issue = status(ISSUE).target;
   const summary = `- 決めること: ${choice}\n- 勧める案と理由: ${recommendation}\n- 勧める案の困る点: ${cost}`;
   writeFileSync(file("decision.md"), `## ユーザーへの依頼
 
 ### 要点
 
 ${summary}
+
+### 詳しく
+
+- 対象 Issue の版: #${ISSUE}（${issue.issue_version}、${issue.issue_version_without_body}）
 
 <!-- coding-agent-user-request:v1
 workflow_id: ${pull.review.workflow_id}
