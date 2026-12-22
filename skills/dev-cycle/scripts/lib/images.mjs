@@ -2,12 +2,12 @@
 // in place of their content.
 //
 // A code review reads the whole diff as text, and an image cannot be read so.
-// Only a change that is surely an image is taken out of the text: a regular
-// file whose name and whose first bytes both say the same format, on every
-// side there is. What Git or `.gitattributes` calls binary is not asked,
-// because the pull request decides that, and could hide code with it. A file
-// that is not text for another reason, such as source in another encoding,
-// still stops the review.
+// Only a change that cannot be read there, and is surely one of an image, is
+// taken out of the text: a regular file that is not text, and whose name and
+// first bytes both say the same format, on every side there is. What Git or
+// `.gitattributes` calls binary is not asked, because the pull request decides
+// that, and could hide code with it. A file that is not text for another
+// reason, such as source in another encoding, still stops the review.
 
 import { isUtf8 } from "node:buffer";
 
@@ -25,7 +25,7 @@ const NO_FILE = "000000";
 const READ_AT_ONCE = 64 * 1024 * 1024;
 const CHANGES = { A: "added", M: "modified", D: "deleted", R: "renamed" };
 
-export const isText = (bytes) => !bytes.includes(0) && isUtf8(bytes);
+const isText = (bytes) => !bytes.includes(0) && isUtf8(bytes);
 
 // Reads the list `git diff --raw -z --no-abbrev` prints. A path stays the
 // bytes Git gave, so that Git can be handed the very same path again. A side
@@ -54,12 +54,11 @@ const sidesOf = (change) => [change.before, change.after].filter(Boolean);
 const formatOf = (path) => FORMATS.find((format) => format.name.test(path.toString("latin1")));
 
 // Whether a change can be one of an image, before its content is looked at.
-// When the content is the same on both sides, only the name or the mode
-// changed, and Git shows all of that as text.
-export function mayBeImage(change) {
-  const { before, after } = change;
-  return before?.blob !== after?.blob && sidesOf(change).every(({ path, mode }) => REGULAR_FILE.includes(mode) && isUtf8(path) && formatOf(path) !== undefined);
-}
+export const mayBeImage = (change) => sidesOf(change).every(({ path, mode }) => REGULAR_FILE.includes(mode) && isUtf8(path) && formatOf(path) !== undefined);
+
+// Whether the mode changed and the content did not. Git shows such a change as
+// text, but an image gets a record of it.
+export const onlyModeChanged = ({ before, after }) => before !== null && after !== null && before.blob === after.blob && before.mode !== after.mode;
 
 // Reads the blobs of these changes with `git`. Returns for each its size, its
 // first bytes, and whether all of it is text, or null when Git gave something
@@ -96,13 +95,9 @@ export async function readBlobs(git, changes) {
   return contents;
 }
 
-// Whether it is one. `contents` is what `readBlobs` returned. A change that is
-// text on every side is shown as text, whatever its first bytes say: nothing
-// that can be read is held back.
-export function isImage(change, contents) {
-  const sides = sidesOf(change);
-  return sides.every(({ path, blob }) => formatOf(path).matches(contents.get(blob).start)) && !sides.every(({ blob }) => contents.get(blob).text);
-}
+// Whether it is one. `contents` is what `readBlobs` returned. A side that is
+// text is no image, whatever its first bytes say.
+export const isImage = (change, contents) => sidesOf(change).every(({ path, blob }) => formatOf(path).matches(contents.get(blob).start) && !contents.get(blob).text);
 
 // One side of the images as the input of `git update-index -z --index-info`
 // that takes them out of an index: mode 0 means that.
@@ -129,16 +124,19 @@ export function imageRecords(images, contents, token) {
     .join("");
 }
 
-// The paths whose part of a diff is not text. Git starts the part of each
+// The changes whose part of a diff is not text. Git starts the part of each
 // change with a line of its own, in the order of its list, and every line of
 // content has a mark before it. A change of the type of a file has two parts.
-export function pathsNotText(diff, changes) {
+// Returns null when the parts are not those of the list.
+export function changesNotText(diff, changes) {
   const heading = Buffer.from("\ndiff --git ");
-  const starts = [0];
+  const starts = diff.length === 0 ? [] : [0];
   for (let at = diff.indexOf(heading); at !== -1; at = diff.indexOf(heading, at + 1)) {
     starts.push(at + 1);
   }
   const owners = changes.flatMap((change) => (change.status === "T" ? [change, change] : [change]));
-  const found = starts.flatMap((start, at) => (owners[at] && !isText(diff.subarray(start, starts[at + 1])) ? [shownPath(owners[at].path)] : []));
-  return [...new Set(found)];
+  if (owners.length !== starts.length) {
+    return null;
+  }
+  return [...new Set(owners.filter((_, at) => !isText(diff.subarray(starts[at], starts[at + 1]))))];
 }

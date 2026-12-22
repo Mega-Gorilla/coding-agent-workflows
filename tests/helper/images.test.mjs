@@ -108,11 +108,11 @@ test("an image is recorded in the diff in place of its content, and the text nex
   });
 });
 
-test("a change that leaves the content of an image alone is shown by Git as before", async () => {
+test("an image under another name with the same content is shown by Git as before", async () => {
   await changes(async ({ prepare }) => {
-    const { records, text } = await prepare({ "a.png": png("a"), "run.png": png("run") }, { "b.png": png("a"), "run.png": { mode: "100755", content: png("run") } });
+    const { records, text } = await prepare({ "a.png": png("a") }, { "b.png": png("a") });
     assert.deepEqual(records, []);
-    assert.deepEqual(text, ["diff --git a/a.png b/b.png", "similarity index 100%", "rename from a.png", "rename to b.png", "diff --git a/run.png b/run.png", "old mode 100644", "new mode 100755"]);
+    assert.deepEqual(text, ["diff --git a/a.png b/b.png", "similarity index 100%", "rename from a.png", "rename to b.png"]);
     // It stays so next to an image with new content, and to another copy.
     const mixed = await prepare({ "a.png": png("a"), "c.png": png("c") }, { "b.png": png("a"), "c.png": png("d"), "copy.png": png("a") });
     assert.deepEqual(mixed.images.map(({ change, path }) => [change, path]), [["modified", "c.png"], ["added", "copy.png"]]);
@@ -120,10 +120,17 @@ test("a change that leaves the content of an image alone is shown by Git as befo
   });
 });
 
-test("the record shows when an image becomes executable", async () => {
+test("the record shows when an image becomes executable, also when nothing else changed", async () => {
   await changes(async ({ prepare }) => {
-    const { images } = await prepare({ "a.png": png("1") }, { "a.png": { mode: "100755", content: png("2") } });
-    assert.deepEqual([images[0].before.mode, images[0].after.mode], ["100644", "100755"]);
+    const executable = (content) => ({ mode: "100755", content });
+    const { images, text } = await prepare({ "a.png": png("1"), "b.png": png("b"), "c.png": png("c"), "d.gif": "GIF89a\n" }, { "a.png": executable(png("2")), "b.png": executable(png("b")), "d.gif": executable("GIF89a\n"), "moved.png": executable(png("c")) });
+    assert.deepEqual(images.map(({ change, path, before, after }) => [change, path, before.mode, after.mode, before.blob === after.blob]), [
+      ["modified", "a.png", "100644", "100755", false],
+      ["modified", "b.png", "100644", "100755", true],
+      ["renamed", "moved.png", "100644", "100755", true],
+    ]);
+    // What can be read as text is no image, so Git shows its mode.
+    assert.deepEqual(text, ["diff --git a/d.gif b/d.gif", "old mode 100644", "new mode 100755"]);
   });
 });
 
@@ -203,6 +210,42 @@ test("the attributes of a pull request change nothing", async () => {
       const { records, text } = await prepare({ ...before, ...same }, { ...after, ...same });
       assert.deepEqual([records, text], [plain.records, plain.text], attributes);
       assert.equal(await stopped({ ...same, "x.js": cp932(0xa0) }, { ...same, "x.js": cp932(0xa2) }), `${NOT_TEXT}"x.js"`, attributes);
+    }
+  });
+});
+
+// A script that starts as a GIF does. The NUL in its last line is far from the
+// second line, so that a change of that one is shown as text.
+const script = (label, end = "\0") => `GIF89a: void 0;\nconst label = ${label};\n${Array.from({ length: 8 }, (_, at) => `// line ${at}\n`).join("")}// ${end}\n`;
+
+test("the attributes of a pull request do not decide whether a file was renamed to an image", async () => {
+  await changes(async ({ stopped }) => {
+    const lines = Array.from({ length: 40 }, (_, at) => `const value${at} = ${at};`);
+    const before = { "lib/source.js": `${lines.join("\r\n")}\r\n` };
+    const after = { "result.gif": `GIF89a: void 0;\n${lines.join("\n")}\nsteal(); // \0\n` };
+    for (const [file, attributes] of [["a.txt", ""], [".gitattributes", "source.js -diff\n"], [".gitattributes", "source.js binary\n"], [".gitattributes", "[attr]hide -diff\n* hide\n"], ["lib/.gitattributes", "source.js -diff\n"]]) {
+      assert.equal(await stopped(before, { ...after, [file]: attributes }), `${NOT_TEXT}"result.gif"`, attributes);
+    }
+  });
+});
+
+test("an image in place of text that has its name and first bytes stops the review, and so does the reverse", async () => {
+  await changes(async ({ stopped }) => {
+    const readable = script(1, "end");
+    for (const [before, after] of [[readable, gif("x")], [gif("x"), readable]]) {
+      assert.equal(await stopped({ "example.gif": before }, { "example.gif": after }), `${NOT_TEXT}"example.gif"`);
+    }
+  });
+});
+
+test("a change that could be read before is still shown when the file has a NUL far from it", async () => {
+  await changes(async ({ prepare }) => {
+    for (const [before, after, count] of [[{}, {}, 0], [{ "a.png": png("1") }, { "a.png": png("2") }, 1]]) {
+      const { records, text } = await prepare({ ...before, "example.gif": script(1) }, { ...after, "example.gif": { mode: "100755", content: script(2) } });
+      assert.equal(records.length, count);
+      for (const line of ["-const label = 1;", "+const label = 2;", "old mode 100644", "new mode 100755"]) {
+        assert.ok(text.includes(line), line);
+      }
     }
   });
 });

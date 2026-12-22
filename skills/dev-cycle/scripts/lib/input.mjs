@@ -14,7 +14,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runProcess } from "./codex.mjs";
 import { buildParts } from "./diff.mjs";
-import { imageRecords, isImage, isText, mayBeImage, parseChanges, pathsNotText, readBlobs, removals } from "./images.mjs";
+import { changesNotText, imageRecords, isImage, mayBeImage, onlyModeChanged, parseChanges, readBlobs, removals, shownPath } from "./images.mjs";
 
 export class InputError extends Error {
   constructor(code, message) {
@@ -117,11 +117,22 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
     }
     return value;
   };
-  const changesBetween = async (from, to) => understood(parseChanges(await must("diff_failed", ["diff", "--raw", "-z", "--no-abbrev", ...COMPARE, from, to], { rawStdout: true })));
-  // Images are taken out before the diff is made, never cut out of its text:
-  // a wrong cut would lose lines of the file next to them.
-  const changes = await changesBetween(mergeBase, headSha);
-  const candidates = changes.filter(mayBeImage);
+  // The attributes of the pull request must not decide what is compared with
+  // what: `-diff` changes which files Git takes for renamed. This file comes
+  // before every `.gitattributes`.
+  await mkdir(join(checkout, ".git", "info"), { recursive: true });
+  await writeFile(join(checkout, ".git", "info", "attributes"), "* !diff\n");
+  // The whole diff as bytes, its changes, and those of them that are not text.
+  // `--text` overrides -diff from the PR itself.
+  const compare = async (from, to) => {
+    const changes = understood(parseChanges(await must("diff_failed", ["diff", "--raw", "-z", "--no-abbrev", ...COMPARE, from, to], { rawStdout: true })));
+    const bytes = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", ...COMPARE, from, to], { rawStdout: true });
+    return { bytes, changes, notText: understood(changesNotText(bytes, changes)) };
+  };
+  let diff = await compare(mergeBase, headSha);
+  // Only what cannot be read may be an image: a change that is text in the
+  // diff stays there, whatever the rest of its file holds.
+  const candidates = diff.changes.filter((change) => mayBeImage(change) && (diff.notText.includes(change) || onlyModeChanged(change)));
   const contents = understood(await readBlobs((args, options) => must("diff_failed", args, options), candidates));
   const images = candidates.filter((change) => isImage(change, contents));
   // A tree with the files of a commit but for one side of the images. It is
@@ -137,16 +148,17 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
     await rm(index, { force: true });
     return tree.trim();
   };
-  const [from, to] = images.length === 0 ? [mergeBase, headSha] : [await treeWithoutImages(mergeBase, "before"), await treeWithoutImages(headSha, "after")];
-  // Override -diff from the PR itself, then reject data we cannot deliver as
-  // text before decoding loses any bytes.
-  const bytes = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", ...COMPARE, from, to], { rawStdout: true });
-  if (!isText(bytes)) {
-    const paths = pathsNotText(bytes, images.length === 0 ? changes : await changesBetween(from, to));
-    const more = paths.length > NAMED_PATHS ? ` and ${paths.length - NAMED_PATHS} more` : "";
-    throw new InputError("diff_failed", `the full diff must be UTF-8 text without NUL bytes, except for PNG, JPEG, GIF, and WebP images. Not so: ${paths.slice(0, NAMED_PATHS).join(", ")}${more}`);
+  // The diff is made again without the images. They are never cut out of its
+  // text: a wrong cut would lose lines of the file next to them.
+  if (images.length > 0) {
+    diff = await compare(await treeWithoutImages(mergeBase, "before"), await treeWithoutImages(headSha, "after"));
   }
-  const text = imageRecords(images, contents, token) + bytes.toString("utf8");
+  // Reject data we cannot deliver as text before decoding loses any bytes.
+  if (diff.notText.length > 0) {
+    const more = diff.notText.length > NAMED_PATHS ? ` and ${diff.notText.length - NAMED_PATHS} more` : "";
+    throw new InputError("diff_failed", `the full diff must be UTF-8 text without NUL bytes, except for PNG, JPEG, GIF, and WebP images. Not so: ${diff.notText.slice(0, NAMED_PATHS).map(({ path }) => shownPath(path)).join(", ")}${more}`);
+  }
+  const text = imageRecords(images, contents, token) + diff.bytes.toString("utf8");
   await mkdir(diffDirectory, { recursive: true });
   prepared.mergeBase = mergeBase;
   prepared.images = images.length;
