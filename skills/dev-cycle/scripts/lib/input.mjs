@@ -9,12 +9,12 @@
 //   <root>/input/gitconfig   an empty Git configuration for Codex to point at
 //   <root>/work              the only folder Codex may write to
 
-import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runProcess } from "./codex.mjs";
 import { buildParts } from "./diff.mjs";
+import { changesNotText, imageRecords, isImage, isText, mayBeImage, parseChanges, readBlobs, removals, sameContent, shownPath } from "./images.mjs";
 
 export class InputError extends Error {
   constructor(code, message) {
@@ -27,6 +27,8 @@ export class InputError extends Error {
 const FETCH_TIMEOUT_MS = 10 * 60_000;
 const GIT_TIMEOUT_MS = 5 * 60_000;
 const SHA = /^[0-9a-f]{40}$/;
+// How many paths a failure names.
+const NAMED_PATHS = 10;
 
 const firstLine = (text) => String(text).trim().split(/\r?\n/)[0].slice(0, 300);
 
@@ -60,8 +62,8 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   // hook, or alias of the user is applied to files a pull request controls.
   const quiet = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never", GIT_ASKPASS: "echo", SSH_ASKPASS: "echo", GIT_LFS_SKIP_SMUDGE: "1" };
   const isolated = { ...env, ...quiet, GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1" };
-  const git = async (args, { environment = isolated, timeoutMs = GIT_TIMEOUT_MS, rawStdout = false } = {}) => {
-    const result = await run("git", ["-C", checkout, ...args], { env: environment, timeoutMs, rawStdout });
+  const git = async (args, { environment = isolated, timeoutMs = GIT_TIMEOUT_MS, rawStdout = false, input: stdin = "" } = {}) => {
+    const result = await run("git", ["-C", checkout, ...args], { env: environment, timeoutMs, rawStdout, input: stdin });
     if (result.cancelled) {
       throw new InputError("cancelled", "git was stopped because the run was cancelled");
     }
@@ -91,7 +93,7 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   }
   await must("checkout_failed", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.symlinks=false", "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", headSha]);
 
-  const prepared = { root, input, checkout, work, gitConfig, mergeBase: null, full: null };
+  const prepared = { root, input, checkout, work, gitConfig, mergeBase: null, images: 0, full: null };
   if (!withDiff) {
     return prepared;
   }
@@ -106,15 +108,87 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   if (!mergeBases.includes(mergeBase)) {
     throw new InputError("merge_base_mismatch", `GitHub starts the diff at ${mergeBase}, which Git does not find to be a merge base of the base branch and the head`);
   }
-  // Override -diff and submodule ignore settings from the PR itself, then
-  // reject data we cannot deliver as text before decoding loses any bytes.
-  const bytes = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--text", "--ignore-submodules=none", "--no-color", "--no-ext-diff", "--no-textconv", "-M", mergeBase, headSha], { rawStdout: true });
-  if (!Buffer.isBuffer(bytes) || bytes.includes(0) || !isUtf8(bytes)) {
-    throw new InputError("diff_failed", "the full diff must be UTF-8 text without NUL bytes");
+  const understood = (value) => {
+    if (value === null) {
+      throw new InputError("diff_failed", "git gave something that is not understood");
+    }
+    return value;
+  };
+  // The attributes of the pull request must not decide what is compared with
+  // what: `-diff` changes which files Git takes for renamed. This file comes
+  // before every `.gitattributes`.
+  await mkdir(join(checkout, ".git", "info"), { recursive: true });
+  await writeFile(join(checkout, ".git", "info", "attributes"), "* !diff\n");
+  // The whole diff as bytes, its changes, and those of them that are not text.
+  // Override -diff and submodule ignore settings from the PR itself.
+  const compare = async (from, to, renames = "-M") => {
+    const how = ["--ignore-submodules=none", renames, from, to];
+    const changes = understood(parseChanges(await must("diff_failed", ["diff", "--raw", "-z", "--no-abbrev", ...how], { rawStdout: true })));
+    const bytes = await must("diff_failed", ["-c", "core.quotepath=false", "diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", ...how], { rawStdout: true });
+    return { bytes, changes, notText: understood(changesNotText(bytes, changes)) };
+  };
+  // Reject data we cannot deliver as text before decoding loses any bytes.
+  const rejectNotText = (found) => {
+    if (found.length > 0) {
+      const more = found.length > NAMED_PATHS ? ` and ${found.length - NAMED_PATHS} more` : "";
+      throw new InputError("diff_failed", `the full diff must be UTF-8 text without NUL bytes, except for PNG, JPEG, GIF, and WebP images. Not so: ${found.slice(0, NAMED_PATHS).map(({ path }) => shownPath(path)).join(", ")}${more}`);
+    }
+  };
+  let diff = await compare(mergeBase, headSha);
+  const candidates = diff.changes.filter(mayBeImage);
+  const contents = understood(await readBlobs((args, options) => must("diff_failed", args, options), candidates));
+  const allImages = candidates.filter((change) => isImage(change, contents));
+  // A change of the content that is text in the diff stays there, whatever the
+  // rest of its file holds. It gets a record all the same: whoever reads those
+  // lines has not seen what the image looks like.
+  const readable = allImages.filter((change) => !sameContent(change) && !diff.notText.includes(change));
+  const unreadable = allImages.filter((change) => !readable.includes(change));
+  // One that only has a new name needs no record: Git shows the names.
+  let images = unreadable.filter((change) => !sameContent(change) || change.before.mode !== change.after.mode);
+  const isOther = (change) => !images.includes(change);
+  rejectNotText(diff.notText.filter(isOther));
+  // A tree with the files of a commit but for one side of the images. It is
+  // made in an index of its own. The paths go in as input, because there can
+  // be more of them than a command line holds. No file is written under these
+  // names, so what Windows allows in a name does not matter here.
+  const treeWithoutImages = async (commit, side) => {
+    const index = join(root, `index-${side}`);
+    const inIndex = (args, stdin) => must("diff_failed", ["-c", "core.protectNTFS=false", ...args], { environment: { ...isolated, GIT_INDEX_FILE: index }, input: stdin });
+    await inIndex(["read-tree", commit]);
+    await inIndex(["update-index", "-z", "--index-info"], removals(images, side));
+    const tree = await inIndex(["write-tree"]);
+    await rm(index, { force: true });
+    return tree.trim();
+  };
+  // The diff is made again without the images. They are never cut out of its
+  // text: a wrong cut would lose lines of the file next to them.
+  const compareWithoutImages = async (renames) => compare(await treeWithoutImages(mergeBase, "before"), await treeWithoutImages(headSha, "after"), renames);
+  // The changes of `readable` images that are compared on their own.
+  let apart = "";
+  if (images.length > 0) {
+    const others = JSON.stringify(diff.changes.filter(isOther));
+    diff = await compareWithoutImages();
+    // Which files Git takes for renamed depends on the other files there are.
+    // When that is not as before, show every line of both sides instead. That
+    // would show an image with a new name too, so each gets a record, and the
+    // lines of a `readable` one come from its two contents.
+    if (JSON.stringify(diff.changes) !== others) {
+      const renamed = readable.filter(({ status }) => status === "R");
+      images = [...unreadable, ...renamed];
+      diff = await compareWithoutImages("--no-renames");
+      for (const change of renamed) {
+        const bytes = await must("diff_failed", ["diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", change.before.blob, change.after.blob], { rawStdout: true });
+        rejectNotText(isText(bytes) ? [] : [change]);
+        apart += bytes.toString("utf8");
+      }
+    }
+    rejectNotText(diff.notText);
   }
-  const text = bytes.toString("utf8");
+  const recorded = allImages.filter((change) => images.includes(change) || readable.includes(change));
+  const text = imageRecords(recorded, contents, readable, token) + apart + diff.bytes.toString("utf8");
   await mkdir(diffDirectory, { recursive: true });
   prepared.mergeBase = mergeBase;
+  prepared.images = recorded.length;
   prepared.full = buildParts({ name: "full", token, from: mergeBase, head: headSha, text }).map((part) => ({ ...part, path: join(diffDirectory, part.file) }));
   for (const part of prepared.full) {
     await writeFile(part.path, part.text);
