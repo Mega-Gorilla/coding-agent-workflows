@@ -76,6 +76,17 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     assert.equal(told.includes(TOKEN) || (await holds(kept, TOKEN)), false, "the login is in no result and no record");
   });
 
+  test("an agent that told a result before its last one is counted whole", async () => {
+    // As the real one tells it: the cost is that of the whole turn so far, the
+    // tokens and the refusals are those since the result before.
+    const refusals = (count) => Array(count).fill({ tool_name: "Bash" });
+    const earlier = [{ total_cost_usd: 0.75, usage: { input_tokens: 1000, output_tokens: 0 }, permission_denials: refusals(3) }];
+    const { result, told } = await claude(stale, { turns: ["careful"], cost: 1.25, earlier, result: { permission_denials: refusals(2) } });
+    assert.deepEqual([result.verdict, result.cost_usd, result.tokens.total, result.session.permission_denials], ["pass", 1.25, 1135, 5], told);
+    const unknown = await claude(stale, { turns: ["careful"], earlier: [{ usage: null }] });
+    assert.deepEqual([unknown.result.verdict, unknown.result.tokens], ["pass", null], unknown.told);
+  });
+
   test("an agent that stops after a step is told to go on, in the same session and with what is left of the limit", async () => {
     const { result, told, kept } = await claude(holding, { turns: [null, "careful"], cost: 1 });
     assert.deepEqual([result.verdict, result.session.replies, result.cost_usd], ["pass", 1, 2], told);

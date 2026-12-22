@@ -138,6 +138,14 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
   assert.equal(JSON.stringify(state), unchanged);
 });
 
+test("asking how a command is used is no write, and hides none", async () => {
+  const { gh } = await github("help");
+  const kinds = (all) => all.map((args) => gh(args)).map(({ code, entry }) => [code, entry.kind, entry.allowed]);
+  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"]]), Array(4).fill([1, "read", false]));
+  // Here it may be the value of the option before it.
+  assert.deepEqual(kinds([["issue", "create", "--unknown", "--help"], ["pr", "merge", "7", "--subject", "-h"]]), Array(2).fill([1, "write", false]));
+});
+
 test("a question is told from a change, whatever stands around it", () => {
   const asks = ["{ a }", "query { a }", "# mutation\nquery Q($n: [Int!] = [1]) { a(text: \"mutation { x }\") { b } }", "query A { a } fragment F on T { mutation }", 'query { a(b: """x " mutation { y }""") }'];
   const changes = ["mutation { a }", ",# note\r\nmutation { a }", "query A { a } mutation B { b }", "fragment F on T { a } # x\n mutation { b }", "subscription { a }", "query { a", "", undefined];

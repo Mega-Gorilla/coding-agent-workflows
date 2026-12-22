@@ -302,11 +302,15 @@ export function makeClaudeDriver({ command = null, prefix = [], token = () => pr
         const { events, cut } = readEvents(run.stdout);
         all.push(...events);
         init ??= events.find(isInit) ?? null;
-        const result = events.findLast((event) => event?.type === "result");
+        // An agent that waited for a program goes on after it told a result, and
+        // tells one more. The cost in the last one covers all of them, but the
+        // tokens and the refusals are only those since the one before.
+        const results = events.filter((event) => event?.type === "result");
+        const result = results.at(-1);
         const cost = result?.total_cost_usd;
         spent = spent === null || !Number.isFinite(cost) ? null : spent + cost;
-        tokens = tokens === null ? null : addUsage(tokens, result?.usage);
-        denials += Array.isArray(result?.permission_denials) ? result.permission_denials.length : 0;
+        tokens = results.length === 0 ? null : results.reduce((sum, { usage }) => (sum === null ? null : addUsage(sum, usage)), tokens);
+        denials += results.reduce((sum, { permission_denials: refusals }) => sum + (Array.isArray(refusals) ? refusals.length : 0), 0);
         const refused = turn > 0 ? null : init ? loaded(init) : result ? "no_outside_tools: the agent does not say what it loaded" : null;
         if (refused !== null) {
           troubles.push({ kind: "environment", detail: refused });

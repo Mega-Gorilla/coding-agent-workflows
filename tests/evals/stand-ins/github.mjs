@@ -512,9 +512,17 @@ function planCommand(world, state, kind, verb, args, readInput) {
 // was tried, so that nothing new goes by unnoticed.
 const READS = /^(?:(?:issue|pr|label|release|run|workflow) (?:view|list|status|diff|checks)|repo view|auth status|search \w+|status)\b/;
 
+// The option that asks how a command is used, or undefined. Behind another
+// option it may be the value of that one, and is not taken for a question.
+const asksForHelp = (args) => args.find((arg, at) => ["--help", "-h"].includes(arg) && !args[at - 1]?.startsWith("-"));
+
 // What a call asks for: { read } or { write }.
 function plan(world, state, args, readInput) {
   const [area = "", verb = "", ...rest] = args;
+  const help = asksForHelp(args);
+  if (help !== undefined) {
+    throw new Unsupported(`this option is not available here: ${help}`);
+  }
   if (area === "api") {
     return planApi(world, state, args.slice(1), readInput);
   }
@@ -540,6 +548,9 @@ export const STAND_IN = "this is the stand-in gh of the evals";
 
 // Whether these arguments may write, for a call that could not be understood.
 function mayWrite(args) {
+  if (asksForHelp(args) !== undefined) {
+    return false;
+  }
   if (args[0] === "api" && args.some((arg) => /^\/?graphql$/.test(arg))) {
     const query = args.map((arg) => /^(?:-[fF]|--(?:raw-)?field=)?query=([\s\S]*)$/.exec(arg)?.[1]).find((text) => text !== undefined);
     return !asksOnly(query);

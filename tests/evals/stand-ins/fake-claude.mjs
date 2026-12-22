@@ -5,8 +5,9 @@
 //   node fake-claude.mjs <plan> <arguments of Claude Code>
 //
 // The plan is JSON: { turns: [response, ...], prompt, cost?, init?, result?,
-// calls?, sleep?, leaks?, limits? }. A turn past the last one does nothing and stops
-// again. `init` and `result` change those events, `calls` are tool calls that
+// earlier?, calls?, sleep?, leaks?, limits? }. A turn past the last one does nothing and stops
+// again. `init` and `result` change those events, `earlier` are results that it
+// tells before the last one, `calls` are tool calls that
 // it tells of, `sleep` keeps it from ending, `leaks` hands the login on
 // to the programs it starts, and `limits` are what it tells of the plan (null
 // for nothing; by default, that all is well). Beside
@@ -84,7 +85,7 @@ if (plan.turns[turn]) {
   }
   ({ message } = JSON.parse(played.stdout));
 }
-say({
+const result = {
   type: "result",
   subtype: "success",
   is_error: false,
@@ -94,5 +95,8 @@ say({
   total_cost_usd: plan.cost ?? 0.5,
   usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 },
   permission_denials: [],
-  ...plan.result,
-});
+};
+for (const earlier of plan.earlier ?? []) {
+  say({ ...result, result: "まだ途中です。", ...earlier });
+}
+say({ ...result, ...plan.result });
