@@ -3,7 +3,6 @@
 // a driver that says it uses one is a function of this file.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -168,7 +167,10 @@ test("nothing is left behind when a run fails, a trial fails, or the run is canc
 });
 
 test("what a killed run left is told, and nothing that a run did not make is removed", async (t) => {
-  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  // Far above any that is given out: the number of a program that ended can
+  // go to one that another test starts meanwhile.
+  const gone = 2_147_483_644;
+  assert.throws(() => process.kill(gone, 0), { code: "ESRCH" });
   const temporary = join(place, "tmp");
   const left = join(temporary, `coding-agent-evals-${gone}-aB3dE6`);
   const others = [`coding-agent-evals-${process.pid}-aB3dE6`, `coding-agent-evals-${gone}-results`, `something-else-${gone}-aB3dE6`].map((name) => join(temporary, name));
