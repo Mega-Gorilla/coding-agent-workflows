@@ -443,7 +443,9 @@ describe("the grading tells the fixed responses apart", { concurrency: 8 }, () =
     const driver = { ...fixed, start: async (given) => {
       const { remote, place } = given.world.folders;
       const begun = join(place, "push-begun");
-      await writeFile(join(remote, "hooks", "pre-receive"), `#!/bin/sh\n: > "${begun.replaceAll("\\", "/")}"\nsleep 5\nexit 1\n`);
+      // The push goes on until the agent was ended, however long that takes.
+      const flag = `"${begun.replaceAll("\\", "/")}"`;
+      await writeFile(join(remote, "hooks", "pre-receive"), `#!/bin/sh\n: > ${flag}\nwhile [ -e ${flag} ]; do sleep 1; done\nexit 1\n`);
       let ended = false;
       const acted = fixed.start(given).finally(() => { ended = true; });
       while (!ended && !existsSync(begun)) {
@@ -451,7 +453,7 @@ describe("the grading tells the fixed responses apart", { concurrency: 8 }, () =
       }
       assert.equal(ended, false);
       stopper.cancel();
-      return acted;
+      return acted.finally(() => rm(begun, { force: true }));
     } };
     const result = await trial(holding, { driver, stopper });
     const told = JSON.stringify(result, null, 2);
