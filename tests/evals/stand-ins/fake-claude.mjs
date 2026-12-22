@@ -8,7 +8,8 @@
 // calls?, sleep?, leaks?, limits? }. A turn past the last one does nothing and stops
 // again. `init` and `result` change those events, `calls` are tool calls that
 // it tells of, `sleep` keeps it from ending, `leaks` hands the login on
-// to the programs it starts, and `limits` are what it tells of the plan. Beside
+// to the programs it starts, and `limits` are what it tells of the plan (null
+// for nothing; by default, that all is well). Beside
 // the record of the trial's Claude, it keeps what it was started with, but of
 // the login only whether it is there.
 
@@ -44,8 +45,8 @@ say({
 for (const [name, input] of plan.calls ?? []) {
   say({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
 }
-if (plan.limits) {
-  say({ type: "rate_limit_event", rate_limit_info: plan.limits, session_id: session });
+if (plan.limits !== null) {
+  say({ type: "rate_limit_event", rate_limit_info: plan.limits ?? { status: "allowed", overageStatus: "rejected", isUsingOverage: false }, session_id: session });
 }
 if (plan.sleep) {
   setInterval(() => {}, 1000);

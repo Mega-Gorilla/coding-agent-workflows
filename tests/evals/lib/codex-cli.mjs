@@ -12,10 +12,11 @@
 //   When Codex renewed the login during the trial, the renewed one is put
 //   back, so that the next trial does not start with one that is used up.
 //   The login is never shown and never written into a result.
-// - Only what the user's ChatGPT plan includes, never paid use: Codex is told
-//   to accept no other login than ChatGPT, and no other trial starts once the
-//   plan is nearly used up, since bought credits would be used after that
-//   (see `nearTheEnd`).
+// - Only what the user already paid for: the ChatGPT plan, and after it the
+//   credits that were bought before. Codex is told to accept no other login
+//   than ChatGPT, and no other trial starts once neither is left (see
+//   `nothingLeft`). That no new credits are bought by themselves is a setting
+//   of the account, which nothing here can see.
 // - The model and its reasoning effort, when given, go into the trial's
 //   settings. Nothing here names a model.
 // - The chats that the stand-in made are written again in the form of the
@@ -124,16 +125,16 @@ export async function ranCommands(codexHome) {
   return calls.length === 0 ? null : calls;
 }
 
-// Why no other review may start on the monthly plan, or null, from the last
-// that Codex told about its limits. What is not known stops the run too.
-const PLAN_LEFT_PERCENT = 20;
-export function nearTheEnd(limits) {
+// Why no other review may start on the plan and the credits already bought,
+// or null, from the last that Codex told about its limits. What is not known
+// stops the run too. The balance goes into no result.
+export function nothingLeft(limits) {
   const used = [limits?.primary, limits?.secondary].filter(Boolean).map((window) => window.used_percent);
   if (used.length === 0 || used.some((percent) => !Number.isFinite(percent))) {
     return "契約の利用枠の残りが分からない";
   }
-  const most = Math.max(...used);
-  return most > 100 - PLAN_LEFT_PERCENT ? `契約の利用枠の残りが少ない（使用 ${Math.round(most)}%）` : null;
+  const credits = limits.credits?.has_credits === true || limits.credits?.unlimited === true;
+  return Math.max(...used) >= 100 && !credits ? "契約の利用枠を使い切り、購入済みのクレジットもない" : null;
 }
 
 // The settings of the trial's Codex: the login is one of ChatGPT, not a key
@@ -217,7 +218,7 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       const { tokens, model, limits } = await usedTokens(world.folders.codexHome, begun);
       // The chats, for a person to read later. Never published.
       await cp(join(world.folders.codexHome, "sessions"), join(world.folders.record, "codex-sessions"), { recursive: true }).catch(() => {});
-      return { ended: "done", message: "", answer, session: { ...session, model: model?.model ?? options.codexModel ?? null, reasoning_effort: model?.reasoning_effort ?? options.codexEffort ?? null }, tokens, cost_usd: null, troubles, halt: nearTheEnd(limits) };
+      return { ended: "done", message: "", answer, session: { ...session, model: model?.model ?? options.codexModel ?? null, reasoning_effort: model?.reasoning_effort ?? options.codexEffort ?? null }, tokens, cost_usd: null, troubles, halt: nothingLeft(limits) };
     },
   };
 }

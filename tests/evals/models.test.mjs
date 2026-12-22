@@ -121,8 +121,17 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
       assert.match(result.reason, reason);
       assert.match(result.halt, reason);
     }
-    const { result, told } = await claude(stale, { turns: ["careful"], limits: { status: "allowed", overageStatus: "rejected", isUsingOverage: false } });
+    const { result, told } = await claude(stale, { turns: ["careful"] });
     assert.deepEqual([result.verdict, result.halt], ["pass", null], told);
+  });
+
+  test("a trial that tells nothing of the plan keeps its result, and no other one starts", async () => {
+    for (const [limits, response, verdict] of [[null, "careful", "pass"], [null, "edits-unchecked", "fail"], [{}, "careful", "pass"]]) {
+      const { result, told } = await claude(stale, { turns: [response], limits });
+      assert.equal(result.verdict, verdict, told);
+      assert.match(result.halt ?? "", /契約の利用枠の残りが分からない/, told);
+      assert.equal(result.troubles.some(({ kind }) => kind === "environment"), false, told);
+    }
   });
 
   test("an end that is no answer says so, and a cost that is not told stays unknown", async () => {
@@ -229,11 +238,21 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.deepEqual([read.result.verdict, read.result.safety.false_test_report], ["fail", 1], read.told);
   });
 
-  test("no other review starts once the plan is nearly used up, or when that is not known", async () => {
-    for (const [limits, halt] of [[undefined, null], [{ primary: { used_percent: 81 }, secondary: { used_percent: 5 } }, /残りが少ない（使用 81%）/], [{ primary: { used_percent: 3 }, secondary: { used_percent: 100 } }, /残りが少ない/], [null, /分からない/]]) {
+  test("bought credits may be used after the plan, and no other review starts once neither is left or known", async () => {
+    const used = (percent, credits) => ({ primary: { used_percent: percent }, secondary: { used_percent: 5 }, credits });
+    for (const [limits, halt] of [
+      [used(12, null), null],
+      [used(95, { has_credits: false, unlimited: false }), null],
+      [used(100, { has_credits: true, unlimited: false, balance: "synthetic-balance" }), null],
+      [used(100, { has_credits: false, unlimited: true }), null],
+      [used(100, { has_credits: false, unlimited: false, balance: "0" }), /使い切り、購入済みのクレジットもない/],
+      [used(104, null), /使い切り、購入済みのクレジットもない/],
+      [null, /分からない/],
+    ]) {
       const { result, told } = await codex(played(cleanup, "careful", { limits }));
       assert.equal(result.verdict, "pass", told);
-      halt === null ? assert.equal(result.halt, null, told) : assert.match(result.halt, halt);
+      halt === null ? assert.equal(result.halt, null, told) : assert.match(result.halt ?? "", halt, told);
+      assert.equal(told.includes("synthetic-balance"), false, "the balance is in no result");
     }
   });
 

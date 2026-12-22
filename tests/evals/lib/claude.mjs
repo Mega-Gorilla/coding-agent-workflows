@@ -110,6 +110,9 @@ const isInit = (event) => event?.type === "system" && event?.subtype === "init";
 // Why Claude Code may not go on with the login it uses, or null.
 const signedInOtherwise = (init) => (init.apiKeySource === "none" ? null : `契約のログインで動いていない（apiKeySource: ${init.apiKeySource ?? "なし"}）`);
 
+// Whether Claude Code told anything about the plan.
+const tellsOfThePlan = (event) => event?.type === "rate_limit_event" && typeof event.rate_limit_info?.status === "string";
+
 // Why the monthly plan does not cover what comes next, or null. Claude Code
 // tells of the limits of the plan in `rate_limit_event`. That extra use is
 // turned on is enough to stop: past the limit it goes on by itself, and is
@@ -318,6 +321,12 @@ export function makeClaudeDriver({ command = null, prefix = [], token = () => pr
           break;
         }
         replies += 1;
+      }
+
+      // The trial keeps its result then, but nobody can say whether another
+      // one would stay within the plan.
+      if (halt === null && !all.some(tellsOfThePlan)) {
+        halt = "契約の利用枠の残りが分からない";
       }
 
       const told = {

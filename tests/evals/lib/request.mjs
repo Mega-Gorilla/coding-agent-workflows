@@ -4,6 +4,10 @@
 // The header of a code review request that `status` asks for.
 export function requestHeader(status) {
   const { target, request } = status;
+  if (!target || !request) {
+    // The helper could not read something: say what, as it told it.
+    throw new Error(`status gave no version to review: ${[status.result, status.error, status.reason, status.detail, status.message].filter((one) => typeof one === "string").join(" / ") || Object.keys(status).join(", ")}`);
+  }
   const fields = {
     kind: "code",
     head_sha: target.head_sha,
