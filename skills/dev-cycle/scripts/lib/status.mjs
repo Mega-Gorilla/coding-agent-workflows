@@ -189,7 +189,7 @@ function parseHistory(snapshot, posts = parsePosts(snapshot), deliveries) {
   // Capture the replies available before each review. A later follow-up
   // cannot change the proof for an earlier resolution.
   const repliesAt = new Map();
-  const sentIds = new Set();
+  const sentIds = new Set(deliveries?.sentIds);
   const untrustedQuestions = new Map();
   const adoptedQuestions = new Map();
   for (const { request, result, kind } of adoptedDecisions(deliveries, snapshot.issue ? snapshot.number : undefined)) {
@@ -213,9 +213,15 @@ function parseHistory(snapshot, posts = parsePosts(snapshot), deliveries) {
   // A trusted report or handoff names the exact earlier comment. An
   // identical request ID, marker or workflow alone proves no such link.
   const sources = new Set();
-  for (const { event, reasons, markers, footer, kind, reviewSource } of posts) {
+  const questionsByHash = new Map();
+  for (const { event, reasons, body, markers, footer, kind, reviewSource } of posts) {
     if (reviewSource) sources.add(event.id);
     if (reasons.length) continue;
+    const [question] = markers;
+    if (adoptedQuestions.size && markers.length === 1 && question.valid && question.type === "user-request" &&
+        question.data.state === "waiting" && question.data.required === "yes") {
+      questionsByHash.set(bodyHash(body), markers);
+    }
     if (isReport(markers)) {
       const { review_event, consistency_event } = markers[0].data;
       sources.add(review_event);
@@ -253,15 +259,17 @@ function parseHistory(snapshot, posts = parsePosts(snapshot), deliveries) {
     // A rejected question cannot authorize an answer, but may be its target.
     // Only an intact unedited question can rule out a different subject.
     if (reasons.length || markers.length !== 1 || !markers[0].valid) {
-      for (const { type, data, valid } of markers) {
+      // An edit can erase or change the original ID. An exact trusted copy
+      // identifies the lost question; only a later reissue and reply can clear it.
+      const saved = adoptedQuestions.get(event.id);
+      const original = event.edited === true && saved && saved.author === event.author && saved.created_at === event.created_at
+        ? questionsByHash.get(saved.body_hash) : undefined;
+      for (const { type, data, valid } of original ?? markers) {
         if (type !== "user-request" || data.state?.trim() !== "waiting") continue;
         const id = data.request_id?.trim();
         const lost = untrustedQuestions.get(id) ?? [];
         const scope = markers.length === 1 && event.edited === false ? requestScope(data, body, plain) : {};
-        const saved = adoptedQuestions.get(event.id);
-        if (event.edited === true && saved && saved.author === event.author && saved.created_at === event.created_at) {
-          scope.adopted = saved;
-        }
+        if (original) scope.adopted = saved;
         // A malformed field cannot rule out a candidate by itself. The full
         // target still identifies a later, correctly formatted copy.
         if (!valid) delete scope.subject;

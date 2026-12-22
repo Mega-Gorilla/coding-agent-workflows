@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { conditionStops } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
+import { readPullRequest } from "../../skills/dev-cycle/scripts/lib/read.mjs";
 import { collectIssueSnapshot, collectSnapshot } from "../../skills/dev-cycle/scripts/lib/snapshot.mjs";
 import { computeIssueStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { BASE, HEAD, MERGE_BASE, userRequest } from "./fixtures.mjs";
@@ -13,11 +14,11 @@ const note = (id) => ({ id, body: "メモ" });
 
 // GitHub with a fresh list for each page request. Different kinds of event
 // may share a numeric id. Only the list under test spans several pages.
-function github(path, list) {
+function github(path, list, author) {
   const routes = {
     "issues/7": { state: "open" },
     "issues/7/timeline": [],
-    "pulls/7": { state: "open", base: { ref: "main" }, head: { ref: "feature", sha: HEAD } },
+    "pulls/7": { state: "open", user: author, base: { ref: "main" }, head: { ref: "feature", sha: HEAD } },
     "branches/main": { commit: { sha: BASE } },
     [`compare/${BASE}...${HEAD}`]: { merge_base_commit: { sha: MERGE_BASE } },
     "pulls/7/files": [],
@@ -60,6 +61,32 @@ test("F41 a linked Issue needs no permission lookup for a known bot's question",
   for (const permission of [true, false, 403]) assert.deepEqual(await read("Bot", permission), empty);
   await assert.rejects(read("User", 403), { code: "github" });
   assert.deepEqual((await read("User", true)).stops.reasons, ["user_request_waiting"]);
+});
+
+test("F49 bot comments, reviews and inline replies cannot break PR permission checks", async () => {
+  const at = "2026-01-01T00:00:00Z";
+  async function read(path, type) {
+    const { gh } = github(path, () => type === undefined ? [] : [{
+      id: 1, body: userRequest("waiting"), user: { login: "someone", type }, created_at: at, submitted_at: at, updated_at: at,
+    }], { login: "author", type: "User" });
+    const { status, snapshot } = await readPullRequest(async (args) => {
+      if (args.at(-1).endsWith("/collaborators/someone/permission")) return { code: 1, stderr: "connection lost" };
+      if (args.at(-1).endsWith("/collaborators/author/permission")) {
+        return { code: 0, stdout: JSON.stringify({ user: { permissions: { push: true } } }) };
+      }
+      return gh(args);
+    }, target, { home: null });
+    assert.deepEqual(snapshot.permissions, { author: true });
+    assert.equal(snapshot.events.some((event) => event.author === "someone"), type === "Bot");
+    return [status.next, status.request.review_basis];
+  }
+  for (const path of [comments, reviews, inline]) {
+    const control = await read(path);
+    assert.equal(control[0], "review");
+    assert.deepEqual(await read(path, "Bot"), control);
+    await assert.rejects(read(path, "User"), { code: "github" });
+    await assert.rejects(read(path, null), { code: "github" });
+  }
 });
 
 for (const [name, collect, path, kind] of [

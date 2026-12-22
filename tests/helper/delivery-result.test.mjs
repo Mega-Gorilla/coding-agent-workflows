@@ -61,14 +61,30 @@ for (const outcome of ["posted", "stale", "failed"]) {
     const { responds_to } = (await status()).request;
     assert.equal(responds_to, `issue_comment:${reason.id}`);
     const freshFile = await request("code", { responds_to });
+    await answers("approved", { workflow_id: WF2 });
     const original = gh.posted[0];
+    // F47: a matching request, kind and head cannot explain a different verdict.
+    if (outcome !== "failed") {
+      const body = original.body;
+      for (const changed of [
+        body.replace("decision: approved", "decision: changes_requested").replace("finding_statuses: none", "finding_statuses: F1=open"),
+        body.replace(first.workflow_id, WF2),
+        body.replace("finding_statuses: none", "finding_statuses: F1=resolved"),
+      ]) {
+        assert.notEqual(changed, body);
+        original.body = changed;
+        const retry = await run(freshFile);
+        assert.deepEqual([retry.reason, (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length],
+          ["record_damaged", 1, 1]);
+      }
+      original.body = body;
+    }
     world.edited.add(original.node_id);
     assert.equal((await status()).pending_deliveries?.[0].reason, "post_not_verified");
     const held = await run(freshFile);
     assert.deepEqual([held.result, held.reason, held.stage], ["failed", "post_not_verified", "before_review"]);
 
     world.edited.delete(original.node_id);
-    await answers("approved", { workflow_id: WF2 });
     const fresh = await run(freshFile);
     assert.notEqual(fresh.request_id, first.request_id);
     assert.deepEqual([fresh.result, (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length],
@@ -109,8 +125,14 @@ for (const kind of ["code", "consistency"]) {
       };
       const posted = world.comments.pop();
       await held();
-      // F43: an unrelated, unedited comment cannot identify this delivery.
+      // F45: even the result alone has a PR number in its directory.
       const row = JSON.parse(saved);
+      for (const number of [8, undefined]) {
+        await writeFile(result, JSON.stringify({ ...row, target: { ...row.target, number } }));
+        const retry = await run(file, kind);
+        assert.deepEqual([retry.reason, ...await counts()], ["record_damaged", 1, 1]);
+      }
+      // F43: an unrelated, unedited comment cannot identify this delivery.
       row.comment.id = `issue_comment:${ordinary.id}`;
       await writeFile(result, JSON.stringify(row));
       assert.ok((await status()).state_reasons.includes("record_damaged"));

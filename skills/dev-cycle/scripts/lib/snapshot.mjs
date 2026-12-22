@@ -66,6 +66,18 @@ async function pushPermission(gh, repository, name) {
   }
 }
 
+// Known bot posts remain visible for delivery checks and diagnostics, but
+// never supply a decision. Pull request authors are checked independently.
+async function collectPermissions(gh, repository, events, pullAuthors) {
+  const candidates = events.filter((item) => item.author_type !== "Bot");
+  const logins = new Set([...candidates.map((item) => item.author), ...pullAuthors].filter(Boolean));
+  const permissions = {};
+  for (const name of logins) {
+    permissions[name] = await pushPermission(gh, repository, name);
+  }
+  return { permissions, candidates };
+}
+
 export async function collectIssueKind(gh, { owner, repo, number }) {
   const issue = await api(gh, `repos/${owner}/${repo}/issues/${number}`);
   return { is_pull_request: Boolean(issue.pull_request), url: issue.html_url ?? null, state: issue.state ?? null };
@@ -169,14 +181,7 @@ export async function collectIssueSnapshot(gh, { owner, repo, number }, { includ
     });
   }
 
-  const permissions = {};
-  // A known bot's comments can never supply a decision or change the Issue
-  // version. Keep the events for diagnostics without depending on its push access.
-  const candidates = events.filter((item) => item.author_type !== "Bot");
-  const logins = new Set([...candidates.map((item) => item.author), ...mentions.map((item) => item.pull?.author)].filter(Boolean));
-  for (const name of logins) {
-    permissions[name] = await pushPermission(gh, repository, name);
-  }
+  const { permissions, candidates } = await collectPermissions(gh, repository, events, mentions.map((item) => item.pull?.author));
   // Whether the author of a record can push decides whether the record
   // counts, and with it the state and the version. When that cannot be
   // checked, neither is known: a request to the user would drop out, and a
@@ -305,14 +310,7 @@ export async function collectSnapshot(gh, { owner, repo, number }) {
   const inline = await eventList(gh, `repos/${repository}/pulls/${number}/comments`, "review_comment");
   const events = [...comments.events, ...reviews.events, ...inline.events];
 
-  const permissions = {};
-  const logins = new Set(events.map((item) => item.author).filter(Boolean));
-  if (pr.author) {
-    logins.add(pr.author);
-  }
-  for (const name of logins) {
-    permissions[name] = await pushPermission(gh, repository, name);
-  }
+  const { permissions } = await collectPermissions(gh, repository, events, [pr.author]);
 
   const editSource = await markEdits(gh, events);
   const closing = await collectClosing(gh, { owner, repo, number }, pull);

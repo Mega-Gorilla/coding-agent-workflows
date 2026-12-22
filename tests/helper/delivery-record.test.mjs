@@ -445,6 +445,12 @@ for (const withIssue of [false, true]) {
       }
       await damaged({ result: undefined }, "result");
       await damaged({ reason: undefined }, "reason");
+      // F45: the folder and request identify our result, not another repository's.
+      const { target } = first;
+      await writeFile(log, JSON.stringify({ ...first, target: { ...target, repository: "example/other", number: 8 } }));
+      const other = await read();
+      assert.equal(other.record_errors ?? other.pending_deliveries, undefined);
+      for (const number of [8, undefined]) await damaged({ target: { ...target, number } });
       // F39: keep the same kind and attempt. Only the claimed cancellation conflicts.
       await writeFile(path, JSON.stringify({ ...JSON.parse(original), not_sent: true }));
       for (const reason of failures) await damaged({ reason });
@@ -522,8 +528,31 @@ test("unrelated legacy and damaged records survive a review, status and scratch 
   });
 });
 
-test("the POST response alone is an acknowledgement, not a read back", async () => {
-  await lab(async ({ home, answers, request, run, gh }) => {
+test("F46 the helper's own bot delivery prevents replay, without conferring approval", async () => {
+  await lab(async ({ home, world, answers, request, run, status, calls, gh }) => {
+    await answers();
+    const file = await request();
+    world.onPost = () => { gh.posted.at(-1).user = { login: "helper[bot]", type: "Bot" }; };
+    const first = await run(file);
+    world.onPost = null;
+    assert.equal(first.reason, "post_not_verified");
+    matches((await receipt(home, first)).posted, gh.posted[0]);
+    const held = async (reason) => {
+      assert.equal((await status()).review.latest, null);
+      const retry = await run(file);
+      assert.deepEqual([retry.reason, (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length],
+        [reason, 1, 1]);
+    };
+    await held("review_basis_changed");
+    await rename(folder(home, first.request_id), join(home, "original-receipt"));
+    await held("post_not_verified");
+    await rename(latestPath(home, first.target, "code"), join(home, "original-latest"));
+    await held("review_basis_changed");
+  });
+});
+
+test("F48 the POST response alone is an acknowledgement, not a read back", async () => {
+  await lab(async ({ home, answers, request, run, gh, world, status, calls }) => {
     await answers();
     const through = (...args) => gh.posted.length ? { code: 1, stdout: "", stderr: "gh: Server Error (HTTP 502)" } : gh(...args);
     const result = await run(await request(), "code", { through });
@@ -531,6 +560,16 @@ test("the POST response alone is an acknowledgement, not a read back", async () 
     const saved = await receipt(home, result);
     assert.deepEqual([saved.stage, saved.posted_comment_id], ["acknowledged", event(gh.posted[0])]);
     assert.ok(!saved.posted);
+    world.comments.pop();
+    const next = await request("code", { responds_to: event(world.comment("Try again.")) });
+    assert.equal((await status()).record_errors, undefined);
+    for (const reason of ["post_failed", "post_not_verified"]) {
+      await writeFile(join(result.log, "result.json"), JSON.stringify({ ...result, reason, comment: undefined }));
+      const retry = await run(next);
+      assert.notEqual(retry.request_id, result.request_id);
+      assert.deepEqual([retry.reason, (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length],
+        ["record_damaged", 1, 1]);
+    }
   });
 });
 

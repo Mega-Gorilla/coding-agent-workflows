@@ -21,6 +21,7 @@ async function previousReceipts(h) {
     const row = JSON.parse(await readFile(path, "utf8"));
     row.version = 1;
     delete row.checked_hash;
+    delete row.pending;
     delete row.references_used.find((ref) => ref.role === "user_result").required_kind;
     await writeFile(path, JSON.stringify(row));
   }

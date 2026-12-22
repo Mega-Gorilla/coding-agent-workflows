@@ -3,7 +3,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { approvesOrResolves } from "./markers.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { approvesOrResolves, parseStatusList } from "./markers.mjs";
 import { KINDS } from "./request.mjs";
 
 export const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
@@ -29,7 +30,10 @@ function receiptProblem({ checked_hash, ...row }, id, file) {
   if (!["code", "consistency"].includes(row.kind)) return "kind";
   if (![1, RECORD_VERSION].includes(row.version)) return "version";
   if (!["attempted", "acknowledged", "read_back"].includes(row.stage)) return "stage";
+  if (row.stage === "attempted" && row.posted_comment_id !== undefined) return "posted_comment_id";
   if (row.stage !== "attempted" && !commentNumber(row.posted_comment_id)) return "posted_comment_id";
+  if (row.stage !== "read_back" && row.posted !== undefined) return "stage";
+  if ((row.stage !== "read_back" || row.version === 1) && row.pending !== undefined) return "pending";
   if (row.not_sent !== undefined && (row.stage !== "attempted" || row.not_sent !== true)) return "not_sent";
   if (!sha(row.head_sha) || !sha(row.kind === "code" ? row.merge_base_sha : row.base_sha)) return "target";
   if (typeof row.workflow_id !== "string" || !row.workflow_id) return "workflow_id";
@@ -56,7 +60,7 @@ function receiptProblem({ checked_hash, ...row }, id, file) {
   }
   if (row.stage === "read_back") {
     if (row.posted?.id !== row.posted_comment_id || row.posted.body_hash !== row.body_hash) return "posted";
-    if (row.version === 1) return null;
+    if (row.version === 1) return checked_hash === undefined ? null : "checked_hash";
     if (typeof row.pending !== "boolean") return "pending";
     if (!row.pending && checked_hash !== digest(JSON.stringify(row))) return "checked_hash";
   }
@@ -151,19 +155,24 @@ async function findEarlierReferences(home, snapshot, errors, known) {
       if (error.code !== "ENOENT" && ids.length === 1) errors.push({ file, kind, request_id: ids[0], field: "JSON" });
       continue;
     }
-    const scoped = Number.isInteger(row?.target?.number) && typeof row.target.repository === "string";
-    if (!scoped) {
+    if (typeof row?.target?.repository !== "string") {
       if (known.has(row?.request_id)) errors.push({ file, kind, request_id: row.request_id, field: "target" });
       continue;
     }
-    if (row.target.number !== snapshot.number || row.target.repository.toLowerCase() !== snapshot.repository.toLowerCase()) continue;
+    if (row.target.repository.toLowerCase() !== snapshot.repository.toLowerCase()) continue;
+    // The directory names this PR. Require the full matching request ID
+    // before attributing a different or missing result number to it.
+    const validId = typeof row.request_id === "string" && /^[a-f0-9]{32}$/.test(row.request_id) && row.request_id.startsWith(prefix);
+    if (row.target.number !== snapshot.number && !validId) continue;
     const evidence = sendEvidence(row);
     if (!evidence) continue;
-    const validId = typeof row.request_id === "string" && /^[a-f0-9]{32}$/.test(row.request_id) && row.request_id.startsWith(prefix);
-    const ref = { kind, request_id: validId ? row.request_id : null, head_sha: row.target.head_sha, attempt_id: row.delivery_record?.attempt_id, file };
+    const { workflow_id, decision, findings } = row;
+    const ref = { kind, request_id: validId ? row.request_id : null, head_sha: row.target.head_sha, base_sha: row.target.base_sha,
+      attempt_id: row.delivery_record?.attempt_id, file, workflow_id, decision, findings };
     const needsAttempt = evidence.stage === "attempted" || row.delivery_record;
     let field;
-    if (row.schema !== "coding-agent-bridge/review:v1" || row.kind !== kind) field = "schema/kind";
+    if (row.target.number !== snapshot.number) field = "target";
+    else if (row.schema !== "coding-agent-bridge/review:v1" || row.kind !== kind) field = "schema/kind";
     else if (!validId) field = "request_id";
     else if (evidence.error) field = evidence.error;
     else if (needsAttempt && !attemptId(ref.attempt_id)) field = "attempt_id";
@@ -188,11 +197,10 @@ function lost(snapshot, row) {
 // Each read, including the last one before POST, has already checked the
 // receipts and run results together. An unreadable file without a kind
 // can still be attributed to this exact request by its directory.
-export function lostDelivery({ snapshot, deliveries }, kind, id) {
+export function lostDelivery({ deliveries }, kind, id) {
   const rows = deliveries.rows.get(id) ?? [];
   return deliveries.pending.find((item) => item.kind === kind) ??
-    rows.find((row) => row.unreadable || (row.kind === kind && row.stage === "attempted" && row.not_sent !== true)) ??
-    rows.find((row) => row.kind === kind && lost(snapshot, row));
+    rows.find((row) => row.unreadable || (row.kind === kind && row.stage === "attempted" && row.not_sent !== true));
 }
 
 // Before POST, displace earlier evidence with the new review's proof
@@ -256,6 +264,9 @@ export async function deliveryHistory(home, snapshot, posts) {
     history.set(kind, { id, attempt });
   }
   const copies = new Map();
+  // Local acknowledgements and send results reserve a request even when
+  // the publishing account cannot supply a verdict.
+  const sentIds = new Set();
   const rows = new Map();
   const otherTargets = new Set();
   for (const id of await readdir(join(home, "logs", "records")).catch(() => [])) {
@@ -280,8 +291,8 @@ export async function deliveryHistory(home, snapshot, posts) {
     const group = rows.get(ref.request_id) ?? [];
     const saved = ref.attempt_id && group.find((row) => row.attempt_id === ref.attempt_id && !row.unreadable);
     if (saved && (saved.kind !== ref.kind || saved.head_sha !== ref.head_sha ||
-        (saved.not_sent && !ref.not_sent) || (ref.not_sent && saved.posted_comment_id) ||
-        (saved.posted_comment_id && ref.posted_comment_id && saved.posted_comment_id !== (ref.copy || ref.posted_comment_id)))) {
+        (saved.not_sent && !ref.not_sent) ||
+        (saved.posted_comment_id && saved.posted_comment_id !== (ref.copy || ref.posted_comment_id)))) {
       errors.push({ file: "records/" + ref.request_id + "/" + ref.attempt_id + ".json", kind: ref.kind,
         request_id: ref.request_id, attempt_id: ref.attempt_id, field: "result.json mismatch" });
     }
@@ -302,12 +313,15 @@ export async function deliveryHistory(home, snapshot, posts) {
     // Old results without a head can reserve a request, never confirm a send.
     const marker = post?.markers[0];
     const matches = post?.markers.length === 1 && marker.valid && marker.type === KINDS[ref.kind].record &&
-      post.footer.id === ref.request_id && (!ref.head_sha || marker.data.head_sha === ref.head_sha);
+      post.footer.id === ref.request_id && ["head_sha", "base_sha", "workflow_id", "decision"].every(
+        (field) => ref[field] === undefined || ref[field] === marker.data[field]) &&
+      (ref.findings === undefined || isDeepStrictEqual(ref.findings, parseStatusList(marker.data.finding_statuses)));
     if (post?.event.edited === false && !matches) {
       errors.push({ file: ref.file, kind: ref.kind, request_id: ref.request_id, attempt_id: ref.attempt_id ?? null,
         field: "comment.id" });
       continue;
     }
+    sentIds.add(ref.request_id);
     remember(ref.posted_comment_id, true);
     if (ref.copy && matches && post.kind === ref.kind) copies.set(ref.copy, ref);
     // Revocation invalidates a verdict, not the identity of an unedited POST.
@@ -337,6 +351,7 @@ export async function deliveryHistory(home, snapshot, posts) {
       }
       const scan = history.get(row.kind);
       if (!scan) continue;
+      if (commentNumber(row.posted_comment_id)) sentIds.add(id);
       remember(row.posted_comment_id, true);
       if (Array.isArray(row.references_used)) for (const ref of row.references_used) remember(ref?.id);
       if (row.stage && scan.id === id && scan.attempt === row.attempt_id) scan.indexed = row;
@@ -355,7 +370,7 @@ export async function deliveryHistory(home, snapshot, posts) {
     else if (latest && lost(snapshot, latest)) missing.set(kind, latest);
     else if (indexed && !duplicate(indexed) && lost(snapshot, indexed)) missing.set(kind, indexed);
   }
-  return { missing, pending, superseded, copies, rows, errors };
+  return { missing, pending, superseded, copies, rows, errors, sentIds };
 }
 
 function intact(snapshot, event, ref) {

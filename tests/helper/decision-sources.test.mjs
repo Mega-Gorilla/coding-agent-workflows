@@ -46,6 +46,15 @@ for (const where of ["pr", "linked pr"]) {
     assert.equal(intact.next, "user");
     assert.equal(intact.record_errors, undefined);
     assert.ok(intact.blocked_targets.some((target) => target.events.includes(b.id)));
+    // F44: a read-back cannot turn into an acknowledgement or a pending v1 check.
+    for (const change of [{ stage: "acknowledged" }, { pending: true }]) {
+      await writeFile(path, JSON.stringify({ ...receipt, ...change }));
+      const state = await h.read();
+      assert.ok(state.state_reasons.includes("record_damaged"));
+      assert.equal(state.next, "user");
+      assert.equal(state.ready_if_consistency_is_skipped, false);
+      assert.deepEqual(state.final_reports.current, []);
+    }
     const changed = (fields) => refs.map((r) => r === result ? { ...r, ...fields } : r);
     for (const references_used of [
       undefined, refs.filter((r) => r.role !== "user_request"), changed({ request_event: undefined }),
@@ -189,12 +198,15 @@ for (const where of ["pr", "linked pr", "issue"]) {
     conflict.edited = true;
     assert.equal((await h.read()).next, "user");
     side.comments.splice(side.comments.indexOf(conflict), 1);
-    side.comments.splice(side.comments.indexOf(copy), 0, unadopted);
-    assert.deepEqual((await h.read()).blocked_targets[0].events, [unadopted.id]);
-    side.comments.splice(side.comments.indexOf(unadopted), 1);
-    for (const body of [ask.body, original]) {
+    for (const body of [ask.body, "Marker removed", original.replace(/request_id: .+/, "request_id: " + WF2), original]) {
       ask.body = body;
+      side.comments.splice(side.comments.indexOf(copy), 0, unadopted);
+      assert.deepEqual((await h.read()).blocked_targets[0].events, [unadopted.id]);
+      side.comments.splice(side.comments.indexOf(unadopted), 1);
       assert.equal((await h.read(join(h.home, "empty"))).next, "user");
+      ask.author = "reviewer";
+      assert.equal((await h.read()).next, "user");
+      ask.author = "maintainer";
       const resumed = await h.read();
       assert.equal(resumed.next, "review");
       if (side === h) assert.deepEqual([resumed.user_requests[0].request_event, resumed.user_requests[0].result_event], [copy.id, c.id]);
