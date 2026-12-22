@@ -135,13 +135,13 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
     }
   };
   let diff = await compare(mergeBase, headSha);
-  // Only what cannot be read may be an image: a change that is text in the
-  // diff stays there, whatever the rest of its file holds.
+  // A change of the content that is text in the diff stays there, whatever the
+  // rest of its file holds, so it is not asked whether that is an image.
   const candidates = diff.changes.filter((change) => mayBeImage(change) && (diff.notText.includes(change) || sameContent(change)));
   const contents = understood(await readBlobs((args, options) => must("diff_failed", args, options), candidates));
   const allImages = candidates.filter((change) => isImage(change, contents));
   // One that only has a new name needs no record: Git shows the names.
-  let images = allImages.filter(({ status, before, after }) => status !== "R" || before.blob !== after.blob || before.mode !== after.mode);
+  let images = allImages.filter((change) => !sameContent(change) || change.before.mode !== change.after.mode);
   const isOther = (change) => !images.includes(change);
   rejectNotText(diff.notText.filter(isOther));
   // A tree with the files of a commit but for one side of the images. It is

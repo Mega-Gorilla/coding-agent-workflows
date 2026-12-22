@@ -253,12 +253,12 @@ test("a change that could be read before is still shown when the file has a NUL 
 test("no line is lost when Git pairs renamed files in another way without the images", async () => {
   await changes(async ({ prepare, stopped }) => {
     const common = Array.from({ length: 40 }, (_, at) => `const value${at} = ${at};\n`).join("");
-    const file = (head, tail) => bytes(`// ${head} 1\n// ${head} 2\n// ${head} 3\n`, common, tail);
+    const file = (head, middle, tail) => bytes(`// ${head} 1\n// ${head} 2\n// ${head} 3\n`, middle, tail);
     // While there is another `a.gif`, Git goes by the first lines, and once
     // the image is out of the way by the name.
-    const scene = (tail) => [
-      { "docs/a.gif": gif("gone"), "old/a.gif": file("one", "// end\n"), "old/source.js": file("two", tail) },
-      { "new/a.gif": file("two", "// end\n"), "new/main.js": file("one", tail) },
+    const scene = (tail, middle = common) => [
+      { "docs/a.gif": gif("gone"), "old/a.gif": file("one", middle, "// end\n"), "old/source.js": file("two", middle, tail) },
+      { "new/a.gif": file("two", middle, "// end\n"), "new/main.js": file("one", middle, tail) },
     ];
     const { images, text } = await prepare(...scene("startJob();\n"));
     assert.deepEqual(images.map(({ change, path }) => [change, path]), [["deleted", "docs/a.gif"]]);
@@ -273,6 +273,9 @@ test("no line is lost when Git pairs renamed files in another way without the im
     for (const tail of [cp932(0xa0), "startJob(); // \0\n"]) {
       assert.equal(await stopped(...scene(tail)), `${NOT_TEXT}"new/a.gif", "new/main.js"`);
     }
+    // What is far from the change of a renamed file is first in the diff when
+    // it is made without renames, and is not let through there either.
+    assert.equal(await stopped(...scene("startJob();\n", `${common}// \0\n${common}`)), `${NOT_TEXT}"new/a.gif", "new/main.js", "old/a.gif", "old/source.js"`);
   });
 });
 

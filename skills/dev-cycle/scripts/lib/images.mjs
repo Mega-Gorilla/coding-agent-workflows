@@ -2,12 +2,13 @@
 // in place of their content.
 //
 // A code review reads the whole diff as text, and an image cannot be read so.
-// Only a change that cannot be read there, and is surely one of an image, is
-// taken out of the text: a regular file that is not text, and whose name and
-// first bytes both say the same format, on every side there is. What Git or
-// `.gitattributes` calls binary is not asked, because the pull request decides
-// that, and could hide code with it. A file that is not text for another
-// reason, such as source in another encoding, still stops the review.
+// Only a change that is surely one of an image is taken out of the text: a
+// regular file that is not text, and whose name and first bytes both say the
+// same format, on every side there is. A change of the content that can be read
+// in the diff stays there. What Git or `.gitattributes` calls binary is not
+// asked, because the pull request decides that, and could hide code with it. A
+// file that is not text for another reason, such as source in another encoding,
+// still stops the review.
 
 import { isUtf8 } from "node:buffer";
 
