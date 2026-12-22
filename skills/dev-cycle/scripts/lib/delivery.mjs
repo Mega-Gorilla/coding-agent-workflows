@@ -115,6 +115,11 @@ function sendEvidence({ result, reason, stage, delivery_record, comment, superse
   const uncertain = result === "failed" && (reason === "post_failed" || reason === "post_not_verified");
   if (!delivery_record && !comment && stage !== "after_post" && result !== "posted" && result !== "duplicate" &&
       (!uncertain || (before && reason === "post_not_verified"))) return null;
+  // A pre-POST observation identifies someone else's answer, never our attempt.
+  if (result === "stale" && reason === "review_basis_changed" && stage === "after_review" &&
+      !delivery_record && !superseded_comment) {
+    return commentNumber(id) ? { posted_comment_id: id } : { error: "comment.id" };
+  }
   if (before) return { error: "stage" };
   if (!["posted", "duplicate", "failed", "cancelled", "stale"].includes(result)) return { error: "result" };
   if (reason !== undefined && result !== "failed" && result !== "stale") return { error: "reason" };

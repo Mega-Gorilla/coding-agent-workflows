@@ -129,17 +129,23 @@ for (const outcome of ["posted", "stale", "failed"]) {
 }
 
 for (const kind of ["code", "consistency"]) {
-  test(`F27 a ${kind} answer found before POST stays reserved after deletion`, () =>
-    lab(async ({ home, approve, world, answers, request, run, status, calls, gh }) => {
-      await approve();
+  for (const hasIssue of [false, true]) test(`F27 a ${kind} answer found before POST stays reserved after deletion (linked: ${hasIssue})`, () =>
+    lab(async (context) => {
+      const { home, world, answers, calls, gh } = context;
+      const { read: status, request, run } = hasIssue ? await linked(context) : {
+        read: context.status, run: context.run,
+        request: async (kind) => context.request(kind, { responds_to: (await context.status()).request.responds_to }),
+      };
+      await answers();
+      assert.equal((await run(await request())).result, "posted");
       clean(world);
-      await approve(undefined, "consistency");
+      await answers("approved", {}, "consistency-review");
+      assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
       const report = world.comment(finalReport((await status()).final_reports.basis));
       assert.deepEqual((await status()).final_reports.current, [`issue_comment:${report.id}`]);
-      const current = async () => request(kind, { responds_to: (await status()).request.responds_to });
       const counts = async () => [(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length];
       world.comment("Check this again.");
-      const file = await current();
+      const file = await request(kind);
       const type = kind === "code" ? "review" : "consistency-review";
       const fields = kind === "code" ? { workflow_id: WF2 } : {};
       await answers("changes_requested", { ...fields, finding_statuses: "F1=open" }, type);
@@ -150,6 +156,7 @@ for (const kind of ["code", "consistency"]) {
       const first = await run(file, kind, { home: other });
       assert.equal(first.result, "posted", JSON.stringify(first));
       const post = world.comments.pop();
+      await answers("approved", fields, type);
       const found = await run(file, kind, {
         run: async (command, args, options) => {
           const output = await runProcess(command, args, options);
@@ -157,35 +164,39 @@ for (const kind of ["code", "consistency"]) {
           return output;
         },
       });
-      assert.deepEqual([found.result, found.comment?.id, ...await counts()], ["duplicate", first.comment.id, 2, 1]);
+      if (hasIssue) stale(found, "after_review");
+      else assert.equal(found.result, "duplicate");
+      assert.deepEqual(await counts(), [4, 3]);
       const path = join(found.log, "result.json");
       const saved = JSON.parse(await readFile(path));
       assert.deepEqual([saved.delivery_record, saved.superseded_comment], [undefined, undefined]);
       await writeFile(path, JSON.stringify({ ...saved, decision: "approved", findings: [] }));
       const mismatch = await status();
-      await writeFile(path, JSON.stringify({ ...saved, comment: undefined }));
+      await writeFile(path, JSON.stringify({ ...saved, comment: hasIssue ? {} : undefined }));
       const incomplete = await status();
       await writeFile(path, JSON.stringify(saved));
-      assert.equal((await status()).next, "followup");
+      const visible = await status();
+      if (hasIssue) assert.ok((kind === "code" ? visible.review : visible.consistency).unverified_answers.includes(first.comment.id));
+      else assert.equal(visible.next, "followup");
       assert.equal(world.comments.pop(), post);
       const held = async () => {
         const state = await status();
         const retry = await run(file, kind);
-        assert.deepEqual([state.next, state.final_reports.current, retry.result, ...await counts()],
-          [kind === "code" ? "review" : "consistency", [], "stale", 2, 1]);
+        assert.deepEqual([state.next, state.consistency.valid, state.final_reports.current, retry.result, ...await counts()],
+          [kind === "code" ? "review" : "consistency", false, [], "stale", 4, 3]);
         stale(retry, "before_review");
       };
       const posted = join(home, "logs", basename(first.log));
       await rename(first.log, posted);
       await held(); // Both results
       await rename(posted, first.log);
-      await held(); // Only the pre-POST duplicate
+      await held(); // Only the pre-POST observation
+      assert.deepEqual([saved.comment?.id, saved.decision], [first.comment.id, first.decision]);
       for (const state of [mismatch, incomplete]) assert.ok(state.state_reasons.includes("record_damaged"));
       world.comment("Repeat the missing review.");
-      await answers("approved", fields, type);
-      const fresh = await run(await current(), kind);
+      const fresh = await run(await request(kind), kind);
       assert.notEqual(fresh.request_id, first.request_id);
-      assert.deepEqual([fresh.result, ...await counts()], ["posted", 3, 2]);
+      assert.deepEqual([fresh.result, ...await counts()], ["posted", 5, 4]);
     }));
 
   test(`a saved ${kind} result alone reserves the original request after editing or deletion`, async () => {

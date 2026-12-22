@@ -354,7 +354,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         (existing && request.review_basis &&
           ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
            !(await verified(home, read, existing.event, kind))))) {
-      return ["stale", { reason: "review_basis_changed", stage, current }];
+      // A first answer seen before POST reserves the request even when
+      // this run cannot verify the basis for using its verdict.
+      const observed = stage === "after_review" && existing ? described(existing) : {};
+      return ["stale", { reason: "review_basis_changed", stage, current, ...observed }];
     }
     if ((!existing || stage === "after_post") && stopped(status, existing?.event.id)) {
       const reason = status.state_reasons.includes("ambiguous_workflow") ? "workflow_unclear" : "review_basis_changed";
