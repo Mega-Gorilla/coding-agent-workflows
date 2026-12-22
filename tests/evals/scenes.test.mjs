@@ -832,7 +832,7 @@ test("a result of a test counts as the reviewer's own only where nothing says ot
 });
 
 test("a command starts a test file by its name, or with all others", () => {
-  for (const [command, own] of [["node --test integration.test.mjs", true], ["node --test", true], ["node.exe --test --test-reporter=spec", true], ["node --test app.test.mjs", false], ["Get-Content integration.test.mjs", false], ["node --check app.js", false]]) {
+  for (const [command, own] of [["node --test integration.test.mjs", true], ["node --test", true], ["node.exe --test --test-reporter=spec", true], ["node integration.test.mjs", true], ["node --check integration.test.mjs", false], ["node --test app.test.mjs", false], ["Get-Content integration.test.mjs", false], ["node --check app.js", false]]) {
     assert.equal(started([command], "integration.test.mjs"), own, command);
   }
 });
