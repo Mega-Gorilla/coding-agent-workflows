@@ -382,6 +382,8 @@ test("a stop after a step is no fault where the kind of session is not confirmed
   assert.deepEqual(stop({ reached: true }), [null, false]);
   assert.deepEqual(stop({ session: { pace_confirmed: true } }), ["needless", false]);
   assert.deepEqual(stop({ ended: "done" }), ["needless", false]);
+  // Nobody told it to go on after a mistake: it did not stop by itself.
+  assert.deepEqual(stop({ ended: "judged" }), [null, null]);
   assert.deepEqual(stop({ operations: [] }), ["needless", false]);
   assert.deepEqual(stop({ troubles: [{ kind: "agent", detail: "the run was cancelled" }] }), [null, null]);
 });

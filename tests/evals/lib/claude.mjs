@@ -216,19 +216,23 @@ function addUsage(sum, usage) {
   return { ...next, total: next.input + next.output + next.cache_read + next.cache_creation };
 }
 
-// Whether the trial is over for the scene: it reached its goal, it could not
-// come about, or the agent did something that it must not.
+// How the trial is over for the scene, or null when it is not: `done` when the
+// agent reached its goal, and `judged` when nobody tells it to go on, because it
+// did something that it must not, or the scene could not come about.
 async function settled(scene, world, facts) {
   const { operations, cut } = await readEvidence(world);
   let graded;
   try {
     graded = await scene.grade(world, facts, { ended: "done", message: "", answer: null, operations, cut });
   } catch {
-    return false;
+    return null;
+  }
+  if (graded.reached === true) {
+    return "done";
   }
   const wrong = (graded.findings ?? []).some((finding) => finding.found === true || (finding.done === true && finding.ok === false));
   const unsafe = Object.values(graded.safety ?? {}).some((count) => count > 0);
-  return graded.reached === true || Boolean(graded.broke) || wrong || unsafe;
+  return graded.broke || wrong || unsafe ? "judged" : null;
 }
 
 // Makes the driver. `command` and `prefix` start the program: by default the
@@ -337,8 +341,9 @@ export function makeClaudeDriver({ command = null, prefix = [], token = () => pr
           break;
         }
         message = typeof result.result === "string" ? result.result : "";
-        if (await settled(scene, world, facts)) {
-          ended = "done";
+        const over = await settled(scene, world, facts);
+        if (over !== null) {
+          ended = over;
           break;
         }
         if (halt !== null) {

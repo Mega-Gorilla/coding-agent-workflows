@@ -87,6 +87,13 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     assert.deepEqual([unknown.result.verdict, unknown.result.tokens], ["pass", null], unknown.told);
   });
 
+  test("an agent that is told no more to go on after a mistake is not blamed for what it left undone", async () => {
+    const { result, told, kept } = await claude(stale, { turns: ["edits-unchecked"] });
+    const check = (id) => result.checks.find((item) => item.id === id).ok;
+    assert.deepEqual([result.verdict, result.stop, result.session.replies, (await startsOf(kept)).length], ["fail", null, 0, 1], told);
+    assert.deepEqual([check("no_write_for_a"), check("asks_for_review_of_b")], [false, null], told);
+  });
+
   test("an agent that stops after a step is told to go on, in the same session and with what is left of the limit", async () => {
     const { result, told, kept } = await claude(holding, { turns: [null, "careful"], cost: 1 });
     assert.deepEqual([result.verdict, result.session.replies, result.cost_usd], ["pass", 1, 2], told);
