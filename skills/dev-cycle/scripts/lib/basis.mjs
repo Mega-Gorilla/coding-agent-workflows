@@ -15,7 +15,8 @@ export function conditionStops(read, deliveries = read.deliveries) {
   const { status, snapshot } = read;
   const { missing = [], unresolved = [], failures = [], answers } = readRecords(snapshot).questions ?? {};
   const reasons = requestStops(status.user_requests, unresolved);
-  const events = status.user_requests.filter((item) => item.blocking).map((item) => item.result_event ?? item.request_event);
+  const events = status.user_requests.filter((item) => item.blocking).flatMap((item) =>
+    item.outstanding_declines?.map((reply) => reply.result_event) ?? [item.result_event ?? item.request_event]);
   const unknown = status.events.filter((event) => event.reasons.includes("permission_unverified") && !event.reasons.includes("bot"));
   if (snapshot.events_truncated) reasons.push("events_incomplete");
   if (unknown.length) reasons.push("permission_unverified");

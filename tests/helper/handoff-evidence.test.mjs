@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { checkRequest, cleanup, consistency, finalReport, followup, HEAD, review, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
-import { clean } from "./linked-lab.mjs";
+import { clean, linked as linkIssue } from "./linked-lab.mjs";
 import { history } from "./review-history.mjs";
 import { lab } from "./review-lab.mjs";
 
@@ -13,37 +13,9 @@ const source = (id, event) => ({ id, event: event.id, workflow_id: WF });
 const view = (s) => [s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated];
 const held = (s, report, next = "review") => assert.deepEqual(view(s), [next, false, [], [report]]);
 
-async function previousReceipts(h) {
-  const root = join(h.home, "logs", "records");
-  for (const request of await readdir(root)) {
-    const dir = join(root, request);
-    const path = join(dir, (await readdir(dir))[0]);
-    const row = JSON.parse(await readFile(path, "utf8"));
-    row.version = 1;
-    delete row.checked_hash;
-    delete row.pending;
-    delete row.references_used.find((ref) => ref.role === "user_result").required_kind;
-    await writeFile(path, JSON.stringify(row));
-  }
-}
-
-test("F22 a missing kind in older receipts cannot make an operation count as a decision", async (t) => {
-  const h = await history(t);
-  const ask = h.add(userRequest("waiting"));
-  const result = h.add(userResult("decision"));
-  const id = await report(h);
-  await previousReceipts(h);
-  h.comments.splice(0, 2);
-  h.add(ask.body);
-  h.add(userResult("operation"));
-  held(await h.read(), id, "user");
-  h.add(result.body);
-  held(await h.read(), id);
-});
-
 for (const linked of [false, true]) {
   for (const withdrawal of [false, true]) {
-    test(`F26 a legacy measurement cannot replace a lost ${withdrawal ? "withdrawal" : "untyped answer"} (linked: ${linked})`, async (t) => {
+    test(`F26 a measurement cannot replace a lost ${withdrawal ? "withdrawal" : "untyped answer"} (linked: ${linked})`, async (t) => {
       const h = await history(t, linked);
       if (withdrawal) {
         h.add(checkRequest("V1=not_checked,V2=not_checked"), "reviewer");
@@ -53,7 +25,6 @@ for (const linked of [false, true]) {
         ? userResult("verification", { checks: "V1=not_checked,V2=not_checked", state: "withdrawn" })
         : userRequest("answered"), "reviewer");
       const id = await report(h);
-      await previousReceipts(h);
       h.permissions.reviewer = false;
       const state = await h.read();
       held(state, id, "user");
@@ -71,9 +42,6 @@ for (const linked of [false, true]) {
     h.add(userResult("decision", { required: "no" }));
     const id = await report(h);
     h.comments.splice(1, 1);
-    held(await h.read(), id);
-    await previousReceipts(h);
-    // The original, still authenticated question itself establishes optionality.
     held(await h.read(), id);
   });
 }
@@ -157,6 +125,56 @@ async function report({ add, post, read }, findings = "none", outdated = []) {
   const id = add(finalReport((await read()).final_reports.basis)).id;
   assert.deepEqual(view(await read()), ["final_confirmation", true, [id], outdated]);
   return id;
+}
+
+for (const linked of [false, true]) {
+  for (const kind of ["code", "consistency"]) {
+    test(`F52 only our unverified bot delivery holds the earlier ${kind} approval (linked: ${linked})`, () => lab(async (context) => {
+      const { home, world, gh, answers, calls } = context;
+      const { run, read = context.status } = linked ? await linkIssue(context) : context;
+      const request = async (type) => {
+        const { responds_to, review_basis, [type]: { workflow_id } } = (await read()).request;
+        return context.request(type, { workflow_id, responds_to, ...(review_basis ? { review_basis } : {}) });
+      };
+      const approve = async (type, workflow_id = WF) => {
+        await answers("approved", { workflow_id }, type === "code" ? "review" : "consistency-review");
+        const result = await run(await request(type), type);
+        assert.equal(result.result, "posted", JSON.stringify(result));
+      };
+      await approve("code");
+      clean(world);
+      await approve("consistency");
+      const report = "issue_comment:" + world.comment(finalReport((await read()).final_reports.basis)).id;
+      const bot = { login: "helper[bot]", type: "Bot" };
+      const code = kind === "code";
+      world.comment(gh.posted[code ? 0 : 1].body, { user: bot });
+      assert.deepEqual(view(await read()), ["final_confirmation", true, [report], []]);
+      world.comment("Please check again.");
+      const file = await request(kind);
+      await answers("changes_requested", { finding_statuses: "F1=open", workflow_id: code ? WF2 : WF },
+        code ? "review" : "consistency-review");
+      world.onPost = () => { gh.posted.at(-1).user = bot; };
+      const result = await run(file, kind);
+      world.onPost = null;
+      assert.ok(result.reason === "post_not_verified" ||
+        (result.reason === "review_basis_changed" && result.stage === "after_post"), JSON.stringify(result));
+      const path = join(home, "logs", "records", result.request_id, result.delivery_record.attempt_id + ".json");
+      assert.equal(JSON.parse(await readFile(path, "utf8")).pending, true);
+      const state = await read();
+      held(state, report, code ? "review" : "consistency");
+      assert.equal(state.ready_if_consistency_is_skipped, false);
+      await run(file, kind);
+      assert.deepEqual([(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length], [3, 3]);
+      world.comment("Repeat the unverified review.");
+      const fresh = code ? "33333333-3333-4333-8333-333333333333" : WF;
+      if (code) {
+        await approve("code", fresh);
+        clean(world);
+      }
+      await approve("consistency", fresh);
+      assert.deepEqual(view(await read()), ["final_confirmation", true, [], [report]]);
+    }));
+  }
 }
 
 function ask({ add }, items) {

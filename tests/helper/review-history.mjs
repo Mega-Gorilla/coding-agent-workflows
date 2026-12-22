@@ -55,6 +55,7 @@ export async function history(t, linked = false) {
     if (request.review_basis) assert.ok(await noteAttempt(dir, input.snapshot, kind, body));
     const event = add(body, author);
     if (stage !== "attempted") await receipt.acknowledged(event.id);
+    if (stage === "pending") await receipt.readBack(event, true);
     if (stage === "read_back") {
       const back = await read(dir);
       await receipt.readBack(event);

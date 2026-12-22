@@ -122,6 +122,45 @@ for (const withIssue of [false, true]) {
   }
 }
 
+for (const kind of ["code", "consistency"]) {
+  for (const stage of ["attempted", "acknowledged", "pending", "read_back"]) {
+    test(`F47 changing the saved target blocks the affected PR (${kind}, ${stage})`, async (t) => {
+      const { home, comments, post, add, read } = await history(t);
+      if (kind === "consistency") {
+        await post("code", review("approved"));
+        add(cleanup("clean"));
+      }
+      const { id } = await post(kind, kind === "code" ? review("approved") : consistency("approved"), { stage });
+      if (stage === "attempted") comments.pop(); // POST outcome unknown
+      const dir = folder(home, id);
+      const path = join(dir, (await readdir(dir))[0]);
+      const saved = JSON.parse(await readFile(path, "utf8"));
+      const control = await read();
+      assert.equal(control.record_errors, undefined);
+      if (stage === "attempted") {
+        const data = snapshot(comments);
+        assert.equal((await deliveryHistory(home, data, parsePosts(data))).pending[0].request_id, id);
+      }
+      const field = stage === "attempted" ? "head_sha" : kind === "code" ? "merge_base_sha" : "base_sha";
+      const damaged = JSON.stringify({ ...saved, [field]: "9".repeat(40) });
+      await writeFile(path, damaged);
+      const state = await read();
+      assert.deepEqual([state.next, state.state_reasons[0], state.final_reports.current], ["user", "record_damaged", []]);
+      assert.equal(await readFile(path, "utf8"), damaged);
+      const { checked_hash, ...content } = saved;
+      assert.equal(checked_hash, digest(JSON.stringify(content)));
+      await writeFile(path, JSON.stringify(content));
+      assert.equal((await read()).record_errors[0].field, "checked_hash");
+      if (stage === "pending" || stage === "acknowledged") {
+        // A checksum alone doesn't prove correspondence to the actual post.
+        content.workflow_id = WF2;
+        await writeFile(path, JSON.stringify({ ...content, checked_hash: digest(JSON.stringify(content)) }));
+        assert.equal((await read()).record_errors[0].field, "posted_comment_id");
+      }
+    });
+  }
+}
+
 test("F43 an acknowledgement pointing at an earlier note cannot revive an approval", async (t) => {
   const { home, comments, add, post, read } = await history(t);
   await post("code", review("approved"));
@@ -279,27 +318,33 @@ async function lostCheck(prior, loss, replay = false) {
   });
 }
 
-test("F50 only a current attempt can prove cancellation before POST", async () => {
-  await lab(async ({ home, answers, request, run, gh, calls }) => {
-    await answers();
-    const file = await request();
-    const stopped = await run(file, "code", cancelBeforePost(home, gh));
-    const saved = await receipt(home, stopped);
-    assert.equal(saved.not_sent, true);
-    await rename(join(stopped.log, "result.json"), join(home, "original-result"));
-    const path = join(folder(home, stopped.request_id), saved.attempt_id + ".json");
-    for (const [version, not_sent, expected, starts, posts] of [
-      [1, undefined, "post_not_verified", 1, 0],
-      [1, true, "record_damaged", 1, 0],
-      [2, true, "posted", 2, 1],
-    ]) {
-      await writeFile(path, JSON.stringify({ ...saved, version, not_sent }));
-      const retry = await run(file);
-      const count = (await calls()).filter((call) => call.args[0] === "exec").length;
-      assert.deepEqual([retry.reason ?? retry.result, count, gh.posted.length], [expected, starts, posts]);
-    }
+for (const old of ["absent", "attempted", "incomplete"]) {
+  test(`F50 a retired local receipt has no effect when other evidence is fixed (${old})`, async () => {
+    await lab(async ({ home, answers, request, run, status, gh, calls }) => {
+      await answers();
+      const file = await request();
+      const stopped = await run(file, "code", cancelBeforePost(home, gh));
+      const saved = await receipt(home, stopped);
+      assert.equal(saved.not_sent, true);
+      const dir = folder(home, stopped.request_id);
+      const current = join(dir, saved.attempt_id + ".json");
+      const path = join(dir, "a".repeat(24) + ".json");
+      const { checked_hash, not_sent, ...fields } = saved;
+      const text = JSON.stringify(old === "attempted"
+        ? { ...fields, version: 1, attempt_id: "a".repeat(24) } : { version: 1 });
+      const before = await status();
+      if (old !== "absent") await writeFile(path, text);
+      const after = await status();
+      assert.deepEqual([after.next, after.state_reasons, after.request], [before.next, before.state_reasons, before.request]);
+      const starts = async () => (await calls()).filter((call) => call.args[0] === "exec").length;
+      await writeFile(current, JSON.stringify({ ...saved, head_sha: "9".repeat(40) }));
+      assert.deepEqual([(await run(file)).reason, await starts(), gh.posted.length], ["record_damaged", 1, 0]);
+      await writeFile(current, JSON.stringify(saved));
+      assert.deepEqual([(await run(file)).result, await starts(), gh.posted.length], ["posted", 2, 1]);
+      if (old !== "absent") assert.equal(await readFile(path, "utf8"), text);
+    });
   });
-});
+}
 
 test("a retry after confirmed cancellation before POST preserves the first attempt", async () => {
   await lab(async ({ home, answers, request, run, gh }) => {
@@ -583,17 +628,18 @@ test("F46 the helper's own bot delivery prevents replay, without conferring appr
     world.onPost = null;
     assert.equal(first.reason, "post_not_verified");
     matches((await receipt(home, first)).posted, gh.posted[0]);
-    const held = async (reason) => {
+    const held = async () => {
       assert.equal((await status()).review.latest, null);
       const retry = await run(file);
       assert.deepEqual([retry.reason, (await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length],
-        [reason, 1, 1]);
+        ["review_basis_changed", 1, 1]);
     };
-    await held("review_basis_changed");
+    await held();
     await rename(folder(home, first.request_id), join(home, "original-receipt"));
-    await held("post_not_verified");
+    // A matched run result still establishes delivery without the attempt file.
+    await held();
     await rename(latestPath(home, first.target, "code"), join(home, "original-latest"));
-    await held("review_basis_changed");
+    await held();
   });
 });
 

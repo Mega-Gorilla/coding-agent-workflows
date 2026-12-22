@@ -32,43 +32,48 @@ async function lostCorrection(t, where) {
   return { h, ask, answer, b, id, event, dir, path, receipt };
 }
 
-for (const where of ["pr", "linked pr"]) {
-  test(`F36 a v1 answer still needs its role and original request (${where})`, async (t) => {
-    const { h, b, path, receipt } = await lostCorrection(t, where);
-    receipt.version = 1;
-    delete receipt.checked_hash;
-    delete receipt.pending;
-    const refs = receipt.references_used;
-    const result = refs.find((r) => r.role === "user_result");
-    delete result.required_kind;
-    await writeFile(path, JSON.stringify(receipt));
-    const intact = await h.read();
-    assert.equal(intact.next, "user");
-    assert.equal(intact.record_errors, undefined);
-    assert.ok(intact.blocked_targets.some((target) => target.events.includes(b.id)));
-    // F44: a read-back cannot turn into an acknowledgement or a pending v1 check.
-    for (const change of [{ stage: "acknowledged" }, { pending: true }]) {
-      await writeFile(path, JSON.stringify({ ...receipt, ...change }));
-      const state = await h.read();
-      assert.ok(state.state_reasons.includes("record_damaged"));
-      assert.equal(state.next, "user");
-      assert.equal(state.ready_if_consistency_is_skipped, false);
-      assert.deepEqual(state.final_reports.current, []);
-    }
-    const changed = (fields) => refs.map((r) => r === result ? { ...r, ...fields } : r);
-    for (const references_used of [
-      undefined, refs.filter((r) => r.role !== "user_request"), changed({ request_event: undefined }),
-      changed({ role: undefined }), changed({ role: "followup" }), changed({ role: "verification" }),
-    ]) {
-      await writeFile(path, JSON.stringify({ ...receipt, references_used }));
-      const state = await h.read();
-      assert.equal(state.next, "user");
-      assert.ok(state.state_reasons.includes("record_damaged"));
-    }
-  });
-}
-
 for (const where of ["pr", "linked pr", "issue"]) {
+  for (const prior of ["none", "present", "restored"]) {
+    for (const kind of ["operation", "verification"]) {
+      test(`F51 ${kind} cannot lift a decision refusal (${where}, prior: ${prior})`, async (t) => {
+        const { h, side, answer, adopt } = await decisions(t, where);
+        if (prior !== "none") {
+          answer("decision", "A");
+          answer("decision", "B").author = "reviewer";
+          await adopt();
+          if (prior === "restored") h.permissions.reviewer = false;
+        }
+        const refusal = answer("decision", "No", { state: "declined" });
+        const done = answer(kind, "Done", kind === "verification" ? { verified_sha: HEAD } : {});
+        if (prior === "restored") {
+          assert.equal((await h.read()).next, "user");
+          h.permissions.reviewer = true;
+        }
+        const held = await h.read();
+        assert.equal(held.next, "user", kind);
+        assert.deepEqual(held.blocked_targets[0].events, [refusal.id]);
+        const [request] = (await side.read()).user_requests;
+        assert.deepEqual([request.state, request.blocking, request.result_event], ["declined", true, done.id]);
+        assert.deepEqual(request.outstanding_declines, [{ answer_kind: "decision", result_event: refusal.id }]);
+        if (kind === "verification") assert.equal(request.verified[0].result_event, done.id);
+        answer("decision", "C", { state: kind === "operation" ? "answered" : "withdrawn" });
+        assert.equal((await h.read()).next, "review");
+      });
+    }
+  }
+
+  test(`F51 a withdrawal releases only its own refusal (${where})`, async (t) => {
+    const { h, side, answer } = await decisions(t, where);
+    answer("decision", "No", { state: "declined" });
+    const operation = answer("operation", "Cannot sign in", { state: "declined" });
+    answer("decision", "Not needed", { state: "withdrawn" });
+    assert.equal((await h.read()).next, "user");
+    assert.deepEqual((await side.read()).user_requests[0].outstanding_declines,
+      [{ answer_kind: "operation", result_event: operation.id }]);
+    answer("operation", "Signed in");
+    assert.equal((await h.read()).next, "review");
+  });
+
   test(`F51 a refusal followed by a different answer cannot confirm a lost decision (${where})`, async (t) => {
     for (const kind of ["verification", "operation"]) {
       const { h, b, answer } = await lostCorrection(t, where);

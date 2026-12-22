@@ -210,7 +210,7 @@ for (const kind of ["code", "consistency"]) {
   });
 }
 
-test("a linked request stays reserved by its run result or its old receipt alone", async () => {
+test("a linked request stays reserved by its run result or its current receipt alone", async () => {
   await lab(async (context) => {
     const { home, world, answers, gh } = context;
     const { request, read, run, starts } = await linked(context);
@@ -262,8 +262,7 @@ test("a linked request stays reserved by its run result or its old receipt alone
       assert.deepEqual([retry.result, retry.reason, await starts(), gh.posted.length],
         ["failed", damaged === "{" ? "post_not_verified" : "record_damaged", 1, 1]);
     }
-    const { checked_hash, posted, pending, ...acknowledged } = receipt;
-    await writeFile(path, JSON.stringify({ ...acknowledged, stage: "acknowledged", version: 1 }));
+    await writeFile(path, JSON.stringify(receipt));
     await held();
     world.comment("Please review again.");
     const fresh = await run(await request());

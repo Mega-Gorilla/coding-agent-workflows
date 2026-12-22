@@ -3,7 +3,7 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { adoptedDecisions, confirmingReply, digest as bodyHash, stopFingerprint } from "./delivery.mjs";
+import { adoptedDecisions, confirmingReply, digest as bodyHash, latestReplies, stopFingerprint } from "./delivery.mjs";
 import { isIssueNumber, isIssueVersion, markersIn, parseMarkers, parseStatusList, requestText, statedMergeBase, withoutFences } from "./markers.mjs";
 import { KINDS, requestFooter, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
@@ -245,7 +245,8 @@ function parseHistory(snapshot, posts = parsePosts(snapshot), deliveries) {
     }
     // Keep untrusted posts visible, without reserving IDs or making
     // them candidates for a reply. Unknown permissions are not a denial.
-    if (reasons.includes("bot") || (reasons.includes("no_push_permission") && !referenced && !sources.has(event.id))) {
+    // Only a matched local delivery can let a Bot post displace a verdict.
+    if ((reasons.includes("bot") && !referenced) || (reasons.includes("no_push_permission") && !referenced && !sources.has(event.id))) {
       for (const marker of markers) diagnostics.push({ event: event.id, problem: "untrusted_record", record: marker.type, detail: reasons });
       return { event, summary, markers: [], ignored: true };
     }
@@ -1044,8 +1045,7 @@ function reconfirmedReply({ event, lost }, answers) {
 // of posting head alone is harmless. On an Issue there is no head.
 function userRequestStates(requestRecords, diagnostics, head, events, accepted) {
   const requests = new Map();
-  // Keep the accepted replies for each trusted copy of a question. The
-  // current decision still comes from the latest reply alone.
+  // Trusted copies of a question share the same accepted replies.
   const answers = new Map();
   const targets = new Map();
   const unmatched = [];
@@ -1180,7 +1180,12 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   const describe = (entry) => {
     const { request, result, checked, reissue } = entry;
     const required = request.data.required === "yes";
-    const recorded = result ? result.data.state : "waiting";
+    // Keep the latest post visible for read-back, but only a reply of
+    // the same kind can release a required refusal.
+    const declines = required ? [...latestReplies(answers.get(request.event.id)).values()]
+      .filter(({ data }) => data.state === "declined")
+      .map(({ data, event }) => ({ answer_kind: data.answer_kind ?? null, result_event: event.id })) : [];
+    const recorded = declines.length ? "declined" : result?.data.state ?? "waiting";
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
     return {
       request_id: request.data.request_id,
@@ -1190,6 +1195,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       required,
       state,
       blocking: required && ((WAITING.includes(state) && !reissue) || state === "declined"),
+      ...(declines.length && { outstanding_declines: declines }),
       answer_kind: result?.data.answer_kind ?? null,
       verified: verifiedBy(entry, head),
       request_event: request.event.id,
@@ -1208,7 +1214,8 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     // A replacement takes over the wait. Hiding the original request
     // must not validate resolutions posted before that handoff.
     if (required) {
-      waits.set(request.event.id, WAITING.includes(state) ? reissue?.request.event.id : settled.event.id);
+      const end = WAITING.includes(state) ? reissue?.request : settled;
+      waits.set(request.event.id, state === "declined" ? undefined : end?.event.id);
       // A reply can complete an answer containing new evidence even if
       // its own checks are replays. Count from completion in either order.
       if (outcome && ["answered", "withdrawn"].includes(state) && (!lastDecided || after(settled, lastDecided))) {
