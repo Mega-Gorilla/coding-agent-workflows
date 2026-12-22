@@ -135,13 +135,16 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
     }
   };
   let diff = await compare(mergeBase, headSha);
-  // A change of the content that is text in the diff stays there, whatever the
-  // rest of its file holds, so it is not asked whether that is an image.
-  const candidates = diff.changes.filter((change) => mayBeImage(change) && (diff.notText.includes(change) || sameContent(change)));
+  const candidates = diff.changes.filter(mayBeImage);
   const contents = understood(await readBlobs((args, options) => must("diff_failed", args, options), candidates));
   const allImages = candidates.filter((change) => isImage(change, contents));
+  // A change of the content that is text in the diff stays there, whatever the
+  // rest of its file holds. It gets a record all the same: whoever reads those
+  // lines has not seen what the image looks like.
+  const readable = allImages.filter((change) => !sameContent(change) && !diff.notText.includes(change));
+  const unreadable = allImages.filter((change) => !readable.includes(change));
   // One that only has a new name needs no record: Git shows the names.
-  let images = allImages.filter((change) => !sameContent(change) || change.before.mode !== change.after.mode);
+  let images = unreadable.filter((change) => !sameContent(change) || change.before.mode !== change.after.mode);
   const isOther = (change) => !images.includes(change);
   rejectNotText(diff.notText.filter(isOther));
   // A tree with the files of a commit but for one side of the images. It is
@@ -167,15 +170,16 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
     // When that is not as before, show every line of both sides instead. That
     // would show an image with a new name too, so each gets a record.
     if (JSON.stringify(diff.changes) !== others) {
-      images = allImages;
+      images = unreadable;
       diff = await compareWithoutImages("--no-renames");
     }
     rejectNotText(diff.notText);
   }
-  const text = imageRecords(images, contents, token) + diff.bytes.toString("utf8");
+  const recorded = allImages.filter((change) => images.includes(change) || readable.includes(change));
+  const text = imageRecords(recorded, contents, readable, token) + diff.bytes.toString("utf8");
   await mkdir(diffDirectory, { recursive: true });
   prepared.mergeBase = mergeBase;
-  prepared.images = images.length;
+  prepared.images = recorded.length;
   prepared.full = buildParts({ name: "full", token, from: mergeBase, head: headSha, text }).map((part) => ({ ...part, path: join(diffDirectory, part.file) }));
   for (const part of prepared.full) {
     await writeFile(part.path, part.text);

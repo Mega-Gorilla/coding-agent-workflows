@@ -143,7 +143,7 @@ function withoutMiddle(output) {
   return `${[...lines.slice(0, 2), "…40 tokens truncated…", ...lines.slice(-1)].join("\r\n")}\r\n`;
 }
 
-const isImageRecord = (line) => /^\[bridge-diff \S+ image \d+\/\d+, content not shown\] /.test(line);
+const isImageRecord = (line) => /^\[bridge-diff \S+ image \d+\/\d+, (?:content not shown|shown as text only)\] /.test(line);
 
 // What the model was given for the commands that printed `printed`: the items
 // of text of each tool output.

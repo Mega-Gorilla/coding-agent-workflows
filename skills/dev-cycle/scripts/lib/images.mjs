@@ -5,10 +5,10 @@
 // Only a change that is surely one of an image is taken out of the text: a
 // regular file that is not text, and whose name and first bytes both say the
 // same format, on every side there is. A change of the content that can be read
-// in the diff stays there. What Git or `.gitattributes` calls binary is not
-// asked, because the pull request decides that, and could hide code with it. A
-// file that is not text for another reason, such as source in another encoding,
-// still stops the review.
+// in the diff stays there, next to the record of the image. What Git or
+// `.gitattributes` calls binary is not asked, because the pull request decides
+// that, and could hide code with it. A file that is not text for another
+// reason, such as source in another encoding, still stops the review.
 
 import { isUtf8 } from "node:buffer";
 
@@ -111,15 +111,17 @@ export function removals(images, side) {
 const escaped = (json) => json.replace(/[\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}]/gu, (character) => character.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join(""));
 export const shownPath = (path) => escaped(JSON.stringify(path.toString("utf8")));
 
-// The lines that stand in the diff for the images, one for each. The token of
-// the run keeps the content of a pull request from writing such a line.
-export function imageRecords(images, contents, token) {
+// The lines in the diff that tell of the images, one for each. `readable` are
+// those whose change is shown as text as well. The token of the run keeps the
+// content of a pull request from writing such a line.
+export function imageRecords(images, contents, readable, token) {
   const side = (value) => value && { blob: value.blob, bytes: contents.get(value.blob).size, mode: value.mode };
   return images
-    .map(({ status, path, before, after }, at) => {
+    .map((change, at) => {
+      const { status, path, before, after } = change;
       const from = before && !before.path.equals(path) ? { from: before.path.toString("utf8") } : {};
       const record = { change: CHANGES[status], path: path.toString("utf8"), ...from, before: side(before), after: side(after) };
-      return `[bridge-diff ${token} image ${at + 1}/${images.length}, content not shown] ${escaped(JSON.stringify(record))}\n`;
+      return `[bridge-diff ${token} image ${at + 1}/${images.length}, ${readable.includes(change) ? "shown as text only" : "content not shown"}] ${escaped(JSON.stringify(record))}\n`;
     })
     .join("");
 }
