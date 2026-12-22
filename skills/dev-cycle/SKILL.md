@@ -80,6 +80,8 @@ Run `node "<folder of this Skill>/scripts/bridge.mjs" <command>`. Always use the
 
 ## Where to run
 
+Use one PC and the same folder for the helper's records throughout, including at handoff. Check where `CODING_AGENT_BRIDGE_HOME` actually points (default `~/.coding-agent-bridge`). Keep the first sender's records. For each PR, run one implementation session at a time and wait for each review to finish before starting another. Before taking over, confirm that the previous implementer and helper have stopped. If the folder changed or the history is unclear, follow Missing or changed evidence.
+
 A run belongs in a session with a fresh context that holds nothing but its pull request. Decide once for each invocation, when the target is known to be one pull request: run `status` for it first. When its `next` is `none`, or it is not trusted, stay here, and report as Start and Loop say.
 
 A session that a brief started as a dedicated one runs here. It looks for no other session, and proposes and starts none. For another pull request than the one in the brief, it runs nothing: tell the user that it belongs in another session.
@@ -148,7 +150,16 @@ Use `--conditions-only` for Issue checks once the pull request is fixed. If `tar
 
 ## Missing or changed evidence
 
+When a run sees another run's post, two risks remain even if `status` allows work to continue.
+
+- In a different folder without the first sender's records, a run can lose track of a post it saw only before launch or could not use because a plain comment intervened. If the post disappears, old final material may become current again and the same request may go through twice. Running in sequence alone cannot prevent this.
+- When an `after_review` result only records another run's post, the helper can miss damage confined to its target version or diff range, such as a missing `target.base_sha` or an inconsistent `diff.head` or `diff.from`.
+
+Keep checking our own sends and saved post IDs. An earlier verdict with a missing or empty `comment` in such a result is damage. If you notice any damage, follow the `record_damaged` stop below even without that signal.
+
 `record_damaged` takes priority over any automatic retry. Stop this PR, even in automatic mode. Do not edit, push, launch or post a review, clean up, prepare final confirmation or merge. Inspect `record_errors` and the GitHub sources read-only. Keep the original files. Tell the user in the designated conversation which record failed, the affected decisions or sends, the available recovery options and your recommendation. Wait for their choice. After recovery, recheck HEAD, base, linked Issue versions, permissions, delivery and required decisions. Clear only verified stops. A recovery choice cannot replace lost permission.
+
+If the folder changed, a formal review or consistency check was edited or deleted, or the history is unclear, stop automatic work. Use no earlier material even if `final_reports.current` lists it. Confirm the previous run has stopped, check the posts and delivery records against the current HEAD, base and linked Issues, and never resend while delivery is uncertain. Recover missing decisions from the user. Request fresh independent reviews of the affected work and rebuild the material before asking for approval. These checks take precedence over retries and reuse in Finish.
 
 For any PR, including one without a linked Issue, keep the detailed `status` results. Explain which records are valid, which changed or lost trust, and which you cannot verify. Name each affected action, the sources, the reason for the hold and what would clear it. Clearing one hold leaves other holds and the user's limits in force.
 
@@ -224,7 +235,7 @@ Check Decisions first, even on the first finding. Run one `pr-followup` cycle: c
 
 - `changes_requested_in_a_row`, in `review` for a code review and in `consistency` for a consistency check, shows when fixes alone do not end the reviews. At 3 or more, rework the approach before you fix anything (see Rework), and at 6 or more once again; the responses posted since the count began show whether you did. At 9 or more, stop, as a required step (see Requests to the user), and say for every open finding what you recommend. Recording the result starts the count again.
 - A finding that does not happen in the way the change is used need not be fixed, and a smaller fix than the one asked for may do: answer with the evidence, and do not grow the change for a case that nobody has. Never do so when it touches an acceptance criterion, what worked before, a secret, data loss, safety, or harm that cannot be undone.
-- Answer a finding that the user decided to pass over `not_applied`, with that decision.
+- Answer a finding that the user decided to pass over `not_applied`, with that decision. Verify that the decision still covers this finding and its exact conditions. Describe the remaining limitation separately from any fix in both review requests and the final material.
 - Suggestions have no ID and need no fix. Do not push for them alone; list the ones you leave in the final confirmation material.
 - If an open finding has `unchanged_dispute_rounds` of 2 or more and neither side has new evidence, stop and show both positions. The user decides. The findings of a code review are in `review.findings`, those of a consistency check in `consistency.findings`.
 - If `state_reasons` is `consistency_findings`, answer `consistency.record`: the response carries its `workflow_id` and finding IDs, its `head_sha` as `reviewed_head_sha`, and `origin_event_id: none`. A pushed fix goes back to code review; otherwise `status` asks for the consistency check again. Findings keep being the same dispute after a push, when the new workflow gives them new IDs, so compare them with the earlier records before you answer.

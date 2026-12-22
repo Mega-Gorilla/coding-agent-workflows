@@ -129,28 +129,55 @@ for (const outcome of ["posted", "stale", "failed"]) {
 }
 
 for (const kind of ["code", "consistency"]) {
+  async function prepareRepeat(context, hasIssue) {
+    const { world, answers, calls, gh } = context;
+    const { read: status, request, run } = hasIssue ? await linked(context) : {
+      read: context.status, run: context.run,
+      request: async (kind) => context.request(kind, { responds_to: (await context.status()).request.responds_to }),
+    };
+    await answers();
+    assert.equal((await run(await request())).result, "posted");
+    clean(world);
+    await answers("approved", {}, "consistency-review");
+    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    const report = world.comment(finalReport((await status()).final_reports.basis));
+    assert.deepEqual((await status()).final_reports.current, [`issue_comment:${report.id}`]);
+    const counts = async () => [(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length];
+    world.comment("Check this again.");
+    const file = await request(kind);
+    const type = kind === "code" ? "review" : "consistency-review";
+    const fields = kind === "code" ? { workflow_id: WF2 } : {};
+    await answers("changes_requested", { ...fields, finding_statuses: "F1=open" }, type);
+    return { status, request, run, counts, file, type, fields };
+  }
+
+  for (const hasIssue of [false, true]) test(`F27 a ${kind} answer found before launch in the same home stays reserved after deletion (linked: ${hasIssue})`, () =>
+    lab(async (context) => {
+      const { world, answers } = context;
+      const { status, request, run, counts, file, type, fields } = await prepareRepeat(context, hasIssue);
+      const first = await run(file, kind);
+      assert.deepEqual([first.result, first.decision, ...await counts()], ["posted", "changes_requested", 3, 3]);
+      await answers("approved", fields, type);
+      const seen = await run(file, kind);
+      assert.deepEqual([seen.result, seen.request_id, seen.comment?.id, ...await counts()],
+        ["duplicate", first.request_id, first.comment.id, 3, 3]);
+      assert.equal(`issue_comment:${world.comments.pop().id}`, first.comment.id);
+      assert.deepEqual((await status()).final_reports.current, []);
+      const retry = await run(file, kind);
+      stale(retry, "before_review");
+      assert.deepEqual([retry.request_id, ...await counts()], [first.request_id, 3, 3]);
+      world.comment("Repeat the missing review.");
+      const fresh = await run(await request(kind), kind);
+      assert.notEqual(fresh.request_id, first.request_id);
+      assert.deepEqual([fresh.result, ...await counts()], ["posted", 4, 4]);
+    }));
+
   const unknown = kind === "code" ? "merge_base_unknown" : "base_unknown";
   const cases = [[false, null], [true, "review_basis_changed"], [true, "head_changed"], [false, unknown]];
   for (const [hasIssue, reason] of cases) test(`F27 a ${kind} answer found before POST stays reserved after deletion (${reason ?? "duplicate"}, linked: ${hasIssue})`, () =>
     lab(async (context) => {
-      const { home, world, origin, answers, calls, gh } = context;
-      const { read: status, request, run } = hasIssue ? await linked(context) : {
-        read: context.status, run: context.run,
-        request: async (kind) => context.request(kind, { responds_to: (await context.status()).request.responds_to }),
-      };
-      await answers();
-      assert.equal((await run(await request())).result, "posted");
-      clean(world);
-      await answers("approved", {}, "consistency-review");
-      assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
-      const report = world.comment(finalReport((await status()).final_reports.basis));
-      assert.deepEqual((await status()).final_reports.current, [`issue_comment:${report.id}`]);
-      const counts = async () => [(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length];
-      world.comment("Check this again.");
-      const file = await request(kind);
-      const type = kind === "code" ? "review" : "consistency-review";
-      const fields = kind === "code" ? { workflow_id: WF2 } : {};
-      await answers("changes_requested", { ...fields, finding_statuses: "F1=open" }, type);
+      const { home, world, origin, answers } = context;
+      const { status, request, run, counts, file, type, fields } = await prepareRepeat(context, hasIssue);
       // Two homes share the initial approvals. The second only sees the
       // first home's completed answer when it checks again before posting.
       const other = join(home, "..", "other-home");
