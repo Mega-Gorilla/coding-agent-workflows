@@ -323,6 +323,10 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     if (status.record_errors) return ["failed", damaged(status, stage)];
     const found = answerTo(snapshot, id);
     const existing = found && found.type === KINDS[kind].record ? found : null;
+    // Reserve a first answer seen before POST even if the version or
+    // review basis prevents us from using its verdict.
+    const stale = (reason) => ["stale", { reason, stage, current,
+      ...(stage === "after_review" && existing ? described(existing) : {}) }];
     // Only one side posts decisions on a pull request. When another one did
     // after this request was written, whatever it says, the caller has to
     // find out who goes on, so this comes before any other reason.
@@ -331,15 +335,15 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return ["stale", { reason: "outside_decision", stage, current: { ...current, outside_decision: outside } }];
     }
     if (request.head_sha !== current.head_sha) {
-      return ["stale", { reason: "head_changed", stage, current }];
+      return stale("head_changed");
     }
     if (kind === "consistency" && request.base_sha !== current.base_sha) {
-      return ["stale", { reason: current.base_sha ? "base_changed" : "base_unknown", stage, current }];
+      return stale(current.base_sha ? "base_changed" : "base_unknown");
     }
     // The same head with another merge base has another diff. An answer
     // about the one the request names is not about the one there is now.
     if (kind === "code" && request.merge_base_sha !== current.merge_base_sha) {
-      return ["stale", { reason: current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown", stage, current }];
+      return stale(current.merge_base_sha ? "merge_base_changed" : "merge_base_unknown");
     }
     const missing = !existing && lostDelivery(read, kind, id);
     if (missing?.reason === "post_not_verified" || missing?.stage === "attempted") {
@@ -354,10 +358,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         (existing && request.review_basis &&
           ((kind === "code" ? status.review : status.consistency).unverified_answers.includes(existing.event.id) ||
            !(await verified(home, read, existing.event, kind))))) {
-      // A first answer seen before POST reserves the request even when
-      // this run cannot verify the basis for using its verdict.
-      const observed = stage === "after_review" && existing ? described(existing) : {};
-      return ["stale", { reason: "review_basis_changed", stage, current, ...observed }];
+      return stale("review_basis_changed");
     }
     if ((!existing || stage === "after_post") && stopped(status, existing?.event.id)) {
       const reason = status.state_reasons.includes("ambiguous_workflow") ? "workflow_unclear" : "review_basis_changed";

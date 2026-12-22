@@ -129,9 +129,11 @@ for (const outcome of ["posted", "stale", "failed"]) {
 }
 
 for (const kind of ["code", "consistency"]) {
-  for (const hasIssue of [false, true]) test(`F27 a ${kind} answer found before POST stays reserved after deletion (linked: ${hasIssue})`, () =>
+  const unknown = kind === "code" ? "merge_base_unknown" : "base_unknown";
+  const cases = [[false, null], [true, "review_basis_changed"], [true, "head_changed"], [false, unknown]];
+  for (const [hasIssue, reason] of cases) test(`F27 a ${kind} answer found before POST stays reserved after deletion (${reason ?? "duplicate"}, linked: ${hasIssue})`, () =>
     lab(async (context) => {
-      const { home, world, answers, calls, gh } = context;
+      const { home, world, origin, answers, calls, gh } = context;
       const { read: status, request, run } = hasIssue ? await linked(context) : {
         read: context.status, run: context.run,
         request: async (kind) => context.request(kind, { responds_to: (await context.status()).request.responds_to }),
@@ -160,25 +162,44 @@ for (const kind of ["code", "consistency"]) {
       const found = await run(file, kind, {
         run: async (command, args, options) => {
           const output = await runProcess(command, args, options);
-          if (args.includes("exec")) world.comments.push(post);
+          if (args.includes("exec")) {
+            world.comments.push(post);
+            if (reason === "head_changed") world.head = origin.previous;
+            if (reason === unknown) world.base = null;
+          }
           return output;
         },
       });
-      if (hasIssue) stale(found, "after_review");
+      Object.assign(world, { head: origin.head, base: origin.base });
+      if (reason) assert.deepEqual([found.result, found.reason, found.stage], ["stale", reason, "after_review"]);
       else assert.equal(found.result, "duplicate");
       assert.deepEqual(await counts(), [4, 3]);
       const path = join(found.log, "result.json");
       const saved = JSON.parse(await readFile(path));
+      assert.deepEqual([saved.comment?.id, saved.decision], [first.comment.id, first.decision]);
       assert.deepEqual([saved.delivery_record, saved.superseded_comment], [undefined, undefined]);
-      await writeFile(path, JSON.stringify({ ...saved, decision: "approved", findings: [] }));
-      const mismatch = await status();
-      await writeFile(path, JSON.stringify({ ...saved, comment: hasIssue ? {} : undefined }));
-      const incomplete = await status();
-      await writeFile(path, JSON.stringify(saved));
+      const replace = (change) => writeFile(path, JSON.stringify({ ...saved, ...change }));
+      for (const change of [{ decision: "approved", findings: [] }, { comment: {} }, { comment: undefined }]) {
+        await replace(change);
+        assert.ok((await status()).state_reasons.includes("record_damaged"));
+      }
+      await replace();
       const visible = await status();
       if (hasIssue) assert.ok((kind === "code" ? visible.review : visible.consistency).unverified_answers.includes(first.comment.id));
       else assert.equal(visible.next, "followup");
       assert.equal(world.comments.pop(), post);
+      if (reason) {
+        // F53: a missing comment with the first answer's verdict is damaged.
+        // A normal pre-POST stop carries no answer at all.
+        await replace({ comment: undefined });
+        const damaged = await status();
+        const retry = await run(file, kind);
+        assert.deepEqual([damaged.state_reasons[0], damaged.final_reports.current, retry.reason, ...await counts()],
+          ["record_damaged", [], "record_damaged", 4, 3]);
+        await replace({ comment: undefined, workflow_id: undefined, decision: undefined, findings: undefined });
+        assert.equal((await status()).record_errors, undefined);
+        await replace();
+      }
       const held = async () => {
         const state = await status();
         const retry = await run(file, kind);
@@ -191,8 +212,6 @@ for (const kind of ["code", "consistency"]) {
       await held(); // Both results
       await rename(posted, first.log);
       await held(); // Only the pre-POST observation
-      assert.deepEqual([saved.comment?.id, saved.decision], [first.comment.id, first.decision]);
-      for (const state of [mismatch, incomplete]) assert.ok(state.state_reasons.includes("record_damaged"));
       world.comment("Repeat the missing review.");
       const fresh = await run(await request(kind), kind);
       assert.notEqual(fresh.request_id, first.request_id);

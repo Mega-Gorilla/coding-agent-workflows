@@ -109,17 +109,22 @@ export const confirmed = (event) => createHash("sha256").update(JSON.stringify([
 
 // Classify a result before discarding pre-flight failures. Old posted
 // results have no receipt, but must still identify the comment.
-function sendEvidence({ result, reason, stage, delivery_record, comment, superseded_comment }) {
+function sendEvidence({ result, reason, stage, delivery_record, comment, superseded_comment, workflow_id, decision, findings }) {
   const id = comment?.id;
+  // A pre-POST observation reserves the first answer, never our own attempt.
+  // Distinguish a missing ID from a normal stop with no observed answer.
+  if (result === "stale" && stage === "after_review") {
+    if (delivery_record !== undefined || superseded_comment !== undefined) return { error: "stage" };
+    if ([comment, workflow_id, decision, findings].every((field) => field === undefined)) return null;
+    if (!["head_changed", "base_changed", "base_unknown", "merge_base_changed", "merge_base_unknown", "review_basis_changed"].includes(reason)) {
+      return { error: "reason" };
+    }
+    return commentNumber(id) ? { posted_comment_id: id } : { error: "comment.id" };
+  }
   const before = stage === "before_review" || stage === "after_review";
   const uncertain = result === "failed" && (reason === "post_failed" || reason === "post_not_verified");
   if (!delivery_record && !comment && stage !== "after_post" && result !== "posted" && result !== "duplicate" &&
       (!uncertain || (before && reason === "post_not_verified"))) return null;
-  // A pre-POST observation identifies someone else's answer, never our attempt.
-  if (result === "stale" && reason === "review_basis_changed" && stage === "after_review" &&
-      !delivery_record && !superseded_comment) {
-    return commentNumber(id) ? { posted_comment_id: id } : { error: "comment.id" };
-  }
   if (before) return { error: "stage" };
   if (!["posted", "duplicate", "failed", "cancelled", "stale"].includes(result)) return { error: "result" };
   if (reason !== undefined && result !== "failed" && result !== "stale") return { error: "reason" };
