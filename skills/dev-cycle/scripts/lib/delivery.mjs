@@ -340,7 +340,7 @@ export async function deliveryHistory(home, snapshot, posts) {
     // Never let the delivery-only match confer trust on the marker.
     const scan = history.get(ref.kind);
     if (!ref.copy && matches && ref.head_sha && scan.id === ref.request_id && scan.attempt === ref.attempt_id) {
-      if (post.kind === ref.kind || post.reviewSource) scan.delivered = true;
+      if (post.event.edited === false && (post.kind === ref.kind || post.reviewSource)) scan.delivered = true;
     }
     // Only use a bare pointer for a missing or edited post that has
     // no delivery record. It cannot stand in for a read-back.

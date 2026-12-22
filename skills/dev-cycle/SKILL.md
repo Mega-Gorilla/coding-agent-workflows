@@ -315,7 +315,7 @@ In a run in one session, that session puts every request to the user, records th
 
 ### What an answer covers
 
-An answer stays an answer when the HEAD moves, before it is given or after. Whether it still says something about the HEAD there is now is another question, and yours to judge. First check `blocking` and `outstanding_declines`. To judge whether a measurement still applies, read `answer_kind`, `verified`, with each thing that was asked for, its result, the commit the user checked, and in `verified_head` whether that is the HEAD there is now (`same`, `different`, or `unknown`); and `head_moved_since_result`, for the newest result, and in `verified` for the result each thing goes by.
+An answer stays an answer when the HEAD moves, before it is given or after. Whether it still says something about the HEAD there is now is another question, and yours to judge. A change of HEAD alone stops nothing. First check `blocking` and `outstanding_declines`. To judge whether a measurement still applies, read `answer_kind`, `verified`, with each thing that was asked for, its result, the commit the user checked, and in `verified_head` whether that is the HEAD there is now (`same`, `different`, or `unknown`); and `head_moved_since_result`, for the newest result, and in `verified` for the result each thing goes by.
 
 Look at them when the user has answered, when a run starts or goes on, before each push, before each request to Codex, and when you make the final confirmation material.
 

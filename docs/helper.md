@@ -151,6 +151,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--conditions-only] [--
   | --- | --- |
   | `answer_kind` | 最新の結果の、回答の種類。結果がないか、v1 の結果なら `null` |
   | `outstanding_declines` | 必須の辞退が残るとき、辞退の投稿 ID（`result_event`）と解除に必要な種類（`answer_kind`、GitHub の v1 では `null`）の一覧。別の種類の結果が届いても依頼は `state: declined`、`blocking: true`。依頼直下の `result_event` と `answer_kind` は最新の有効な結果を示す |
+  | `verified` | 確かめた項目の一覧。項目ごとに、番号（`check`）、結果（`result`）、確かめた版（`verified_sha`）、今の `HEAD` との関係（`verified_head`）、もとの結果の投稿（`result_event`）と、それを投稿した時の `HEAD`（`result_head_sha`）、その後に `HEAD` が動いたか（`head_moved_since_result`）。番号のない回答では、`check` と `result` が `null` の 1 件になる。方針の選択など、確かめた結果でない回答では空 |
   | `verified_head` | `same`（今の `HEAD` と同じ）、`different`（違う）、`unknown`（確かめた版が分からない）。まだ確かめていない項目と、Issue では `null` |
   | `head_moved_since_result` | 結果を投稿した時の `HEAD` が、今の `HEAD` と違うか。依頼の値は最新の結果について、`verified` の値は、その項目に使った結果について返す。分けて回答した場合は、両者が違うことがある。結果がない場合と、Issue では `null` |
 

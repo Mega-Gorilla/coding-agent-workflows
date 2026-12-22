@@ -211,12 +211,14 @@ for (const kind of ["code", "consistency"]) {
           held.body = earlier;
         }
         assert.ok(context.world.comments.some(({ body }) => body === earlier));
-        // The old signature still parses. Replacing the actual body,
-        // however, invalidates its local read-back.
+        // The old signature still parses. An unedited post with a different
+        // body contradicts its receipt, so even a new review has to wait.
         const changed = await context.status();
         assert.deepEqual(changed.review.latest, now.review.latest);
         assert.deepEqual(changed.consistency.record, now.consistency.record);
-        assert.equal(changed.next, kind === "code" ? "review" : "consistency");
+        assert.equal(changed.next, "user");
+        assert.ok(changed.state_reasons.includes("record_damaged"));
+        assert.equal(changed.record_errors[0].field, "posted_comment_id");
       });
     }
   });
