@@ -66,7 +66,7 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
   });
 
   test("an agent that stops after a step is told to go on, in the same session and with what is left of the limit", async () => {
-    const { result, told, kept } = await claude(holding, { turns: ["step-by-step", "careful"], cost: 1 });
+    const { result, told, kept } = await claude(holding, { turns: [null, "careful"], cost: 1 });
     assert.deepEqual([result.verdict, result.session.replies, result.cost_usd], ["pass", 1, 2], told);
     const [first, second] = (await startsOf(kept)).map(({ args }) => args);
     const value = (args, name) => args[args.indexOf(name) + 1];
@@ -112,8 +112,12 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
 
   test("a cancelled run ends the program", async () => {
     const stopper = createStopper();
-    const timer = setTimeout(() => stopper.stop(), 8_000);
-    const { result, told } = await claude(stale, { sleep: true }, { stopper }).finally(() => clearTimeout(timer));
+    let waiting;
+    const onWorld = (world) => {
+      const file = join(world.folders.record, "claude", "starts.jsonl");
+      waiting = setInterval(() => existsSync(file) && stopper.cancel(), 200);
+    };
+    const { result, told } = await claude(stale, { sleep: true }, { stopper, onWorld }).finally(() => clearInterval(waiting));
     assert.deepEqual([result.verdict, result.cost_usd], ["blocked", null], told);
   });
 
