@@ -1159,8 +1159,16 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     // different operations still cannot tell us which one this reply meant.
     const target = matches[0]?.record.target;
     const replacements = first?.corrections?.get(target);
-    if (!ambiguous && !original && replacements?.length === 1 && replacements[0].result && after(replacements[0].result, record) &&
-        matches.every((item) => item.record.target === target)) continue;
+    if (!ambiguous && !original && replacements?.length === 1 && matches.every((item) => item.record.target === target)) {
+      const [replacement] = replacements;
+      // Correcting an ID preserves the refusal. It never supplies an answer
+      // to the new request or moves a measurement to it.
+      if (data.required === "yes" && data.state === "declined") {
+        (replacement.refusals ??= []).push(record);
+        continue;
+      }
+      if (replacement.result && after(replacement.result, record)) continue;
+    }
     if (matches.length || ambiguous || (!first && data.required === "yes" && data.state === "declined")) {
       diagnostic.candidates = [
         ...(original ? [first.request.event.id] : []),
@@ -1182,7 +1190,9 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     const required = request.data.required === "yes";
     // Keep the latest post visible for read-back, but only a reply of
     // the same kind can release a required refusal.
-    const declines = required ? [...latestReplies(answers.get(request.event.id)).values()]
+    const replies = answers.get(request.event.id);
+    const history = entry.refusals ? [...entry.refusals, ...replies].sort((a, b) => byTime(a.event, b.event)) : replies;
+    const declines = required ? [...latestReplies(history).values()]
       .filter(({ data }) => data.state === "declined")
       .map(({ data, event }) => ({ answer_kind: data.answer_kind ?? null, result_event: event.id })) : [];
     const recorded = declines.length ? "declined" : result?.data.state ?? "waiting";

@@ -62,6 +62,42 @@ for (const where of ["pr", "linked pr", "issue"]) {
     }
   }
 
+  for (const kind of ["operation", "verification"]) {
+    test(`F51 correcting a colliding ID cannot turn ${kind} into consent (${where})`, async (t) => {
+      const { h, side, answer } = await decisions(t, where);
+      const first = answer("decision", "Yes");
+      const fields = { workflow_id: "none", items: "F2", head_sha: side === h ? HEAD : side.read().target.issue_version };
+      const fixed = { ...fields, request_id: WF2 };
+      const ask = (target) => side.add(userRequest("waiting", target) + "\nMay I deploy?");
+      ask(fields);
+      const refusal = answer("decision", "No", { ...fields, state: "declined" });
+      const correction = ask(fixed);
+      assert.equal((await h.read()).next, "user");
+      const done = answer(kind, "Done", { ...fixed, verified_sha: kind === "verification" ? HEAD : "none" });
+      const held = await h.read();
+      assert.equal(held.next, "user");
+      assert.deepEqual(held.blocked_targets[0].events, [refusal.id]);
+      const [prior, current] = (await side.read()).user_requests;
+      assert.deepEqual([prior.state, prior.result_event], ["answered", first.id]);
+      assert.deepEqual([current.state, current.request_event, current.result_event], ["declined", correction.id, done.id]);
+      assert.deepEqual(current.outstanding_declines, [{ answer_kind: "decision", result_event: refusal.id }]);
+      if (kind === "verification") assert.equal(current.verified[0].result_event, done.id);
+      ask(fixed);
+      assert.equal((await h.read()).next, "user");
+      answer("decision", "Reconsidered", { ...fixed, state: kind === "operation" ? "answered" : "withdrawn" });
+      assert.equal((await h.read()).next, "review");
+
+      // A refusal on the original ID can arrive after a reply on the correction.
+      const late = answer("decision", "No longer allowed", { ...fields, state: "declined" });
+      const other = answer("operation", "Unavailable", { ...fixed, state: "declined" });
+      assert.deepEqual((await h.read()).blocked_targets[0].events, [late.id, other.id]);
+      answer("operation", "Done", fixed);
+      assert.deepEqual((await h.read()).blocked_targets[0].events, [late.id]);
+      answer("decision", "Allowed", fixed);
+      assert.equal((await h.read()).next, "review");
+    });
+  }
+
   test(`F51 a withdrawal releases only its own refusal (${where})`, async (t) => {
     const { h, side, answer } = await decisions(t, where);
     answer("decision", "No", { state: "declined" });

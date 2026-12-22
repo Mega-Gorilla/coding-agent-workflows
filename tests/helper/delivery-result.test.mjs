@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { cp, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { latestPath } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
@@ -129,6 +129,65 @@ for (const outcome of ["posted", "stale", "failed"]) {
 }
 
 for (const kind of ["code", "consistency"]) {
+  test(`F27 a ${kind} answer found before POST stays reserved after deletion`, () =>
+    lab(async ({ home, approve, world, answers, request, run, status, calls, gh }) => {
+      await approve();
+      clean(world);
+      await approve(undefined, "consistency");
+      const report = world.comment(finalReport((await status()).final_reports.basis));
+      assert.deepEqual((await status()).final_reports.current, [`issue_comment:${report.id}`]);
+      const current = async () => request(kind, { responds_to: (await status()).request.responds_to });
+      const counts = async () => [(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length];
+      world.comment("Check this again.");
+      const file = await current();
+      const type = kind === "code" ? "review" : "consistency-review";
+      const fields = kind === "code" ? { workflow_id: WF2 } : {};
+      await answers("changes_requested", { ...fields, finding_statuses: "F1=open" }, type);
+      // Two homes share the initial approvals. The second only sees the
+      // first home's completed answer when it checks again before posting.
+      const other = join(home, "..", "other-home");
+      await cp(home, other, { recursive: true });
+      const first = await run(file, kind, { home: other });
+      assert.equal(first.result, "posted", JSON.stringify(first));
+      const post = world.comments.pop();
+      const found = await run(file, kind, {
+        run: async (command, args, options) => {
+          const output = await runProcess(command, args, options);
+          if (args.includes("exec")) world.comments.push(post);
+          return output;
+        },
+      });
+      assert.deepEqual([found.result, found.comment?.id, ...await counts()], ["duplicate", first.comment.id, 2, 1]);
+      const path = join(found.log, "result.json");
+      const saved = JSON.parse(await readFile(path));
+      assert.deepEqual([saved.delivery_record, saved.superseded_comment], [undefined, undefined]);
+      await writeFile(path, JSON.stringify({ ...saved, decision: "approved", findings: [] }));
+      const mismatch = await status();
+      await writeFile(path, JSON.stringify({ ...saved, comment: undefined }));
+      const incomplete = await status();
+      await writeFile(path, JSON.stringify(saved));
+      assert.equal((await status()).next, "followup");
+      assert.equal(world.comments.pop(), post);
+      const held = async () => {
+        const state = await status();
+        const retry = await run(file, kind);
+        assert.deepEqual([state.next, state.final_reports.current, retry.result, ...await counts()],
+          [kind === "code" ? "review" : "consistency", [], "stale", 2, 1]);
+        stale(retry, "before_review");
+      };
+      const posted = join(home, "logs", basename(first.log));
+      await rename(first.log, posted);
+      await held(); // Both results
+      await rename(posted, first.log);
+      await held(); // Only the pre-POST duplicate
+      for (const state of [mismatch, incomplete]) assert.ok(state.state_reasons.includes("record_damaged"));
+      world.comment("Repeat the missing review.");
+      await answers("approved", fields, type);
+      const fresh = await run(await current(), kind);
+      assert.notEqual(fresh.request_id, first.request_id);
+      assert.deepEqual([fresh.result, ...await counts()], ["posted", 3, 2]);
+    }));
+
   test(`a saved ${kind} result alone reserves the original request after editing or deletion`, async () => {
     await lab(async ({ home, approve, world, answers, request, run, status, calls, gh }) => {
       const ordinary = world.comment("Please review this change.");

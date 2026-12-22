@@ -113,7 +113,7 @@ function sendEvidence({ result, reason, stage, delivery_record, comment, superse
   const id = comment?.id;
   const before = stage === "before_review" || stage === "after_review";
   const uncertain = result === "failed" && (reason === "post_failed" || reason === "post_not_verified");
-  if (!delivery_record && !comment && stage !== "after_post" && result !== "posted" &&
+  if (!delivery_record && !comment && stage !== "after_post" && result !== "posted" && result !== "duplicate" &&
       (!uncertain || (before && reason === "post_not_verified"))) return null;
   if (before) return { error: "stage" };
   if (!["posted", "duplicate", "failed", "cancelled", "stale"].includes(result)) return { error: "result" };
@@ -127,8 +127,9 @@ function sendEvidence({ result, reason, stage, delivery_record, comment, superse
   } else if (stage !== undefined) return { error: "stage" };
   if (uncertain && !comment) return { stage: "attempted" };
   if (!commentNumber(id) || reason === "post_failed") return { error: "comment.id" };
-  if (result === "duplicate") {
-    if (!superseded_comment && !delivery_record) return null;
+  // Both duplicate paths identify the original post. Only a race after
+  // POST also has our own superseded copy to account for.
+  if (result === "duplicate" && (superseded_comment || delivery_record)) {
     if (!(commentNumber(superseded_comment?.id) > commentNumber(id))) return { error: "superseded_comment.id" };
     return { posted_comment_id: id, copy: superseded_comment.id };
   }
