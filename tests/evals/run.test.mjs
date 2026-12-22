@@ -88,6 +88,15 @@ test("a driver without a price is held to a limit of tokens", async () => {
   assert.deepEqual(verdicts(await go({ maxTokens: 550 })), ["pass", "tokens_unknown", "tokens_unknown", "tokens_unknown"]);
 });
 
+test("once the monthly plan does not cover more, no other trial starts", async () => {
+  const { started, driver } = paid([1, 1]);
+  const { start } = driver;
+  driver.start = async (given) => ({ ...(await start(given)), halt: "used up" });
+  const result = await run({ drivers: { paid: driver }, driver: "paid", trials: 2, maxCostUsd: 10 });
+  assert.deepEqual([verdicts(result), started.length], [["pass", "plan_only", "plan_only", "plan_only"], 1]);
+  assert.match(summary(result), /残りを始めない理由: used up/);
+});
+
 test("one side alone can be tried, and a driver gets only the scenes it can play", async () => {
   const one = await run({ sides: ["candidate"] });
   assert.deepEqual([one.plan.trials, one.trials.map((trial) => trial.side)], [1, ["candidate"]]);
@@ -130,10 +139,10 @@ test("a real model does not start without a limit, or before it is prepared", as
   // With nothing prepared: this test can start no model, whatever there is on
   // this computer.
   const drivers = {
-    "claude-cli": makeClaudeDriver({ command: "no-such-program", key: () => undefined }),
+    "claude-cli": makeClaudeDriver({ command: "no-such-program", token: () => undefined }),
     "codex-cli": makeCodexDriver({ login: () => join(place, "no-login") }),
   };
-  for (const [name, option, missing] of [["claude-cli", "--max-cost-usd", /API キーがない/], ["codex-cli", "--max-tokens", /ログインがない/]]) {
+  for (const [name, option, missing] of [["claude-cli", "--max-cost-usd", /Claude のログインがない/], ["codex-cli", "--max-tokens", /ログインがない/]]) {
     const said = [];
     const out = join(place, `out-${name}`);
     const versions = ["--baseline", "HEAD", "--candidate", "HEAD", "--driver", name, "--out", out];

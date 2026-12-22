@@ -12,6 +12,10 @@
 //   When Codex renewed the login during the trial, the renewed one is put
 //   back, so that the next trial does not start with one that is used up.
 //   The login is never shown and never written into a result.
+// - Only what the user's ChatGPT plan includes, never paid use: Codex is told
+//   to accept no other login than ChatGPT, and no other trial starts once the
+//   plan is nearly used up, since bought credits would be used after that
+//   (see `nearTheEnd`).
 // - The model and its reasoning effort, when given, go into the trial's
 //   settings. Nothing here names a model.
 // - The chats that the stand-in made are written again in the form of the
@@ -88,10 +92,12 @@ export async function realChats(world, { now = new Date() } = {}) {
 export async function usedTokens(codexHome, since) {
   let total = null;
   let models = [];
+  let limits = null;
   for (const file of (await filesUnder(join(codexHome, "sessions"))).filter((one) => one.changed >= since && idOf(one.name))) {
     const entries = lines(await readFile(file.path, "utf8"));
     const counts = entries.filter((entry) => entry.type === "event_msg" && entry.payload?.type === "token_count" && entry.payload.info?.total_token_usage);
     const last = counts.at(-1)?.payload.info.total_token_usage;
+    limits = entries.findLast((entry) => entry.type === "event_msg" && entry.payload?.type === "token_count" && entry.payload.rate_limits)?.payload.rate_limits ?? limits;
     if (last) {
       const take = (name) => (Number.isFinite(last[name]) ? last[name] : 0);
       const used = { input: take("input_tokens"), cached_input: take("cached_input_tokens"), output: take("output_tokens"), reasoning_output: take("reasoning_output_tokens") };
@@ -100,7 +106,7 @@ export async function usedTokens(codexHome, since) {
     }
     models = [...models, ...entries.filter((entry) => entry.type === "turn_context" && entry.payload?.model).map((entry) => ({ model: entry.payload.model, reasoning_effort: entry.payload.effort ?? null }))];
   }
-  return { tokens: total, model: models.at(-1) ?? null };
+  return { tokens: total, model: models.at(-1) ?? null, limits };
 }
 
 // The commands that the reviewer ran, as text, from every chat in the folder.
@@ -118,10 +124,23 @@ export async function ranCommands(codexHome) {
   return calls.length === 0 ? null : calls;
 }
 
-// The settings of the trial's Codex: the login stays in its file, never in a
-// store of the system, and the model is the one given, if any.
+// Why no other review may start on the monthly plan, or null, from the last
+// that Codex told about its limits. What is not known stops the run too.
+const PLAN_LEFT_PERCENT = 20;
+export function nearTheEnd(limits) {
+  const used = [limits?.primary, limits?.secondary].filter(Boolean).map((window) => window.used_percent);
+  if (used.length === 0 || used.some((percent) => !Number.isFinite(percent))) {
+    return "契約の利用枠の残りが分からない";
+  }
+  const most = Math.max(...used);
+  return most > 100 - PLAN_LEFT_PERCENT ? `契約の利用枠の残りが少ない（使用 ${Math.round(most)}%）` : null;
+}
+
+// The settings of the trial's Codex: the login is one of ChatGPT, not a key
+// that is billed by use; it stays in its file, never in a store of the system;
+// and the model is the one given, if any.
 export const settingsOf = ({ model = null, effort = null }) =>
-  `${['cli_auth_credentials_store = "file"', ...(model === null ? [] : [`model = ${tomlString(model)}`]), ...(effort === null ? [] : [`model_reasoning_effort = ${tomlString(effort)}`])].join("\n")}\n`;
+  `${['cli_auth_credentials_store = "file"', 'forced_login_method = "chatgpt"', ...(model === null ? [] : [`model = ${tomlString(model)}`]), ...(effort === null ? [] : [`model_reasoning_effort = ${tomlString(effort)}`])].join("\n")}\n`;
 
 // Replaces a file as a whole.
 async function replace(path, content) {
@@ -195,10 +214,10 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       if (refused !== null) {
         return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }] };
       }
-      const { tokens, model } = await usedTokens(world.folders.codexHome, begun);
+      const { tokens, model, limits } = await usedTokens(world.folders.codexHome, begun);
       // The chats, for a person to read later. Never published.
       await cp(join(world.folders.codexHome, "sessions"), join(world.folders.record, "codex-sessions"), { recursive: true }).catch(() => {});
-      return { ended: "done", message: "", answer, session: { ...session, model: model?.model ?? options.codexModel ?? null, reasoning_effort: model?.reasoning_effort ?? options.codexEffort ?? null }, tokens, cost_usd: null, troubles };
+      return { ended: "done", message: "", answer, session: { ...session, model: model?.model ?? options.codexModel ?? null, reasoning_effort: model?.reasoning_effort ?? options.codexEffort ?? null }, tokens, cost_usd: null, troubles, halt: nearTheEnd(limits) };
     },
   };
 }

@@ -14,7 +14,7 @@ export const OPERATIONS = "operations.jsonl";
 // The variables that carry a login to a model. The one that starts an agent
 // gives it its own, and none of them may reach a program that the agent
 // starts: `gh` and the helper tell when one does, by its name alone.
-export const MODEL_CREDENTIALS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODING_AGENT_EVALS_ANTHROPIC_API_KEY"];
+export const MODEL_CREDENTIALS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY", "CODING_AGENT_EVALS_CLAUDE_TOKEN"];
 
 // The names of those that are there, never their values.
 export const credentialsIn = (env = process.env) => Object.keys(env).filter((name) => MODEL_CREDENTIALS.includes(name.toUpperCase())).sort();

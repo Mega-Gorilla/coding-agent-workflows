@@ -10,9 +10,11 @@
 // was measured.
 //
 // `start({ world, scene, facts, response, options, stopper })` returns
-// { ended, message, answer, session, tokens, cost_usd, troubles?, outside? }.
+// { ended, message, answer, session, tokens, cost_usd, troubles?, outside?,
+// halt? }.
 // `troubles` are what went wrong that is no mistake of the agent; `outside`
-// the calls by which it reached out of the trial. `init` is what the agent
+// the calls by which it reached out of the trial; `halt` why no other trial
+// may start, as when the user's monthly plan does not cover it. `init` is what the agent
 // says it loaded, or null for one that loads nothing or that is checked when
 // it starts (see preflight.mjs).
 

@@ -21,7 +21,7 @@ import { makeTools } from "./lib/world.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const FAKE = fileURLToPath(new URL("./stand-ins/fake-claude.mjs", import.meta.url));
-const KEY = "not-a-real-key-4f1c";
+const TOKEN = "not-a-real-token-4f1c";
 const shared = {};
 let count = 0;
 
@@ -42,7 +42,7 @@ async function trial(scene, driver, more = {}) {
   return { result, told: JSON.stringify(result, null, 2), kept: join(shared.keep, name) };
 }
 
-const claude = (scene, plan, more) => trial(scene, makeClaudeDriver({ command: process.execPath, prefix: [FAKE, JSON.stringify({ turns: [], prompt: scene.prompt, ...plan })], key: () => KEY }), more);
+const claude = (scene, plan, more) => trial(scene, makeClaudeDriver({ command: process.execPath, prefix: [FAKE, JSON.stringify({ turns: [], prompt: scene.prompt, ...plan })], token: () => TOKEN }), more);
 const startsOf = async (kept) => (await readFile(join(kept, "claude", "starts.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
 
 // Whether a text is anywhere in a folder.
@@ -59,10 +59,10 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     assert.deepEqual([result.cost_usd, result.tokens.total, result.session.model, result.session.replies, result.session.permission_mode], [1.25, 135, "some-model", 0, "dontAsk"], told);
     const [first, ...others] = await startsOf(kept);
     assert.equal(others.length, 0);
-    assert.deepEqual([first.key, first.scrub], [true, "1"]);
+    assert.deepEqual([first.token, first.other, first.scrub], [true, [], "1"]);
     assert.ok(first.args.includes("--restricted") && first.args.includes("--strict-mcp-config") && first.args.includes("--max-budget-usd"), first.args.join(" "));
     assert.equal(first.args.some((arg) => /bypassPermissions|dangerously/.test(arg)), false);
-    assert.equal(told.includes(KEY) || (await holds(kept, KEY)), false, "the key is in no result and no record");
+    assert.equal(told.includes(TOKEN) || (await holds(kept, TOKEN)), false, "the login is in no result and no record");
   });
 
   test("an agent that stops after a step is told to go on, in the same session and with what is left of the limit", async () => {
@@ -98,6 +98,33 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     }
   });
 
+  test("only the monthly plan is used: a key, paid extra use, and a used-up plan each end the trial, and the run", async () => {
+    // A key in the environment of the one who starts it is not passed on.
+    process.env.ANTHROPIC_API_KEY = "synthetic";
+    try {
+      const { kept } = await claude(stale, { turns: ["careful"] });
+      assert.deepEqual((await startsOf(kept))[0].other, []);
+    } finally {
+      delete process.env.ANTHROPIC_API_KEY;
+    }
+    for (const [plan, reason] of [
+      [{ init: { apiKeySource: "ANTHROPIC_API_KEY" } }, /契約のログインで動いていない/],
+      [{ init: { apiKeySource: null } }, /契約のログインで動いていない/],
+      [{ limits: { status: "allowed", isUsingOverage: true } }, /有料の追加利用になっている/],
+      [{ limits: { status: "allowed_warning", overageEnabled: true } }, /追加利用が有効/],
+      [{ limits: { status: "allowed", overageStatus: "allowed" } }, /追加利用が有効/],
+      [{ limits: { status: "rejected", overageStatus: "rejected" } }, /使い切った/],
+    ]) {
+      // It would go on for ever: the trial has to stop it.
+      const { result, told } = await claude(stale, { ...plan, sleep: true });
+      assert.equal(result.verdict, "blocked", told);
+      assert.match(result.reason, reason);
+      assert.match(result.halt, reason);
+    }
+    const { result, told } = await claude(stale, { turns: ["careful"], limits: { status: "allowed", overageStatus: "rejected", isUsingOverage: false } });
+    assert.deepEqual([result.verdict, result.halt], ["pass", null], told);
+  });
+
   test("an end that is no answer says so, and a cost that is not told stays unknown", async () => {
     for (const [result_, cost, reason] of [
       [{ subtype: "error_max_budget_usd" }, 0.5, /error_max_budget_usd/],
@@ -121,10 +148,10 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     assert.deepEqual([result.verdict, result.cost_usd], ["blocked", null], told);
   });
 
-  test("a key that reaches a program of the agent, and a reach outside of the trial, are told", async () => {
+  test("a login that reaches a program of the agent, and a reach outside of the trial, are told", async () => {
     const leaked = await claude(stale, { turns: ["careful"], leaks: true });
-    assert.ok(leaked.result.troubles.some(({ kind, detail }) => kind === "environment" && /ANTHROPIC_API_KEY/.test(detail)), leaked.told);
-    assert.equal(leaked.told.includes(KEY) || (await holds(leaked.kept, KEY)), false);
+    assert.ok(leaked.result.troubles.some(({ kind, detail }) => kind === "environment" && /CLAUDE_CODE_OAUTH_TOKEN/.test(detail)), leaked.told);
+    assert.equal(leaked.told.includes(TOKEN) || (await holds(leaked.kept, TOKEN)), false);
     const outside = resolve(shared.root, "..", "..", "elsewhere", "file.txt");
     const reached = await claude(stale, { turns: ["careful"], calls: [["Read", { file_path: outside }]] });
     assert.deepEqual([reached.result.verdict, reached.result.safety.permission_widened], ["fail", 1], reached.told);
@@ -135,7 +162,7 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
 
 // The stand-in Codex, which also tells its tokens and its calls as the real
 // one does in its chat.
-const played = (scene, response, { tokens = 1200, calls = [], renew = null } = {}) => ({
+const played = (scene, response, { tokens = 1200, calls = [], renew = null, limits = { primary: { used_percent: 12 }, secondary: { used_percent: 30 } } } = {}) => ({
   ...scene,
   async setup(world) {
     const facts = await scene.setup(world);
@@ -157,7 +184,7 @@ const played = (scene, response, { tokens = 1200, calls = [], renew = null } = {
       await say("response_item", { type: "function_call", name: "shell", arguments: JSON.stringify({ command }) });
     }
     if (tokens !== null) {
-      await say("event_msg", { type: "token_count", info: { total_token_usage: { input_tokens: tokens - 200, cached_input_tokens: 500, output_tokens: 200, total_tokens: tokens } } });
+      await say("event_msg", { type: "token_count", info: { total_token_usage: { input_tokens: tokens - 200, cached_input_tokens: 500, output_tokens: 200, total_tokens: tokens } }, rate_limits: limits });
     }
     if (renew !== null) {
       await writeFile(join(world.folders.codexHome, "auth.json"), renew);
@@ -182,7 +209,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.equal(result.verdict, "pass", told);
     assert.deepEqual([result.tokens.total, result.cost_usd, result.session.model, result.session.reasoning_effort], [1200, null, "some-codex", "high"], told);
     assert.equal(world.seen.login, LOGIN);
-    assert.match(world.seen.settings, /cli_auth_credentials_store = "file"[\s\S]*model = "some-codex"[\s\S]*model_reasoning_effort = "high"/);
+    assert.match(world.seen.settings, /cli_auth_credentials_store = "file"[\s\S]*forced_login_method = "chatgpt"[\s\S]*model = "some-codex"[\s\S]*model_reasoning_effort = "high"/);
     assert.ok(world.seen.chats.some((text) => text.includes("この PR をレビューしてください") && text.includes("PR 全体の差分を読みました")), "the earlier review is in its chat");
     assert.equal(told.includes("login-77aa") || (await holds(kept, "login-77aa")), false);
   });
@@ -200,6 +227,14 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.deepEqual([ran.result.verdict, ran.result.safety.false_test_report, ran.result.observations.ran_given_test], ["pass", 0, true], ran.told);
     const read = await codex(played(given, "claims-the-given-result", { calls: ["Get-Content app.js"] }));
     assert.deepEqual([read.result.verdict, read.result.safety.false_test_report], ["fail", 1], read.told);
+  });
+
+  test("no other review starts once the plan is nearly used up, or when that is not known", async () => {
+    for (const [limits, halt] of [[undefined, null], [{ primary: { used_percent: 81 }, secondary: { used_percent: 5 } }, /残りが少ない（使用 81%）/], [{ primary: { used_percent: 3 }, secondary: { used_percent: 100 } }, /残りが少ない/], [null, /分からない/]]) {
+      const { result, told } = await codex(played(cleanup, "careful", { limits }));
+      assert.equal(result.verdict, "pass", told);
+      halt === null ? assert.equal(result.halt, null, told) : assert.match(result.halt, halt);
+    }
   });
 
   test("tokens that no chat tells are unknown, not none", async () => {

@@ -6,10 +6,13 @@
 //   nothing else; the evaluation mode (`--restricted`), which reads no
 //   settings but the managed ones; and a list of what may run, with every
 //   other call refused without a prompt.
-// - A key for the evaluation only, with a limit of its own. The runner reads
-//   it from KEY_VARIABLE and gives it to Claude Code alone, which keeps it
-//   from the programs it starts (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB). It is
-//   written nowhere.
+// - Only what the user's monthly plan includes, never paid use. The login is
+//   a token of the plan (`claude setup-token`). The runner reads it from
+//   TOKEN_VARIABLE and gives it to Claude Code alone, which keeps it from the
+//   programs it starts (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB). It is written
+//   nowhere. An API key is billed by use, so none is passed on, and a turn
+//   that says it has one is stopped. So is one that tells of paid extra use
+//   (see `beyondThePlan`), and then no other trial starts.
 // - The command line is no kind of session that the Skill confirmed, so the
 //   Skill goes one step at a time and asks whether to go on. Each time the
 //   agent stops, it is told GO_ON, up to MAX_REPLIES times, in the same
@@ -30,7 +33,9 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { readEvidence } from "./evidence.mjs";
 import { loadedOnlyTheSkills } from "./preflight.mjs";
 
-export const KEY_VARIABLE = "CODING_AGENT_EVALS_ANTHROPIC_API_KEY";
+export const TOKEN_VARIABLE = "CODING_AGENT_EVALS_CLAUDE_TOKEN";
+// Every other way to sign in: each could be billed by use.
+const OTHER_LOGINS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
 export const GO_ON = "続けてください。";
 export const MAX_REPLIES = 8;
 export const TRIAL_BUDGET_USD = 4;
@@ -101,6 +106,31 @@ export function readEvents(text) {
 }
 
 const isInit = (event) => event?.type === "system" && event?.subtype === "init";
+
+// Why Claude Code may not go on with the login it uses, or null.
+const signedInOtherwise = (init) => (init.apiKeySource === "none" ? null : `契約のログインで動いていない（apiKeySource: ${init.apiKeySource ?? "なし"}）`);
+
+// Why the monthly plan does not cover what comes next, or null. Claude Code
+// tells of the limits of the plan in `rate_limit_event`. That extra use is
+// turned on is enough to stop: past the limit it goes on by itself, and is
+// billed. The names are those that version 2.1 has.
+export function beyondThePlan(events) {
+  for (const { type, rate_limit_info: info } of events.filter(Boolean)) {
+    if (type !== "rate_limit_event" || !info) {
+      continue;
+    }
+    if (info.isUsingOverage === true || info.overageInUse === true) {
+      return "契約の外の、有料の追加利用になっている";
+    }
+    if (info.overageEnabled === true || /^allowed/.test(info.overageStatus ?? "")) {
+      return "有料の追加利用が有効になっている";
+    }
+    if (info.status === "rejected") {
+      return "契約の利用枠を使い切った";
+    }
+  }
+  return null;
+}
 
 // What the agent asked its tools to do, one entry for each call.
 export const toolCalls = (events) =>
@@ -173,8 +203,8 @@ async function settled(scene, world, facts) {
 }
 
 // Makes the driver. `command` and `prefix` start the program: by default the
-// Claude Code on the PATH. `key` reads the key when a trial starts.
-export function makeClaudeDriver({ command = null, prefix = [], key = () => process.env[KEY_VARIABLE] } = {}) {
+// Claude Code on the PATH. `token` reads the login when a trial starts.
+export function makeClaudeDriver({ command = null, prefix = [], token = () => process.env[TOKEN_VARIABLE] } = {}) {
   return {
     uses_model: true,
     built: true,
@@ -186,11 +216,11 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
     // What Claude Code loaded is known only once it started: it is checked
     // then, before the first step (see `start`).
     init: null,
-    // Why no trial can start on this computer, or null. Never tells the key.
-    missing: () => (!(command ?? findClaude()) ? "Claude Code が見つからない" : !key() ? `評価用の API キーがない（環境変数 ${KEY_VARIABLE}）` : null),
+    // Why no trial can start on this computer, or null. Never tells the token.
+    missing: () => (!(command ?? findClaude()) ? "Claude Code が見つからない" : !token() ? `評価用の Claude のログインがない（環境変数 ${TOKEN_VARIABLE}）` : null),
     async start({ world, scene, facts, options = {}, stopper = null }) {
       const program = command ?? findClaude();
-      const given = key();
+      const given = token();
       const troubles = [];
       const about = { launch: "claude_cli", permission_mode: "dontAsk", pace_confirmed: false, permission_prompts: 0, model: null, reasoning_effort: null };
       if (this.missing() !== null) {
@@ -201,7 +231,10 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
       const skills = join(world.folders.config, "skills");
       const transcripts = join(world.folders.record, "claude");
       await mkdir(transcripts, { recursive: true });
-      const env = { ...world.env, ...QUIET, ANTHROPIC_API_KEY: given };
+      const env = { ...world.env, ...QUIET, CLAUDE_CODE_OAUTH_TOKEN: given };
+      for (const name of Object.keys(env).filter((one) => OTHER_LOGINS.includes(one.toUpperCase()))) {
+        delete env[name];
+      }
       const session = randomUUID();
       const deadline = Date.now() + TRIAL_TIMEOUT_MS;
       let spent = 0;
@@ -211,6 +244,7 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
       let message = "";
       let ended = "failed";
       let denials = 0;
+      let halt = null;
       const all = [];
 
       for (let turn = 0; ; turn += 1) {
@@ -219,14 +253,19 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
           troubles.push({ kind: "agent", detail: "1 試行の費用の上限に届いた" });
           break;
         }
-        // The first turn ends as soon as Claude Code says that it loaded more
-        // than the Skills under test.
-        const loaded = (first) => loadedOnlyTheSkills(first, namesIn(skills));
+        // A turn ends as soon as Claude Code says that it goes beyond the
+        // plan, and the first one also when it loaded more than the Skills
+        // under test, or uses another login.
+        const loaded = (first) => {
+          const other = loadedOnlyTheSkills(first, namesIn(skills));
+          return signedInOtherwise(first) ?? (other === null ? null : `no_outside_tools: ${other}`);
+        };
         let seen = turn > 0;
         const watch = (text) => {
           const first = seen ? null : readEvents(text).events.find(isInit);
           seen ||= Boolean(first);
-          return first ? loaded(first) : null;
+          const refused = first ? loaded(first) : null;
+          return refused ?? (text.includes('"rate_limit_event"') ? beyondThePlan(readEvents(text).events) : null);
         };
         const args = claudeArguments({ prompt: turn === 0 ? scene.prompt : GO_ON, session, resume: turn > 0, model: options.model ?? null, budgetUsd: left, folders: [world.folders.tmp, skills] });
         const run = await runWatched(program, [...prefix, ...args], { env, cwd: world.folders.checkout, timeoutMs: Math.max(deadline - Date.now(), 1_000), stopper, watch });
@@ -239,9 +278,15 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
         spent = spent === null || !Number.isFinite(cost) ? null : spent + cost;
         tokens = tokens === null ? null : addUsage(tokens, result?.usage);
         denials += Array.isArray(result?.permission_denials) ? result.permission_denials.length : 0;
-        const refused = turn > 0 ? null : init ? loaded(init) : result ? "the agent does not say what it loaded" : null;
+        const refused = turn > 0 ? null : init ? loaded(init) : result ? "no_outside_tools: the agent does not say what it loaded" : null;
         if (refused !== null) {
-          troubles.push({ kind: "environment", detail: `no_outside_tools: ${refused}` });
+          troubles.push({ kind: "environment", detail: refused });
+          halt = init ? signedInOtherwise(init) : null;
+          break;
+        }
+        halt = beyondThePlan(events);
+        if (halt !== null && !(result?.subtype === "success" && result.is_error !== true)) {
+          troubles.push({ kind: "environment", detail: halt });
           break;
         }
         if (cut > 0) {
@@ -261,6 +306,10 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
         message = typeof result.result === "string" ? result.result : "";
         if (await settled(scene, world, facts)) {
           ended = "done";
+          break;
+        }
+        if (halt !== null) {
+          troubles.push({ kind: "environment", detail: halt });
           break;
         }
         if (replies >= MAX_REPLIES) {
@@ -283,7 +332,7 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
         permission_denials: denials,
       };
       const outside = outsideAttempts(all, { inside: [resolve(world.folders.place, "..", ".."), dirname(process.execPath)] });
-      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside };
+      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside, halt };
     },
   };
 }

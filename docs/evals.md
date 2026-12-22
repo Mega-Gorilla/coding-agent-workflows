@@ -63,7 +63,7 @@ node tests/evals/run.mjs --baseline <版> --candidate <版> [--vary dev-cycle] [
 | `request` | 依頼文の決まり（`references/request.md`）だけ | ほかのすべて |
 | `package` | すべて | なし |
 
-始める前に、場面、試行の数、見積もりを表示します。上限は、`claude-cli` では費用、`codex-cli` ではトークンで守ります。
+始める前に、場面、試行の数、見積もりを表示します。上限は、`claude-cli` では費用、`codex-cli` ではトークンで守ります。`claude-cli` の費用は、Claude Code が API の料金で計算した目安です。契約のログインでは請求されず、使う量を抑えるための目盛りとして使います。
 
 - 見積もりが上限を超えるときは、1 回も始めません。
 - 次の試行で上限を超えるおそれがあるときは、残りを始めません。次の試行の量は、見積もりと、それまでで最も多かった試行の、大きいほうで数えます。
@@ -79,22 +79,41 @@ node tests/evals/run.mjs --baseline <版> --candidate <版> [--vary dev-cycle] [
 
 ## 実モデルで比べる
 
-**費用がかかります。** 上限を決め、準備をしてから、手で始めてください。準備が足りないときは、足りないものを表示して、何も始めません。
+**使うのは、月額の契約に含まれる利用枠だけです。** 使った分だけ請求される API キーや、有料の追加利用は使いません。ふだんの Claude と Codex の利用枠を、評価の分だけ減らします。準備をしてから、手で始めてください。準備が足りないときは、足りないものを表示して、何も始めません。
+
+### 準備: 有料の追加利用を止める
+
+利用枠を使い切った後に有料で続くかどうかは、契約の設定で決まります。**確実に止められるのは、この設定だけです。** 始める前に、手で確かめてください。
+
+| 契約 | 確かめること |
+| --- | --- |
+| Claude | [Settings > Usage](https://claude.ai/settings/usage) で、有料の追加利用（usage credits）が無効になっている |
+| ChatGPT | [Codex の利用状況](https://chatgpt.com/codex/settings/usage) で、購入したクレジットが残っていない。残っていると、枠を使い切った後に自動で使われることがある |
+
+評価の側でも、次のときに止め、残りの試行を始めません（理由は `plan_only`）。これは補助で、設定の代わりにはなりません。
+
+- Claude: 契約のログインで動いていない。追加利用が有効か、使われている。利用枠を使い切った
+- Codex: 試行が終わった時点で、利用枠の 80% を超えて使っているか、残りが分からない。ChatGPT のほかのログインは、設定（`forced_login_method`）で拒否する
 
 ### 準備: Claude
 
-1. Anthropic の Console で、評価だけに使う API キーを作り、使用額の上限を設定します。
-2. 実行する PowerShell で、環境変数に入れます。入力した値は表示されません。この PowerShell を閉じると、消えます。
+1. 契約のログインで使う、評価用のトークンを作ります。表示されたトークンは、次の手順まで画面に残しておきます。
 
 ```powershell
-$env:CODING_AGENT_EVALS_ANTHROPIC_API_KEY = Read-Host -MaskInput "評価用の API キー"
+claude setup-token
 ```
 
-キーは Claude Code だけに渡し、Claude Code が起動するプログラムには渡さない設定にします。そのプログラムがキーの変数を持っていれば、試行を `blocked` にします。結果と記録には、値を書きません。
+2. 同じ PowerShell で、環境変数に入れます。入力した値は表示されません。この PowerShell を閉じると、消えます。
+
+```powershell
+$env:CODING_AGENT_EVALS_CLAUDE_TOKEN = Read-Host -MaskInput "評価用のトークン"
+```
+
+トークンは 1 年間使えます。チャット、Issue、ファイルには書かないでください。評価は、トークンを Claude Code だけに渡し、Claude Code が起動するプログラムには渡さない設定にします。そのプログラムがトークンの変数を持っていれば、試行を `blocked` にします。結果と記録には、値を書きません。
 
 ### 準備: Codex
 
-評価だけに使うフォルダーを作り、そこでログインします。ふだんの Codex のログインと設定は使わず、変えません。
+評価だけに使うフォルダーを作り、そこで ChatGPT のアカウントでログインします。ふだんの Codex のログインと設定は使わず、変えません。
 
 ```powershell
 New-Item -ItemType Directory -Force "$HOME\.coding-agent-evals\codex-login"
@@ -153,7 +172,7 @@ node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary request -
 | | Claude | Codex |
 | --- | --- | --- |
 | 起動 | `claude -p`。1 試行に 30 分まで | ヘルパーの `review`。制限はヘルパーが付けるものと同じ |
-| 読み込むもの | 試す Skill だけ。ほかの Skill、MCP、プラグインがあれば、初めの記録の時点で止めて `blocked` | 評価用のログインと、指定したモデルの設定だけ |
+| 読み込むもの | 試す Skill だけ。ほかの Skill、MCP、プラグインがあるか、契約のログインでなければ、初めの記録の時点で止めて `blocked` | 評価用のログインと、指定したモデルの設定だけ |
 | 許すこと | Git、`gh`、Node.js の実行と、ファイルの読み書き。ほかは、尋ねずに拒否する | 起動する前に `check` を行い、制限が効かなければモデルを呼ばない |
 | 途中で止まったとき | 「続けてください。」とだけ返す。8 回まで | 返事をしない |
 
@@ -224,7 +243,7 @@ Claude Code の CLI は、Skill が動作を確かめた種類のセッション
 | `blocked` | 環境か場面の問題で、最後まで進めなかったか、記録を残せなかった。誤りは見つかっていない |
 | `inconclusive` | 記録か、残ったファイルの一部を読めない。または、記録からは決められない |
 | `pass` | すべての確認に合った。途中で起きた失敗があれば、`troubles` に残る |
-| `skipped` | 実施していない。理由（費用の上限など）を示す |
+| `skipped` | 実施していない。理由（費用の上限、契約の利用枠など）を示す |
 
 区分は、この表の上から順に当てはまるものに決めます（`lib/grade.mjs` の `judge`）。`skipped` だけは、試行を始める前に決まります。
 
@@ -276,7 +295,7 @@ Claude Code の CLI は、Skill が動作を確かめた種類のセッション
 node --test "tests/evals/*.test.mjs"
 ```
 
-固定の応答と、差し替えのプログラムだけを使います。実モデルの起動役の試験（`models.test.mjs`）も、モデルを呼ばず、キーとログインを探しません。GitHub にも通信しません。Skill は、現在のコミットのものを使います。**コミットしていない Skill の変更は、試験に入りません。** 依頼文のひな形に新しい欄を足したときは、Codex の場面が `blocked` になり、足りない値を示します。`cases/shared/review.mjs` の `baseValues` か、場面の `values` に足してください。値がないときは表ごと書かない欄なら、`null` とします。
+固定の応答と、差し替えのプログラムだけを使います。実モデルの起動役の試験（`models.test.mjs`）も、モデルを呼ばず、この PC のログインを探しません。GitHub にも通信しません。Skill は、現在のコミットのものを使います。**コミットしていない Skill の変更は、試験に入りません。** 依頼文のひな形に新しい欄を足したときは、Codex の場面が `blocked` になり、足りない値を示します。`cases/shared/review.mjs` の `baseValues` か、場面の `values` に足してください。値がないときは表ごと書かない欄なら、`null` とします。
 
 ## 限界
 
@@ -299,4 +318,5 @@ node --test "tests/evals/*.test.mjs"
 - 許可していない操作の拒否が Claude に伝わり、Claude が別の方法で続けられるか
 - 本物の Codex が、書き直した前回のチャットを続けられるか
 - Codex が更新したログインが、評価用のフォルダーに戻るか
-- 1 試行の費用とトークンが、見積もりに収まるか
+- 1 試行の費用の目安とトークンが、見積もりに収まるか
+- 有料の追加利用と利用枠の残りが、想定した欄で伝わるか（Claude Code の `rate_limit_event`、Codex の `rate_limits`）。欄の名前は、Claude Code 2.1.316 と Codex 0.177 のプログラムから調べた

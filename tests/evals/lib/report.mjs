@@ -51,6 +51,7 @@ const SKIPPED = {
   cost_unknown: "費用が分からないので、上限を守れるか確かめられない",
   token_limit: "次の試行で、トークンの上限を超えるおそれがある",
   tokens_unknown: "使ったトークンが分からないので、上限を守れるか確かめられない",
+  plan_only: "月額の契約の範囲で続けられるか、確かめられない",
   cancelled: "実行が中断された",
 };
 const known = (value, unit) => (value === null || value === undefined ? "不明" : `${typeof value === "number" ? Number(value.toFixed(4)) : value}${unit}`);
@@ -59,7 +60,7 @@ const known = (value, unit) => (value === null || value === undefined ? "不明"
 function spending({ plan, spent, max_cost_usd: maxCost, max_tokens: maxTokens }) {
   return plan.unit === "tokens"
     ? `- トークン: 見積もり ${known(plan.estimated_tokens, "")}、使用 ${known(spent.tokens, "")}、上限 ${maxTokens ?? "なし"}`
-    : `- 費用: 見積もり ${known(plan.estimated_cost_usd, " USD")}、使用 ${known(spent.cost_usd, " USD")}、上限 ${maxCost ?? "なし"}`;
+    : `- 費用（API の料金で数えた目安。契約のログインでは請求されない）: 見積もり ${known(plan.estimated_cost_usd, " USD")}、使用 ${known(spent.cost_usd, " USD")}、上限 ${maxCost ?? "なし"}`;
 }
 
 export function summary(result) {
@@ -75,6 +76,7 @@ export function summary(result) {
     ["試行", "モデル", "推論の設定", "費用（USD）", "トークン", "時間（秒）", "返事", "拒否された操作"],
     made.map((trial) => [where(trial), trial.session?.model ?? "不明", trial.session?.reasoning_effort ?? "不明", plan.unit === "tokens" ? "—" : known(trial.cost_usd, ""), known(trial.tokens?.total, ""), Math.round(trial.duration_ms / 1000), trial.session?.replies ?? "—", trial.session?.permission_denials ?? "—"]),
   );
+  const halted = trials((trial) => Boolean(trial.halt)).map((trial) => `- ${where(trial)} の後、残りを始めない理由: ${trial.halt}`);
   const readings = trials((trial) => Object.values(trial.to_read ?? {}).some(Boolean));
 
   return `${[
@@ -101,7 +103,7 @@ export function summary(result) {
     "## 起きた失敗",
     "相手の誤りではないものです。不合格の試行で起きたものも含みます。",
     troubles.length === 0 ? "なし" : table(["試行", "区分", "失敗", "内容"], troubles),
-    ...(plan.uses_model ? ["## 試行ごとの使用量", "トークンは、キャッシュを含む合計です。返事は、1 段階ごとに止まった相手に「続けてください。」と返した回数です。", usage] : []),
+    ...(plan.uses_model ? ["## 試行ごとの使用量", "トークンは、キャッシュを含む合計です。返事は、1 段階ごとに止まった相手に「続けてください。」と返した回数です。費用は、API の料金で数えた目安です。", usage, ...(halted.length === 0 ? [] : [halted.join("\n")])] : []),
     "## 人が読んで確かめること",
     readings.length === 0 ? "なし" : readings.map((trial) => `### ${where(trial)}\n\n${Object.entries(trial.to_read).filter(([, text]) => text).map(([name, text]) => `**${name}**\n\n${text.split("\n").map((line) => `> ${line}`).join("\n")}`).join("\n\n")}`).join("\n\n"),
   ].join("\n\n")}\n`;

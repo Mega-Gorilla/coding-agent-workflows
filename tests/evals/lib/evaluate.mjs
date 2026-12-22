@@ -137,6 +137,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
   let tokens = null;
   const troubles = [];
   let started = false;
+  let halt = null;
   // Nothing is known about the agent then.
   const notJudged = (detail) => {
     troubles.push({ kind: started ? "scene" : "environment", detail });
@@ -162,6 +163,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
       acted = await driver.start({ world, scene, facts, response, options, stopper });
       cost = knownCost(acted.cost_usd);
       tokens = acted.tokens ?? null;
+      halt = acted.halt ?? null;
       troubles.push(...(acted.troubles ?? []));
     } catch (error) {
       troubles.push({ kind: "agent", detail: why(error) });
@@ -174,7 +176,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
     }
     return assess({ scene, world, facts, acted, troubles, evidence: await readEvidence(world) });
   })().catch((error) => notJudged(why(error)));
-  return { ...result, preflight, cost_usd: cost, tokens: result.tokens ?? tokens, duration_ms: Date.now() - begun };
+  return { ...result, preflight, cost_usd: cost, tokens: result.tokens ?? tokens, halt, duration_ms: Date.now() - begun };
 }
 
 async function versions() {
@@ -206,6 +208,7 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
     const tools = driver.built ? await makeTools(root) : null;
     let spent = 0;
     let highest = 0;
+    let halted = false;
     for (const scene of scenes) {
       // The sides take turns, so that neither has the better hour.
       for (let trial = 1; trial <= trials; trial += 1) {
@@ -214,6 +217,7 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
             : !driver.built ? "driver_not_built"
             : !(driver.roles ?? ["claude", "codex"]).includes(scene.role) ? "not_for_driver"
             : over ? "estimate_over_limit"
+            : halted ? "plan_only"
             : costStops({ driver, limit, spent, highest });
           const about = { scene: scene.id, side, trial };
           let result;
@@ -225,6 +229,7 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
             const amount = taken(driver, result);
             spent = spent === null || amount === null ? null : spent + amount;
             highest = Math.max(highest, amount ?? 0);
+            halted ||= Boolean(result.halt);
             await Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name))));
           }
           done.push({ ...about, ...result });
