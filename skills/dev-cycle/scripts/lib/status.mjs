@@ -42,10 +42,9 @@ function distrust(event, permissions) {
   const reasons = [];
   if (!event.author) {
     reasons.push("no_author");
+  } else if (event.author_type === "Bot") {
+    reasons.push("bot");
   } else {
-    if (event.author_type === "Bot") {
-      reasons.push("bot");
-    }
     const push = permissions[event.author];
     if (push === false) {
       reasons.push("no_push_permission");
