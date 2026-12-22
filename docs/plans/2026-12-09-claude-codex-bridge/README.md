@@ -282,7 +282,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 12 | 子 C から引き継いだ受け入れ試験を、実モデルの評価で確かめる | [#63](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/63) |
 | 13 | 子 K の第 2 段階（画像の添付。時期は仮で、ユーザーが決める）と、第 3 段階（11 の方法での資料の評価） | [#62](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/62) |
 | 14 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
-| 将来 | 実運用の結果をもとに審査記録の SQLite 移行を判断する。JSON を続ける場合も [#96 の既知の制約](stop-and-resume.md#段階-a-の既知の制約)を再評価する。#81 の完了条件には含めない | [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) |
+| 将来 | 実運用の結果をもとに審査記録の SQLite 移行を判断する。JSON を続ける場合も [#96 の既知の制約](stop-and-resume.md#段階-a-の既知の制約)と、保存後の破損に対する追加の検証が必要かを再評価する。#81 の完了条件には含めない | [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) |
 
 ## 12. 決定事項
 
@@ -313,7 +313,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 21 | 既存 PR の実装担当を誰にするか | ユーザーが Claude Code か Codex を明示的に選ぶ。Codex の起動は [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の後続作業とし、実装用の一つのチャットで判断と承認を受ける（[10.6](chats-and-sessions.md#106-codex-による実装)） | 一方の利用上限に達しても、実装と審査の独立性を保って作業を引き継ぐため |
 | 22 | 履歴が矛盾したときの責務 | ヘルパーは事実と安全条件を照合する。実装担当が影響を調べ、意図が定まらないときはユーザーに尋ねる。再開時は解消した停止理由だけを外す | 失敗や辞退を残し、関係のない作業を止めずに進めるため。[停止・再開条件](stop-and-resume.md) を参照 |
 | 23 | 審査の記録と保存方法（#81・#93） | GitHub を正本とし、既存の PR ロック内で[試行ごとの JSON](helper.md#審査の投稿記録) に照合用の事実を残す。単一 PC・同じ実効保存先で、同じ PR は実装担当 1 セッションで順に処理し、先着側の送信記録を残す。常駐サーバーは設けない | [#89 時点の比較試験](verification-log.md#審査記録の保存方式の比較)では保存先を替えても判定が変わらなかったが、[#96 の比較](acceptance-tests.md#第24回後の比較)で制約が分かった。[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) で試験運用後の部分更新・復旧負担・競合・処理時間と移行費用を比べる |
-| 24 | 早期相談と記録破損時の停止（#16・#81） | ユーザーの判断で行き詰まりを解消したり実装・検証・保守の負担を大幅に減らしたりできる具体案がある場合は、通常の見直し回数を待たず[選択肢を示す](flow.md#56-承認までの見直し)。[照合用 JSON の破損](stop-and-resume.md#手元の記録の破損)は直ちに対象 PR を止める | 進め方を選び直す機会を逃さず、許可の復活や重複投稿も防ぐ。[受け入れ試験](acceptance-tests.md#記録の破損と早期相談)では、相談・続行・即時停止を区別する |
+| 24 | 早期相談と記録破損時の停止（#16・#81） | ユーザーの判断で行き詰まりを解消したり実装・検証・保守の負担を大幅に減らしたりできる具体案がある場合は、通常の見直し回数を待たず[選択肢を示す](flow.md#56-承認までの見直し)。[照合用の記録の破損](stop-and-resume.md#手元の記録の破損)を検知・疑ったら対象 PR を直ちに止める | 進め方を選び直す機会を逃さず、許可の復活や重複投稿も防ぐ。[第26回後の判定](acceptance-tests.md#第26回後の比較)では、通常の運用と保存後の任意の書き換えを区別する |
 
 **10 の判断に使った調査**
 

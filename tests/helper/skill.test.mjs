@@ -1298,6 +1298,8 @@ test("a feasible but costly solution can still require an early user choice", as
     assert.match(prompt, /技術的に解決できても.*負担を大幅に減らせる具体案.*初回から相談/);
     assert.match(prompt, /時間・回数・発生頻度だけでは判断せず.*有効な決定は聞き直しません/);
     const evidence = line(prompt, "- **新しい指摘の根拠**");
+    assert.match(prompt, /logs\/latest\/.*上書きする前に止めます/);
+    assert.match(prompt, /保証内の違反がなく追加検査だけ.*任意の提案/);
     assert.match(evidence, /受け入れ条件.*発生の前提.*残る証拠と失われた証拠.*確認した影響.*保証範囲に含める理由/);
     assert.match(evidence, /推測と実測を分け.*起動前の照合.*範囲外の追加対策は提案/);
     assert.doesNotMatch(prompt, /合意したレビューかユーザーの決定/);

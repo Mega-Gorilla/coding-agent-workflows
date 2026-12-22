@@ -155,7 +155,9 @@ When a run sees another run's post, two risks remain even if `status` allows wor
 - In a different folder without the first sender's records, a run can lose track of a post it saw only before launch or could not use because a plain comment intervened. If the post disappears, old final material may become current again and the same request may go through twice. Running in sequence alone cannot prevent this.
 - When an `after_review` result only records another run's post, the helper can miss damage confined to its target version or diff range, such as a missing `target.base_sha` or an inconsistent `diff.head` or `diff.from`.
 
-Keep checking our own sends and saved post IDs. An earlier verdict with a missing or empty `comment` in such a result is damage. If you notice any damage, follow the `record_damaged` stop below even without that signal.
+Keep checking our own sends and saved post IDs. An earlier verdict with a missing or empty `comment` in such a result is damage. The helper cannot detect every change to JSON after it was saved. Even with intact receipts and posts, it can miss a changed reason after posting, an empty repository name or a contradictory `saved` flag.
+
+If you detect or suspect damage, follow the `record_damaged` stop below even without that signal. A readable `logs/latest/` file with malformed contents is damage. Preserve it before any new review can overwrite it. A missing file or a well-formed pointer whose target is missing calls for the usual checks on missing evidence.
 
 `record_damaged` takes priority over any automatic retry. Stop this PR, even in automatic mode. Do not edit, push, launch or post a review, clean up, prepare final confirmation or merge. Inspect `record_errors` and the GitHub sources read-only. Keep the original files. Tell the user in the designated conversation which record failed, the affected decisions or sends, the available recovery options and your recommendation. Wait for their choice. After recovery, recheck HEAD, base, linked Issue versions, permissions, delivery and required decisions. Clear only verified stops. A recovery choice cannot replace lost permission.
 

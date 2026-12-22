@@ -72,10 +72,18 @@ GitHub を正本とし、正式な審査結果の投稿はヘルパーに限る�
 
 **1 台の PC で実効保存先（`CODING_AGENT_BRIDGE_HOME` を反映した保存先）を変えず、同じ PR は実装担当 1 セッションで順に処理し、先着側の送信記録を残す。** 同じ PC でも保存先が違えばロックと記録を共有できず、順に実行するだけでは足りない。
 
-[#96 の第24回レビュー](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96#issuecomment-7950831545)後の[ユーザーの判断](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96#issuecomment-7951849562)で、次の 2 件は未修正とし、この場合の自動検知だけを保証から外す。
+[#96 の第24回レビュー](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96#issuecomment-7950831545)後の[ユーザーの判断](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96#issuecomment-7951849562)で見送った次の 2 件は、引き続き記載の条件に限って未修正とする。
 
 - **F27**　先着側の送信記録がない別の保存先で、起動前に先着を確認しただけの場合と、通常コメントの割り込みで不採用となった先着を投稿直前に確認しただけの場合。先着の正式な投稿が消えると旧承認・最終資料が復活し、同じ依頼を再送できることがある。
 - **F54**　他の実行の先着投稿を確認しただけの `after_review` の実行結果で、対象版や差分範囲の部分的な破損を見逃し、自動処理が進むことがある。先着側の送信記録を残していても起こり得る。
+
+**第26回後の判断**　[#96 の第26回レビュー](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96#issuecomment-7961551650)後に[本人が決めた範囲](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96#issuecomment-7962092437)を適用する。段階 A では手元の記録を正常に保つ前提で運用し、保存後の任意の JSON 書き換えをすべて検出することは求めない。次の 3 件は未修正。正常な送信記録と元投稿が残る状態で、実行結果の矛盾を見逃し、最終資料が有効なまま残り得る。
+
+- **F57**　投稿後に失効した実行結果（`stale`、`after_post`）の`reason` だけが欠落するか、未送信を示す値や不正な型に変わった。
+- **F58**　実行結果の `target.repository` だけが空文字列になり、照合対象から外れた。
+- **F60**　保存に成功した `posted` の実行結果で、`delivery_record.saved` だけが `false` に変わった。
+
+既存の型・ハッシュ検証や重複防止を維持する。通常操作や中断での誤進行、権限や拒否の無視、検知済みの破損を放置する場合は見送らない。読み取った最新参照が形式に合わない場合（[F59](acceptance-tests.md#第26回後の比較)）も、対象 PR を止めて原本を保全する。追加の検証は実運用の結果をもとに [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) で再評価する。
 
 保存先の変更、正式な審査の編集・削除、履歴不明のいずれかに当たれば、`status` が最終確認を示しても旧承認・最終資料を使わない。前の実行の停止と投稿の成否、PR・関連 Issue の履歴、現在の版を照合する。成否不明なら別 ID でも再送しない。効力を確認できない必須の許可は本人から取り直し、他の停止理由が解けてから必要な[独立審査を新規に依頼する](#審査の裏付けを失った場合)。破損の疑いがあれば[停止と相談](#手元の記録の破損)を優先する。
 
@@ -127,9 +135,9 @@ Skill は既存の詳細出力を残し、次の 3 点を分けて要約する�
 
 ## 手元の記録の破損
 
-[#96 の第15回レビュー](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96#issuecomment-7907852231)後に決めた保証範囲を、再開した段階 A の実装・審査に適用する。
+[#96 の第15回レビュー](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96#issuecomment-7907852231)後の条件に、[第24回・第26回後の見直し](#段階-a-の既知の制約)を反映する。
 
-単一 PC で JSON を使い、破損による一時中断は許容する。破損が許可・承認の復活、拒否の見落とし、重複投稿につながってはならない。対象は今の PR の照合に必要な記録に限る。[第24回後に自動検知を保証から外した場合](#段階-a-の既知の制約)も、破損に気付いたときの停止・相談は変わらない。
+単一 PC で JSON を使い、破損による一時中断は許容する。破損が許可・承認の復活、拒否の見落とし、重複投稿につながってはならない。対象は今の PR の照合に必要な記録に限る。自動検知を保証しない場合も、破損を疑った時点で停止・相談する。
 
 **第18回後の保証範囲**　[見直しの記録（#81）](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81)に従い、次の3点を照合する。[比較試験](acceptance-tests.md#第18回後の比較)で停止と正常な再開を対にして確かめる。
 

@@ -2,7 +2,7 @@
 // generated identifiers enter its path. A retry gets a new file.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { approvesOrResolves, parseStatusList, statedMergeBase } from "./markers.mjs";
 import { KINDS } from "./request.mjs";
@@ -269,6 +269,7 @@ export async function deliveryHistory(home, snapshot, posts) {
   // The latest review can be for another head. Even a successful review
   // there cannot settle an uncertain send when the original head returns.
   const history = new Map();
+  const errors = [];
   const superseded = {};
   // A request ID is public. Only an exact post reference distinguishes
   // a former contributor's delivery from an unrelated copy of its text.
@@ -291,7 +292,12 @@ export async function deliveryHistory(home, snapshot, posts) {
         superseded[kind] = post.event.id;
       }
     }
-    if (!id && !bound && proof !== null) missing.set(kind, null);
+    if (!id && !bound && proof !== null) {
+      // A new review would overwrite this malformed pointer. Preserve it for recovery.
+      missing.set(kind, null);
+      errors.push({ file: "latest/" + basename(latestPath(home, snapshot, kind)), kind,
+        request_id: null, attempt_id: null, field: "latest" });
+    }
     history.set(kind, { id, attempt });
   }
   const copies = new Map();
@@ -304,7 +310,6 @@ export async function deliveryHistory(home, snapshot, posts) {
     const saved = await attempts(home, snapshot, null, id, otherTargets);
     if (saved.length) rows.set(id, saved);
   }
-  const errors = [];
   // Only a pointer to the exact file ties a different target to this PR.
   // The same attempt can be named by both latest and the run result.
   const checkTarget = (kind, request_id, attempt_id) => {

@@ -153,6 +153,35 @@ for (const kind of ["code", "consistency"]) {
     return { status, request, run, counts, file, type, fields, posted: kind === "code" ? code : consistency };
   }
 
+  for (const hasIssue of [false, true]) test(`F59 a malformed latest pointer stops ${kind} before overwrite (linked: ${hasIssue})`, () =>
+    lab(async (context) => {
+      const { status, run, counts, file, posted } = await prepareRepeat(context, hasIssue);
+      const path = latestPath(context.home, posted.target, kind);
+      const saved = await readFile(path, "utf8");
+      const current = (await status()).final_reports.current;
+      assert.equal(current.length, 1);
+
+      // No pointer, and a valid pointer to a lost attempt, are distinct from damaged contents.
+      await rename(path, path + ".original");
+      assert.equal((await status()).record_errors, undefined);
+      await writeFile(path, "a".repeat(32) + "/" + "b".repeat(24));
+      const missing = await status();
+      assert.equal(missing.record_errors, undefined);
+      assert.equal(missing.pending_deliveries[0].reason, "post_not_verified");
+
+      for (const broken of [saved.slice(0, -1), "", posted.request_id + "/short"]) {
+        await writeFile(path, broken);
+        const state = await status();
+        const retry = await run(file, kind);
+        const preserved = await readFile(path, "utf8") === broken;
+        assert.deepEqual([state.state_reasons[0], state.next, state.final_reports.current, retry.reason, ...await counts(), preserved],
+          ["record_damaged", "user", [], "record_damaged", 2, 2, true]);
+        assert.equal(state.record_errors[0].file, "latest/" + basename(path));
+      }
+      await writeFile(path, saved);
+      assert.deepEqual((await status()).final_reports.current, current);
+    }));
+
   for (const hasIssue of [false, true]) test(`F55/F56 ${kind} result field types (linked: ${hasIssue})`, (t) =>
     lab(async (context) => {
       const { status, run, counts, file, posted } = await prepareRepeat(context, hasIssue);
