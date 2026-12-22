@@ -136,10 +136,12 @@ for (const kind of ["code", "consistency"]) {
       request: async (kind) => context.request(kind, { responds_to: (await context.status()).request.responds_to }),
     };
     await answers();
-    assert.equal((await run(await request())).result, "posted");
+    const code = await run(await request());
+    assert.equal(code.result, "posted");
     clean(world);
     await answers("approved", {}, "consistency-review");
-    assert.equal((await run(await request("consistency"), "consistency")).result, "posted");
+    const consistency = await run(await request("consistency"), "consistency");
+    assert.equal(consistency.result, "posted");
     const report = world.comment(finalReport((await status()).final_reports.basis));
     assert.deepEqual((await status()).final_reports.current, [`issue_comment:${report.id}`]);
     const counts = async () => [(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length];
@@ -148,8 +150,36 @@ for (const kind of ["code", "consistency"]) {
     const type = kind === "code" ? "review" : "consistency-review";
     const fields = kind === "code" ? { workflow_id: WF2 } : {};
     await answers("changes_requested", { ...fields, finding_statuses: "F1=open" }, type);
-    return { status, request, run, counts, file, type, fields };
+    return { status, request, run, counts, file, type, fields, posted: kind === "code" ? code : consistency };
   }
+
+  for (const hasIssue of [false, true]) test(`F55/F56 ${kind} result field types (linked: ${hasIssue})`, (t) =>
+    lab(async (context) => {
+      const { status, run, counts, file, posted } = await prepareRepeat(context, hasIssue);
+      const path = join(posted.log, "result.json");
+      const saved = JSON.parse(await readFile(path));
+      const current = (await status()).final_reports.current;
+      assert.equal(current.length, 1);
+      const observed = { delivery_record: undefined, result: "stale", stage: "after_review", reason: "head_changed" };
+      const badId = { comment: { ...saved.comment, id: [saved.comment.id] } };
+      const check = (name, change, field) => t.test(name, async () => {
+        await writeFile(path, JSON.stringify({ ...saved, ...change }));
+        const state = await status();
+        assert.deepEqual([state.record_errors?.[0].field, state.final_reports.current], [field, field ? [] : current]);
+        if (field) {
+          const retry = await run(file, kind);
+          assert.deepEqual([state.state_reasons[0], retry.reason, ...await counts()], ["record_damaged", "record_damaged", 2, 2]);
+        }
+      });
+      for (const value of [null, false, "", [], 1, true, "bad"]) {
+        await check("delivery_record " + JSON.stringify(value), { delivery_record: value }, "delivery_record");
+      }
+      await check("posted without a receipt pointer", { delivery_record: undefined });
+      await check("observed string ID", observed);
+      await check("observed array ID", { ...observed, ...badId }, "comment.id");
+      await check("posted array ID", badId, "comment.id");
+      await check("intact posted result", {});
+    }));
 
   for (const hasIssue of [false, true]) test(`F27 a ${kind} answer found before launch in the same home stays reserved after deletion (linked: ${hasIssue})`, () =>
     lab(async (context) => {

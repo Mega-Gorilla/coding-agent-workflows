@@ -101,7 +101,7 @@ export async function hadAttempt(home, snapshot, kind, id, body) {
   return (await attempts(home, snapshot, kind, id)).some((row) => row.body_hash === hash);
 }
 
-export const commentNumber = (id) => Number(/^issue_comment:([1-9]\d*)$/.exec(id)?.[1]);
+export const commentNumber = (id) => typeof id === "string" ? Number(/^issue_comment:([1-9]\d*)$/.exec(id)?.[1]) : NaN;
 
 export const confirmed = (event) => createHash("sha256").update(JSON.stringify([
   event.id, event.author, event.created_at, event.body.replace(/\r\n?/g, "\n").trimEnd(),
@@ -110,11 +110,16 @@ export const confirmed = (event) => createHash("sha256").update(JSON.stringify([
 // Classify a result before discarding pre-flight failures. Old posted
 // results have no receipt, but must still identify the comment.
 function sendEvidence({ result, reason, stage, delivery_record, comment, superseded_comment, workflow_id, decision, findings }) {
+  // A missing pointer is allowed on some results. A malformed one must never count as absent.
+  const hasDelivery = delivery_record !== undefined;
+  if (hasDelivery && (delivery_record === null || typeof delivery_record !== "object" || Array.isArray(delivery_record))) {
+    return { error: "delivery_record" };
+  }
   const id = comment?.id;
   // A pre-POST observation reserves the first answer, never our own attempt.
   // Distinguish a missing ID from a normal stop with no observed answer.
   if (result === "stale" && stage === "after_review") {
-    if (delivery_record !== undefined || superseded_comment !== undefined) return { error: "stage" };
+    if (hasDelivery || superseded_comment !== undefined) return { error: "stage" };
     if ([comment, workflow_id, decision, findings].every((field) => field === undefined)) return null;
     if (!["head_changed", "base_changed", "base_unknown", "merge_base_changed", "merge_base_unknown", "review_basis_changed"].includes(reason)) {
       return { error: "reason" };
@@ -123,7 +128,7 @@ function sendEvidence({ result, reason, stage, delivery_record, comment, superse
   }
   const before = stage === "before_review" || stage === "after_review";
   const uncertain = result === "failed" && (reason === "post_failed" || reason === "post_not_verified");
-  if (!delivery_record && !comment && stage !== "after_post" && result !== "posted" && result !== "duplicate" &&
+  if (!hasDelivery && !comment && stage !== "after_post" && result !== "posted" && result !== "duplicate" &&
       (!uncertain || (before && reason === "post_not_verified"))) return null;
   if (before) return { error: "stage" };
   if (!["posted", "duplicate", "failed", "cancelled", "stale"].includes(result)) return { error: "result" };
@@ -139,7 +144,7 @@ function sendEvidence({ result, reason, stage, delivery_record, comment, superse
   if (!commentNumber(id) || reason === "post_failed") return { error: "comment.id" };
   // Both duplicate paths identify the original post. Only a race after
   // POST also has our own superseded copy to account for.
-  if (result === "duplicate" && (superseded_comment || delivery_record)) {
+  if (result === "duplicate" && (superseded_comment || hasDelivery)) {
     if (!(commentNumber(superseded_comment?.id) > commentNumber(id))) return { error: "superseded_comment.id" };
     return { posted_comment_id: id, copy: superseded_comment.id };
   }
@@ -177,7 +182,7 @@ async function findEarlierReferences(home, snapshot, errors, known) {
     const { workflow_id, decision, findings, diff } = row;
     const ref = { kind, request_id: validId ? row.request_id : null, head_sha: row.target.head_sha, base_sha: row.target.base_sha,
       merge_base_sha: diff?.merge_base, attempt_id: row.delivery_record?.attempt_id, file, workflow_id, decision, findings };
-    const needsAttempt = evidence.stage === "attempted" || row.delivery_record;
+    const needsAttempt = evidence.stage === "attempted" || row.delivery_record !== undefined;
     let field;
     if (row.target.number !== snapshot.number) field = "target";
     else if (row.schema !== "coding-agent-bridge/review:v1" || row.kind !== kind) field = "schema/kind";
@@ -188,7 +193,7 @@ async function findEarlierReferences(home, snapshot, errors, known) {
     else if (needsAttempt && kind === "consistency" && !sha(ref.base_sha)) field = "base_sha";
     else if (needsAttempt && kind === "code" &&
       (!sha(ref.merge_base_sha) || diff.from !== ref.merge_base_sha || diff.head !== ref.head_sha)) field = "diff";
-    else if (row.delivery_record && typeof row.delivery_record.saved !== "boolean") field = "saved";
+    else if (row.delivery_record !== undefined && typeof row.delivery_record.saved !== "boolean") field = "saved";
     if (field) {
       errors.push({ file, kind, request_id: ref.request_id, attempt_id: attemptId(ref.attempt_id) ? ref.attempt_id : null, field });
       continue;
