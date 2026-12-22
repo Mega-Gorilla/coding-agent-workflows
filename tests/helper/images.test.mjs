@@ -250,6 +250,32 @@ test("a change that could be read before is still shown when the file has a NUL 
   });
 });
 
+test("no line is lost when Git pairs renamed files in another way without the images", async () => {
+  await changes(async ({ prepare, stopped }) => {
+    const common = Array.from({ length: 40 }, (_, at) => `const value${at} = ${at};\n`).join("");
+    const file = (head, tail) => bytes(`// ${head} 1\n// ${head} 2\n// ${head} 3\n`, common, tail);
+    // While there is another `a.gif`, Git goes by the first lines, and once
+    // the image is out of the way by the name.
+    const scene = (tail) => [
+      { "docs/a.gif": gif("gone"), "old/a.gif": file("one", "// end\n"), "old/source.js": file("two", tail) },
+      { "new/a.gif": file("two", "// end\n"), "new/main.js": file("one", tail) },
+    ];
+    const { images, text } = await prepare(...scene("startJob();\n"));
+    assert.deepEqual(images.map(({ change, path }) => [change, path]), [["deleted", "docs/a.gif"]]);
+    for (const line of ["+startJob();", "-startJob();", "+// end", "-// end"]) {
+      assert.ok(text.includes(line), line);
+    }
+    // An image that has only a new name has a record there, too.
+    const [before, after] = scene("startJob();\n");
+    const moved = await prepare({ ...before, "p/b.png": png("b") }, { ...after, "q/b.png": png("b") });
+    assert.deepEqual(moved.images.map(({ change, path }) => [change, path]), [["deleted", "docs/a.gif"], ["renamed", "q/b.png"]]);
+    assert.deepEqual(moved.text, text);
+    for (const tail of [cp932(0xa0), "startJob(); // \0\n"]) {
+      assert.equal(await stopped(...scene(tail)), `${NOT_TEXT}"new/a.gif", "new/main.js"`);
+    }
+  });
+});
+
 test("hundreds of images and the lines between them", async () => {
   await changes(async ({ prepare }) => {
     // Together longer than a command line of Windows can be.
@@ -358,7 +384,9 @@ test("the Skill keeps in sight that nobody has looked at the images", async () =
   assert.ok(rule[0].includes("「未確認事項」に、件数と、中身を確かめていないことを書いてください。"));
   const confirm = await read("references/final-confirmation.md");
   assert.ok(confirm.find((line) => line.startsWith("| 7 | 確認点 |")).includes("the images the pull request changes (below)"));
-  assert.ok(confirm.some((line) => line.includes("確認点 says how many, that no review looked at their content")));
+  const images = confirm.find((line) => line.includes("確認点 says how many, that no review looked at their content"));
+  // One with a new mode is among those the review counts, so it stays here.
+  assert.ok(images.includes("Leave out one that has only a new name") && images.includes("One that has a new mode stays, also when its content is the same as before"));
   const skill = await read("SKILL.md");
   assert.ok(skill.find((line) => line.startsWith("- what the user should look at:")).includes("images the pull request changes, because no review saw their content"));
 });

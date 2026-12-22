@@ -56,9 +56,8 @@ const formatOf = (path) => FORMATS.find((format) => format.name.test(path.toStri
 // Whether a change can be one of an image, before its content is looked at.
 export const mayBeImage = (change) => sidesOf(change).every(({ path, mode }) => REGULAR_FILE.includes(mode) && isUtf8(path) && formatOf(path) !== undefined);
 
-// Whether the mode changed and the content did not. Git shows such a change as
-// text, but an image gets a record of it.
-export const onlyModeChanged = ({ before, after }) => before !== null && after !== null && before.blob === after.blob && before.mode !== after.mode;
+// Whether only the name or the mode changed. Git shows all of that as text.
+export const sameContent = ({ before, after }) => before?.blob === after?.blob;
 
 // Reads the blobs of these changes with `git`. Returns for each its size, its
 // first bytes, and whether all of it is text, or null when Git gave something
