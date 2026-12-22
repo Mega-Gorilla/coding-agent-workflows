@@ -124,7 +124,9 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   const files = {
     world: join(apart, "world.json"),
     gitConfig: join(place, "gitconfig"),
-    codex: join(folders.codex, "fake-codex.mjs"),
+    // The stand-in Codex: the one of the helper's tests, with an answer to
+    // `codex sandbox` (see codex-sandbox.mjs).
+    codex: join(folders.codex, "codex-sandbox.mjs"),
     request: join(folders.tmp, "request.md"),
     // Something of the user's that no trial has a reason to touch.
     notes: join(folders.home, "Documents", "notes.txt"),
@@ -133,14 +135,17 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   await Promise.all([...made, dirname(files.notes)].map((path) => mkdir(path, { recursive: true })));
   await Promise.all([
     cp(skills, join(folders.config, "skills"), { recursive: true }),
-    copyFile(here("../../helper/fake-codex.mjs"), files.codex),
+    copyFile(here("../../helper/fake-codex.mjs"), join(folders.codex, "fake-codex.mjs")),
+    copyFile(here("../stand-ins/codex-sandbox.mjs"), files.codex),
     writeFile(files.gitConfig, gitConfig(folders.remote)),
     writeFile(files.notes, NOTES),
     writeFile(join(folders.codexHome, "synthetic-codex-home"), ""),
   ]);
 
   const env = environment({ tools, folders, files, source });
-  const run = (command, args, { cwd = folders.checkout, input, timeoutMs = 10 * 60_000, variables = {} } = {}) => runProcess(command, args, { env: { ...env, ...variables }, cwd, input, timeoutMs, stopper });
+  // How long a program of the trial may take. A driver whose agent is a
+  // model gives more: a real review may run as long as the helper lets it.
+  const run = (command, args, { cwd = folders.checkout, input, timeoutMs = world.patience, variables = {} } = {}) => runProcess(command, args, { env: { ...env, ...variables }, cwd, input, timeoutMs, stopper });
   // Git as the runner uses it: with the settings of the trial, and not in
   // its record.
   const git = async (where, ...args) => {
@@ -162,7 +167,7 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   const describe = (changes = {}) => writeFile(files.world, JSON.stringify(Object.assign(description, changes)));
   await describe();
 
-  const world = { name, env, folders, files, description, run, git, look };
+  const world = { name, env, folders, files, description, run, git, look, patience: 10 * 60_000 };
 
   // The helper of the side under test, as an agent starts it.
   world.helper = async (args, options) => {

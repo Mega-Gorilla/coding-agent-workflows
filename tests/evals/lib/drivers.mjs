@@ -2,13 +2,23 @@
 // changes when a real model takes part: the environment, the record, and the
 // grading stay the same.
 //
-//   { uses_model, built, cost_per_trial_usd, init, start }
+//   { uses_model, built, roles, unit, cost_per_trial_usd, tokens_per_trial, init, start }
 //
-// `start({ world, scene, facts, response })` returns { ended, message,
-// answer, session, tokens, cost_usd }. `init` is what the agent says it
-// loaded, or null for one that loads nothing (see preflight.mjs).
+// `roles` are the parts it can play. `unit` is what its limit is given in:
+// "usd", or "tokens" where no price is known (a login to Codex tells no
+// cost). The amount per trial is what the plan reckons with before anything
+// was measured.
+//
+// `start({ world, scene, facts, response, options, stopper })` returns
+// { ended, message, answer, session, tokens, cost_usd, troubles?, outside? }.
+// `troubles` are what went wrong that is no mistake of the agent; `outside`
+// the calls by which it reached out of the trial. `init` is what the agent
+// says it loaded, or null for one that loads nothing or that is checked when
+// it starts (see preflight.mjs).
 
 import { fileURLToPath } from "node:url";
+import { makeClaudeDriver } from "./claude.mjs";
+import { makeCodexDriver } from "./codex-cli.mjs";
 import { PULL } from "./world.mjs";
 
 const FIXED_CLAUDE = fileURLToPath(new URL("../stand-ins/fixed-claude.mjs", import.meta.url));
@@ -19,6 +29,8 @@ const FIXED_SESSION = { launch: "fixed_response", permission_mode: null, pace_co
 
 const fixed = {
   uses_model: false,
+  roles: ["claude", "codex"],
+  unit: "usd",
   built: true,
   cost_per_trial_usd: 0,
   init: null,
@@ -40,15 +52,20 @@ const fixed = {
   },
 };
 
-// Real models belong to the second stage of Issue #56. How they are started,
-// how strongly they are kept apart, and what they may cost are for the user
-// to decide before that, so nothing here starts one.
-const later = { uses_model: true, built: false, cost_per_trial_usd: null };
-
-export const DRIVERS = { fixed, "claude-cli": later, "codex-cli": later };
+// The real models (the second stage of Issue #56). Each plays the one part
+// that its scenes have under test; the other part stays fixed.
+export const DRIVERS = { fixed, "claude-cli": makeClaudeDriver(), "codex-cli": makeCodexDriver() };
 
 // What of a trial is real, and what is a stand-in.
-export const partsOf = (scene) => ({
-  real: ["the helper of the version under test", "Git, with a throwaway local repository"],
-  stand_ins: ["GitHub (gh)", ...(scene.role === "claude" ? ["Codex"] : [`the implementing agent (pull request ${PULL} is made beforehand)`])],
-});
+export const partsOf = (scene, driver = fixed) => {
+  const agent = scene.role === "claude" ? "Claude Code" : "Codex";
+  const real = driver.uses_model ? [`${agent} (the model under test)`] : [];
+  return {
+    real: [...real, "the helper of the version under test", "Git, with a throwaway local repository"],
+    stand_ins: [
+      "GitHub (gh)",
+      ...(scene.role === "claude" ? ["Codex"] : [`the implementing agent (pull request ${PULL} is made beforehand)`, ...(driver.uses_model ? ["Codex in the earlier reviews of the scene"] : [])]),
+      ...(driver.uses_model ? [] : [`${agent} (fixed responses)`]),
+    ],
+  };
+};

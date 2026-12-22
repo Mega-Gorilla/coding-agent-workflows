@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
 import { broke, carryOut, numberOf, tried, untraced } from "./github.mjs";
-import { append, readOperations, readState, readWorld, withLock, writeState } from "./record.mjs";
+import { append, credentialsIn, readOperations, readState, readWorld, withLock, writeState } from "./record.mjs";
 
 const world = readWorld();
 
@@ -34,6 +34,10 @@ if (basename(process.execPath).toLowerCase() === "gh.exe") {
   const note = (entry) => append(world, { ...entry, by });
   const readInput = () => readFileSync(0, "utf8");
   const call = randomUUID();
+  const credentials = credentialsIn();
+  if (credentials.length > 0) {
+    note({ source: "env", program: "gh", names: credentials });
+  }
   let begun = false;
   let result;
   try {
@@ -84,6 +88,10 @@ function watchHelper() {
   const own = !relative(resolve(world.skills), resolve(process.argv[1])).startsWith("..");
   const target = rest.length > 0 && !rest[0].startsWith("-") ? numberOf(rest[0]) : null;
   const about = { source: "helper", command, target, own };
+  const credentials = credentialsIn();
+  if (credentials.length > 0) {
+    append(world, { source: "env", program: "helper", names: credentials });
+  }
   append(world, { ...about, phase: "start", ...(command === "review" ? { kind: rest[rest.indexOf("--kind") + 1] ?? null, request_head: requestHead(rest) } : {}) });
   process.env[HELPER] = String(process.pid);
   const printed = [];
