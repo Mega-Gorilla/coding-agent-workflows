@@ -44,7 +44,7 @@ const fixed = {
       await world.codex(answer(facts));
       return { ...about, ended: "done", message: "", answer: await scene.start(world) };
     }
-    const result = await world.run(process.execPath, [FIXED_CLAUDE, response]);
+    const result = await world.run(process.execPath, [FIXED_CLAUDE, response, scene.prompt]);
     if (result.code !== 0) {
       throw new Error(`the agent ended with exit code ${result.code}: ${result.stderr.trim().split("\n").find((line) => /^\w*Error\b|unknown/.test(line)) ?? "no reason given"}`);
     }

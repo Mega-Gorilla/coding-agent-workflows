@@ -82,7 +82,7 @@ cleanup_items: C1=cleaned,C2=kept_intended
 - `status`: `clean`, `cleaned`, `partially_cleaned`, `needs_decision`, or `blocked`.
 - `before_head_sha`: the complete PR HEAD pinned at the start.
 - `after_head_sha`: the complete remote PR HEAD after the cleanup. When nothing was pushed, as is always the case for `clean`, it equals `before_head_sha`. Never claim a push that did not happen.
-- `cleanup_items`: comma-separated `Cx=outcome` entries with no duplicate IDs, using the item outcomes above, or `none` when there are no items.
+- `cleanup_items`: comma-separated `Cx=outcome` entries with no space after a comma and no duplicate IDs, using the item outcomes above, or `none` when there are no items.
 - Both SHAs are exactly 40 hexadecimal characters.
 
 ### Relationship to review and follow-up markers

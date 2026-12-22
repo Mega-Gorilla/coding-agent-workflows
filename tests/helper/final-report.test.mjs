@@ -16,7 +16,7 @@ const settled = [review("approved"), cleanup("clean"), consistency("approved")];
 const MATERIAL = "issue_comment:103";
 // Three backticks: the fence of a code block, and the mark of a code span.
 const F = "\u0060".repeat(3);
-const text = (record) => `${record}\n\n## 最終確認の資料\n\n> 承認は、チャットでの発言だけから受けます。\n\n### 概要\n\nこの関数は、空の入力で落ちます。直しますか。\n\nImplementer: Claude (model unknown)\n`;
+const text = (record) => `${record}\n\n## 最終確認の資料\n\n> マージを承認する場合は、この資料を示してマージしてよいかを尋ねたチャットでお伝えください。別のチャットでの発言や、このコメントへの返信・リアクションは承認になりません。\n\n### 概要\n\nこの関数は、空の入力で落ちます。直しますか。\n\nImplementer: Claude (model unknown)\n`;
 // Everything a review, a fix, or a merge is decided from.
 const decided = ({ state: name, state_reasons, next, request, review: code, followup, cleanup: cleaned, consistency: check, user_requests, later_feedback, unexpected_decisions, ready_if_consistency_is_skipped }) =>
   ({ name, state_reasons, next, request, code, followup, cleaned, check, user_requests, later_feedback, unexpected_decisions, ready_if_consistency_is_skipped });

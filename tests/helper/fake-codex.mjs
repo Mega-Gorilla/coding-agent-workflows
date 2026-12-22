@@ -152,6 +152,10 @@ function given(how, printed) {
   switch (how) {
     case "cut":
       return printed.map((output) => [withoutMiddle(output)]);
+    case "trim":
+      return printed.map((output) => [output.replace(/[ \t]+\r\n/g, "\r\n")]);
+    case "omit_cr":
+      return printed.map((output) => [output.replaceAll("␍r", "")]);
     case "together":
     case "together_cut":
       // Each file is followed by the outcome of its command, which does not
@@ -199,6 +203,10 @@ function readDiff(how, id) {
     } else if (how === "cut") {
       // The middle left out, as a tool does with long output.
       lines = [...lines.slice(0, 2), "[... 40 tokens truncated ...]", ...lines.slice(-1)];
+    } else if (how === "trim") {
+      lines = lines.map((line) => line.trimEnd());
+    } else if (how === "omit_cr") {
+      lines = lines.map((line) => line.replaceAll("␍r", ""));
     } else if (how === "numbered") {
       lines = lines.map((line, at) => `${at + 1}: ${line}`);
     }

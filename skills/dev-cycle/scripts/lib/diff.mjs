@@ -42,7 +42,10 @@ function pieces(line, maxBytes) {
 // but the last, so that no file is too long to be shown whole. An empty diff
 // gives one empty group, so that there is still a file to read.
 export function splitLines(text, { maxLines = PART_MAX_LINES, maxBytes = PART_MAX_BYTES, continues } = {}) {
-  const lines = String(text).split("\n");
+  // Git separates diff lines with LF. A CR belongs to the file, even
+  // immediately before LF. Escape it and the escape character before
+  // splitting so that the byte limit applies to what the reviewer sees.
+  const lines = String(text).replaceAll("␍", "␍␍").replaceAll("\r", "␍r").split("\n");
   if (lines.at(-1) === "") {
     lines.pop();
   }
@@ -72,10 +75,8 @@ export function splitLines(text, { maxLines = PART_MAX_LINES, maxBytes = PART_MA
   return groups;
 }
 
-// The files of one diff. `name` is `full` (merge base to head) or `since`
-// (the version reviewed before to head). Returns a list of
-// { name, index, total, file, begin, end, lines, text, cut }. `cut` says
-// that the file holds a piece of a line that was too long for one file.
+// The files of the full diff (merge base to head).
+// `cut` identifies a file containing a continuation marker.
 export function buildParts({ name, token, from, head, text, ...limits }) {
   // The token keeps the content of a pull request from writing this line.
   const continues = `[bridge-diff ${token} the line above is cut here and continues on the next line]`;
@@ -122,20 +123,16 @@ export function commandOutputs(eventLog) {
   return outputs;
 }
 
-const tidy = (line) => line.replace(/\s+$/, "");
-const PLAIN = /^[\t\x20-\x7e]*$/;
-
 // Whether `printed` (the lines of one text) holds the whole file.
-// Lines of plain ASCII must be the same. A line with other characters only
-// has to be there: a shell may print such a line in another encoding, and
-// that says nothing about whether the output was complete.
+// Only the display line endings may vary. A trailing space in a string
+// literal can be the only change, even on a line that was never split.
 function holds(printed, part) {
-  const wanted = [part.begin, ...part.lines, part.end].map(tidy);
+  const wanted = [part.begin, ...part.lines, part.end];
   for (let start = printed.indexOf(wanted[0]); start !== -1; start = printed.indexOf(wanted[0], start + 1)) {
     if (start + wanted.length > printed.length) {
       return false;
     }
-    if (wanted.every((line, offset) => (PLAIN.test(line) ? printed[start + offset] === line : true)) && printed[start + wanted.length - 1] === wanted.at(-1)) {
+    if (wanted.every((line, offset) => printed[start + offset] === line)) {
       return true;
     }
   }
@@ -144,7 +141,7 @@ function holds(printed, part) {
 
 // The files in `parts` that none of `texts` holds in full.
 export function missingParts(texts, parts) {
-  const outputs = texts.map((text) => String(text).split(/\r?\n/).map(tidy));
+  const outputs = texts.map((text) => String(text).split(/\r?\n/));
   return parts.filter((part) => !outputs.some((printed) => holds(printed, part)));
 }
 

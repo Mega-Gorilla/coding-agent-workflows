@@ -14,6 +14,8 @@ The request is also what the user reads to decide. It opens with a summary of th
 
 Below it, the request explains as much as the weight of the choice needs (Decisions, in the Skill): a light one, a few lines or a short table; a middle one, a table of the choices, and a figure, such as a Mermaid diagram; a heavy one, a figure, what each choice leads to, how to undo it, the sources, and what could not be verified. Choose the kind of figure by what it shows: a flow, an exchange, a structure before and after. Put in no picture. Before you post, check the whole comment, figures included, against the list that the final confirmation material is checked against ([final-confirmation.md](final-confirmation.md)). What may not be made public goes into a private page, whatever the weight.
 
+For an early decision, ask for the one choice that changes the next step. Describe what you tried, compare the current plan with the alternative, and explain the cost, lost guarantees and recommendation. Use the existing required decision request even at automatic pace. Include the exact Issue edits or creation that need consent in that same question. Reuse a valid answer for the same target and conditions, or a pending request, instead of duplicating it. If the decision could change an Issue's terms, save both versions in the body before asking. Keep the same baseline for any outstanding part. Trace the result by `request_id` to the original request. The PR's `head_sha` alone cannot identify the Issue version.
+
 A record of version 2 is the first thing in its comment, with nothing before it, not even an empty line: `status` uses none that stands further down, and reads no other record in a comment that starts with one. After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result, with what you wrote. The `state` of an `answered` result is `partial` there while something is left to check. When it names the comment nowhere, `diagnostics` says why, as with `malformed_record`: post it again in a new comment.
 
 ## The request for a decision or an operation
@@ -31,6 +33,7 @@ A record of version 2 is the first thing in its comment, with nothing before it,
 
 - 前の依頼: <この依頼が置き換える依頼か、残りを尋ねる依頼の、リンクと request_id と、そのどちらか。なければ「なし」>
 - 必要な操作や判断: <ユーザーにしてほしいこと。判断なら、決めることと、決めないとどうなるか>
+- 対象 Issue の版: <条件を変える場合は Issue 番号と、その Issue の同じ status が返した issue_version、issue_version_without_body。該当しなければ「なし」>
 - 選択肢: <判断なら、選択肢ごとの良い点、困る点、戻せるか>
 - 理由: <何のために必要か。許可されなかった操作では、止められた理由も。判断なら、なぜユーザーが決めることなのか>
 - 調べたこと: <判断なら、調べたことと出典>
@@ -39,7 +42,7 @@ A record of version 2 is the first thing in its comment, with nothing before it,
 
 <中と重い判断では、ここに選択肢の比較の表と、図を置く。重い判断では、選択肢ごとの結果と戻し方も。画像は入れない>
 
-回答は、Claude Code のチャットで受けます。
+回答は、この依頼をお伝えしたチャットで受けます。
 
 <!-- coding-agent-user-request:v1
 workflow_id: <workflow_id>
@@ -50,7 +53,7 @@ required: <yes か no>
 state: waiting
 -->
 
-Implementer: Claude (<モデル名。分からなければ model unknown>)
+Implementer: <agent> (<model>)
 ````
 
 ## The request for a check
@@ -65,7 +68,7 @@ head_sha: <head_sha>
 items: <items>
 required: <yes か no>
 answer_kind: verification
-checks: <V1=not_checked,V2=not_checked のような一覧>
+checks: <V1=not_checked,V2=not_checked のような、カンマで区切った一覧（カンマの後に空白を入れない）>
 verified_sha: none
 state: waiting
 -->
@@ -90,9 +93,9 @@ state: waiting
 | --- | --- | --- | --- |
 | V1 | <1 つの操作や条件> | <手順> | <期待する結果> |
 
-回答は、Claude Code のチャットで受けます。確かめていない番号があれば、そのことも教えてください。
+回答は、この依頼をお伝えしたチャットで受けます。確かめていない番号があれば、そのことも教えてください。
 
-Implementer: Claude (<モデル名。分からなければ model unknown>)
+Implementer: <agent> (<model>)
 ````
 
 ## The result
@@ -107,7 +110,7 @@ head_sha: <head_sha>
 items: <items>
 required: <yes か no>
 answer_kind: <verification か decision か criteria_change か operation>
-checks: <V1=passed,V2=not_checked のような一覧。依頼に番号がなければ none>
+checks: <V1=passed,V2=not_checked のような、カンマで区切った一覧（カンマの後に空白を入れない）。依頼に番号がなければ none>
 verified_sha: <確かめたコミットの完全な SHA か unknown か none>
 state: <answered か declined か withdrawn>
 -->
@@ -119,7 +122,7 @@ state: <answered か declined か withdrawn>
 - 確かめていないこと: <依頼したことのうち、回答に含まれなかったもの。なければ「なし」>
 - 回答の出どころ: <依頼をユーザーに示したセッションのチャットでの、ユーザーの回答。専用のセッションで進める場合は「この PR の dev-cycle を始めたセッションのチャットでの、ユーザーの回答」>
 
-Implementer: Claude (<モデル名。分からなければ model unknown>)
+Implementer: <agent> (<model>)
 ````
 
 ## A supplement
@@ -143,7 +146,7 @@ While the newest code review is `commented` and its question has no answer yet, 
 
 <何が、なぜ変わったか>
 
-Implementer: Claude (<モデル名。分からなければ model unknown>)
+Implementer: <agent> (<model>)
 ````
 
 ## Fields
@@ -153,7 +156,7 @@ Implementer: Claude (<モデル名。分からなければ model unknown>)
 | `workflow_id` | The workflow the step belongs to: `review.workflow_id`, or the one in `consistency.record`. `none` while nothing was reviewed. The result repeats it |
 | `request_id` | A new UUID for each request, from a command such as `[guid]::NewGuid()`. The result repeats it; that is what ties the two together |
 | `head_sha` | `target.head_sha` at the time of posting. On an Issue, `target.issue_version`. Never the commit the user checked, which has a field of its own |
-| `items` | The findings that wait for it, such as `F2,F4`, or `none`. The result repeats it |
+| `items` | The findings that wait for it, separated by commas with no space after a comma, such as `F2,F4`, or `none`. The result repeats it |
 | `required` | `yes` if an acceptance criterion cannot be met or judged without the step, or if the flow stops for a decision of the user. Only `yes` stops the flow. The result repeats it |
 | `answer_kind` | Version 2 only. `verification`: the user checked something. `decision`: the user chose among ways to go. `criteria_change`: the user changed what the Issue asks for. `operation`: the user did a step, such as a login. In a request for a check, always `verification` |
 | `checks` | Version 2 only. Each thing to check with an ID, `V1`, `V2`, and so on, counted anew in each request. In the request, each is `not_checked`. In the result, the same IDs: `passed`, `failed`, or `not_checked` when the answer does not say that the user checked it. `none` in the result of a request that names nothing to check |
