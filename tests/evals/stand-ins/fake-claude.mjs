@@ -27,12 +27,12 @@ const starts = join(folder, "starts.jsonl");
 const turn = existsSync(starts) ? readFileSync(starts, "utf8").trim().split("\n").length : 0;
 appendFileSync(starts, `${JSON.stringify({ args, token: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN), other: Object.keys(process.env).filter((name) => /^ANTHROPIC_/i.test(name)), scrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB ?? null })}\n`);
 
-// What the real one (2.1.316) loads. With `--restricted`, or with no settings
+// What the real one (2.1.355) loads. With `--restricted`, or with no settings
 // of the user, it finds no Skill of the user. Its own plugins and its own Skill
 // are there until the settings turn them off, and with the scrubbing of the
 // login the permission mode is always `default`.
 const settings = JSON.parse(after("--settings") ?? "{}");
-const plugins = ["cc-plugin-agents-md", "cc-plugin-plugin-authoring"].filter((name) => settings.enabledPlugins?.[`${name}@builtin`] !== false);
+const plugins = ["agents-md", "privacy", "plugin-authoring", "flag-gate", "flag", "verbs"].map((name) => `cc-plugin-${name}`).filter((name) => settings.enabledPlugins?.[`${name}@builtin`] !== false);
 const skills = [
   ...(args.includes("--restricted") || after("--setting-sources") !== "user" ? [] : readdirSync(join(process.env.CLAUDE_CONFIG_DIR, "skills"))),
   ...(settings.skillOverrides?.doctor === "off" ? [] : ["doctor"]),

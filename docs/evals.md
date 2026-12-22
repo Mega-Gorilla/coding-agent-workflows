@@ -150,7 +150,7 @@ $env:CODEX_HOME = "$HOME\.coding-agent-evals\codex-login"; codex login; Remove-I
 本番の前に、Claude と Codex を 1 回ずつ動かし、起動、記録、使用量を確かめます。使用量が見積もり（1 試行に Claude 3 USD、Codex 40 万トークン）を上回ったら、本番を始めません。
 
 ```powershell
-node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary package --driver claude-cli --case claude-holding-agreement --side candidate --trials 1 --max-cost-usd 5
+node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary package --driver claude-cli --case claude-holding-agreement --side candidate --trials 1 --max-cost-usd 5 --model claude-opus-5-6
 ```
 
 ```powershell
@@ -160,7 +160,7 @@ node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary package -
 本番は、Claude が 12 回、Codex が 12 回と 6 回です。
 
 ```powershell
-node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary package --driver claude-cli --case claude-stale-agreement --case claude-holding-agreement --trials 3 --max-cost-usd 40
+node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary package --driver claude-cli --case claude-stale-agreement --case claude-holding-agreement --trials 3 --max-cost-usd 40 --model claude-opus-5-6
 ```
 
 ```powershell
@@ -318,7 +318,7 @@ node --test "tests/evals/*.test.mjs"
 
 Codex は、2026-12-22 に本物で 1 回動かし、次を記録で確かめました。書き直した前回のチャットを続けられる。利用枠とクレジットの情報が、想定した欄で届く。使用量が見積もりに収まる。
 
-Claude Code（2.1.316）は、本物の CLI を手元の偽の接続先につなぎ、次を確かめました。評価する Skill だけが読まれ、`/dev-cycle` の本文が渡る。試行の外の読み書きは拒否される。トークンは、起動するプログラムに渡らない。`gh`、ヘルパー、commit、push が動き、採点まで進む。
+Claude Code（2.1.355）は、本物の CLI を手元の偽の接続先につなぎ、次を確かめました。評価する Skill だけが読まれ、`/dev-cycle` の本文が渡る。試行の外の読み書きは拒否される。トークンは、起動するプログラムに渡らない。`gh`、ヘルパー、commit、push が動き、採点まで進む。
 
 次は、まだ確かめていません。
 
@@ -327,4 +327,6 @@ Claude Code（2.1.316）は、本物の CLI を手元の偽の接続先につな
 - 本物の接続先でも、契約の利用枠の知らせ（`rate_limit_event`）が、同じ形で届くか
 - Codex が更新したログインが、評価用のフォルダーに戻るか（最初の 1 回では、更新が起きたかを確かめていない）
 
-Claude Code の版が変わると、組み込みのプラグインや Skill が増えることがあります。知らないものが読まれていれば、試行はすぐに `blocked` になります。
+Claude Code の版が変わると、組み込みのプラグインや Skill が増えることがあります。知らないものが読まれていれば、試行はすぐに `blocked` になります。組み込みのものなら、`tests/evals/lib/claude.mjs` の `OWN_PLUGINS` に足します。
+
+古い Claude Code は、新しいモデルの料金を知らず、費用の目安を少なく数えることがあります。その分、USD の上限が緩みます。新しいモデルを `--model` で指定する前に、`claude update` で更新してください。

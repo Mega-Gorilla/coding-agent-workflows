@@ -59,6 +59,9 @@ const QUIET = {
   DISABLE_AUTOUPDATER: "1",
 };
 
+// The plugins that Claude Code 2.1.355 brings with it and loads by itself.
+const OWN_PLUGINS = ["agents-md", "privacy", "plugin-authoring", "flag-gate", "flag", "verbs"];
+
 // A folder as a rule for permissions names it.
 const everythingIn = (folder) => `//${resolve(folder).replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive) => drive.toLowerCase())}/**`;
 
@@ -70,7 +73,7 @@ const everythingIn = (folder) => `//${resolve(folder).replaceAll("\\", "/").repl
 // drafts. What Claude Code brings with it by itself is turned off; what a later
 // version adds stops the trial (see `loadedOnlyTheSkills`).
 const settingsOf = (writable) => ({
-  enabledPlugins: { "cc-plugin-agents-md@builtin": false, "cc-plugin-plugin-authoring@builtin": false },
+  enabledPlugins: Object.fromEntries(OWN_PLUGINS.map((name) => [`cc-plugin-${name}@builtin`, false])),
   skillOverrides: { doctor: "off" },
   permissions: {
     blockReadsOutsideWorkingDirectories: true,
