@@ -1,6 +1,5 @@
-// Decides the state of a pull request, or of an Issue, from a snapshot of its
-// GitHub records. This module is pure: it reads nothing and keeps nothing, so
-// the same records always give the same answer.
+// Derive PR or Issue state from the supplied snapshot and delivery evidence.
+// Only callers perform I/O. Parsed history is shared within a single snapshot.
 
 import { createHash } from "node:crypto";
 import { adoptedDecisions, confirmingReply, digest as bodyHash, latestReplies, stopFingerprint } from "./delivery.mjs";

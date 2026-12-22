@@ -3,8 +3,8 @@
 // The helper decides nothing about the content of a review. It checks that
 // the request was written for the versions GitHub has now, gives Codex a
 // fixed place to read, and posts the answer only when the answer carries the
-// right record for those same versions. Everything it compares can be read
-// again from GitHub, so a run can be repeated safely after any failure.
+// right record for those same versions. Check GitHub and local delivery
+// records before retrying. An uncertain POST must stay on hold.
 
 import { randomBytes } from "node:crypto";
 import { noteAttempt, noteVerified, verified } from "./basis.mjs";
