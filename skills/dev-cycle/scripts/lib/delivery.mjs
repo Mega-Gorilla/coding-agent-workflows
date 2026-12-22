@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { approvesOrResolves, parseStatusList } from "./markers.mjs";
+import { approvesOrResolves, parseStatusList, statedMergeBase } from "./markers.mjs";
 import { KINDS } from "./request.mjs";
 
 export const digest = (body) => "sha256:" + createHash("sha256").update(body.replace(/\r\n?/g, "\n").trimEnd()).digest("hex");
@@ -34,7 +34,7 @@ function receiptProblem({ checked_hash, ...row }, id, file) {
   if (row.stage !== "attempted" && !commentNumber(row.posted_comment_id)) return "posted_comment_id";
   if (row.stage !== "read_back" && row.posted !== undefined) return "stage";
   if ((row.stage !== "read_back" || row.version === 1) && row.pending !== undefined) return "pending";
-  if (row.not_sent !== undefined && (row.stage !== "attempted" || row.not_sent !== true)) return "not_sent";
+  if (row.not_sent !== undefined && (row.version === 1 || row.stage !== "attempted" || row.not_sent !== true)) return "not_sent";
   if (!sha(row.head_sha) || !sha(row.kind === "code" ? row.merge_base_sha : row.base_sha)) return "target";
   if (typeof row.workflow_id !== "string" || !row.workflow_id) return "workflow_id";
   if (!Number.isFinite(Date.parse(row.attempted_at))) return "attempted_at";
@@ -166,9 +166,9 @@ async function findEarlierReferences(home, snapshot, errors, known) {
     if (row.target.number !== snapshot.number && !validId) continue;
     const evidence = sendEvidence(row);
     if (!evidence) continue;
-    const { workflow_id, decision, findings } = row;
+    const { workflow_id, decision, findings, diff } = row;
     const ref = { kind, request_id: validId ? row.request_id : null, head_sha: row.target.head_sha, base_sha: row.target.base_sha,
-      attempt_id: row.delivery_record?.attempt_id, file, workflow_id, decision, findings };
+      merge_base_sha: diff?.merge_base, attempt_id: row.delivery_record?.attempt_id, file, workflow_id, decision, findings };
     const needsAttempt = evidence.stage === "attempted" || row.delivery_record;
     let field;
     if (row.target.number !== snapshot.number) field = "target";
@@ -177,6 +177,9 @@ async function findEarlierReferences(home, snapshot, errors, known) {
     else if (evidence.error) field = evidence.error;
     else if (needsAttempt && !attemptId(ref.attempt_id)) field = "attempt_id";
     else if (needsAttempt && !sha(ref.head_sha)) field = "head_sha";
+    else if (needsAttempt && kind === "consistency" && !sha(ref.base_sha)) field = "base_sha";
+    else if (needsAttempt && kind === "code" &&
+      (!sha(ref.merge_base_sha) || diff.from !== ref.merge_base_sha || diff.head !== ref.head_sha)) field = "diff";
     else if (row.delivery_record && typeof row.delivery_record.saved !== "boolean") field = "saved";
     if (field) {
       errors.push({ file, kind, request_id: ref.request_id, attempt_id: attemptId(ref.attempt_id) ? ref.attempt_id : null, field });
@@ -185,6 +188,20 @@ async function findEarlierReferences(home, snapshot, errors, known) {
     references.push({ ...ref, ...evidence });
   }
   return references;
+}
+
+// Compare both the POST acknowledgement and the run result with the
+// original post. A first code request has no assigned workflow ID yet.
+function matchesPost(post, ref) {
+  const marker = post?.markers[0];
+  if (post?.markers.length !== 1 || !marker.valid || marker.type !== KINDS[ref.kind].record || post.footer.id !== ref.request_id) return false;
+  const { data } = marker;
+  const first = ref.stage === "acknowledged" && ref.kind === "code" && ref.workflow_id === "new";
+  return (ref.body_hash === undefined || digest(post.body) === ref.body_hash) &&
+    (ref.merge_base_sha === undefined || statedMergeBase(post.footer.body, data.head_sha) === ref.merge_base_sha) &&
+    (first || ref.workflow_id === undefined || ref.workflow_id === data.workflow_id) &&
+    ["head_sha", "base_sha", "decision"].every((field) => ref[field] === undefined || ref[field] === data[field]) &&
+    (ref.findings === undefined || isDeepStrictEqual(ref.findings, parseStatusList(data.finding_statuses)));
 }
 
 function lost(snapshot, row) {
@@ -291,6 +308,7 @@ export async function deliveryHistory(home, snapshot, posts) {
     const group = rows.get(ref.request_id) ?? [];
     const saved = ref.attempt_id && group.find((row) => row.attempt_id === ref.attempt_id && !row.unreadable);
     if (saved && (saved.kind !== ref.kind || saved.head_sha !== ref.head_sha ||
+        saved.base_sha !== ref.base_sha || saved.merge_base_sha !== ref.merge_base_sha ||
         (saved.not_sent && !ref.not_sent) ||
         (saved.posted_comment_id && saved.posted_comment_id !== (ref.copy || ref.posted_comment_id)))) {
       errors.push({ file: "records/" + ref.request_id + "/" + ref.attempt_id + ".json", kind: ref.kind,
@@ -311,11 +329,7 @@ export async function deliveryHistory(home, snapshot, posts) {
     const post = byId.get(ref.posted_comment_id);
     // An unedited comment must be the recorded answer, not just a live ID.
     // Old results without a head can reserve a request, never confirm a send.
-    const marker = post?.markers[0];
-    const matches = post?.markers.length === 1 && marker.valid && marker.type === KINDS[ref.kind].record &&
-      post.footer.id === ref.request_id && ["head_sha", "base_sha", "workflow_id", "decision"].every(
-        (field) => ref[field] === undefined || ref[field] === marker.data[field]) &&
-      (ref.findings === undefined || isDeepStrictEqual(ref.findings, parseStatusList(marker.data.finding_statuses)));
+    const matches = matchesPost(post, ref);
     if (post?.event.edited === false && !matches) {
       errors.push({ file: ref.file, kind: ref.kind, request_id: ref.request_id, attempt_id: ref.attempt_id ?? null,
         field: "comment.id" });
@@ -351,6 +365,12 @@ export async function deliveryHistory(home, snapshot, posts) {
       }
       const scan = history.get(row.kind);
       if (!scan) continue;
+      const post = byId.get(row.posted_comment_id);
+      if (row.stage === "acknowledged" && post?.event.edited === false && !matchesPost(post, row)) {
+        errors.push({ file: "records/" + id + "/" + row.attempt_id + ".json", kind: row.kind,
+          request_id: id, attempt_id: row.attempt_id, field: "posted_comment_id" });
+        continue;
+      }
       if (commentNumber(row.posted_comment_id)) sentIds.add(id);
       remember(row.posted_comment_id, true);
       if (Array.isArray(row.references_used)) for (const ref of row.references_used) remember(ref?.id);
@@ -430,9 +450,14 @@ export function* adoptedDecisions(deliveries, issue) {
   }
 }
 
-export function confirmsDecision(result, kind, { data, event }) {
-  if (!kind || kind === "unknown") return digest(event.body) === result.body_hash;
-  return data.answer_kind === kind && (kind !== "verification" || data.state === "withdrawn");
+// A later refusal supersedes an answer of its own kind. Measurements and
+// other actions cannot remove it or stand in for a decision.
+export function confirmingReply(result, kind, replies) {
+  const reply = replies?.findLast(({ data, event }) => !kind || kind === "unknown"
+    ? digest(event.body) === result.body_hash
+    : data.answer_kind === kind);
+  if (!reply || reply.data.state === "declined") return;
+  if (kind !== "verification" || reply.data.state === "withdrawn") return reply;
 }
 
 // A review cannot substitute for an adopted user decision. The request
@@ -459,7 +484,8 @@ export function missingDecisions({ snapshot, status }, deliveries, answers) {
         if (event?.author !== request.author || event?.created_at !== request.created_at) return false;
       } else if (!(commentNumber(id) > prior)) return false;
       const since = Math.max(prior, commentNumber(id));
-      return answers.get(id)?.some((reply) => commentNumber(reply.event.id) > since && confirmsDecision(result, kind, reply));
+      const reply = confirmingReply(result, kind, answers.get(id));
+      return reply && commentNumber(reply.event.id) > since;
     });
   };
   const missing = new Set();

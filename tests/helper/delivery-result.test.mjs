@@ -7,7 +7,42 @@ import { latestPath } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
 import { prepareInput } from "../../skills/dev-cycle/scripts/lib/input.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { lab } from "./review-lab.mjs";
-import { WF2 } from "./fixtures.mjs";
+import { finalReport, WF2 } from "./fixtures.mjs";
+
+test("F47 a posted result must still name the reviewed range and consistency base", async (t) => {
+  await lab(async ({ answers, request, run, world, origin, gh, status, calls }) => {
+    await answers();
+    const code = await run(await request());
+    assert.equal(code.result, "posted");
+    clean(world);
+    await answers("approved", {}, "consistency-review");
+    const check = async () => request("consistency", { responds_to: (await status()).request.responds_to });
+    const consistency = await run(await check(), "consistency");
+    assert.equal(consistency.result, "posted");
+    const report = world.comment(finalReport((await status()).final_reports.basis));
+    assert.deepEqual((await status()).final_reports.current, [`issue_comment:${report.id}`]);
+    world.comment("Please check again.");
+    const file = await check();
+    const counts = async () => [(await calls()).filter((call) => call.args[0] === "exec").length, gh.posted.length];
+    for (const [result, field, changes] of [
+      [code, "diff", [{ from: origin.previous }, { head: origin.previous }, { merge_base: origin.previous },
+        { from: origin.previous, merge_base: origin.previous }]],
+      [consistency, "target", [{ base_sha: undefined }]],
+    ]) {
+      const path = join(result.log, "result.json");
+      const saved = JSON.parse(await readFile(path));
+      for (const change of changes) await t.test(field + "." + Object.keys(change).join("+"), async () => {
+        await writeFile(path, JSON.stringify({ ...saved, [field]: { ...saved[field], ...change } }));
+        const state = await status();
+        assert.deepEqual([state.state_reasons[0], state.final_reports.current], ["record_damaged", []]);
+        const retry = await run(file, "consistency");
+        assert.deepEqual([retry.reason, ...await counts()], ["record_damaged", 2, 2]);
+      });
+      await writeFile(path, JSON.stringify(saved));
+    }
+    assert.deepEqual([(await run(file, "consistency")).result, ...await counts()], ["posted", 3, 3]);
+  });
+});
 
 test("F33 an intact delivery with a matching result and latest pointer permits a fresh review only", async () => {
   await lab(async ({ home, world, answers, request, run, status, gh, calls }) => {

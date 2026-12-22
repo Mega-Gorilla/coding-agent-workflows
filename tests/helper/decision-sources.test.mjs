@@ -15,7 +15,7 @@ async function decisions(t, where) {
   const side = where === "issue" ? h.issue : h;
   const fields = () => ({ workflow_id: "none", head_sha: side === h ? HEAD : side.read().target.issue_version });
   const ask = side.add(userRequest("waiting", fields()));
-  const answer = (kind, text) => side.add(userResult(kind, fields()) + "\n" + text);
+  const answer = (kind, text, extra) => side.add(userResult(kind, { ...fields(), ...extra }) + "\n" + text);
   const adopt = (workflow_id = WF) => h.post("code", review("approved", "none", { workflow_id }));
   return { h, side, ask, answer, adopt };
 }
@@ -69,6 +69,23 @@ for (const where of ["pr", "linked pr"]) {
 }
 
 for (const where of ["pr", "linked pr", "issue"]) {
+  test(`F51 a refusal followed by a different answer cannot confirm a lost decision (${where})`, async (t) => {
+    for (const kind of ["verification", "operation"]) {
+      const { h, b, answer } = await lostCorrection(t, where);
+      // A second refusal must also supersede the valid re-answer C.
+      for (const decision of ["C", "D"]) {
+        answer("decision", "Declined before " + decision, { state: "declined" });
+        assert.equal((await h.read()).next, "user");
+        answer(kind, "Done before " + decision, kind === "verification" ? { verified_sha: HEAD } : {});
+        const held = await h.read();
+        assert.equal(held.next, "user", kind);
+        assert.ok(held.blocked_targets.some((target) => target.events.includes(b.id)));
+        answer("decision", decision);
+        assert.equal((await h.read()).next, "review");
+      }
+    }
+  });
+
   test(`F38 only the exact attempt named by latest or result must match this PR (${where})`, async (t) => {
     const { h, id, event, dir, path, receipt } = await lostCorrection(t, where);
     const { repository, attempt_id } = receipt;
@@ -98,6 +115,7 @@ for (const where of ["pr", "linked pr", "issue"]) {
     await mkdir(log);
     await writeFile(join(log, "result.json"), JSON.stringify({
       schema: "coding-agent-bridge/review:v1", kind: "code", request_id: id, target: { repository, number: 7, head_sha: HEAD },
+      diff: { from: receipt.merge_base_sha, merge_base: receipt.merge_base_sha, head: HEAD },
       result: "posted", comment: { id: event.id }, delivery_record: { attempt_id, saved: true },
     }));
     await check();

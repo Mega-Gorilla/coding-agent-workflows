@@ -122,6 +122,30 @@ for (const withIssue of [false, true]) {
   }
 }
 
+test("F43 an acknowledgement pointing at an earlier note cannot revive an approval", async (t) => {
+  const { home, comments, add, post, read } = await history(t);
+  await post("code", review("approved"));
+  add(cleanup("clean"));
+  const note = add("An ordinary comment.");
+  await post("consistency", consistency("approved"));
+  const report = add(finalReport((await read()).final_reports.basis));
+  assert.deepEqual((await read()).final_reports.current, [report.id]);
+  add("Check this again.");
+  const later = await post("consistency", consistency("changes_requested", { finding_statuses: "F1=open" }), { stage: "acknowledged" });
+  assert.equal((await read()).next, "followup");
+  const dir = folder(home, later.id);
+  const path = join(dir, (await readdir(dir))[0]);
+  const saved = JSON.parse(await readFile(path, "utf8"));
+  await writeFile(path, JSON.stringify({ ...saved, posted_comment_id: note.id }));
+  const visible = await read();
+  assert.equal(comments.pop(), later.event);
+  const missing = await read();
+  for (const seen of [missing, visible]) {
+    assert.deepEqual([seen.state_reasons[0], seen.next, seen.consistency.valid, seen.final_reports.current],
+      ["record_damaged", "user", false, []]);
+  }
+});
+
 test("a receipt for the second identical approval cannot promote it when the first reviewer loses permission", async () => {
   await lab(async ({ home, world, gh, answers, request, run, approve }) => {
     let push = true;
@@ -254,6 +278,28 @@ async function lostCheck(prior, loss, replay = false) {
       ["final_confirmation", approved.comment.id, [report]]);
   });
 }
+
+test("F50 only a current attempt can prove cancellation before POST", async () => {
+  await lab(async ({ home, answers, request, run, gh, calls }) => {
+    await answers();
+    const file = await request();
+    const stopped = await run(file, "code", cancelBeforePost(home, gh));
+    const saved = await receipt(home, stopped);
+    assert.equal(saved.not_sent, true);
+    await rename(join(stopped.log, "result.json"), join(home, "original-result"));
+    const path = join(folder(home, stopped.request_id), saved.attempt_id + ".json");
+    for (const [version, not_sent, expected, starts, posts] of [
+      [1, undefined, "post_not_verified", 1, 0],
+      [1, true, "record_damaged", 1, 0],
+      [2, true, "posted", 2, 1],
+    ]) {
+      await writeFile(path, JSON.stringify({ ...saved, version, not_sent }));
+      const retry = await run(file);
+      const count = (await calls()).filter((call) => call.args[0] === "exec").length;
+      assert.deepEqual([retry.reason ?? retry.result, count, gh.posted.length], [expected, starts, posts]);
+    }
+  });
+});
 
 test("a retry after confirmed cancellation before POST preserves the first attempt", async () => {
   await lab(async ({ home, answers, request, run, gh }) => {
@@ -573,19 +619,20 @@ test("F48 the POST response alone is an acknowledgement, not a read back", async
   });
 });
 
-test("a different body at the same ID leaves only the acknowledgement", async () => {
-  await lab(async ({ home, answers, request, run, world, gh }) => {
+for (const edited of [true, false]) {
+  test(`a different body at the same ID leaves only the acknowledgement (edited: ${edited})`, () => lab(async ({ home, answers, request, run, world, gh }) => {
     await answers();
     world.onPost = () => {
       world.comments.at(-1).body = "changed";
+      if (edited) world.edited.add(world.comments.at(-1).node_id);
     };
     const result = await run(await request());
-    assert.equal(result.reason, "post_not_verified");
+    assert.equal(result.reason, edited ? "post_not_verified" : "record_damaged");
     const saved = await receipt(home, result);
     assert.deepEqual([saved.stage, saved.posted_comment_id, gh.posted.length], ["acknowledged", event(gh.posted[0]), 1]);
     assert.ok(!saved.posted);
-  });
-});
+  }));
+}
 
 test("F40 a comment read back after a push reserves the request even when only the stale result remains", async () => {
   await lab(async ({ home, answers, request, run, world, gh, origin, status, calls }) => {

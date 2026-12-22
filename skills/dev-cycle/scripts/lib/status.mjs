@@ -3,7 +3,7 @@
 // the same records always give the same answer.
 
 import { createHash } from "node:crypto";
-import { adoptedDecisions, confirmsDecision, digest as bodyHash, stopFingerprint } from "./delivery.mjs";
+import { adoptedDecisions, confirmingReply, digest as bodyHash, stopFingerprint } from "./delivery.mjs";
 import { isIssueNumber, isIssueVersion, markersIn, parseMarkers, parseStatusList, requestText, statedMergeBase, withoutFences } from "./markers.mjs";
 import { KINDS, requestFooter, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
@@ -1036,8 +1036,8 @@ function reconfirmedReply({ event, lost }, answers) {
   if (!saved) return;
   const { result, kind } = saved;
   if (result.author !== event.author || result.created_at !== event.created_at || result.body_hash !== bodyHash(event.body)) return;
-  return answers.get(reissue.event.id)?.findLast((reply) => after(reply, reissue) &&
-    reply.data.state !== "declined" && confirmsDecision(result, kind, reply));
+  const reply = confirmingReply(result, kind, answers.get(reissue.event.id));
+  if (reply && after(reply, reissue)) return reply;
 }
 
 // Match replies by ID and subject before comparing measurements. A change
