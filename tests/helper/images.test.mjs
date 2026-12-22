@@ -296,6 +296,15 @@ test("no line is lost when Git pairs renamed files in another way without the im
     assert.deepEqual(recoloured.images.map(({ change, path }) => [change, path]), [["deleted", "docs/a.gif"], ["modified", "z.gif"]]);
     assert.deepEqual(recoloured.text.slice(0, text.length), text);
     assert.ok(recoloured.text.includes("-Ad") && recoloured.text.includes("+wB"));
+    // Also when it has a new name as well: without renames all of it would be
+    // in the diff, so its two contents are compared on their own.
+    const renamed = await prepare({ ...before, "z.gif": palette("Ad\n") }, { ...after, "z2.gif": palette("wB\n") });
+    assert.deepEqual(renamed.images.map(({ change, path, from }) => [change, path, from]), [["deleted", "docs/a.gif", undefined], ["renamed", "z2.gif", "z.gif"]]);
+    assert.ok(renamed.records[1].includes(", shown as text only] "));
+    assert.equal(renamed.prepared.images, 2);
+    const own = renamed.text.slice(0, -text.length);
+    assert.deepEqual(own.filter((line) => /^[-+]/.test(line)), [`--- a/${blobOf(palette("Ad\n"))}`, `+++ b/${blobOf(palette("wB\n"))}`, "-Ad", "+wB"]);
+    assert.deepEqual(renamed.text.slice(-text.length), text);
     for (const tail of [cp932(0xa0), "startJob(); // \0\n"]) {
       assert.equal(await stopped(...scene(tail)), `${NOT_TEXT}"new/a.gif", "new/main.js"`);
     }

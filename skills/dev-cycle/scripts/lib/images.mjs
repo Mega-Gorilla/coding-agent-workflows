@@ -26,7 +26,7 @@ const NO_FILE = "000000";
 const READ_AT_ONCE = 64 * 1024 * 1024;
 const CHANGES = { A: "added", M: "modified", D: "deleted", R: "renamed" };
 
-const isText = (bytes) => !bytes.includes(0) && isUtf8(bytes);
+export const isText = (bytes) => !bytes.includes(0) && isUtf8(bytes);
 
 // Reads the list `git diff --raw -z --no-abbrev` prints. A path stays the
 // bytes Git gave, so that Git can be handed the very same path again. A side

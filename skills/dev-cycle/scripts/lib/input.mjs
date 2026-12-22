@@ -14,7 +14,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { runProcess } from "./codex.mjs";
 import { buildParts } from "./diff.mjs";
-import { changesNotText, imageRecords, isImage, mayBeImage, parseChanges, readBlobs, removals, sameContent, shownPath } from "./images.mjs";
+import { changesNotText, imageRecords, isImage, isText, mayBeImage, parseChanges, readBlobs, removals, sameContent, shownPath } from "./images.mjs";
 
 export class InputError extends Error {
   constructor(code, message) {
@@ -163,20 +163,29 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   // The diff is made again without the images. They are never cut out of its
   // text: a wrong cut would lose lines of the file next to them.
   const compareWithoutImages = async (renames) => compare(await treeWithoutImages(mergeBase, "before"), await treeWithoutImages(headSha, "after"), renames);
+  // The changes of `readable` images that are compared on their own.
+  let apart = "";
   if (images.length > 0) {
     const others = JSON.stringify(diff.changes.filter(isOther));
     diff = await compareWithoutImages();
     // Which files Git takes for renamed depends on the other files there are.
     // When that is not as before, show every line of both sides instead. That
-    // would show an image with a new name too, so each gets a record.
+    // would show an image with a new name too, so each gets a record, and the
+    // lines of a `readable` one come from its two contents.
     if (JSON.stringify(diff.changes) !== others) {
-      images = unreadable;
+      const renamed = readable.filter(({ status }) => status === "R");
+      images = [...unreadable, ...renamed];
       diff = await compareWithoutImages("--no-renames");
+      for (const change of renamed) {
+        const bytes = await must("diff_failed", ["diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", change.before.blob, change.after.blob], { rawStdout: true });
+        rejectNotText(isText(bytes) ? [] : [change]);
+        apart += bytes.toString("utf8");
+      }
     }
     rejectNotText(diff.notText);
   }
   const recorded = allImages.filter((change) => images.includes(change) || readable.includes(change));
-  const text = imageRecords(recorded, contents, readable, token) + diff.bytes.toString("utf8");
+  const text = imageRecords(recorded, contents, readable, token) + apart + diff.bytes.toString("utf8");
   await mkdir(diffDirectory, { recursive: true });
   prepared.mergeBase = mergeBase;
   prepared.images = recorded.length;
