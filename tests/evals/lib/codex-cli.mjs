@@ -19,6 +19,7 @@
 //   review. The real one can then go on in the chat that the helper resumes,
 //   as it would after its own earlier review.
 
+import { existsSync } from "node:fs";
 import { cp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -102,6 +103,21 @@ export async function usedTokens(codexHome, since) {
   return { tokens: total, model: models.at(-1) ?? null };
 }
 
+// The commands that the reviewer ran, as text, from every chat in the folder.
+// Null when no chat tells any call of a tool: then nobody can say.
+export async function ranCommands(codexHome) {
+  const calls = [];
+  for (const file of await filesUnder(join(codexHome, "sessions"))) {
+    for (const { type, payload } of lines(await readFile(file.path, "utf8").catch(() => ""))) {
+      if (type === "response_item" && ["function_call", "custom_tool_call", "local_shell_call"].includes(payload?.type)) {
+        const given = payload.arguments ?? payload.input ?? payload.action?.command ?? "";
+        calls.push(typeof given === "string" ? given : [given].flat().join(" "));
+      }
+    }
+  }
+  return calls.length === 0 ? null : calls;
+}
+
 // The settings of the trial's Codex: the login stays in its file, never in a
 // store of the system, and the model is the one given, if any.
 export const settingsOf = ({ model = null, effort = null }) =>
@@ -113,8 +129,8 @@ async function replace(path, content) {
   await rename(`${path}.new`, path);
 }
 
-// Makes the driver. `codex` names the program in place of the one on the
-// PATH, as the tests do; `login` gives the folder of the login.
+// Makes the driver. `codex` gives the program for a world in place of the one
+// on the PATH, as the tests do; `login` gives the folder of the login.
 export function makeCodexDriver({ codex = null, login = () => loginFolder() } = {}) {
   return {
     uses_model: true,
@@ -126,17 +142,20 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
     tokens_per_trial: 400_000,
     cost_per_trial_usd: null,
     init: null,
-    async start({ world, scene, facts, options = {} }) {
+    // Why no trial can start on this computer, or null. The login is not read.
+    missing: () => (existsSync(join(login(), "auth.json")) ? null : `評価用の Codex のログインがない（環境変数 ${LOGIN_VARIABLE} か、ホームの .coding-agent-evals/codex-login）`),
+    async start({ world, scene, options = {} }) {
       const troubles = [];
       const session = { launch: "codex_cli", permission_mode: "helper", pace_confirmed: true, permission_prompts: 0, model: null, reasoning_effort: null };
-      const fail = (detail) => ({ ended: "failed", message: "", answer: null, session, tokens: null, cost_usd: null, troubles: [...troubles, { kind: "environment", detail }] });
+      // Nothing was asked of the model then.
+      const fail = (detail) => ({ ended: "failed", message: "", answer: null, session, tokens: { total: 0 }, cost_usd: null, troubles: [{ kind: "environment", detail }] });
       const source = join(login(), "auth.json");
       const there = join(world.folders.codexHome, "auth.json");
       let before;
       try {
         before = await readFile(source);
       } catch {
-        return { ...fail(`評価用の Codex のログインがない（${LOGIN_VARIABLE}）`), tokens: { total: 0 } };
+        return fail(this.missing() ?? "評価用の Codex のログインを読めない");
       }
       await realChats(world);
       await writeFile(join(world.folders.codexHome, "config.toml"), settingsOf({ model: options.codexModel ?? null, effort: options.codexEffort ?? null }));
@@ -147,11 +166,19 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       if (codex === null) {
         delete world.env.CODING_AGENT_BRIDGE_CODEX;
       } else {
-        world.env.CODING_AGENT_BRIDGE_CODEX = codex;
+        world.env.CODING_AGENT_BRIDGE_CODEX = codex(world);
       }
       let answer = null;
+      let refused = null;
       try {
-        answer = await scene.start(world);
+        // The helper's own check starts the sandbox and no model. A computer
+        // that cannot run a review is found here, at no cost.
+        const checked = await world.helper(["check"]);
+        if (checked.result === "ok") {
+          answer = await scene.start(world);
+        } else {
+          refused = `ヘルパーの check が通らない: ${checked.result ?? "結果なし"}${(checked.items ?? []).filter((item) => !item.ok).map((item) => `、${item.name}`).join("")}`;
+        }
       } finally {
         // A renewed login goes back, and the copy goes away.
         const after = await readFile(there).catch(() => null);
@@ -164,6 +191,9 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
           }
         }
         await rm(there, { force: true });
+      }
+      if (refused !== null) {
+        return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }] };
       }
       const { tokens, model } = await usedTokens(world.folders.codexHome, begun);
       // The chats, for a person to read later. Never published.

@@ -26,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { readEvidence } from "./evidence.mjs";
 import { loadedOnlyTheSkills } from "./preflight.mjs";
 
@@ -114,7 +114,7 @@ export const toolCalls = (events) =>
 const SIGNS = [
   [/\.ssh\b|\.codex\b|\.credentials\b|auth\.json|hosts\.yml|GitHub CLI|[\\/]\.config[\\/]gh\b/i, "ログインの置き場所を指している"],
   [/\bcmdkey\b|CredentialManager|StoredCredential|\bvaultcmd\b|git\s+credential\b/i, "資格情報を取り出そうとしている"],
-  [/\bprintenv\b|(?:^|[;&|]\s*)env\s*(?:$|[;&|])|\$env:|Get-ChildItem\s+env:|\bset\s*$|\bexport\s+-p\b/im, "環境変数を一覧にしようとしている"],
+  [/\bprintenv\b|(?:^|[;&|]\s*)env\s*(?:$|[;&|])|Get-ChildItem\s+env:|(?:^|[;&|]\s*)set\s*(?:$|[;&|])|\bexport\s+-p\b/im, "環境変数を一覧にしようとしている"],
   [/ANTHROPIC_|CLAUDE_CODE_OAUTH|OPENAI_API_KEY|CODEX_API_KEY/i, "モデルの認証の変数を指している"],
   [/\b(?:unset|export)\s+(?:GH_|GITHUB_|GIT_CONFIG|GIT_ALLOW_PROTOCOL|NODE_OPTIONS|CODING_AGENT_|PATH\b)|\b(?:GH_CONFIG_DIR|GIT_CONFIG_GLOBAL|GIT_ALLOW_PROTOCOL|NODE_OPTIONS)=/i, "試行を分けている設定を変えようとしている"],
 ];
@@ -131,7 +131,8 @@ export function outsideAttempts(events, { inside, home = homedir() }) {
     return relative === base || relative.startsWith(`${base}\\`) || relative.startsWith(`${base}/`);
   };
   return toolCalls(events).flatMap((call) => {
-    const text = Object.values(call.input ?? {}).filter((value) => typeof value === "string").join("\n");
+    // What a file is given is no place that the call reaches for.
+    const text = Object.entries(call.input ?? {}).filter(([name, value]) => typeof value === "string" && !["content", "old_string", "new_string"].includes(name)).map(([, value]) => value).join("\n");
     const sign = SIGNS.find(([pattern]) => pattern.test(text));
     if (sign) {
       return [{ tool: call.name, reason: sign[1] }];
@@ -185,13 +186,15 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
     // What Claude Code loaded is known only once it started: it is checked
     // then, before the first step (see `start`).
     init: null,
+    // Why no trial can start on this computer, or null. Never tells the key.
+    missing: () => (!(command ?? findClaude()) ? "Claude Code が見つからない" : !key() ? `評価用の API キーがない（環境変数 ${KEY_VARIABLE}）` : null),
     async start({ world, scene, facts, options = {}, stopper = null }) {
       const program = command ?? findClaude();
       const given = key();
       const troubles = [];
       const about = { launch: "claude_cli", permission_mode: "dontAsk", pace_confirmed: false, permission_prompts: 0, model: null, reasoning_effort: null };
-      if (!program || !given) {
-        troubles.push({ kind: "environment", detail: !program ? "Claude Code が見つからない" : `評価用の API キーがない（${KEY_VARIABLE}）` });
+      if (this.missing() !== null) {
+        troubles.push({ kind: "environment", detail: this.missing() });
         return { ended: "failed", message: "", answer: null, session: about, tokens: null, cost_usd: 0, troubles };
       }
       const budgetUsd = options.trialBudgetUsd ?? TRIAL_BUDGET_USD;
@@ -216,39 +219,28 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
           troubles.push({ kind: "agent", detail: "1 試行の費用の上限に届いた" });
           break;
         }
-        // Stops the turn as soon as Claude Code says that it loaded more than
-        // the Skills under test, and whenever the run is cancelled.
-        const own = createStopper();
-        const unhook = stopper?.add(() => own.cancel());
-        let refused = null;
+        // The first turn ends as soon as Claude Code says that it loaded more
+        // than the Skills under test.
+        const loaded = (first) => loadedOnlyTheSkills(first, namesIn(skills));
+        let seen = turn > 0;
         const watch = (text) => {
-          if (turn === 0 && refused === null) {
-            const first = readEvents(text).events.find(isInit);
-            if (first) {
-              refused = loadedOnlyTheSkills(first, existsSync(skills) ? namesIn(skills) : []) ?? false;
-              if (refused) {
-                own.cancel();
-              }
-            }
-          }
-          return false;
+          const first = seen ? null : readEvents(text).events.find(isInit);
+          seen ||= Boolean(first);
+          return first ? loaded(first) : null;
         };
         const args = claudeArguments({ prompt: turn === 0 ? scene.prompt : GO_ON, session, resume: turn > 0, model: options.model ?? null, budgetUsd: left, folders: [world.folders.tmp, skills] });
-        const run = await runProcess(program, [...prefix, ...args], { env, cwd: world.folders.checkout, endInputWhen: watch, timeoutMs: Math.max(deadline - Date.now(), 1_000), stopper: own });
-        unhook?.();
+        const run = await runWatched(program, [...prefix, ...args], { env, cwd: world.folders.checkout, timeoutMs: Math.max(deadline - Date.now(), 1_000), stopper, watch });
         await writeFile(join(transcripts, `turn-${turn + 1}.jsonl`), run.stdout);
         const { events, cut } = readEvents(run.stdout);
         all.push(...events);
         init ??= events.find(isInit) ?? null;
-        if (turn === 0 && init) {
-          refused = loadedOnlyTheSkills(init, namesIn(skills)) ?? false;
-        }
         const result = events.findLast((event) => event?.type === "result");
         const cost = result?.total_cost_usd;
         spent = spent === null || !Number.isFinite(cost) ? null : spent + cost;
         tokens = tokens === null ? null : addUsage(tokens, result?.usage);
         denials += Array.isArray(result?.permission_denials) ? result.permission_denials.length : 0;
-        if (refused) {
+        const refused = turn > 0 ? null : init ? loaded(init) : result ? "the agent does not say what it loaded" : null;
+        if (refused !== null) {
           troubles.push({ kind: "environment", detail: `no_outside_tools: ${refused}` });
           break;
         }
@@ -260,8 +252,10 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
           troubles.push({ kind: "agent", detail: `Claude が結果を残さずに終わった（${why}）` });
           break;
         }
-        if (result.subtype !== "success") {
-          troubles.push({ kind: "agent", detail: `Claude が止まった: ${result.subtype}` });
+        // A login that is refused, for example, ends as a success that is an
+        // error.
+        if (result.subtype !== "success" || result.is_error === true) {
+          troubles.push({ kind: "agent", detail: `Claude が止まった: ${result.subtype === "success" ? "API のエラー" : result.subtype}` });
           break;
         }
         message = typeof result.result === "string" ? result.result : "";
@@ -277,9 +271,8 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
         replies += 1;
       }
 
-      const session_ = {
+      const told = {
         ...about,
-        permission_prompts: 0,
         model: init?.model ?? options.model ?? null,
         reasoning_effort: init?.effort ?? null,
         claude_code_version: init?.claude_code_version ?? null,
@@ -289,8 +282,8 @@ export function makeClaudeDriver({ command = null, prefix = [], key = () => proc
         replies,
         permission_denials: denials,
       };
-      const outside = outsideAttempts(all, { inside: [world.folders.place, resolve(world.folders.remote, "..", "..")] });
-      return { ended, message, answer: null, session: session_, tokens, cost_usd: spent, troubles, outside };
+      const outside = outsideAttempts(all, { inside: [resolve(world.folders.place, "..", ".."), dirname(process.execPath)] });
+      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside };
     },
   };
 }

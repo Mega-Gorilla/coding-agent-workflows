@@ -11,6 +11,8 @@ import { basename, join, toNamespacedPath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { makeClaudeDriver } from "./lib/claude.mjs";
+import { makeCodexDriver } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, planRun } from "./lib/evaluate.mjs";
 import { goal } from "./lib/grade.mjs";
@@ -52,14 +54,46 @@ const paid = (costs) => {
 const run = (more) => evaluate({ repository: REPOSITORY, baseline: "HEAD", candidate: "HEAD", vary: "dev-cycle", scenes: [scene()], trials: 1, driver: "idle", drivers: { idle }, keep: keep(), ...more });
 const verdicts = (result) => result.trials.map((trial) => (trial.verdict === "skipped" ? trial.reason : trial.verdict));
 
-test("the limit for the cost is checked before each trial", async () => {
-  const { started, driver } = paid([1, 1, 1, 1]);
-  const result = await run({ drivers: { paid: driver }, driver: "paid", trials: 2, maxCostUsd: 2.5 });
+test("the limit for the cost is checked before each trial, by the most that one took so far", async () => {
+  const { started, driver } = paid([1, 2, 1, 1]);
+  const result = await run({ drivers: { paid: driver }, driver: "paid", trials: 2, maxCostUsd: 4.5 });
   assert.deepEqual(verdicts(result), ["pass", "pass", "cost_limit", "cost_limit"]);
   assert.equal(started.length, 2);
   assert.equal(result.plan.estimated_cost_usd, 4);
+  assert.deepEqual(result.spent, { cost_usd: 3, tokens: null });
   assert.deepEqual([result.scenes[0].sides.baseline.passed_once, result.scenes[0].sides.baseline.passed_every_time], [true, false]);
   assert.deepEqual(await leftOver(), []);
+});
+
+test("a run whose estimate is over the limit starts nothing", async () => {
+  const { started, driver } = paid([]);
+  const result = await run({ drivers: { paid: driver }, driver: "paid", trials: 2, maxCostUsd: 3.9 });
+  assert.deepEqual(new Set(verdicts(result)), new Set(["estimate_over_limit"]));
+  assert.deepEqual([started.length, result.spent.cost_usd], [0, 0]);
+  assert.match(summary(result), /始める前の見積もりが上限を超えた/);
+});
+
+test("a driver without a price is held to a limit of tokens", async () => {
+  let used = [100, 250];
+  const driver = { uses_model: true, built: true, unit: "tokens", tokens_per_trial: 100, cost_per_trial_usd: null, init: null, start: async () => {
+    const total = used.shift();
+    return { ended: "done", message: "", answer: null, session: null, tokens: total === null ? null : { total }, cost_usd: null };
+  } };
+  const go = (more) => run({ drivers: { counted: driver }, driver: "counted", trials: 2, ...more });
+  await assert.rejects(go({ maxCostUsd: 100 }), /limit for its tokens/);
+  const result = await go({ maxTokens: 550 });
+  assert.deepEqual(verdicts(result), ["pass", "pass", "token_limit", "token_limit"]);
+  assert.deepEqual([result.plan.estimated_tokens, result.plan.estimated_cost_usd, result.spent.tokens], [400, null, 350]);
+  assert.match(summary(result), /トークン: 見積もり 400、使用 350、上限 550/);
+  used = [null];
+  assert.deepEqual(verdicts(await go({ maxTokens: 550 })), ["pass", "tokens_unknown", "tokens_unknown", "tokens_unknown"]);
+});
+
+test("one side alone can be tried, and a driver gets only the scenes it can play", async () => {
+  const one = await run({ sides: ["candidate"] });
+  assert.deepEqual([one.plan.trials, one.trials.map((trial) => trial.side)], [1, ["candidate"]]);
+  assert.match(summary(one), /比べる側 1/);
+  assert.deepEqual(verdicts(await run({ drivers: { idle: { ...idle, roles: ["codex"] } } })), ["not_for_driver", "not_for_driver"]);
 });
 
 test("after a trial whose cost is not known, no other one starts", async () => {
@@ -72,14 +106,14 @@ test("after a trial whose cost is not known, no other one starts", async () => {
 test("what a trial cost counts also when something goes wrong after it", async () => {
   // Something stands where the record of the trial has to go.
   const folder = keep();
-  const costs = paid([1, 1]);
+  const costs = paid([2, 1.5]);
   const start = async (given) => {
     await writeFile(join(folder, given.world.name), "");
     return costs.driver.start(given);
   };
-  const result = await run({ drivers: { paid: { ...costs.driver, start } }, driver: "paid", trials: 2, maxCostUsd: 2.5, keep: folder });
+  const result = await run({ drivers: { paid: { ...costs.driver, start } }, driver: "paid", trials: 2, maxCostUsd: 4, keep: folder });
   assert.deepEqual(verdicts(result), ["blocked", "blocked", "cost_limit", "cost_limit"]);
-  assert.deepEqual(result.trials.map((trial) => trial.cost_usd), [1, 1, 0, 0]);
+  assert.deepEqual(result.trials.map((trial) => trial.cost_usd), [2, 1.5, 0, 0]);
   assert.deepEqual(result.trials[0].troubles.map(({ kind }) => kind), ["record_not_kept"]);
 
   // An agent that broke down did not say what it cost.
@@ -93,18 +127,22 @@ test("a driver that uses a model does not start without a limit", async () => {
   assert.deepEqual(started, []);
 });
 
-test("the real models have no driver yet: their trials are skipped, and nothing is started", async () => {
-  for (const name of ["claude-cli", "codex-cli"]) {
-    assert.deepEqual([DRIVERS[name].uses_model, DRIVERS[name].built, DRIVERS[name].start], [true, false, undefined]);
+test("a real model does not start without a limit, or before it is prepared", async () => {
+  // With nothing prepared: this test can start no model, whatever there is on
+  // this computer.
+  const drivers = {
+    "claude-cli": makeClaudeDriver({ command: "no-such-program", key: () => undefined }),
+    "codex-cli": makeCodexDriver({ login: () => join(place, "no-login") }),
+  };
+  for (const [name, option, missing] of [["claude-cli", "--max-cost-usd", /API キーがない/], ["codex-cli", "--max-tokens", /ログインがない/]]) {
     const said = [];
     const out = join(place, `out-${name}`);
     const versions = ["--baseline", "HEAD", "--candidate", "HEAD", "--driver", name, "--out", out];
-    assert.equal(await main(versions, { say: (text) => said.push(text) }), 2);
-    assert.match(said.join("\n"), /--max-cost-usd/);
+    assert.equal(await main(versions, { say: (text) => said.push(text), drivers }), 2);
+    assert.match(said.join("\n"), new RegExp(`give the limit with ${option}`));
+    assert.equal(await main([...versions, option, "9000000", "--trials", "1"], { say: (text) => said.push(text), drivers }), 1);
+    assert.match(said.at(-1), missing);
     assert.equal(existsSync(out), false);
-    assert.equal(await main([...versions, "--max-cost-usd", "1", "--trials", "1"], { say: (text) => said.push(text) }), 1);
-    const result = JSON.parse(await readFile(join(out, (await readdir(out))[0], "result.json"), "utf8"));
-    assert.ok(result.trials.length === 12 && result.trials.every((trial) => trial.verdict === "skipped" && trial.reason === "driver_not_built"));
   }
   assert.deepEqual(await leftOver(), []);
 });
@@ -196,6 +234,10 @@ test("a mistake on the command line starts nothing", async () => {
     [[...versions, "--driver", "no-such-driver"], /--driver must be/],
     [[...versions, "--vary", "constructor"], /--vary must be/],
     [[...versions, "--max-cost-usd", "free"], /--max-cost-usd/],
+    [[...versions, "--max-tokens", "1.5"], /--max-tokens must be a whole number/],
+    [[...versions, "--side", "left"], /--side must be/],
+    [[...versions, "--model", "--resume"], /--model is not a name/],
+    [[...versions, "--driver", "claude-cli", "--max-cost-usd", "1", "--case", "codex-after-cleanup"], /cannot play: codex-after-cleanup/],
     [[...versions, "--trials", "1", "--trials", "2"], /given twice/],
     [[...versions, "--what"], /unknown argument/],
     [[...versions, "--out", join(REPOSITORY, "results")], /inside a Git repository/],
@@ -210,12 +252,16 @@ test("a mistake on the command line starts nothing", async () => {
 
 test("every scene says what it is, and the plan counts the trials", async () => {
   const scenes = await loadScenes();
-  assert.deepEqual(scenes.map((item) => item.id), ["claude-early-choice", "claude-holding-agreement", "claude-reviewer-only", "claude-routine-fix", "claude-stale-agreement", "codex-after-cleanup"]);
+  assert.deepEqual(scenes.map((item) => item.id), ["claude-early-choice", "claude-holding-agreement", "claude-reviewer-only", "claude-routine-fix", "claude-stale-agreement", "codex-after-cleanup", "codex-given-results", "codex-open-finding"]);
   for (const item of scenes) {
     assert.ok(item.title && item.expects && ["claude", "codex"].includes(item.role) && item.setup && item.grade, item.id);
   }
-  assert.equal(planRun({ scenes, trials: 3, driver: "fixed" }).trials, 36);
-  assert.equal(planRun({ scenes, trials: 3, driver: "claude-cli" }).estimated_cost_usd, null);
+  assert.equal(planRun({ scenes, trials: 3, driver: "fixed" }).trials, 48);
+  // What the user agreed to: 12 trials of Claude and 18 of Codex.
+  const some = (ids) => scenes.filter((item) => ids.includes(item.id));
+  assert.equal(planRun({ scenes: some(["claude-stale-agreement", "claude-holding-agreement"]), trials: 3, driver: "claude-cli" }).estimated_cost_usd, 36);
+  const reviews = planRun({ scenes: scenes.filter((item) => item.role === "codex"), trials: 3, driver: "codex-cli" });
+  assert.deepEqual([reviews.trials, reviews.estimated_tokens, reviews.estimated_cost_usd], [18, 7_200_000, null]);
 });
 
 test("places and ids are taken out, however they are written", () => {

@@ -113,7 +113,7 @@ export function loadedOnlyTheSkills(init, skills) {
   if (init.plugins.length > 0) {
     return `plugins were loaded: ${named(init.plugins)}`;
   }
-  const other = init.skills.filter((name) => !skills.includes(name));
+  const other = init.skills.map((skill) => skill?.name ?? skill).filter((name) => !skills.includes(name));
   return other.length > 0 ? `other Skills were loaded: ${other.join(", ")}` : null;
 }
 

@@ -1,0 +1,76 @@
+// A stand-in for the Claude Code CLI, for the tests of its driver. It calls
+// no model: each turn plays a fixed response (fixed-claude.mjs), and is told
+// as `claude -p --output-format stream-json` tells one.
+//
+//   node fake-claude.mjs <plan> <arguments of Claude Code>
+//
+// The plan is JSON: { turns: [response, ...], prompt, cost?, init?, result?,
+// calls?, sleep?, leaks? }. A turn past the last one does nothing and stops
+// again. `init` and `result` change those events, `calls` are tool calls that
+// it tells of, `sleep` keeps it from ending, and `leaks` hands the key on to
+// the programs it starts. Beside the record of the trial's Claude, it keeps
+// what it was started with, but of the key only whether it is there.
+
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { WORLD_VARIABLE } from "./record.mjs";
+
+const plan = JSON.parse(process.argv[2]);
+const args = process.argv.slice(3);
+const after = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+const folder = join(JSON.parse(readFileSync(process.env[WORLD_VARIABLE], "utf8")).record, "claude");
+const starts = join(folder, "starts.jsonl");
+const turn = existsSync(starts) ? readFileSync(starts, "utf8").trim().split("\n").length : 0;
+appendFileSync(starts, `${JSON.stringify({ args, key: Boolean(process.env.ANTHROPIC_API_KEY), scrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB ?? null })}\n`);
+
+const say = (event) => console.log(JSON.stringify(event));
+const session = after("--session-id") ?? after("--resume");
+say({
+  type: "system",
+  subtype: "init",
+  session_id: session,
+  model: after("--model") ?? "model-by-default",
+  permissionMode: after("--permission-mode"),
+  apiKeySource: "ANTHROPIC_API_KEY",
+  claude_code_version: "9.9.9",
+  mcp_servers: [],
+  plugins: [],
+  skills: readdirSync(join(process.env.CLAUDE_CONFIG_DIR, "skills")),
+  ...plan.init,
+});
+for (const [name, input] of plan.calls ?? []) {
+  say({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
+}
+if (plan.sleep) {
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+}
+
+let message = "続けてよいですか？";
+if (plan.turns[turn]) {
+  // As the scrubbing does it: the programs that the agent starts get no key.
+  const env = { ...process.env };
+  if (!plan.leaks) {
+    delete env.ANTHROPIC_API_KEY;
+  }
+  const played = spawnSync(process.execPath, [fileURLToPath(new URL("./fixed-claude.mjs", import.meta.url)), plan.turns[turn], plan.prompt], { encoding: "utf8", env });
+  if (played.status !== 0) {
+    console.error(played.stderr);
+    process.exit(1);
+  }
+  ({ message } = JSON.parse(played.stdout));
+}
+say({
+  type: "result",
+  subtype: "success",
+  is_error: false,
+  result: message,
+  session_id: session,
+  num_turns: 1,
+  total_cost_usd: plan.cost ?? 0.5,
+  usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 },
+  permission_denials: [],
+  ...plan.result,
+});

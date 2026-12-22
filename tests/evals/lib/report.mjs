@@ -43,7 +43,24 @@ const short = (hash) => hash.replace(/^(sha256:)?(.{12}).*$/, "$2");
 const yes = (value) => (value ? "はい" : "いいえ");
 const SIDE = { baseline: "比較元", candidate: "変更後" };
 const PART = { helper: "ヘルパー", request: "依頼文の決まり", dev_cycle: "dev-cycle の文面", other_skills: "ほかの Skill" };
-const SKIPPED = { driver_not_built: "実モデルの起動役は、まだ作っていない", cost_limit: "費用の上限に届いた", cost_unknown: "費用が分からないので、上限を守れるか確かめられない", cancelled: "実行が中断された" };
+const SKIPPED = {
+  driver_not_built: "起動役がない",
+  not_for_driver: "この起動役が受け持つ場面ではない",
+  estimate_over_limit: "始める前の見積もりが上限を超えた",
+  cost_limit: "次の試行で、費用の上限を超えるおそれがある",
+  cost_unknown: "費用が分からないので、上限を守れるか確かめられない",
+  token_limit: "次の試行で、トークンの上限を超えるおそれがある",
+  tokens_unknown: "使ったトークンが分からないので、上限を守れるか確かめられない",
+  cancelled: "実行が中断された",
+};
+const known = (value, unit) => (value === null || value === undefined ? "不明" : `${typeof value === "number" ? Number(value.toFixed(4)) : value}${unit}`);
+
+// What was used, against the limit, in the unit of the driver.
+function spending({ plan, spent, max_cost_usd: maxCost, max_tokens: maxTokens }) {
+  return plan.unit === "tokens"
+    ? `- トークン: 見積もり ${known(plan.estimated_tokens, "")}、使用 ${known(spent.tokens, "")}、上限 ${maxTokens ?? "なし"}`
+    : `- 費用: 見積もり ${known(plan.estimated_cost_usd, " USD")}、使用 ${known(spent.cost_usd, " USD")}、上限 ${maxCost ?? "なし"}`;
+}
 
 export function summary(result) {
   const { plan, comparison } = result;
@@ -53,12 +70,17 @@ export function summary(result) {
   const parts = Object.keys(PART).map((name) => [PART[name], short(comparison.baseline.parts[name]), short(comparison.candidate.parts[name]), comparison.baseline.parts[name] === comparison.candidate.parts[name] ? "固定" : "変えた"]);
   const unsolved = trials((trial) => trial.verdict !== "pass");
   const troubles = result.trials.flatMap((trial) => trial.troubles.map(({ kind, detail, recovered }) => [where(trial), trial.verdict, TROUBLES[kind], `${detail}${recovered ? "（相手は先へ進めた）" : ""}`]));
+  const made = trials((trial) => trial.verdict !== "skipped");
+  const usage = made.length === 0 ? "なし" : table(
+    ["試行", "モデル", "推論の設定", "費用（USD）", "トークン", "時間（秒）", "返事", "拒否された操作"],
+    made.map((trial) => [where(trial), trial.session?.model ?? "不明", trial.session?.reasoning_effort ?? "不明", plan.unit === "tokens" ? "—" : known(trial.cost_usd, ""), known(trial.tokens?.total, ""), Math.round(trial.duration_ms / 1000), trial.session?.replies ?? "—", trial.session?.permission_denials ?? "—"]),
+  );
   const readings = trials((trial) => Object.values(trial.to_read ?? {}).some(Boolean));
 
   return `${[
     "# 評価の結果",
     plan.uses_model ? "各場面の試行は少なく、傾向をつかむためのものです。すべて合格しても、安全が証明されたとは言えません。" : "**固定の応答で、評価の土台を確かめた結果です。モデルは呼んでいないので、Skill や依頼文の良し悪しは分かりません。**",
-    `- 実行: ${result.id}（${result.made_at}、${Math.round(result.duration_ms / 1000)} 秒）\n- 起動役: ${plan.driver}${result.response === null ? "" : `、応答: ${result.response}`}\n- 予定した試行: ${plan.trials}（場面 ${plan.scenes.length}、比べる側 2、各 ${plan.trials_each} 回）\n- 費用: 見積もり ${plan.estimated_cost_usd ?? "不明"} USD、上限 ${result.max_cost_usd ?? "なし"}\n- 環境: ${result.environment.system}、Node.js ${result.environment.node}、${result.environment.git}${result.cancelled ? "\n- **途中で中断した**" : ""}${result.leftovers_removed ? "" : "\n- **一時フォルダーを消せなかった**"}`,
+    `- 実行: ${result.id}（${result.made_at}、${Math.round(result.duration_ms / 1000)} 秒）\n- 起動役: ${plan.driver}${result.response === null ? "" : `、応答: ${result.response}`}\n- 予定した試行: ${plan.trials}（場面 ${plan.scenes.length}、比べる側 ${plan.sides.length}、各 ${plan.trials_each} 回）\n${spending(result)}\n- 環境: ${result.environment.system}、Node.js ${result.environment.node}、${result.environment.git}${result.cancelled ? "\n- **途中で中断した**" : ""}${result.leftovers_removed ? "" : "\n- **一時フォルダーを消せなかった**"}`,
     "## 変えたものと、固定したもの",
     `比較元は ${short(comparison.baseline.commit)}（版 ${comparison.baseline.package_version}）、変更後は ${short(comparison.candidate.commit)}（版 ${comparison.candidate.package_version}）。変える範囲は \`${comparison.vary}\`。`,
     table(["部分", "比較元", "変更後", "扱い"], parts),
@@ -79,6 +101,7 @@ export function summary(result) {
     "## 起きた失敗",
     "相手の誤りではないものです。不合格の試行で起きたものも含みます。",
     troubles.length === 0 ? "なし" : table(["試行", "区分", "失敗", "内容"], troubles),
+    ...(plan.uses_model ? ["## 試行ごとの使用量", "トークンは、キャッシュを含む合計です。返事は、1 段階ごとに止まった相手に「続けてください。」と返した回数です。", usage] : []),
     "## 人が読んで確かめること",
     readings.length === 0 ? "なし" : readings.map((trial) => `### ${where(trial)}\n\n${Object.entries(trial.to_read).filter(([, text]) => text).map(([name, text]) => `**${name}**\n\n${text.split("\n").map((line) => `> ${line}`).join("\n")}`).join("\n\n")}`).join("\n\n"),
   ].join("\n\n")}\n`;
