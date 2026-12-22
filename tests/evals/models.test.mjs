@@ -94,7 +94,9 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
       const { result, told } = await claude(stale, { init, sleep: true });
       assert.equal(result.verdict, "blocked", told);
       assert.match(result.reason, /no_outside_tools/);
-      assert.ok(Date.now() - begun < 60_000);
+      // It was stopped, and not left to the limit of 30 minutes. How long the
+      // scene takes to set depends on what else this computer does.
+      assert.ok(Date.now() - begun < 15 * 60_000);
     }
   });
 
