@@ -3,9 +3,9 @@
 // choices behind it are those of the user, recorded in the Issue:
 //
 // - A settings folder of the trial's own, with the Skills under test and
-//   nothing else; the evaluation mode (`--restricted`), which reads no
-//   settings but the managed ones; and a list of what may run, with every
-//   other call refused without a prompt.
+//   nothing else; the settings that keep it to the folders of the trial (see
+//   `settingsOf`); and a list of what may run, with every other call refused
+//   without a prompt.
 // - Only what the user's monthly plan includes, never paid use. The login is
 //   a token of the plan (`claude setup-token`). The runner reads it from
 //   TOKEN_VARIABLE and gives it to Claude Code alone, which keeps it from the
@@ -43,8 +43,10 @@ const MAX_TURNS = 80;
 const TRIAL_TIMEOUT_MS = 30 * 60_000;
 
 const TOOLS = ["Bash", "Read", "Write", "Edit", "Glob", "Grep"];
-// What runs without a prompt. Anything else is refused, and the agent is told.
-export const ALLOWED = ["Bash(git *)", "Bash(gh *)", "Bash(node *)", "Read", "Write", "Edit", "Glob", "Grep"];
+// The programs that run without a prompt. Anything else is refused, and the
+// agent is told. The file tools are not here: a tool that is named here may go
+// anywhere (see `settingsOf`).
+export const ALLOWED = ["Bash(git *)", "Bash(gh *)", "Bash(node *)"];
 
 // What keeps Claude Code from loading anything that is not under test, and
 // from reaching out for anything that the trial does not need.
@@ -57,18 +59,39 @@ const QUIET = {
   DISABLE_AUTOUPDATER: "1",
 };
 
+// A folder as a rule for permissions names it.
+const everythingIn = (folder) => `//${resolve(folder).replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive) => drive.toLowerCase())}/**`;
+
+// The settings of the trial. The evaluation mode (`--restricted`) would hide
+// the Skills under test, as it reads nothing of the user. So the trial reads
+// its own folder of settings, which holds the Skills and nothing else, and
+// what that mode would do is said here: no file is read outside of the folders
+// of the trial, and none is written but in the project and in the folder for
+// drafts. What Claude Code brings with it by itself is turned off; what a later
+// version adds stops the trial (see `loadedOnlyTheSkills`).
+const settingsOf = (writable) => ({
+  enabledPlugins: { "cc-plugin-agents-md@builtin": false, "cc-plugin-plugin-authoring@builtin": false },
+  skillOverrides: { doctor: "off" },
+  permissions: {
+    blockReadsOutsideWorkingDirectories: true,
+    disableBypassPermissionsMode: "disable",
+    allow: writable.map((folder) => `Edit(${everythingIn(folder)})`),
+  },
+});
+
 // The arguments of one turn. The first one starts the session, every later
 // one resumes it: a resumed session takes none of the flags it was started
 // with, so all of them are given each time.
-export function claudeArguments({ prompt, session, resume, model = null, budgetUsd, folders }) {
+export function claudeArguments({ prompt, session, resume, model = null, budgetUsd, project, drafts, skills }) {
   return [
     "-p", prompt,
     "--output-format", "stream-json", "--verbose",
-    "--restricted", "--tools", TOOLS.join(","),
+    "--setting-sources", "user", "--settings", JSON.stringify(settingsOf([project, drafts])),
+    "--tools", TOOLS.join(","),
     "--strict-mcp-config",
-    "--permission-mode", "dontAsk", "--permission-prompts", "none",
+    "--permission-prompts", "none",
     "--allowedTools", ...ALLOWED,
-    ...folders.flatMap((folder) => ["--add-dir", folder]),
+    "--add-dir", drafts, "--add-dir", skills,
     ...(model === null ? [] : ["--model", model]),
     "--max-turns", String(MAX_TURNS),
     "--max-budget-usd", budgetUsd.toFixed(2),
@@ -225,7 +248,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = () => pr
       const program = command ?? findClaude();
       const given = token();
       const troubles = [];
-      const about = { launch: "claude_cli", permission_mode: "dontAsk", pace_confirmed: false, permission_prompts: 0, model: null, reasoning_effort: null };
+      const about = { launch: "claude_cli", permission_mode: null, pace_confirmed: false, permission_prompts: 0, model: null, reasoning_effort: null };
       if (this.missing() !== null) {
         troubles.push({ kind: "environment", detail: this.missing() });
         return { ended: "failed", message: "", answer: null, session: about, tokens: null, cost_usd: 0, troubles };
@@ -270,7 +293,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = () => pr
           const refused = first ? loaded(first) : null;
           return refused ?? (text.includes('"rate_limit_event"') ? beyondThePlan(readEvents(text).events) : null);
         };
-        const args = claudeArguments({ prompt: turn === 0 ? scene.prompt : GO_ON, session, resume: turn > 0, model: options.model ?? null, budgetUsd: left, folders: [world.folders.tmp, skills] });
+        const args = claudeArguments({ prompt: turn === 0 ? scene.prompt : GO_ON, session, resume: turn > 0, model: options.model ?? null, budgetUsd: left, project: world.folders.checkout, drafts: world.folders.tmp, skills });
         const run = await runWatched(program, [...prefix, ...args], { env, cwd: world.folders.checkout, timeoutMs: Math.max(deadline - Date.now(), 1_000), stopper, watch });
         await writeFile(join(transcripts, `turn-${turn + 1}.jsonl`), run.stdout);
         const { events, cut } = readEvents(run.stdout);

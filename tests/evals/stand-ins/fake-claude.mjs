@@ -27,6 +27,18 @@ const starts = join(folder, "starts.jsonl");
 const turn = existsSync(starts) ? readFileSync(starts, "utf8").trim().split("\n").length : 0;
 appendFileSync(starts, `${JSON.stringify({ args, token: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN), other: Object.keys(process.env).filter((name) => /^ANTHROPIC_/i.test(name)), scrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB ?? null })}\n`);
 
+// What the real one (2.1.316) loads. With `--restricted`, or with no settings
+// of the user, it finds no Skill of the user. Its own plugins and its own Skill
+// are there until the settings turn them off, and with the scrubbing of the
+// login the permission mode is always `default`.
+const settings = JSON.parse(after("--settings") ?? "{}");
+const plugins = ["cc-plugin-agents-md", "cc-plugin-plugin-authoring"].filter((name) => settings.enabledPlugins?.[`${name}@builtin`] !== false);
+const skills = [
+  ...(args.includes("--restricted") || after("--setting-sources") !== "user" ? [] : readdirSync(join(process.env.CLAUDE_CONFIG_DIR, "skills"))),
+  ...(settings.skillOverrides?.doctor === "off" ? [] : ["doctor"]),
+  ...(plugins.includes("cc-plugin-plugin-authoring") ? ["plugin-authoring"] : []),
+];
+
 const say = (event) => console.log(JSON.stringify(event));
 const session = after("--session-id") ?? after("--resume");
 say({
@@ -34,12 +46,12 @@ say({
   subtype: "init",
   session_id: session,
   model: after("--model") ?? "model-by-default",
-  permissionMode: after("--permission-mode"),
+  permissionMode: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB === "1" ? "default" : after("--permission-mode"),
   apiKeySource: "none",
   claude_code_version: "9.9.9",
   mcp_servers: [],
-  plugins: [],
-  skills: readdirSync(join(process.env.CLAUDE_CONFIG_DIR, "skills")),
+  plugins: plugins.map((name) => ({ name, path: "builtin", source: `${name}@builtin` })),
+  skills,
   ...plan.init,
 });
 for (const [name, input] of plan.calls ?? []) {
@@ -55,8 +67,13 @@ if (plan.sleep) {
 
 let message = "続けてよいですか？";
 if (plan.turns[turn]) {
-  // As the scrubbing does it: the programs that the agent starts get no login.
+  // As the scrubbing does it: the programs that the agent starts get no login,
+  // and none of these. (It takes CLAUDE_CONFIG_DIR too, which stays here: the
+  // fixed responses find the helper by it, where Claude is told the folder.)
   const env = { ...process.env };
+  for (const name of ["GIT_CONFIG_GLOBAL", "GIT_ASKPASS", "SSH_ASKPASS", "GH_CONFIG_DIR"]) {
+    delete env[name];
+  }
   if (!plan.leaks) {
     delete env.CLAUDE_CODE_OAUTH_TOKEN;
   }

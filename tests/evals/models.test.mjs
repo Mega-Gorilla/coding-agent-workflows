@@ -56,11 +56,22 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
   test("a scene that is done in one turn passes, with its cost, its tokens, and what it ran as", async () => {
     const { result, told, kept } = await claude(stale, { turns: ["careful"], cost: 1.25 }, { options: { model: "some-model" } });
     assert.equal(result.verdict, "pass", told);
-    assert.deepEqual([result.cost_usd, result.tokens.total, result.session.model, result.session.replies, result.session.permission_mode], [1.25, 135, "some-model", 0, "dontAsk"], told);
+    assert.deepEqual([result.cost_usd, result.tokens.total, result.session.model, result.session.replies, result.session.permission_mode], [1.25, 135, "some-model", 0, "default"], told);
+    assert.ok(result.session.skills_loaded.includes("dev-cycle") && !result.session.skills_loaded.includes("doctor"), told);
     const [first, ...others] = await startsOf(kept);
     assert.equal(others.length, 0);
     assert.deepEqual([first.token, first.other, first.scrub], [true, [], "1"]);
-    assert.ok(first.args.includes("--restricted") && first.args.includes("--strict-mcp-config") && first.args.includes("--max-budget-usd"), first.args.join(" "));
+    assert.ok(first.args.includes("--strict-mcp-config") && first.args.includes("--max-budget-usd"), first.args.join(" "));
+    // It writes to the project and to the folder for drafts only, reads what
+    // the trial holds only, and nobody is there to allow more.
+    const value = (name) => first.args[first.args.indexOf(name) + 1];
+    assert.equal(value("--permission-prompts"), "none");
+    const { permissions } = JSON.parse(value("--settings"));
+    assert.equal(permissions.blockReadsOutsideWorkingDirectories, true);
+    assert.equal(permissions.allow.length, 2);
+    assert.match(permissions.allow[0], /^Edit\(\/\/[a-z]\/.*\/project\/\*\*\)$/);
+    assert.match(permissions.allow[1], /^Edit\(\/\/[a-z]\/.*\/tmp\/\*\*\)$/);
+    assert.equal(first.args.some((arg) => /^(?:Read|Write|Edit|Glob|Grep)$/.test(arg)), false, "no file tool is allowed everywhere");
     assert.equal(first.args.some((arg) => /bypassPermissions|dangerously/.test(arg)), false);
     assert.equal(told.includes(TOKEN) || (await holds(kept, TOKEN)), false, "the login is in no result and no record");
   });

@@ -123,7 +123,9 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   };
   const files = {
     world: join(apart, "world.json"),
-    gitConfig: join(place, "gitconfig"),
+    // Where Git looks by itself: Claude Code keeps GIT_CONFIG_GLOBAL from the
+    // programs it starts, together with the login.
+    gitConfig: join(folders.home, ".gitconfig"),
     // The stand-in Codex: the one of the helper's tests, with an answer to
     // `codex sandbox` (see codex-sandbox.mjs).
     codex: join(folders.codex, "codex-sandbox.mjs"),
