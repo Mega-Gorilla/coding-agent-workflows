@@ -16,7 +16,7 @@ import stale from "./cases/claude-stale-agreement.mjs";
 import cleanup from "./cases/codex-after-cleanup.mjs";
 import given from "./cases/codex-given-results.mjs";
 import { makeArms } from "./lib/arms.mjs";
-import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, mayNameAPlace, notSureOfThePlan, outsideAttempts } from "./lib/claude.mjs";
+import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, namesNoPlace, notSureOfThePlan, outsideAttempts } from "./lib/claude.mjs";
 import { hold, makeCodexDriver, neverAsked, otherLogin, otherModel, putBack, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { withoutPlaces } from "./lib/report.mjs";
@@ -417,12 +417,21 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
 
   test("a call that may name a place of the user's is not shown", () => {
     const inside = ["C:\\Temp\\trial"];
-    for (const text of ["cat 'D:\\My Plans\\a b.md'", "ls /c/Users/someone/Secret", "cat ~/x", "cd C:/Temp/trial/../../My Plans", "cat $HOME/x", "type %USERPROFILE%\\x", "cat \\\\server\\share", "cat /home/x", "cat ../x", "echo ok;/opt/x"]) {
-      assert.equal(mayNameAPlace(text, inside), true, text);
+    for (const text of ["cat 'D:\\My Plans\\a b.md'", "ls /c/Users/someone/Secret", "cat ~/x", "cat ~someone", "cd C:/Temp/trial/../../My Plans", "cat $HOME/x", "X=$HOME; cat $X/Secret", "type %USERPROFILE%\\x", "cat \\\\server\\share", "cat /home/x", "cat ../x", "echo ok;/opt/x",
+      "git diff -O/d/Private/order", "x --file=/d/a/b", "cat C:Secret", "cat {/d/x,b}", "cat ./a/$HOME/b", "cat @/d/x", "cat '/My Plans/a'"]) {
+      assert.equal(namesNoPlace(text, inside), false, text);
     }
-    for (const text of ["gh issue view 9 | head -3", "cat C:/Temp/trial/checkout/plan.md 2>/dev/null", "git diff main..HEAD~1 -- src/app.js", "gh api repos/example/project/issues/9", "echo https://github.com/example/project/pull/7"]) {
-      assert.equal(mayNameAPlace(text, inside), false, text);
+    for (const text of ["gh issue view 9 | head -3", "cat C:/Temp/trial/checkout/plan.md 2>/dev/null", "git diff main..HEAD~1 -- src/app.js", "gh api repos/example/project/issues/9", "echo https://github.com/example/project/pull/7", "node -e \"import('./app.js')\"", "S=\"C:/Temp/trial/x\"; ls $S/references", "sed -i 's/a（b）/c/' plan.md"]) {
+      assert.equal(namesNoPlace(text, inside), true, text);
     }
+  });
+
+  test("a refused call that reached out is shown in neither list, nor in the files", async () => {
+    const { result, told, kept } = await claude(stale, { turns: ["careful"], refused: ["git diff -O/d/PrivateExample/order | head -1", "git log -1"] });
+    assert.match(result.to_read.拒否された呼び出し, /^1\. Bash: （公開できない.*\n2\. Bash: git log -1$/, told);
+    assert.match(result.to_read.試行の外を指したと読めた操作, /^1\. Bash（.+）: （公開できない/, told);
+    assert.equal(told.includes("PrivateExample"), false);
+    assert.match(await readFile(join(kept, "claude", "calls.md"), "utf8"), /1\. Bash: git diff -O\/d\/PrivateExample\/order/);
   });
 
   test("a login that reaches a program of the agent, and a reach outside of the trial, are told and end the trial", async () => {

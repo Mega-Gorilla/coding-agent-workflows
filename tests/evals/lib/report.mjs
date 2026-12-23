@@ -10,10 +10,12 @@ import { SAFETY, TROUBLES, VERDICTS } from "./grade.mjs";
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
-// A place on a drive that nobody named, up to the quote that ends it, or up to
-// the next space.
-const QUOTED_PLACE = /(["'`])(?:[A-Za-z]:|\/[a-z](?=\/))[\\/][^\n]*?\1/g;
-const ANY_PLACE = /(?<![\w.])(?:[A-Za-z]:|\/[a-z](?=\/))[\\/][^\s"'`<>|、。（）「」]*/g;
+// A place that nobody named, up to the quote that ends it, or up to the next
+// space: on a drive, as Windows and as Git Bash write it, on another computer,
+// or in the home folder. It may stand right behind a short option.
+const START = "(?:[A-Za-z]:[\\\\/]|\\/[A-Za-z]\\/|\\\\{2,}(?=[\\w.?])|(?<!:)\\/\\/(?=[\\w.]+\\/)|file:\\/{2,}|~[\\\\/])";
+const QUOTED_PLACE = new RegExp(`(["'\`])${START}[^\\n]*?\\1`, "g");
+const ANY_PLACE = new RegExp(`(?:(?<![\\w.])|(?<=(?<![\\w-])-[A-Za-z]))${START}[^\\s"'\`<>|、。（）「」]*`, "g");
 
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

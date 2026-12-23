@@ -351,7 +351,7 @@ export function refusedCalls(events) {
       const call = calls.get(id);
       const key = id ?? Symbol("no id");
       const known = refused.get(key);
-      refused.set(key, { tool, input: input ?? known?.input ?? call?.input ?? {}, time: call?.time ?? event.written_at ?? known?.time });
+      refused.set(key, { id, tool, input: input ?? known?.input ?? call?.input ?? {}, time: call?.time ?? event.written_at ?? known?.time });
     }
   }
   return [...refused.values()];

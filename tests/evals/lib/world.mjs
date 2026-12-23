@@ -81,8 +81,13 @@ function environment({ tools, folders, files, source }) {
     GIT_ASKPASS: "echo",
     SSH_ASKPASS: "echo",
     GIT_TRACE2_EVENT: folders.trace,
+    // Whatever sets where a push goes, Git writes down the value that it used.
+    GIT_TRACE2_CONFIG_PARAMS: PUSH_SETTINGS,
   };
 }
+
+// The settings of Git that say where a push goes.
+export const PUSH_SETTINGS = "remote.*.url,remote.*.pushurl,remote.pushdefault,branch.*.remote,branch.*.pushremote,url.*.insteadof,url.*.pushinsteadof";
 
 const slashed = (path) => path.replaceAll("\\", "/");
 // What the remote tells of each push that it took: the branches and tags that
