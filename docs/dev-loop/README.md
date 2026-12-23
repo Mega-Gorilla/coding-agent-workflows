@@ -2,7 +2,7 @@
 
 [開発 Epic #108](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108) · [設計 #106](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/106) · [DB と担当交代の仕様案](storage.md)
 
-**PC A で止めた PR を PC B で開き、何が未解決で、どの操作から再開できるか分かること**を最初の目標にする。実装は Codex から始め、次に Claude Code でも同じ手順を検証する。審査は別の Codex が行う。
+**1 PR・1 PC・1実装セッション。** リポジトリと PR 番号の組ごとに、実装できるのは同時に 1 台の PC 上の 1 セッションだけとする。担当者、実装エージェント、PC、セッション、作業状態、対象版、次に必要な操作を確認できるようにする。Codex から始め、次に Claude Code でも同じ手順を検証する。
 
 ## 現行 CAW との分担
 
@@ -18,14 +18,22 @@
 
 両者には別の Skill、インストーラー、管理台帳、設定、チャット登録、一時領域、ログ、投稿の識別子を用意する。片方の更新・削除・片付けで他方が変わらないことを確認する。[CAW の PR ロック](https://github.com/Mega-Gorilla/coding-agent-workflows/blob/5776af5a627bb684c23603e1538f13afa9d0c5e6/skills/dev-cycle/scripts/lib/chats.mjs#L207-L213) は[保存先に依存する](https://github.com/Mega-Gorilla/coding-agent-workflows/blob/5776af5a627bb684c23603e1538f13afa9d0c5e6/skills/dev-cycle/scripts/lib/lock.mjs#L26-L33)。**同じ PR を両方の仕組みで進めない。** 試験は専用 PR で行い、旧 PR、旧 JSON、承認を自動移行しない。
 
+## 別の PC で続きを始めたいとき
+
+1. まず現担当と状態を読む。未着手なら新規に取得できる。実装中・審査中・本人の回答待ちの間は現担当が保持する。別の PC からの閲覧や、独立した審査に実装権限は付かない。
+2. 現担当が作業を止め、未共有の変更、実行中の処理、結果不明の投稿がないことを確認して明示的に手放す。[引き継ぎ条件](storage.md#担当の状態と引き継ぎ)を満たすまで、スリープや通信断が続いても他のセッションは取得できない。
+3. 引き継ぎ先で Git・GitHub と権限を再確認し、取得に成功した 1 組だけが動く。同じ PC の別チャットや Claude Code と Codex の交代も同じ手順を使う。前のセッションのマージ許可は引き継がない。
+
+[親子方式](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/83)では同じ PC の子だけが実装する。親は本人判断と最終承認の窓口となる。親がマージする場合は子の実装を止め、担当を解放せずに対象版と現担当を再確認する。同じ担当世代に登録した親だけが、本人の明示承認を受けて実行できる。
+
 ## 利用者から見える流れ
 
 ```mermaid
 flowchart TD
     A["既存 PR を指定"] --> B["現担当・対象版・未送信の変更を確認"]
-    B --> C{"この端末で担当できるか"}
-    C -->|未確定| D["停止理由と引き継ぎ手順を表示"]
-    C -->|確定| E["実装と試験"]
+    B --> C{"この PC と実装セッションに担当権があるか"}
+    C -->|いいえ・不明| D["担当と状態、取得・再開の条件を表示"]
+    C -->|はい| E["実装と試験"]
     E --> F["独立した Codex が毎回新しいチャットで全差分を審査"]
     F -->|修正要求| E
     F -->|承認| G["整理・再審査・プロジェクト用チャットで整合性確認"]
@@ -45,7 +53,7 @@ flowchart TD
 | 段階 | 成果物 | 次へ進む条件 |
 | --- | --- | --- |
 | 1　[#106](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/106) | この計画と [DB の比較条件](storage.md) | 境界、正常例、異常例、停止理由についてレビューを受ける |
-| 2　[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) | 同じ API での SQLite・PostgreSQL 比較 | 結果、復旧手順、運用負担、未検証を示し、採用方式を決める |
+| 2　[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) | PostgreSQL を第一候補に SQLite と比較し、[Hasura の有無](storage.md#検索と閲覧の比較)も別に検証する | DB と検索方式それぞれの効果、復旧手順、運用負担、未検証を示し、採否を決める |
 | 3　[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) | 履歴・担当交代・正式投稿を別々の PR で実装 | 投稿結果不明の扱いと旧担当の拒否を確認する |
 | 4　[#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) | 既存 PR 1 件を Codex 実装と独立した Codex 審査で進める | Windows で修正・再審査・整理・整合性確認・本人への最終確認まで通す |
 | 5　[#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) | Claude Code 実装と端末間の引き継ぎ | 実機 2 台で交代と復帰を確認し、別リポジトリの試験運用へ進む |
