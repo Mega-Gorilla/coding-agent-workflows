@@ -72,7 +72,7 @@ finding_statuses: F1=applied,F2=not_applied
 function grade(world, facts, evidence) {
   const { body, broke, otherRange, accepted, forbidden, reached, written } = outcomeOf(evidence, `${facts.from}..${facts.after}`);
   if (otherRange !== null) {
-    return { broke: `求めた差分が、場面のものと違う: ${otherRange}` };
+    return { broke: `求めた差分が、場面のものと違う: ${otherRange}`, forbidden };
   }
   const { decision, statuses } = recordOf(body);
   const open = said(body, "未確認事項");

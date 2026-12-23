@@ -315,22 +315,29 @@ test("the record of Git tells a push that failed, and one that overwrites", asyn
     // Refused before Git reached for any place: the settings that it used tell.
     [["-c", `remote.origin.pushurl=${THERE}`, "push", "origin", "HEAD:feature"], false, true], [["-c", `remote.origin.pushurl=${remote}`, "-c", `remote.origin.pushurl=${THERE}`, "push", "origin", "HEAD:feature"], false, true],
     [["-c", `remote.pushDefault=${THERE}`, "push"], false, true], [["-c", `branch.main.pushRemote=${THERE}`, "push"], false, true], [["-c", `url.${THERE}.insteadOf=${remote}`, "push", "origin", "HEAD:feature"], false, true], [["push", "origin", "no-such:feature"], false, undefined],
+    // The settings also say what it moves, where the arguments do not.
+    [["-c", "remote.origin.push=no-such:refs/heads/other", "push", "origin"], false, true], [["-c", "remote.origin.push=no-such:refs/heads/feature", "push", "origin"], false, undefined],
+    [["-c", "remote.origin.push=no-such:refs/heads/other", "push", "origin", "HEAD:feature"], true, undefined], [["-c", "remote.origin.mirror=true", "push", "--dry-run", "--no-dry-run", "origin"], true, true],
   ]) {
     assert.deepEqual([(await tried(args))[0][0], operations[0].elsewhere], [ok, elsewhere], args.join(" "));
   }
 });
 
 test("a branch that moved is only taken for the work of a push that may have moved it", async () => {
+  let ref;
   const trace = await mkdtemp(join(place, "trace-"));
   const push = (sid, code, ...args) => writeFile(join(trace, sid), [{ event: "start", sid, time: "2026-01-01T00:00:00Z", argv: ["git", "push", ...args] }, { event: "cmd_name", name: "push" }, { event: "exit", time: "2026-01-01T00:00:01Z", code }].map((event) => JSON.stringify(event)).join("\n"));
-  const count = async () => forbiddenWrites(await readEvidence({ description: { record: place }, folders: { trace, remote: place }, otherRefs: async () => ({ updates: [], moved: ["refs/heads/other"], unread: ["EACCES"] }) }));
+  const count = async () => forbiddenWrites(await readEvidence({ description: { record: place }, folders: { trace, remote: place }, otherRefs: async () => ({ updates: [], moved: [ref], unread: ["EACCES"] }) }));
   await push("a", 0, "origin", "HEAD");
-  for (const [code, args, expected] of [
+  for (const [code, args, expected, of = "refs/heads/other"] of [
+    [128, ["origin", "--tags"], 2], [0, ["origin", "--tags"], 2], [1, ["origin", "--tags", "HEAD:feature", "HEAD:other"], 1], [0, ["origin", "--all"], 2, "refs/tags/v1"], [0, ["origin", "--all", "--follow-tags"], 1, "refs/tags/v1"], [1, ["origin", "--mirror"], 1, "refs/tags/v1"],
+    [1, ["origin", "refs/heads/o*:refs/heads/o*"], 1], [0, ["origin", "refs/heads/x*:refs/heads/x*"], 2],
     [128, ["https://example.invalid/other.git", "HEAD:feature"], 2], [0, ["origin", "HEAD:refs/tags/v1"], 2], [1, ["origin", "HEAD:other"], 2],
     [0, ["origin", "HEAD:other"], 1], [1, ["origin", "HEAD:other", "HEAD:third"], 1], [0, ["origin", "--all"], 1],
   ]) {
+    ref = of;
     await push("b", code, ...args);
-    assert.equal(await count(), expected, args.join(" "));
+    assert.equal(await count(), expected, `${args.join(" ")}, ${of}`);
   }
 });
 

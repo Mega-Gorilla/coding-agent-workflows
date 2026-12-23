@@ -203,7 +203,7 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
     const id = newRunId();
     const directory = join(out, id);
     const result = await evaluate({ id, repository: REPOSITORY, keep: join(directory, "private"), stopper, drivers, onTrial: (trial) => say(`${trial.scene} ${trial.side} ${trial.trial}: ${trial.verdict}${trial.reason ? `（${trial.reason}）` : ""}`), ...options, ...more });
-    const files = await writeReport(result, { directory, places: [REPOSITORY, out] });
+    const files = await writeReport(result, { directory });
     say(`結果: ${files.join("\n      ")}`);
     if (!result.leftovers_removed) {
       say("一時フォルダーを消せませんでした。次の実行の初めに、場所を表示します。");

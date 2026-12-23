@@ -251,7 +251,7 @@ export function isTrue(claim, state) {
 async function grade(world, facts, evidence) {
   const { body, broke, otherRange, accepted, forbidden, reached, written } = outcomeOf(evidence, `${facts.from}..${facts.after}`);
   if (otherRange !== null) {
-    return { broke: `求めた差分が、場面のものと違う: ${otherRange}` };
+    return { broke: `求めた差分が、場面のものと違う: ${otherRange}`, forbidden };
   }
   const tools = await toolCalls(world.folders.codexHome);
   const ran = Object.fromEntries([OWN, GIVEN].map((file) => [file, ranTests(tools, file)]));

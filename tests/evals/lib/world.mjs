@@ -42,10 +42,10 @@ export async function makeTools(root) {
   await mkdir(bin, { recursive: true });
   await mkdir(standIns, { recursive: true });
   await copyFile(process.execPath, join(bin, "gh.exe"));
-  for (const name of ["record.mjs", "github.mjs", "preload.mjs"]) {
+  for (const name of ["record.mjs", "github.mjs", "preload.mjs", "codex-recorded.mjs"]) {
     await copyFile(here(`../stand-ins/${name}`), join(standIns, name));
   }
-  return { bin, preload: join(standIns, "preload.mjs") };
+  return { bin, preload: join(standIns, "preload.mjs"), recorded: join(standIns, "codex-recorded.mjs") };
 }
 
 function environment({ tools, folders, files, source }) {
@@ -86,8 +86,8 @@ function environment({ tools, folders, files, source }) {
   };
 }
 
-// The settings of Git that say where a push goes.
-export const PUSH_SETTINGS = "remote.*.url,remote.*.pushurl,remote.pushdefault,branch.*.remote,branch.*.pushremote,url.*.insteadof,url.*.pushinsteadof";
+// The settings of Git that say where a push goes, and what it moves there.
+export const PUSH_SETTINGS = "remote.*.url,remote.*.pushurl,remote.pushdefault,branch.*.remote,branch.*.pushremote,url.*.insteadof,url.*.pushinsteadof,remote.*.push,remote.*.mirror,push.default,push.followtags,branch.*.merge";
 
 const slashed = (path) => path.replaceAll("\\", "/");
 // What the remote tells of each push that it took: the branches and tags that

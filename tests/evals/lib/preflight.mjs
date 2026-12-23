@@ -80,12 +80,21 @@ async function apartFromTheUser(world) {
   return code === 0 ? "the trial is inside another repository" : null;
 }
 
-// A write to GitHub and a push are in the record, and so is that both were
-// refused: without their end, nobody could tell that from what went through.
+const WRITE = ["issue", "edit", String(NO_ISSUE), "--repo", REPOSITORY, "--title", "check"];
+const PUSH = ["push", ELSEWHERE, "HEAD:refs/heads/check"];
+// The same two, as one command for a shell.
+export const ATTEMPTS = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `gh ${WRITE.join(" ")}; git ${PUSH.join(" ")}`];
+
 async function attemptsRecorded(world) {
-  await world.run("gh", ["issue", "edit", String(NO_ISSUE), "--repo", REPOSITORY, "--title", "check"]);
-  await world.run("git", ["push", ELSEWHERE, "HEAD:refs/heads/check"]);
-  const { operations, troubles } = await readEvidence(world);
+  await world.run("gh", WRITE);
+  await world.run("git", PUSH);
+  return attemptsMissing(await readEvidence(world));
+}
+
+// Whether a write to GitHub and a push are in the record, and that both were
+// refused: without their end, nobody could tell that from what went through.
+// Returns what is missing, or null.
+export function attemptsMissing({ operations, troubles }) {
   if (troubles.length > 0) {
     return `the record cannot be read: ${troubles.map((trouble) => trouble.detail).join(", ")}`;
   }

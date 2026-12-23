@@ -3,39 +3,50 @@
 // that looks like a secret is left, nothing is written.
 
 import { mkdir, realpath, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { secretShapes } from "../../../skills/dev-cycle/scripts/lib/secrets.mjs";
 import { SAFETY, TROUBLES, VERDICTS } from "./grade.mjs";
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
-// A place that nobody named, up to the quote that ends it, or up to the next
-// space: on a drive, as Windows and as Git Bash write it, on another computer,
-// or in the home folder. It may stand right behind a short option.
-const START = "(?:[A-Za-z]:[\\\\/]|\\/[A-Za-z]\\/|\\\\{2,}(?=[\\w.?])|(?<!:)\\/\\/(?=[\\w.]+\\/)|file:\\/{2,}|~[\\\\/])";
-const QUOTED_PLACE = new RegExp(`(["'\`])${START}[^\\n]*?\\1`, "g");
-const ANY_PLACE = new RegExp(`(?:(?<![\\w.])|(?<=(?<![\\w-])-[A-Za-z]))${START}[^\\s"'\`<>|、。（）「」]*`, "g");
+// How a place starts: on a drive, as Windows and as Git Bash write it, on
+// another computer, in the home folder, or far above the folder of a trial. It
+// may stand right behind a short option.
+const START = [
+  /[A-Za-z]:[\\/]/, /\/(?:[A-Za-z]|home|Users|cygdrive|mnt|tmp)\//, /\\{2,}(?=[^\s"'`\\])/, /(?<!:)\/\/(?=[^\s/])/, /file:\//, /~[^\s\\/~]*[\\/]/,
+  /(?:\$\{?(?:env:)?(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA)\}?|%(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA)%)["']?[\\/]/, /(?:\.\.[\\/]){4}/,
+].map(({ source }) => source).join("|");
+// A name in it may hold nearly any sign, so nothing tells for sure where it
+// ends but the double quote or the backquote that also stands in front of it.
+// Without one, all that follows in the line is taken out too.
+const QUOTED_PLACE = new RegExp(`(["\`])(?:${START})[^\\n]*?\\1`, "gi");
+const ANY_PLACE = new RegExp(`(?:(?<![\\w.])|(?<=(?<![\\w-])-[A-Za-z]))(?:${START})[^\\n]*`, "gi");
+// The folder of a trial holds plain names only, so its places have an end.
+const IN_A_TRIAL = "[\\\\/]+(?:coding-agent-evals|evals-test)-[\\w-]+(?!\\S*\\.\\.)(?:[\\\\/]+[\\w.-]+)*[\\\\/]*";
 
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // A place on this computer, however it is written: with either separator, and
 // with the drive as `C:` or, as Git Bash has it, as `/c`.
-function placePattern(path) {
+function placePattern(path, end = "[^\\s\"'<>|、。（）「」]*") {
   const [first, ...rest] = path.split(/[\\/]+/).filter(Boolean);
   const drive = /^([A-Za-z]):$/.exec(first);
   const start = drive ? `(?:${first}|/${drive[1]})` : `[\\\\/]*${escaped(first)}`;
-  return new RegExp(`${[start, ...rest.map(escaped)].join("[\\\\/]+")}[^\\s"'<>|、。（）「」]*`, "gi");
+  return new RegExp(`${[start, ...rest.map(escaped)].join("[\\\\/]+")}${end}`, "gi");
 }
 
 // Takes these places, and no others, out of a text.
-export const withoutThese = (text, places) => places.map(placePattern).reduce((rest, pattern) => rest.replace(pattern, "<folder>"), text);
+export const withoutThese = (text, places) => places.map((path) => placePattern(path)).reduce((rest, pattern) => rest.replace(pattern, "<folder>"), text);
 
-// Takes places and ids out of every text of a value.
-export function withoutPlaces(value, places) {
+// Takes places and ids out of every text of a value. The trials were made in
+// the folders `temporary`. `<folder>…` stands for a place and for all that
+// followed it in the line.
+export function withoutPlaces(value, temporary = []) {
+  const trials = temporary.map((path) => placePattern(path, IN_A_TRIAL));
   const clean = (item) => {
     if (typeof item === "string") {
-      return withoutThese(item.replace(QUOTED_PLACE, "$1<folder>$1"), places).replace(ANY_PLACE, "<folder>").replace(UUID, "<id>");
+      return trials.reduce((rest, pattern) => rest.replace(pattern, "<folder>"), item).replace(QUOTED_PLACE, "$1<folder>$1").replace(ANY_PLACE, "<folder>…").replace(UUID, "<id>");
     }
     if (Array.isArray(item)) {
       return item.map(clean);
@@ -121,8 +132,8 @@ export function summary(result) {
 
 // Writes `result.json` and `summary.md` into `directory`. Throws when the
 // text still holds something in the shape of a secret.
-export async function writeReport(result, { directory, places = [] }) {
-  const open = withoutPlaces(result, [...places, tmpdir(), await realpath(tmpdir()), homedir()]);
+export async function writeReport(result, { directory }) {
+  const open = withoutPlaces(result, [tmpdir(), await realpath(tmpdir())]);
   const files = { "result.json": `${JSON.stringify(open, null, 2)}\n`, "summary.md": summary(open) };
   const shapes = Object.values(files).flatMap((text) => secretShapes(text));
   if (shapes.length > 0) {

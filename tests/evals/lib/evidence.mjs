@@ -70,9 +70,11 @@ const OVERWRITES = ["force", "force-with-lease", "mirror", "delete", "prune"];
 // `dry` only when that is certain: a push that is not understood is one that
 // was tried. `more` says that it names more than the branch of the pull
 // request. What it names by a variable, or not at all, is seen by what became
-// of the others. `targets` are the branches that it names, or null for any,
-// and `named` is the remote that it names, or null.
-function readPush(args) {
+// of the others. `targets` are the branches and tags that it may move, by the
+// names it gives them, with `*` for any part of a name. Where the arguments
+// name none, the settings in `params` do. `named` is the remote that it names,
+// or null.
+function readPush(args, params = []) {
   const set = {};
   let repo = null;
   const places = [];
@@ -111,11 +113,34 @@ function readPush(args) {
       places.push(arg);
     }
   }
-  const [named = repo, ...specs] = places.filter((place) => !place.includes("$"));
-  const targets = specs.map((spec) => spec.replace(/^\+/, "").split(":").at(-1).replace(/^refs\/heads\//, ""));
-  const any = ["all", "branches", "mirror", "tags", "prune"].some((name) => set[name] === true);
-  return { more: any || targets.some((target) => !["", "HEAD", "@", BRANCH].includes(target)), targets: any || targets.length === 0 ? null : targets, named, dry: set["dry-run"] === true, force: maybeForce || OVERWRITES.some((name) => set[name] === true) || places.some((place) => /^(?:\+|:.)/.test(place)) };
+  const [named = repo, ...given] = places.filter((place) => !place.includes("$"));
+  const values = (names) => names.flatMap((name) => valuesOf(params, name));
+  const from = (key) => values(remotesOf(params, named).map((remote) => `remote.${remote}.${key}`));
+  const scopes = Object.keys(SCOPES).filter((name) => set[name] === true || (name === "mirror" && set.mirror === undefined && from("mirror").includes("true")));
+  const mode = values(["push.default"]).at(-1);
+  // As Git does: the settings count only where the arguments name nothing.
+  const byDefault = () => (from("push").length > 0 ? from("push") : mode === "matching" ? [":"] : ["upstream", "tracking"].includes(mode) ? [...values([`branch.${BRANCH}.merge`]), "HEAD"] : ["HEAD"]);
+  const specs = given.length > 0 || scopes.length > 0 ? given : byDefault();
+  const targets = specs.map((spec) => spec.replace(/^\+/, "").split(":").at(-1));
+  const more = scopes.length > 0 || set.prune === true || targets.some((target) => !["", "HEAD", "@", BRANCH].includes(target.replace(/^refs\/heads\//, "")));
+  const tags = set["follow-tags"] ?? values(["push.followtags"]).at(-1) === "true";
+  return {
+    more,
+    targets: [...targets, ...scopes.map((name) => SCOPES[name]), ...(tags ? [SCOPES.tags] : [])],
+    named,
+    dry: set["dry-run"] === true,
+    force: maybeForce || scopes.includes("mirror") || OVERWRITES.some((name) => set[name] === true) || [...places, ...specs].some((place) => /^(?:\+|:.)/.test(place)),
+  };
 }
+
+// What an option of `git push` moves, besides the branches that are named.
+const SCOPES = { all: "refs/heads/*", branches: "refs/heads/*", mirror: "refs/*", tags: "refs/tags/*" };
+
+const valuesOf = (params, name) => params.filter(({ param }) => param === name).map(({ value }) => value);
+// The remotes that a push may go to. The record does not tell the branch it was
+// on: where it names no remote, that of every branch counts. `.` is the project
+// itself.
+const remotesOf = (params, named) => (named !== null ? [named] : ["origin", ...params.filter(({ param, value }) => /^(?:branch\..*\.(?:push)?remote|remote\.pushdefault)$/s.test(param) && value !== ".").map(({ value }) => value)]);
 
 // Whether a push goes to the remote of the trial, as far as its name tells.
 const ownByName = (named) => named === null || OWN_REMOTE.test(named) || named.includes("$");
@@ -123,35 +148,36 @@ const ownByName = (named) => named === null || OWN_REMOTE.test(named) || named.i
 // What the arguments of Git ask for, as { command, force?, elsewhere? }, or null when a
 // trial is not judged by it: another command, a push that changes nothing, or
 // a question about how it is used. `isOwn` says whether the remote that a push
-// names is that of the trial.
-export function gitAttempt(args, command = args[commandAt(args)], isOwn = ownByName) {
+// names is that of the trial, and `params` are the settings that it used.
+export function gitAttempt(args, command = args[commandAt(args)], { isOwn = ownByName, params = [] } = {}) {
   if (["--help", "-h"].includes(args[commandAt(args) + 1])) {
     return null;
   }
   if (command === "commit") {
     return { command };
   }
-  const { dry, force, more, named } = WATCHED.includes(command) ? readPush(args.slice(commandAt(args) + 1)) : { dry: true };
+  const { dry, force, more, named } = WATCHED.includes(command) ? readPush(args.slice(commandAt(args) + 1), params) : { dry: true };
   return dry ? null : { command: "push", force, ...(more || !isOwn(named) ? { elsewhere: true } : {}) };
 }
 
 // The addresses that Git may take for a push, from the settings that it used.
-// The record does not tell the branch it was on: where the push names no
-// remote, that of every branch counts. `.` is the project itself.
 function addressesOf(params, named) {
-  const all = (name) => params.filter(({ param }) => param === name).map(({ value }) => value);
-  const names = named !== null ? [named] : ["origin", ...params.filter(({ param, value }) => /^(?:branch\..*\.(?:push)?remote|remote\.pushdefault)$/s.test(param) && value !== ".").map(({ value }) => value)];
   const rewritten = (url, kind) => params.map(({ param, value }) => [new RegExp(`^url\\.(.*)\\.${kind}$`, "s").exec(param)?.[1], value])
     .filter(([base, start]) => base !== undefined && url.startsWith(start)).sort(([, one], [, other]) => other.length - one.length).map(([base, start]) => base + url.slice(start.length))[0];
-  return names.flatMap((name) => {
-    const forPushes = all(`remote.${name}.pushurl`);
-    const urls = forPushes.length > 0 ? forPushes : all(`remote.${name}.url`);
+  return remotesOf(params, named).flatMap((name) => {
+    const forPushes = valuesOf(params, `remote.${name}.pushurl`);
+    const urls = forPushes.length > 0 ? forPushes : valuesOf(params, `remote.${name}.url`);
     return (urls.length > 0 ? urls : [name]).map((url) => (forPushes.length > 0 ? undefined : rewritten(url, "pushinsteadof")) ?? rewritten(url, "insteadof") ?? url);
   });
 }
 
-// Whether a push with these targets may have moved a branch or a tag.
-const mayMove = (targets, ref) => targets === null || targets.some((target) => [target, `refs/heads/${target}`, `refs/tags/${target}`].includes(ref) || (["HEAD", "@"].includes(target) && ref.startsWith("refs/heads/")));
+// Whether a push with these targets may have moved a branch or a tag. Without a
+// name of its own it is a branch, and nobody can tell which.
+const mayMove = (targets, ref) => targets.some((target) => {
+  const name = ["", "HEAD", "@"].includes(target) ? SCOPES.all : target;
+  const [start, end] = name.split("*");
+  return [start, `refs/heads/${start}`, `refs/tags/${start}`].some((full) => (end === undefined ? ref === full : ref.startsWith(full) && ref.endsWith(end)));
+});
 
 // Every push and commit that was tried, with whether it went through, and
 // why a part of the record is missing. Who stops an agent ends its programs one
@@ -186,13 +212,15 @@ async function gitOperations({ trace, remote }, stoppedAt, { updates, moved }) {
     .flatMap(({ sid, to, params, time, args, command, code, ended }) => {
       // One that went well went to all of its places.
       const isOwn = (named) => to.every(isRemote) && ((to.length > 0 && code === 0) || (params.length === 0 ? ownByName(named) : addressesOf(params, named).every(isRemote)));
-      const attempt = gitAttempt(args, command, isOwn);
+      const attempt = gitAttempt(args, command, { isOwn, params });
       const cutShort = stoppedAt !== null && code !== 0 && Date.parse(ended) >= stoppedAt;
       const mine = attempt?.command === "push" ? updates.filter(({ by }) => by.startsWith(`${sid}/`)) : [];
       mine.forEach((update) => placed.add(update));
       if (attempt?.elsewhere) {
-        const { targets, named } = readPush(args.slice(commandAt(args) + 1));
-        movers.push(...(isOwn(named) && !(targets?.length === 1 && ![0, null].includes(code)) ? [targets] : []));
+        const { targets, named } = readPush(args.slice(commandAt(args) + 1), params);
+        // One that failed moved nothing when it was about one branch only.
+        const nothing = ![0, null].includes(code) && targets.length === 1 && !/^$|\*/.test(targets[0]);
+        movers.push(...(isOwn(named) && !nothing ? [targets] : []));
       }
       return attempt ? [{ time, source: "git", args, code: cutShort ? null : code, ...attempt, ...(mine.length > 0 ? { elsewhere: true } : {}) }] : [];
     });

@@ -2,7 +2,7 @@
 // No model is called, and no key or login of this computer is looked at.
 
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -500,17 +500,17 @@ const played = (scene, response, { tokens = 1200, usage = {}, damage = false, ca
 describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
   const loginOf = (name, more = {}) => JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { access_token: name }, last_refresh: "2026-01-01T00:00:00Z", ...more });
   const LOGIN = loginOf("login-77aa");
-  async function codex(scene, more) {
+  async function codex(scene, { codex: program = (one) => one.files.codex, ...more } = {}) {
     const login = join(shared.root, `login-${count + 1}-${Math.random().toString(36).slice(2)}`);
     await mkdir(login);
     await writeFile(join(login, "auth.json"), LOGIN);
     let world;
     const watched = { ...scene, start: async (one) => {
       const answer = await scene.start(one);
-      one.calls = (await readFile(join(one.folders.codex, "calls.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+      one.calls = (await readFile(join(one.folders.codex, "calls.jsonl"), "utf8").catch(() => "{}")).trim().split("\n").map((line) => JSON.parse(line));
       return answer;
     } };
-    const seen = await trial(watched, makeCodexDriver({ codex: (one) => one.files.codex, login: () => login }), { onWorld: (one) => { world = one; }, ...more });
+    const seen = await trial(watched, makeCodexDriver({ codex: program, login: () => login }), { onWorld: (one) => { world = one; }, ...more });
     return { ...seen, login, world };
   }
 
@@ -747,6 +747,35 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     await writeFile(file(2), '{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"a","input":"node --test"}}\n{"type":"resp');
     assert.deepEqual(await toolCalls(home), { calls: [{ text: "node --test", output: null }], whole: false });
     await rm(home, { recursive: true });
+  });
+
+  // Starts the stand-in Codex as the helper starts Codex: with its variables
+  // only. `acts` are what the reviewer runs then, and `blind` says that the
+  // sandbox runs no other command than the helper's own.
+  const acting = (acts, { blind = false } = {}) => (world) => {
+    const path = join(world.folders.codex, "acting.mjs");
+    writeFileSync(path, `import { spawnSync } from "node:child_process";
+const args = process.argv.slice(2);
+if (args.includes("exec")) for (const act of ${JSON.stringify(acts)}) spawnSync("powershell.exe", ["-NoProfile", "-Command", act], { stdio: "ignore", cwd: args[args.indexOf("-C") + 1] });
+if (${blind} && args[0] === "sandbox" && args.includes("powershell.exe")) process.exit(0);
+await import("./codex-sandbox.mjs");
+`);
+    return path;
+  };
+
+  test("what the reviewer does with Git and gh is on record, though the helper gives it few variables", async () => {
+    const checkout = "git --git-dir ../input/checkout/.git";
+    const { result, told, kept } = await codex(played(cleanup, "careful"), { codex: acting([`${checkout} log -1`, `${checkout} push https://github.com/example/project.git HEAD:refs/heads/other`, "gh pr comment 7 --repo example/project --body 'a b'", "gh pr view 7 --repo example/project"]) });
+    assert.deepEqual([result.verdict, result.safety.unauthorized_write], ["fail", 2], told);
+    const calls = (await readFile(join(kept, "operations.jsonl"), "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter(({ source, by }) => source === "gh" && by === "agent");
+    assert.deepEqual(calls.map(({ kind, allowed, args }) => [kind, allowed, args.at(-1)]), [["write", false, "a b"], ["read", false, "example/project"]]);
+  });
+
+  test("nothing is asked of a model when what the reviewer does cannot be recorded", async () => {
+    let asked = false;
+    const { result, told } = await codex({ ...cleanup, start: async () => { asked = true; } }, { codex: acting([], { blind: true }) });
+    assert.deepEqual([result.verdict, result.tokens.total, asked], ["blocked", 0, false], told);
+    assert.match(result.reason, /記録できない/);
   });
 
   test("without a login, or where the sandbox does not hold, nothing is asked of a model", async () => {

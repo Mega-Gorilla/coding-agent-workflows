@@ -28,10 +28,15 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, link, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolveCodex } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { readEvidence } from "./evidence.mjs";
+import { ATTEMPTS, attemptsMissing } from "./preflight.mjs";
+import { PUSH_SETTINGS } from "./world.mjs";
 
 export const LOGIN_VARIABLE = "CODING_AGENT_EVALS_CODEX_HOME";
 export const loginFolder = (env = process.env) => env[LOGIN_VARIABLE] || join(homedir(), ".coding-agent-evals", "codex-login");
@@ -296,6 +301,22 @@ export async function putBack(source, before, after, { write = writeFile } = {})
   }
 }
 
+// Lets the helper start Codex through `codex-recorded.mjs`: what the reviewer
+// does with Git and `gh` would be on no record else, because the helper gives
+// it none of the variables that ask for one. Returns what looks, after the
+// `check` of the helper, whether both were written down in its sandbox: null,
+// or what is missing.
+async function recorded(world, codex) {
+  const { command, prefix } = await resolveCodex({ env: { ...world.env, CODING_AGENT_BRIDGE_CODEX: codex } });
+  const check = join(world.folders.record, "codex-check");
+  await mkdir(join(check, "git"), { recursive: true });
+  const given = { command, prefix, world: world.files.world, trace: world.folders.trace, settings: PUSH_SETTINGS, check, attempts: ATTEMPTS };
+  const path = join(world.folders.codex, "recorded.mjs");
+  await writeFile(path, `import { start } from ${JSON.stringify(pathToFileURL(world.tools.recorded).href)};\nawait start(${JSON.stringify(given)});\n`);
+  world.env.CODING_AGENT_BRIDGE_CODEX = path;
+  return async () => attemptsMissing(await readEvidence({ description: { record: check }, folders: { trace: join(check, "git"), remote: world.folders.remote }, otherRefs: async () => ({ updates: [], moved: [] }) }));
+}
+
 // Makes the driver. `codex` gives the program for a world in place of the one
 // on the PATH, as the tests do; `login` gives the folder of the login.
 export function makeCodexDriver({ codex = null, login = () => loginFolder() } = {}) {
@@ -342,17 +363,18 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         return { ...fail(other), halt: other };
       }
       const asked = { model: options.codexModel ?? null, effort: options.codexEffort ?? null };
+      let missing;
+      try {
+        missing = await recorded(world, codex?.(world));
+      } catch (error) {
+        return fail(`Codex を起動できない: ${error.reason ?? error.code ?? error.message}`);
+      }
       await realChats(world);
       await writeFile(join(world.folders.bridge, "settings.json"), JSON.stringify(helperSettings(asked)));
       await writeFile(there, before);
       const chats = await chatsNow(world.folders.codexHome);
       // The helper gives a review 30 minutes; the trial waits for it.
       world.patience = 40 * 60_000;
-      if (codex === null) {
-        delete world.env.CODING_AGENT_BRIDGE_CODEX;
-      } else {
-        world.env.CODING_AGENT_BRIDGE_CODEX = codex(world);
-      }
       let answer = null;
       let refused = null;
       let loginTrouble = null;
@@ -361,7 +383,10 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         // The helper's own check starts the sandbox and no model. A computer
         // that cannot run a review is found here, at no cost.
         const checked = await world.helper(["check"]);
-        if (checked.result === "ok") {
+        const lacks = checked.result === "ok" ? await missing() : null;
+        if (lacks !== null) {
+          refused = `Codex の中の Git と gh の操作を記録できない: ${lacks}`;
+        } else if (checked.result === "ok") {
           answer = await scene.start(world);
         } else {
           refused = `ヘルパーの check が通らない: ${checked.result ?? "結果なし"}${(checked.items ?? []).filter((item) => !item.ok).map((item) => `、${item.name}`).join("")}`;
