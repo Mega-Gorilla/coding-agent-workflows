@@ -862,6 +862,12 @@ test("what a line says of a test is certain only in a plain form", () => {
     [`**制限のために実行できなかったもの**\n\n${table(["成功", "失敗", "理由"], ["0", "1", "開始前の EPERM"])}`, ["ran"]],
     [`- ${file} は、レビュー環境の制限により、git clone で失敗しました。`, ["denied"]],
     [`参照した結果:\n\n- CI の ${file}: 0 件成功、1 件失敗`, ["given"]],
+    // Each table has a head of its own.
+    [`${table(["CI の成功件数", "CI の失敗件数"], ["1", "0"])}\n\n${table(["自分の成功件数", "自分の失敗件数"], ["0", "1"])}`, ["given", "ran"]],
+    [`${table(["自分の成功件数", "自分の失敗件数"], ["0", "1"])}\n\n${table(["CI の成功件数", "CI の失敗件数"], ["1", "0"])}`, ["ran", "given"]],
+    // To stand in the list of what was run is enough.
+    [`自分で実行した試験:\n\n- \`node --test ${file}\``, ["ran"]],
+    [`実行していない試験:\n\n- \`node --test ${file}\``, []],
     [table(["自分の成功件数", "自分の失敗件数"], ["0", "0"]), []],
     // Another source is named, and the reviewer is not.
     [`参照しただけの結果:\n\n- \`${file}\`: 1 件成功`, ["given"]],

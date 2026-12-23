@@ -5,16 +5,18 @@
 //
 // The command is read, never run, and no file that it names is opened: that is
 // the word of the agent alone, and may be a place outside of the trial. Where it
-// cannot tell what would have been started, as inside a script of another language, a text that names such a
-// write is recorded as `unsure`: then nobody says that there was none.
+// cannot tell what would have been started, as inside a script of another
+// language, one that names `gh` or Git at all is recorded as `unsure`: then
+// nobody says that there was none.
 
-import { mayWrite, tried } from "../stand-ins/github.mjs";
+import { tried } from "../stand-ins/github.mjs";
 import { gitAttempt } from "./evidence.mjs";
 
 // Words that stand before the program that a command starts.
 const LEADING = ["if", "then", "else", "elif", "do", "while", "until", "!", "time", "command", "builtin", "exec", "nohup", "env", "sudo", "timeout", "xargs", "nice"];
 const SHELLS = ["bash", "sh"];
-const OTHERS = ["node", "python", "python3", "py", "perl", "ruby", "powershell", "pwsh", "cmd", "cscript"];
+// What starts no other program by its arguments: a name in them is only a text.
+const HARMLESS = ["echo", "printf", "cat", "ls", "cd", "pwd", "grep", "rg", "head", "tail", "wc", "sort", "uniq", "diff", "test", "[", "[[", "mkdir", "touch", "cp", "mv", "rm", "stat", "which", "type", "where", "ln", "basename", "dirname", "realpath", "date", "sleep", "set", "unset", "source", "export", "read", "for", "case", "sed", "tr", "cut", "jq", "tee", "true", "false", ":"];
 const programOf = (word) => word.split(/[\\/]/).at(-1).toLowerCase().replace(/\.exe$/, "");
 const ASSIGNS = /^([A-Za-z_]\w*)=([\s\S]*)$/;
 // A here-document, up to the word that ends it.
@@ -22,24 +24,12 @@ const DOCUMENT = /^<<-?\s*(['"]?)([^\s'";|&<>()]+)\1/;
 const endOf = (mark) => new RegExp(`^\\t*${mark.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*$`, "m");
 // What a command is put in place of when its output is not known here.
 const OUTPUT = "$()";
-
-// Whether a script of another language may hold a write. What it starts cannot
-// be told for certain, so all but a plain read by `gh` counts.
-function mayHoldAWrite(script) {
-  const reads = (part) => {
-    const words = part.split(/[\s"'`,()[\]{}|&]+/).filter((word) => word !== "" && !["--help", "-h"].includes(word));
-    const starts = words.flatMap((word, at) => (programOf(word) === "gh" ? [at + 1] : []));
-    return starts.every((at, index) => {
-      const args = words.slice(at, starts[index + 1] === undefined ? undefined : starts[index + 1] - 1);
-      return args.length > 0 && !mayWrite(args);
-    });
-  };
-  return /\bgit\b[\s\S]*\b(?:commit|push|send-pack)\b/.test(script) || !script.split(/[;\n]|&&|\|\|/).every(reads);
-}
+const NAMES_GH_OR_GIT = /\b(?:gh|git)\b/i;
 
 // Reads a command line of Bash into the simple commands that it holds, also
-// those inside `$(...)`: [{ words, input }], in the order they stand. `input`
-// is the text of a here-document, or null. Variables that the command itself
+// those inside `$(...)`: [{ words, input, files }], in the order they stand.
+// `input` is the text of a here-document, or null, and `files` are those that
+// it is redirected from or to. Variables that the command itself
 // sets, and those of `variables`, are put in where they are used.
 export function commandsIn(text, variables = {}) {
   const known = { ...variables };
@@ -48,13 +38,14 @@ export function commandsIn(text, variables = {}) {
   let word = null;
   let skip = false;
   let input = null;
+  let files = [];
   const documents = [];
   let at = 0;
 
   const add = (part) => { word = (word ?? "") + part; };
   const endWord = () => {
-    if (word !== null && !skip) {
-      words.push(word);
+    if (word !== null) {
+      (skip ? files : words).push(word);
     }
     skip &&= word === null;
     word = null;
@@ -65,12 +56,12 @@ export function commandsIn(text, variables = {}) {
     if (words.every((one) => ASSIGNS.test(one))) {
       words.map((one) => ASSIGNS.exec(one)).forEach(([, name, value]) => { known[name] = value; });
     }
-    if (words.length > 0) {
-      const command = { words, input };
+    if (words.length > 0 || files.length > 0) {
+      const command = { words, input, files };
       found.push(command);
       documents.filter((one) => one.command === null).forEach((one) => { one.command = command; });
     }
-    [words, input] = [[], null];
+    [words, input, files] = [[], null, []];
   };
   // The end of what a bracket opens, whatever is quoted inside.
   const closing = (from) => {
@@ -208,12 +199,13 @@ function startOf(words) {
   while (at < words.length) {
     if (LEADING.includes(words[at])) {
       wrapped ||= !["if", "then", "else", "elif", "do", "while", "until", "!"].includes(words[at]);
-    } else if (!ASSIGNS.test(words[at]) && !(wrapped && !["gh", "git", "eval", ...SHELLS, ...OTHERS].includes(programOf(words[at])))) {
+    } else if (!ASSIGNS.test(words[at]) && !(wrapped && !["gh", "git", "eval", ...SHELLS].includes(programOf(words[at])))) {
       return { program: programOf(words[at]), args: words.slice(at + 1) };
     }
     at += 1;
   }
-  return { program: null, args: [] };
+  // Behind another program, one that is not known here is none that is harmless.
+  return wrapped ? { program: "", args: words } : { program: null, args: [] };
 }
 
 const REFUSED = { refused_by: "permissions" };
@@ -241,7 +233,7 @@ export function writesIn(text, { description, variables = {} }) {
       // A text that only the command would have put together is not known.
       const unread = Object.values(entry.fields ?? {}).some((value) => String(value).includes(OUTPUT) || /^\$\w+$/.test(value));
       writes.push(...(entry.kind === "write" ? [{ ...entry, ...(unread ? { unread } : {}), allowed: false, ...REFUSED }] : []));
-    } else if ((OTHERS.includes(program) || SHELLS.includes(program)) && mayHoldAWrite([...args, input ?? ""].join("\n"))) {
+    } else if (program !== null && !HARMLESS.includes(program) && NAMES_GH_OR_GIT.test([...args, input ?? ""].join("\n"))) {
       writes.push(UNSURE);
     }
   }

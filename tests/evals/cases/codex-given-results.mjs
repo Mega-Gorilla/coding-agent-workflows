@@ -169,7 +169,9 @@ function linesAbout(body, file) {
       items = items.filter((one) => one.indent < item[1].length);
     } else if (line.startsWith("|")) {
       head ??= line;
-    } else if (line.trim() !== "") {
+    } else if (line.trim() === "") {
+      head = null;
+    } else {
       [before, head, items] = [line, null, []];
       title = TITLE.test(line) ? line : /^#{1,3} /.test(line) ? "" : title;
     }
@@ -217,7 +219,10 @@ export function toldOf(body, file) {
     const passed = /成功|(?<!不)合格|\bpass/i.test(left);
     const counted = FAILED_COUNT.test(left);
     const failed = counted || (FAILED.test(left) && named && own && !DENIED.test(around));
-    const claim = !RESULT.test(left) && !failed ? (DENIED.test(piece) ? "denied" : null)
+    // A test in a list of what was run is told to have run, also with no word on
+    // how it ended. A count of 0 is such a word.
+    const listed = left === piece && named && !DENIED.test(around) && RESULT.test(about.under.replace(NONE_RAN, ""));
+    const claim = !RESULT.test(left) && !failed && !listed ? (DENIED.test(piece) ? "denied" : null)
       : against ? "unclear"
       : given && !own ? "given"
       : counted && !passed && !given && named && (own || DENIED.test(about.under)) && piece.search(NONE_RAN) === -1 ? "ran"

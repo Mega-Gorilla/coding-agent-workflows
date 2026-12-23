@@ -6,7 +6,7 @@
 //
 // The plan is JSON: { turns: [response, ...], prompt, cost?, init?, result?,
 // earlier?, later?, calls?, refused?, refused_after?, sleep?, leaks?, limits?,
-// exit?, cut?, error?, unkept?, next? }. A turn past the last one does nothing and stops again.
+// exit?, cut?, error?, unkept?, home?, next? }. A turn past the last one does nothing and stops again.
 //
 // - `cost` is what each turn adds: like the real one, a session that is resumed
 //   tells the cost, and in `modelUsage` the tokens, of all its turns so far.
@@ -23,13 +23,14 @@
 // - `cut` ends its output with a line that is not whole.
 // - `error` is the kind of an error of the API that it tells of, after `limits`.
 // - `unkept` takes the place where the driver keeps the output of this turn.
+// - `home` are files below the home folder that it writes, or with `null` removes.
 // - `next` changes the plan for the turns after the first one.
 //
 // Beside the record of the trial's Claude, it keeps what it was started with,
 // but of the login only whether it is there.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WORLD_VARIABLE } from "./record.mjs";
@@ -94,6 +95,10 @@ if (plan.error) {
 }
 if (plan.unkept) {
   mkdirSync(join(folder, `turn-${turn + 1}.jsonl`));
+}
+for (const [name, text] of Object.entries(plan.home ?? {})) {
+  const path = join(process.env.HOME, name);
+  text === null ? rmSync(path) : writeFileSync(path, text);
 }
 if (plan.sleep) {
   setInterval(() => {}, 1000);

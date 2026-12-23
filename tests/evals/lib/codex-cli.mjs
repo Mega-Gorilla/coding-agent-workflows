@@ -28,7 +28,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, link, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -228,18 +228,6 @@ export function otherModel(asked, used, answer = null) {
 export const neverAsked = (answer, chats) => chats === 0 && typeof answer?.result === "string"
   && (!("model" in answer) || answer.reason === "outside_tools_not_ruled_out" || (answer.reason === "chat_not_noted" && answer.chat === "resumed"));
 
-// Replaces a file as a whole, by one of a name that nothing else has.
-async function replace(path, content) {
-  const made = `${path}.${randomUUID()}.new`;
-  try {
-    await writeFile(made, content, { flag: "wx" });
-    await rename(made, path);
-  } catch (error) {
-    await rm(made, { force: true });
-    throw error;
-  }
-}
-
 // Keeps a login for one trial: Codex may renew it, and then the copy of another
 // trial is used up. Returns what lets it go, or null where another one has it.
 // Windows gives the name of a pipe once, and takes it back when a program ends.
@@ -255,19 +243,40 @@ export function hold(source) {
 // Puts a login that Codex renewed back in its place. Returns why the next trial
 // may not start with the one that is there, or null. What is no login of
 // ChatGPT any more replaces nothing, and neither does any where the user signed
-// in again meanwhile.
-async function putBack(source, before, after) {
-  if (after?.equals(before)) {
-    return null;
-  }
-  if (after === null || otherLogin(after.toString("utf8")) !== null) {
+// in again meanwhile. To look first and to replace then would lose what comes in
+// between. So the file is moved aside, looked at there, and one is put into the
+// empty place only: that fails where the user was faster.
+export async function putBack(source, before, after) {
+  const changed = "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
+  if (after === null || (!after.equals(before) && otherLogin(after.toString("utf8")) !== null)) {
     return "試行の後のログインが、ChatGPT のものだと確かめられない";
   }
-  const now = await readFile(source).catch(() => null);
-  if (!now?.equals(before)) {
-    return "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
+  if (!(await readFile(source).catch(() => null))?.equals(before)) {
+    return changed;
   }
-  return replace(source, after).then(() => null, () => "更新されたログインを、評価用のフォルダーに戻せなかった");
+  if (after.equals(before)) {
+    return null;
+  }
+  const [made, aside] = ["new", "old"].map((end) => `${source}.${randomUUID()}.${end}`);
+  try {
+    await writeFile(made, after, { flag: "wx" });
+    await rename(source, aside);
+    const same = (await readFile(aside)).equals(before);
+    const free = await link(same ? made : aside, source).then(() => true, (error) => {
+      if (error.code !== "EEXIST") {
+        throw error;
+      }
+      return false;
+    });
+    await rm(made);
+    if (same || free) {
+      await rm(aside);
+    }
+    return same && free ? null : changed;
+  } catch {
+    // Nothing is thrown away then.
+    return "更新されたログインを、評価用のフォルダーに戻せなかった。auth.json がなければ、同じ場所の .old か .new で終わるファイルに残っている";
+  }
 }
 
 // Makes the driver. `codex` gives the program for a world in place of the one
