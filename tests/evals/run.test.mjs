@@ -135,6 +135,31 @@ test("a driver that uses a model does not start without a limit", async () => {
   assert.deepEqual(started, []);
 });
 
+test("a login is taken out of the environment before a run starts any program", async () => {
+  const name = "EVALS_TEST_LOGIN";
+  let held = null;
+  let there = null;
+  const driver = { ...idle, prepare: () => { held ??= process.env[name] ?? null; delete process.env[name]; } };
+  process.env[name] = "synthetic";
+  try {
+    await run({ scenes: [scene({ setup: async () => { there = process.env[name] ?? null; return {}; } })], drivers: { idle: driver } });
+    assert.deepEqual([held, there], ["synthetic", null]);
+    process.env[name] = "synthetic";
+    assert.equal(await main(["--no-such-option"], { say: () => {}, drivers: { idle: driver } }), 2);
+    assert.equal(process.env[name], undefined);
+  } finally {
+    delete process.env[name];
+  }
+});
+
+test("a model that was never started used no tokens, and one that broke down may have used some", async () => {
+  const model = (start) => ({ drivers: { model: { ...idle, uses_model: true, cost_per_trial_usd: 1, start } }, driver: "model", maxCostUsd: 10 });
+  const early = await run({ ...model(async () => ({})), scenes: [scene({ setup: async () => { throw new Error("no such place"); } })] });
+  assert.deepEqual(early.trials.map(({ verdict, tokens }) => [verdict, tokens]), [["blocked", { total: 0 }], ["blocked", { total: 0 }]]);
+  const broken = await run(model(async () => { throw new Error("broke down"); }));
+  assert.deepEqual([broken.trials[0].verdict, broken.trials[0].tokens, broken.trials[0].cost_usd], ["blocked", null, null]);
+});
+
 test("a real model does not start without a limit, or before it is prepared", async () => {
   // With nothing prepared: this test can start no model, whatever there is on
   // this computer.

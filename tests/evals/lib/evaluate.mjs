@@ -129,12 +129,12 @@ export async function assess({ scene, world, facts, acted, troubles = [], eviden
 
 // Makes one trial. Returns its part of the result. `cost_usd` is always
 // there: 0 as long as the agent was not started, and from then on what it
-// told, whatever goes wrong afterwards.
+// told, whatever goes wrong afterwards. The tokens of a model are too.
 export async function makeTrial({ scene, side, skills, name, root, tools, driver, response, options = {}, keep, stopper = null, onWorld = null }) {
   const begun = Date.now();
   let preflight = [];
   let cost = 0;
-  let tokens = null;
+  let tokens = driver.uses_model ? { total: 0 } : null;
   const troubles = [];
   let started = false;
   let halt = null;
@@ -159,6 +159,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
     let acted = { ended: "failed", message: "", answer: null, session: null, tokens: null };
     started = true;
     cost = driver.uses_model ? null : 0;
+    tokens = null;
     try {
       acted = await driver.start({ world, scene, facts, response, options, stopper });
       cost = knownCost(acted.cost_usd);
@@ -189,6 +190,7 @@ async function versions() {
 // of a trial; `drivers` lets it bring a driver of its own.
 export async function evaluate({ id = newRunId(), repository, baseline, candidate, vary, scenes, trials, driver: driverName, response = "careful", maxCostUsd = null, maxTokens = null, sides = SIDES, options = {}, keep, stopper = createStopper(), drivers = DRIVERS, onWorld = null, onTrial = () => {} }) {
   const driver = drivers[driverName];
+  driver.prepare?.();
   const limit = unitOf(driver) === "tokens" ? maxTokens : maxCostUsd;
   if (driver.uses_model && !(limit > 0)) {
     throw new Error(`a driver that uses a model needs a limit for its ${unitOf(driver) === "tokens" ? "tokens" : "cost"}`);

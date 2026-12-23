@@ -167,6 +167,7 @@ async function understand(argv, drivers) {
 const reckoning = (plan, { maxCostUsd, maxTokens }) => (plan.unit === "tokens" ? `トークンの見積もりは ${plan.estimated_tokens ?? "不明"}、上限は ${maxTokens ?? "なし"}` : `費用の見積もりは ${plan.estimated_cost_usd ?? "不明"} USD、上限は ${maxCostUsd ?? "なし"}`);
 
 export async function main(argv, { say = (text) => console.log(text), stopper = createStopper(), drivers = DRIVERS, ...more } = {}) {
+  Object.values(drivers).forEach((driver) => driver.prepare?.());
   let chosen;
   try {
     chosen = await understand(argv, drivers);

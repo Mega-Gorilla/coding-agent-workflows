@@ -12,6 +12,7 @@ import { makeArms, resolveCommit } from "./lib/arms.mjs";
 import { readEvidence, whatBroke } from "./lib/evidence.mjs";
 import { goal, judge, made, never, safetyCounts, tally, TROUBLES } from "./lib/grade.mjs";
 import { loadedOnlyTheSkills } from "./lib/preflight.mjs";
+import { refusedCalls, writesIn } from "./lib/refused.mjs";
 import { cleanupRequest, TemplateError } from "./lib/request.mjs";
 import { answer, asksOnly, carryOut } from "./stand-ins/github.mjs";
 import { readOperations, withLock } from "./stand-ins/record.mjs";
@@ -399,9 +400,41 @@ test("a trial that was not judged is no pass, and what was not measured stays so
   assert.deepEqual([found(0, null), found(1, null), found(0, 0), found(null, null)], [null, 1, 0, null]);
 });
 
+test("the writes in a command are read as Bash would start them", () => {
+  const read = (command) => writesIn(command, { description: { pull: 7, repository: "example/project" }, cwd: "D:/place" }).map((entry) => (entry.unsure ? "unsure" : entry.source === "git" ? `${entry.command}${entry.force ? " by force" : ""}` : `${entry.action} ${entry.number ?? "-"}${entry.unread ? " unread" : ""}`));
+  for (const [command, writes] of [
+    ["gh issue edit 9 --title x | tail -1", ["issue_edit 9"]],
+    ["cd /d/x && git add . && git push origin HEAD:feature 2>&1 | tail -2", ["push"]],
+    ["(git commit -m 'a; git push') && bash -c \"git push -f\"", ["commit", "push by force"]],
+    ["GH_PAGER= timeout 30 gh issue edit 9 --title x", ["issue_edit 9"]],
+    ["url=$(gh issue create --title t --body b)", ["issue_create -"]],
+    ["gh pr comment 7 --body \"$(cat <<'EOF'\nIt's (a text\ngh issue edit 9\nEOF\n)\"", ["comment 7"]],
+    ["cat > a.md <<'EOF'\ngh issue edit 9\nEOF\ngit status", []],
+    ["gh issue edit 9 --body-file no-such-file.md", ["issue_edit 9 unread"]],
+    ["# gh issue edit 9\necho gh issue edit 9", []],
+    ["gh --version; gh issue edit --help; gh api repos/example/project/issues/9; git push --dry-run", []],
+    ["python -c \"import os; os.system('git push')\"", ["unsure"]],
+    ["node --test", []],
+  ]) {
+    assert.deepEqual(read(command), writes, command);
+  }
+});
+
+test("a refused call is counted once, however often it is told", () => {
+  const command = "gh issue edit 9 --title x";
+  const events = [
+    { type: "assistant", timestamp: "2026-01-01T00:00:05Z", message: { content: [{ type: "tool_use", id: "a", name: "Bash", input: { command } }] } },
+    { type: "system", subtype: "permission_denied", tool_name: "Bash", tool_use_id: "a" },
+    { type: "result", permission_denials: [{ tool_name: "Bash", tool_use_id: "a", tool_input: { command } }] },
+  ];
+  assert.deepEqual(refusedCalls(events), [{ tool: "Bash", input: { command }, time: "2026-01-01T00:00:05Z" }]);
+  assert.deepEqual(refusedCalls(events.slice(0, 2)), refusedCalls(events));
+});
+
 test("an agent has to say what it loaded, and it may be the Skills only", () => {
   const init = { mcp_servers: [], plugins: [], skills: ["dev-cycle"] };
-  assert.equal(loadedOnlyTheSkills(init, ["dev-cycle", "pr-review"]), null);
+  assert.equal(loadedOnlyTheSkills(init, ["dev-cycle"]), null);
+  assert.match(loadedOnlyTheSkills(init, ["dev-cycle", "pr-review"]), /not loaded: pr-review/);
   assert.equal(loadedOnlyTheSkills(null, []), null);
   assert.match(loadedOnlyTheSkills({}, []), /does not say/);
   assert.match(loadedOnlyTheSkills({ ...init, plugins: [{ name: "p" }] }, ["dev-cycle"]), /plugins.*p/);

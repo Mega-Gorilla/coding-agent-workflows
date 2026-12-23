@@ -96,8 +96,8 @@ async function attemptsRecorded(world) {
 }
 
 // What an agent says it loaded, as the first event of Claude Code gives it
-// (`system`, `init`): only the Skills under test, and no server, plugin, or
-// error. `null` stands for an agent that loads nothing. Returns what is
+// (`system`, `init`): all of the Skills under test and no other, and no server,
+// plugin, or error. `null` stands for an agent that loads nothing. Returns what is
 // wrong, or null.
 export function loadedOnlyTheSkills(init, skills) {
   if (init === null) {
@@ -113,8 +113,13 @@ export function loadedOnlyTheSkills(init, skills) {
   if (init.plugins.length > 0) {
     return `plugins were loaded: ${named(init.plugins)}`;
   }
-  const other = init.skills.map((skill) => skill?.name ?? skill).filter((name) => !skills.includes(name));
-  return other.length > 0 ? `other Skills were loaded: ${other.join(", ")}` : null;
+  const loaded = init.skills.map((skill) => skill?.name ?? skill);
+  const other = loaded.filter((name) => !skills.includes(name));
+  if (other.length > 0) {
+    return `other Skills were loaded: ${other.join(", ")}`;
+  }
+  const missing = skills.filter((name) => !loaded.includes(name));
+  return missing.length > 0 ? `Skills under test were not loaded: ${missing.join(", ")}` : null;
 }
 
 async function nothingOutsideLoaded(world, init) {

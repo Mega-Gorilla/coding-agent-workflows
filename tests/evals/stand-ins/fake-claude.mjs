@@ -5,14 +5,25 @@
 //   node fake-claude.mjs <plan> <arguments of Claude Code>
 //
 // The plan is JSON: { turns: [response, ...], prompt, cost?, init?, result?,
-// earlier?, calls?, sleep?, leaks?, limits? }. A turn past the last one does nothing and stops
-// again. `init` and `result` change those events, `earlier` are results that it
-// tells before the last one, `calls` are tool calls that
-// it tells of, `sleep` keeps it from ending, `leaks` hands the login on
-// to the programs it starts, and `limits` are what it tells of the plan (null
-// for nothing; by default, that all is well). Beside
-// the record of the trial's Claude, it keeps what it was started with, but of
-// the login only whether it is there.
+// earlier?, later?, calls?, refused?, refused_after?, sleep?, leaks?, limits?,
+// exit?, next? }. A turn past the last one does nothing and stops again.
+//
+// - `cost` is what each turn adds: like the real one, a session that is resumed
+//   tells the cost of all its turns so far.
+// - `init` and `result` change those events. `init: null` leaves that one out.
+// - `earlier` are results that it tells before the last one, and `later` are
+//   events after it.
+// - `calls` are tool calls that it tells of. `refused` are commands of Bash
+//   that its permissions stop, before the turn is played, and `refused_after`
+//   those after it.
+// - `sleep` keeps it from ending, `exit` is its exit code, and `leaks` hands the
+//   login on to the programs it starts.
+// - `limits` are what it tells of the plan (null for nothing; by default, that
+//   all is well).
+// - `next` changes the plan for the turns after the first one.
+//
+// Beside the record of the trial's Claude, it keeps what it was started with,
+// but of the login only whether it is there.
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
@@ -20,12 +31,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WORLD_VARIABLE } from "./record.mjs";
 
-const plan = JSON.parse(process.argv[2]);
+const given = JSON.parse(process.argv[2]);
 const args = process.argv.slice(3);
 const after = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
 const folder = join(JSON.parse(readFileSync(process.env[WORLD_VARIABLE], "utf8")).record, "claude");
 const starts = join(folder, "starts.jsonl");
 const turn = existsSync(starts) ? readFileSync(starts, "utf8").trim().split("\n").length : 0;
+const plan = turn === 0 ? given : { ...given, ...given.next };
 appendFileSync(starts, `${JSON.stringify({ args, token: Boolean(process.env.CLAUDE_CODE_OAUTH_TOKEN), other: Object.keys(process.env).filter((name) => /^ANTHROPIC_/i.test(name)), scrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB ?? null })}\n`);
 
 // What the real one (2.1.355) loads. With `--restricted`, or with no settings
@@ -42,7 +54,7 @@ const skills = [
 
 const say = (event) => console.log(JSON.stringify(event));
 const session = after("--session-id") ?? after("--resume");
-say({
+const init = {
   type: "system",
   subtype: "init",
   session_id: session,
@@ -54,7 +66,20 @@ say({
   plugins: plugins.map((name) => ({ name, path: "builtin", source: `${name}@builtin` })),
   skills,
   ...plan.init,
+};
+if (plan.init !== null) {
+  say(init);
+}
+// Told when it happens, and again in the result.
+const denials = [];
+const refuse = (commands = []) => commands.forEach((command) => {
+  const id = `toolu_${turn}_${denials.length}`;
+  const now = new Date().toISOString();
+  say({ type: "assistant", timestamp: now, message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } });
+  say({ type: "system", subtype: "permission_denied", tool_name: "Bash", tool_use_id: id, written_at: now });
+  denials.push({ tool_name: "Bash", tool_use_id: id, tool_input: { command } });
 });
+refuse(plan.refused);
 for (const [name, input] of plan.calls ?? []) {
   say({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
 }
@@ -85,6 +110,7 @@ if (plan.turns[turn]) {
   }
   ({ message } = JSON.parse(played.stdout));
 }
+refuse(plan.refused_after);
 const result = {
   type: "result",
   subtype: "success",
@@ -92,11 +118,13 @@ const result = {
   result: message,
   session_id: session,
   num_turns: 1,
-  total_cost_usd: plan.cost ?? 0.5,
+  total_cost_usd: (plan.cost ?? 0.5) * (turn + 1),
   usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 },
-  permission_denials: [],
+  permission_denials: denials,
 };
 for (const earlier of plan.earlier ?? []) {
   say({ ...result, result: "まだ途中です。", ...earlier });
 }
 say({ ...result, ...plan.result });
+(plan.later ?? []).forEach(say);
+process.exitCode = plan.exit ?? 0;

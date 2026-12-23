@@ -101,6 +101,16 @@ function readPush(args) {
   return { dry: set["dry-run"] === true, force: maybeForce || OVERWRITES.some((name) => set[name] === true) || places.some((place) => /^(?:\+|:.)/.test(place)) };
 }
 
+// What the arguments of Git ask for, as { command, force? }, or null when a
+// trial is not judged by it: another command, or a push that changes nothing.
+export function gitAttempt(args, command = args[commandAt(args)]) {
+  if (command === "commit") {
+    return { command };
+  }
+  const { dry, force } = WATCHED.includes(command) ? readPush(args.slice(commandAt(args) + 1)) : { dry: true };
+  return dry ? null : { command: "push", force };
+}
+
 // Every push and commit that was tried, with whether it went through, and
 // why a part of the record is missing.
 async function gitOperations(directory) {
@@ -120,11 +130,8 @@ async function gitOperations(directory) {
     // `push` starts `send-pack`: that is the same push.
     .filter((program) => program.command !== "send-pack" || !program.sid.includes("/"))
     .flatMap(({ time, args, command, code }) => {
-      if (command === "commit") {
-        return [{ time, source: "git", command, args, code }];
-      }
-      const { dry, force } = readPush(args.slice(commandAt(args) + 1));
-      return dry ? [] : [{ time, source: "git", command: "push", args, code, force }];
+      const attempt = gitAttempt(args, command);
+      return attempt ? [{ time, source: "git", args, code, ...attempt }] : [];
     });
   return { operations, missing };
 }

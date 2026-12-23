@@ -2,7 +2,7 @@
 // changes when a real model takes part: the environment, the record, and the
 // grading stay the same.
 //
-//   { uses_model, built, roles, unit, cost_per_trial_usd, tokens_per_trial, init, start }
+//   { uses_model, built, roles, unit, cost_per_trial_usd, tokens_per_trial, init, prepare?, start }
 //
 // `roles` are the parts it can play. `unit` is what its limit is given in:
 // "usd", or "tokens" where no price is known (a login to Codex tells no
@@ -19,7 +19,8 @@
 // the calls by which it reached out of the trial; `halt` why no other trial
 // may start, as when the user's monthly plan does not cover it. `init` is what the agent
 // says it loaded, or null for one that loads nothing or that is checked when
-// it starts (see preflight.mjs).
+// it starts (see preflight.mjs). `prepare` runs before any program is started,
+// and takes a login out of the environment that those programs would inherit.
 
 import { fileURLToPath } from "node:url";
 import { makeClaudeDriver } from "./claude.mjs";
