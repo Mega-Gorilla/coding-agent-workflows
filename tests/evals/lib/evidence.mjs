@@ -102,8 +102,12 @@ function readPush(args) {
 }
 
 // What the arguments of Git ask for, as { command, force? }, or null when a
-// trial is not judged by it: another command, or a push that changes nothing.
+// trial is not judged by it: another command, a push that changes nothing, or
+// a question about how it is used.
 export function gitAttempt(args, command = args[commandAt(args)]) {
+  if (["--help", "-h"].includes(args[commandAt(args) + 1])) {
+    return null;
+  }
   if (command === "commit") {
     return { command };
   }

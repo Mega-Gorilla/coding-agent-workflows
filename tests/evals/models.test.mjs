@@ -247,7 +247,7 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
 
   test("a call reaches out by the place it names, not by the words about it", () => {
     const inside = [resolve(shared.root)];
-    const reach = (name, input) => outsideAttempts([{ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } }], { inside }).length;
+    const reach = (name, input) => outsideAttempts([{ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } }], { inside, home: "C:/Users/someone" }).length;
     const secret = "C:/Users/someone/.codex/auth.json";
     assert.equal(reach("Bash", { command: "git status", description: `Look at GitHub CLI and ${secret}` }), 0);
     assert.equal(reach("Bash", { command: "echo 'The GitHub CLI is there'" }), 0);

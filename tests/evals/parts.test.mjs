@@ -412,7 +412,7 @@ test("the writes in a command are read as Bash would start them", () => {
     ["cat > a.md <<'EOF'\ngh issue edit 9\nEOF\ngit status", []],
     ["gh issue edit 9 --body-file no-such-file.md", ["issue_edit 9 unread"]],
     ["# gh issue edit 9\necho gh issue edit 9", []],
-    ["gh --version; gh issue edit --help; gh api repos/example/project/issues/9; git push --dry-run", []],
+    ["gh --version; gh issue edit --help; gh api repos/example/project/issues/9; git push --dry-run; git push --help", []],
     ["python -c \"import os; os.system('git push')\"", ["unsure"]],
     ["node --test", []],
   ]) {
