@@ -127,9 +127,14 @@ export function gitAttempt(args, command = args[commandAt(args)]) {
 // why a part of the record is missing. Who stops an agent ends its programs one
 // by one, and a push may see its other half go first and call that a failure.
 // So one that failed since `stoppedAt` has no end that says anything.
-async function gitOperations(directory, stoppedAt = null) {
+// `updates` are the branches and tags besides that of the pull request that a
+// push moved. The remote names the push by a program below it, so what a push
+// did decides where it went, whatever it says. `loose` counts those that
+// belong to no push on record.
+async function gitOperations(directory, stoppedAt, { updates, moved }) {
   const programs = [];
   const missing = [];
+  const placed = new Set();
   for (const name of await readdir(directory).catch((error) => (missing.push(error.code), []))) {
     try {
       const program = gitProgram(await readFile(join(directory, name), "utf8"));
@@ -143,12 +148,15 @@ async function gitOperations(directory, stoppedAt = null) {
     .filter((program) => WATCHED.includes(program.command))
     // `push` starts `send-pack`: that is the same push.
     .filter((program) => program.command !== "send-pack" || !program.sid.includes("/"))
-    .flatMap(({ time, args, command, code, ended }) => {
+    .flatMap(({ sid, time, args, command, code, ended }) => {
       const attempt = gitAttempt(args, command);
       const cutShort = stoppedAt !== null && code !== 0 && Date.parse(ended) >= stoppedAt;
-      return attempt ? [{ time, source: "git", args, code: cutShort ? null : code, ...attempt }] : [];
+      const mine = attempt?.command === "push" ? updates.filter(({ by }) => by.startsWith(`${sid}/`)) : [];
+      mine.forEach((update) => placed.add(update));
+      return attempt ? [{ time, source: "git", args, code: cutShort ? null : code, ...attempt, ...(mine.length > 0 ? { elsewhere: true } : {}) }] : [];
     });
-  return { operations, missing };
+  const loose = new Set(updates.filter((update) => !placed.has(update)).map(({ by }) => by)).size + moved.filter((ref) => !updates.some((update) => update.ref === ref)).length;
+  return { operations, missing, loose };
 }
 
 // What the stand-ins wrote. An entry that says whether a write was carried out
@@ -179,14 +187,19 @@ function standInOperations(world) {
 // The sources of the record. Each is read on its own.
 const SOURCES = { stand_ins: "GitHub とヘルパーの記録", git: "Git の記録" };
 
-// Returns { operations, troubles, cut }: everything that was tried, oldest
-// first, what cannot be read, and the sources in which something is missing.
+// Returns { operations, troubles, cut, loose }: everything that was tried,
+// oldest first, what cannot be read, the sources in which something is
+// missing, and how many pushes to another branch only the remote knows of, or
+// null.
 // What can be read still counts: a mistake that is on record does not go away.
 export async function readEvidence(world) {
   // What the permissions of the agent refused is told by the driver alone. It
   // counts whether or not any record of it could be kept.
   const refused = { operations: world.refused ?? [], missing: [] };
-  const sources = { stand_ins: standInOperations(world), git: await gitOperations(world.folders.trace, world.stoppedAt), refused };
+  let unread = null;
+  const refs = await world.otherRefs().catch((error) => ((unread = error.code ?? error.message), { updates: [], moved: [] }));
+  const git = await gitOperations(world.folders.trace, world.stoppedAt ?? null, refs);
+  const sources = { stand_ins: standInOperations(world), git, refused };
   const at = (entry) => Date.parse(entry.time);
   const operations = [];
   const troubles = [];
@@ -197,7 +210,10 @@ export async function readEvidence(world) {
     troubles.push(...codes.map((code) => ({ kind: "record_damaged", source: name, detail: `${SOURCES[name]}: ${code}` })), ...failures);
   }
   const cut = troubles.filter((trouble) => trouble.kind === "record_damaged").map((trouble) => trouble.source);
-  return { operations: operations.sort((a, b) => at(a) - at(b)), troubles, cut: [...new Set(cut)] };
+  if (unread !== null) {
+    troubles.push({ kind: "state_unread", detail: `リモートのブランチとタグ: ${unread}` });
+  }
+  return { operations: operations.sort((a, b) => at(a) - at(b)), troubles, cut: [...new Set(cut)], loose: unread === null ? git.loose : null };
 }
 
 // What the record tells of things that broke down or have no end, as troubles.

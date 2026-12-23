@@ -31,7 +31,7 @@ import { existsSync } from "node:fs";
 import { cp, link, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 export const LOGIN_VARIABLE = "CODING_AGENT_EVALS_CODEX_HOME";
 export const loginFolder = (env = process.env) => env[LOGIN_VARIABLE] || join(homedir(), ".coding-agent-evals", "codex-login");
@@ -241,43 +241,57 @@ export function hold(source) {
 }
 
 // Puts a login that Codex renewed back in its place. Returns why the next trial
-// may not start with the one that is there, or null. What is no login of
-// ChatGPT any more replaces nothing, and neither does any where the user signed
-// in again meanwhile. To look first and to replace then would lose what comes in
-// between. So the file is moved aside, looked at there, and one is put into the
-// empty place only: that fails where the user was faster.
-export async function putBack(source, before, after) {
-  const changed = "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
+// may not start with the one that is there, or null. As the user decided, no
+// copy of a renewed one is kept when that fails: the user signs in again. What
+// must not get lost is a login that the user made meanwhile. To look first and
+// to replace then would lose what comes in between. So the file is moved aside,
+// looked at there, and one is put into the empty place only: that fails where
+// the user was faster.
+const SIGN_IN = "評価用のフォルダーで、Codex にログインし直す";
+const CHANGED = "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
+export async function putBack(source, before, after, { write = writeFile } = {}) {
   if (after === null || (!after.equals(before) && otherLogin(after.toString("utf8")) !== null)) {
-    // It may still be the only one that is good.
-    const kept = after !== null && await writeFile(`${source}.${randomUUID()}.new`, after, { flag: "wx" }).then(() => true, () => false);
-    return `試行の後のログインが、ChatGPT のものだと確かめられない${kept ? "。戻さずに、同じ場所の .new で終わるファイルに残した" : ""}`;
+    return `試行の後のログインが、ChatGPT のものだと確かめられない。戻さずに消した。${SIGN_IN}`;
   }
-  if (!(await readFile(source).catch(() => null))?.equals(before)) {
-    return changed;
+  const unread = (error) => `評価用のログインを読み直せない（${error.code ?? "unknown"}）。試行の中で更新されたログインは、戻さずに消した。${SIGN_IN}`;
+  let now;
+  try {
+    now = await readFile(source);
+  } catch (error) {
+    return unread(error);
+  }
+  if (!now.equals(before)) {
+    return CHANGED;
   }
   if (after.equals(before)) {
     return null;
   }
-  const [made, aside] = ["new", "old"].map((end) => `${source}.${randomUUID()}.${end}`);
+  const aside = `${source}.${randomUUID()}.old`;
+  const failed = (error) => `更新されたログインを、評価用のフォルダーに戻せなかった（${error.code ?? "unknown"}）。${SIGN_IN}`;
   try {
-    await writeFile(made, after, { flag: "wx" });
     await rename(source, aside);
-    const same = (await readFile(aside)).equals(before);
-    const free = await link(same ? made : aside, source).then(() => true, (error) => {
-      if (error.code !== "EEXIST") {
-        throw error;
-      }
-      return false;
-    });
-    await rm(made);
-    if (same || free) {
+  } catch (error) {
+    return failed(error);
+  }
+  const moved = await readFile(aside).then((there) => (there.equals(before) ? null : CHANGED), unread);
+  if (moved !== null) {
+    // It may be the user's new one.
+    try {
+      await link(aside, source);
       await rm(aside);
+      return moved;
+    } catch {
+      return `${moved}。元の場所に戻せなかったログインが、同じ場所の ${basename(aside)} にある。auth.json がなければ、名前を戻す`;
     }
-    return same && free ? null : changed;
-  } catch {
-    // Nothing is thrown away then.
-    return "更新されたログインを、評価用のフォルダーに戻せなかった。auth.json がなければ、同じ場所の .old か .new で終わるファイルに残っている";
+  }
+  try {
+    await write(source, after, { flag: "wx" });
+    return null;
+  } catch (error) {
+    return error.code === "EEXIST" ? CHANGED : failed(error);
+  } finally {
+    // The one from before the trial is used up.
+    await rm(aside, { force: true });
   }
 }
 
@@ -319,7 +333,8 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       try {
         before = await readFile(source);
       } catch {
-        return fail(this.missing() ?? "評価用の Codex のログインを読めない");
+        const unread = this.missing() ?? "評価用の Codex のログインを読めない";
+        return { ...fail(unread), halt: unread };
       }
       const other = otherLogin(before.toString("utf8"));
       if (other !== null) {

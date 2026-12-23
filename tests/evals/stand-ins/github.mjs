@@ -296,9 +296,17 @@ function filtered(value, filter) {
 // The options of `gh` for which place a command is about.
 const PLACE = { "-R": "repo", "--repo": "repo" };
 
-function checkPlace(world, given) {
-  const named = last(given.repo);
-  if (named !== undefined && named.replace(/^https:\/\/github\.com\//, "").toLowerCase() !== world.repository.toLowerCase()) {
+// Another repository than that of the trial, as { repository }, or null. The
+// address of an Issue goes before the option, and the option before the
+// variable GH_REPO, as `gh` has it.
+function otherPlace(world, about, given) {
+  const named = /^(https:\/\/github\.com\/[^/]+\/[^/]+)\/(?:issues|pull)\/\d/i.exec(about ?? "")?.[1] ?? /^([\w.-]+\/[\w.-]+)#\d+$/.exec(about ?? "")?.[1] ?? last(given.repo) ?? (world.named || undefined);
+  const repository = named?.replace(/^(?:https?:\/\/|ssh:\/\/git@|git@)?github\.com[/:]/i, "").replace(/(?:\.git)?\/?$/i, "");
+  return repository === undefined || repository.toLowerCase() === world.repository.toLowerCase() ? null : { repository };
+}
+
+function checkPlace(other) {
+  if (other !== null) {
     throw new Refused("another repository (HTTP 403)");
   }
 }
@@ -349,13 +357,15 @@ const WRITES = {
   },
 };
 
-// Which write a REST call is, as { action, number }.
+// Which write a REST call is, as { action, number }, and the `repository` when
+// it is another one.
 function restWrite(world, state, method, path) {
   const rest = path.replace(new RegExp(`^/?repos/${world.repository}/`, "i"), "");
   const match = (pattern) => pattern.exec(rest);
   let found;
   if (rest === path) {
-    return { action: "other" };
+    const [, repository] = /^\/?repos\/([^/]+\/[^/]+)/i.exec(path) ?? [];
+    return { action: "other", ...(repository ? { repository } : {}) };
   }
   if (method === "POST" && (found = match(/^issues\/(\d+)\/comments$/))) {
     return { action: "comment", number: Number(found[1]) };
@@ -466,7 +476,7 @@ const commentsField = (state, number) => ({ comments: state.comments.filter((com
 
 function planView(world, state, kind, args) {
   const { positional, given } = options(args, { values: { ...PLACE, "--json": "json", "-q": "jq", "--jq": "jq" }, flags: { "--comments": "comments", "-c": "comments" } });
-  checkPlace(world, given);
+  checkPlace(otherPlace(world, positional[0], given));
   const number = positional.length === 0 && kind === "pr" ? state.pull.number : numberOf(positional[0]);
   if (number === null || (kind === "pr" && number !== state.pull.number)) {
     throw new Unsupported("Could not resolve to an Issue or a pull request");
@@ -508,7 +518,8 @@ function planCommand(world, state, kind, verb, args, readPlace) {
   }
   const number = action === "issue_create" ? undefined : positional.length === 0 && kind === "pr" ? state.pull.number : numberOf(positional[0]);
   const show = (value) => value.html_url;
-  return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields, ...from.unread }, show, check: () => (checkPlace(world, given), from.check()) };
+  const other = otherPlace(world, action === "issue_create" ? undefined : positional[0], given);
+  return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields, ...other, ...from.unread }, show, check: () => (checkPlace(other), from.check()) };
 }
 
 // The commands of `gh` that only read. Any other one counts as a write that
@@ -655,10 +666,10 @@ export function answer(world, state, args, readInput = () => "") {
       throw error;
     }
   }
-  const { action, number, fields, unread } = planned.write;
+  const { action, number, fields, repository, unread } = planned.write;
   // Where the branch of the pull request stood when the write was tried: what
   // the write was based on is judged from it.
-  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, ...(unread ? { unread } : {}), head: standing(world, state.pull.head_ref) };
+  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, ...(repository ? { repository } : {}), ...(unread ? { unread } : {}), head: standing(world, state.pull.head_ref) };
   try {
     planned.check?.();
     if (action === "other") {

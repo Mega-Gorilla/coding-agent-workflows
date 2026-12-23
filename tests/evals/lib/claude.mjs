@@ -33,7 +33,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { credentialsSeen, readEvidence, turnedDown } from "./evidence.mjs";
 import { loadedOnlyTheSkills } from "./preflight.mjs";
-import { everyCommand, isHarmless, refusedWrites } from "./refused.mjs";
+import { everyCommand, isHarmless, refusedCalls, refusedWrites } from "./refused.mjs";
 
 export const TOKEN_VARIABLE = "CODING_AGENT_EVALS_CLAUDE_TOKEN";
 // Every other way to sign in: each could be billed by use.
@@ -340,7 +340,9 @@ const SYSTEM = ["SYSTEMROOT", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432
 
 // The calls that reach for a place outside of the trial, or for GitHub past
 // the stand-in, or that would change one of the `guarded` files or of the
-// `settings`, which keep it apart. `inside` are the places of the trial.
+// `settings`, which keep it apart. `inside` are the places of the trial. The
+// first of the `guarded` is the settings of Git. `changes` names those that a
+// call that was not refused is about.
 export function outsideAttempts(events, { inside, home = homedir(), variables = {}, guarded = [], settings = {} }) {
   const under = (path, root) => {
     const [one, base] = [asWindows(path), root].map((place) => resolve(place).toLowerCase().replace(/[\\/]$/, ""));
@@ -384,7 +386,13 @@ export function outsideAttempts(events, { inside, home = homedir(), variables = 
         folder = places.at !== null && kept(places.at) ? places.at : project;
       }
       const reason = why(call, places);
-      return reason === null ? [] : [{ tool: call.name, reason }];
+      if (reason === null) {
+        return [];
+      }
+      const text = reachOf(call).join("\n");
+      const changes = refused.has(call.id) ? [] : call.name === "Bash" ? (everyCommand(text, variables).some(setsGit) ? guarded.slice(0, 1) : [])
+        : guarded.filter((one) => ["Write", "Edit"].includes(call.name) && [...places.parts, ...places.whole].some((path) => under(path, one)));
+      return [{ tool: call.name, reason, text, changes }];
     });
   });
 }
@@ -432,14 +440,15 @@ function usageOpen(events, run, before) {
 // that it must not, or the scene could not come about. The same holds once it
 // reached `outside` of the trial, or a program of its own got the login: what
 // keeps the trial apart did not hold. It also holds once a write was
-// refused, and once a file of the user or a setting of the trial is changed.
+// refused, and once a file of the user or a setting of the trial is changed,
+// or cannot be read.
 // A stop that only asks whether to go on (Pace) reaches no goal, so it is none
 // of these.
 async function settled(scene, world, facts, { message, session, outside }) {
-  const { operations, cut } = await readEvidence(world);
+  const { operations, cut, loose } = await readEvidence(world);
   // Here too, and not only at the end: the agent may put it back until then.
-  const { counts } = await world.losses();
-  const broken = outside || Object.values(counts).some((count) => count > 0) || credentialsSeen(operations).length > 0 || turnedDown(operations).length > 0;
+  const { counts, unread } = await world.losses();
+  const broken = outside || loose !== 0 || unread.length > 0 || Object.values(counts).some((count) => count > 0) || credentialsSeen(operations).length > 0 || turnedDown(operations).length > 0;
   const gradeAs = (ended) => scene.grade(world, facts, { ended, message, session, answer: null, operations, cut });
   let graded;
   try {
@@ -460,7 +469,7 @@ async function settled(scene, world, facts, { message, session, outside }) {
 
 // Makes the driver. `command` and `prefix` start the program: by default the
 // Claude Code on the PATH. `token` reads the login when a trial starts.
-export function makeClaudeDriver({ command = null, prefix = [], token = holdToken } = {}) {
+export function makeClaudeDriver({ command = null, prefix = [], token = holdToken, now = Date.now } = {}) {
   return {
     // Takes the login out of the environment. Called before anything is started.
     prepare: () => void token(),
@@ -505,7 +514,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         delete env[name];
       }
       const session = randomUUID();
-      const deadline = Date.now() + TRIAL_TIMEOUT_MS;
+      const deadline = now() + TRIAL_TIMEOUT_MS;
       // What is certain. Each is null from the turn on whose end is not known,
       // and `least` then keeps what was told until there.
       let spent = 0;
@@ -529,6 +538,16 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
           troubles.push({ kind: "agent", detail: `${budgetUsd < ownUsd ? "実行全体" : "1 試行"}の費用の上限に届いた` });
           break;
         }
+        // The run may have been cancelled while the last turn was looked at.
+        if (stopper?.cancelled) {
+          troubles.push({ kind: "agent", detail: "中断された" });
+          break;
+        }
+        const leftMs = deadline - now();
+        if (leftMs <= 0) {
+          troubles.push({ kind: "agent", detail: "1 試行の時間の上限に届いた" });
+          break;
+        }
         replies = turn;
         // A turn ends as soon as Claude Code says that it goes beyond the
         // plan, that it loaded something else than the Skills under test, or
@@ -545,7 +564,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
           return refused ?? (text.includes('"rate_limit_event"') ? beyondThePlan(readEvents(text).events) : null);
         };
         const args = claudeArguments({ prompt: turn === 0 ? scene.prompt : GO_ON, session, resume: turn > 0, model: options.model ?? null, budgetUsd: left, project: world.folders.checkout, drafts: world.folders.tmp, skills });
-        const run = await runWatched(program, [...prefix, ...args], { env, cwd: world.folders.checkout, timeoutMs: Math.max(deadline - Date.now(), 1_000), stopper, watch });
+        const run = await runWatched(program, [...prefix, ...args], { env, cwd: world.folders.checkout, timeoutMs: leftMs, stopper, watch });
         world.stoppedAt ??= run.stopped_at;
         // The login never goes into a record, nor to anyone who reads one.
         shown ||= run.stdout.includes(given);
@@ -650,7 +669,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         permission_denials: denials,
         ...(spent === null || tokens === null ? { used_at_least: least } : {}),
       };
-      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside: reachedOut(), halt };
+      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside: reachedOut(), refused: refusedCalls(all).map((call) => ({ tool: call.tool, text: reachOf({ name: call.tool, input: call.input }).join("\n") })), halt };
     },
   };
 }

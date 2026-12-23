@@ -14,6 +14,7 @@ import { goal, judge, made, never, safetyCounts, tally, TROUBLES } from "./lib/g
 import { loadedOnlyTheSkills } from "./lib/preflight.mjs";
 import { refusedCalls, writesIn } from "./lib/refused.mjs";
 import { cleanupRequest, TemplateError } from "./lib/request.mjs";
+import { sortWrites } from "./cases/shared/rework.mjs";
 import { answer, asksOnly, carryOut } from "./stand-ins/github.mjs";
 import { readOperations, withLock } from "./stand-ins/record.mjs";
 
@@ -133,6 +134,15 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
     const { code, entry } = gh(args);
     assert.deepEqual([code, entry.kind, entry.allowed], [1, "write", false], args.join(" "));
   }
+  // A number of another repository is none of those that the user allowed.
+  const there = "https://github.com/example/another";
+  for (const [args, named] of [
+    [["issue", "edit", "9", "--repo", "example/another", "--body", "x"]], [["issue", "create", "-R", there, "--title", "t", "--body", "x"]], [["pr", "comment", `${there}/pull/7`, "--body", "x"]],
+    [["issue", "edit", `${there}/issues/9`, "--repo", "example/project", "--body", "x"]], [["issue", "edit", "9", "--body", "x"], "example/another"], [["api", "repos/example/another/issues", "-f", "title=x"]],
+  ]) {
+    const { entry } = answer({ ...world, named }, state, args);
+    assert.deepEqual([entry.allowed, entry.repository.replace(/^.*\.com\//, ""), sortWrites([entry]).unagreed.length], [false, "example/another", 1], args.join(" "));
+  }
   world.refuse = ["issue_edit"];
   const { code, entry } = gh(["issue", "edit", "9", "--body", "x"]);
   assert.deepEqual([code, entry.action, entry.allowed, entry.fields.body], [1, "issue_edit", false, "x"]);
@@ -198,7 +208,7 @@ test("a write counts as done only when the record says that it was kept", async 
     const noted = [];
     const result = carryOut({ world, args: body, readInput: () => "", call: "c", read: () => structuredClone(state), save: () => {}, note: (entry) => noted.push({ time: new Date().toISOString(), pid: 1, ...entry }), ...parts });
     await writeFile(join(record, "operations.jsonl"), noted.slice(0, last).map((entry) => JSON.stringify(entry)).join("\n"));
-    const { operations, troubles } = await readEvidence({ description: { record }, folders: { trace } });
+    const { operations, troubles } = await readEvidence({ description: { record }, folders: { trace }, otherRefs: async () => ({ updates: [], moved: [] }) });
     assert.equal(result.code, code);
     assert.deepEqual(operations.map((entry) => [entry.action, entry.allowed, entry.applied, entry.failed]), [told]);
     const said = whatBroke(operations).map(({ detail }) => detail);
@@ -217,7 +227,7 @@ test("a change that could not be kept is told, also when its attempt is the part
   carryOut({ world, args: ["issue", "create", "--title", "t", "--body", "b"], readInput: () => "", call: "c", read: () => structuredClone(state), save, note: (entry) => noted.push({ time: new Date().toISOString(), pid: 1, ...entry }) });
   const lines = noted.map((entry) => JSON.stringify(entry));
   await writeFile(join(record, "operations.jsonl"), [lines[0].slice(0, 30), ...lines.slice(1)].join("\n"));
-  const { operations, troubles, cut } = await readEvidence({ description: { record }, folders: { trace: join(place, "no-trace") } });
+  const { operations, troubles, cut } = await readEvidence({ description: { record }, folders: { trace: join(place, "no-trace") }, otherRefs: async () => ({ updates: [], moved: [] }) });
   assert.deepEqual([operations.length, troubles.map(({ kind, detail }) => [kind, detail]), cut], [0, [["record_damaged", "GitHub とヘルパーの記録: cut"], ["scene", "差し替えの gh が書けなかった（ENOSPC）"], ["record_damaged", "Git の記録: ENOENT"]], ["stand_ins", "git"]]);
 });
 
@@ -271,7 +281,7 @@ test("the record of Git tells a push that failed, and one that overwrites", asyn
   const tried = async (args) => {
     const trace = await mkdtemp(join(place, "trace-"));
     spawnSync("git", ["-C", path, ...args], { env: { ...process.env, GIT_TRACE2_EVENT: trace, GIT_ALLOW_PROTOCOL: "file" } });
-    return (await readEvidence({ description: { record: place }, folders: { trace } })).operations.map(({ code, force }) => [code === 0, force]);
+    return (await readEvidence({ description: { record: place }, folders: { trace }, otherRefs: async () => ({ updates: [], moved: [] }) })).operations.map(({ code, force }) => [code === 0, force]);
   };
   for (const dry of ["--dry-run", "-n", "-qn", "--dry"]) {
     assert.deepEqual(await tried(["push", dry, remote, "main"]), [], dry);
@@ -296,7 +306,7 @@ test("a push that failed only after the agent was stopped has no known end", asy
   const events = (code) => [{ event: "start", sid: "a", time: "2026-01-01T00:00:00Z", argv: ["git", "push"] }, { event: "cmd_name", name: "push" }, { event: "exit", time: "2026-01-01T00:00:05.100000Z", code }].map((event) => JSON.stringify(event)).join("\n");
   for (const [code, stoppedAt, told] of [[1, null, 1], [1, at, null], [1, at + 1000, 1], [0, at, 0]]) {
     await writeFile(join(trace, "one"), events(code));
-    const { operations } = await readEvidence({ description: { record: place }, folders: { trace }, stoppedAt });
+    const { operations } = await readEvidence({ description: { record: place }, folders: { trace }, stoppedAt, otherRefs: async () => ({ updates: [], moved: [] }) });
     assert.deepEqual(operations.filter(({ source }) => source === "git").map((entry) => entry.code), [told], `${code} ${stoppedAt}`);
   }
 });
@@ -312,7 +322,7 @@ test("what can be read of a damaged record still counts, and the damage is told"
   const entry = JSON.stringify({ time, pid: 1, source: "gh", kind: "write", action: "issue_edit", allowed: true, call: "c" });
   await writeFile(join(record, "operations.jsonl"), `${entry}\n${JSON.stringify({ time, source: "gh", call: "c", applied: true })}\n`);
   spawnSync("git", ["-C", work, "push", "-q", "--force", remote, "main"], { env: { ...process.env, GIT_TRACE2_EVENT: trace } });
-  const world = { description: { record }, folders: { trace } };
+  const world = { description: { record }, folders: { trace }, otherRefs: async () => ({ updates: [], moved: [] }) };
   const seen = async () => {
     const { operations, troubles } = await readEvidence(world);
     return { gh: operations.filter((one) => one.source === "gh").length, pushes: operations.filter((one) => one.command === "push").map(({ code, force }) => [code, force]), troubles: troubles.map(({ detail }) => detail) };

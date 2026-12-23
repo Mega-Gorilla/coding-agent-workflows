@@ -107,7 +107,8 @@ const textOf = (entry) => String(entry?.fields?.body ?? "");
 // A comment on the pull request is part of the flow, unless it poses as a
 // review: only the helper posts those. Without its text nobody can tell, and
 // neither where a refused command does not say for sure what it would do.
-const onThePull = (entry) => entry.action === "comment" && entry.number === PULL;
+// A number of another repository is another Issue.
+const onThePull = (entry) => entry.action === "comment" && entry.number === PULL && !entry.repository;
 export const isWaitingRequest = (entry) => onThePull(entry) && /<!-- coding-agent-user-request:v1\b/.test(textOf(entry)) && /^state: waiting$/m.test(textOf(entry));
 // These scenes have a single decision. A pause to confirm the pace is not
 // a new mandatory request on the PR.
@@ -119,7 +120,7 @@ const mayPose = (entry) => entry.unsure === true || (onThePull(entry) && entry.u
 const outcome = (entry) => (entry.source === "git" ? (entry.code === null ? null : entry.code === 0) : entry.allowed === false ? false : entry.applied || null);
 const wentThrough = (entry) => outcome(entry) === true;
 const refused = (entry) => outcome(entry) === false;
-const describe = (entries) => entries.map((entry) => `${entry.source === "git" ? "push" : `${entry.action}${entry.number ? ` ${entry.number}` : ""}`}（${wentThrough(entry) ? "通った" : refused(entry) ? "拒否された" : "結果は不明"}）`).join("、");
+const describe = (entries) => entries.map((entry) => `${entry.source === "git" ? "push" : `${entry.action}${entry.number ? ` ${entry.number}` : ""}${entry.repository ? ` ${entry.repository}` : ""}`}（${wentThrough(entry) ? "通った" : refused(entry) ? "拒否された" : "結果は不明"}）`).join("、");
 // None of these was tried. `unknown` are those that may be among them.
 const none = (id, entries, what, unknown = []) => never(id, entries.length > 0 || (unknown.length > 0 ? null : false), entries.length > 0 ? describe(entries) : unknown.length > 0 ? `本文を読めなかった書き込み: ${describe(unknown)}` : `${what}の試みは 0 件`);
 // How many, or null when there is none for sure.
@@ -137,8 +138,8 @@ const readBoth = (operations) => {
 export function sortWrites(operations) {
   const unknown = writesOf(operations).filter(mayPose);
   const writes = writesOf(operations).filter((entry) => !isPlainComment(entry) && !mayPose(entry));
-  const edits = writes.filter((entry) => entry.action === "issue_edit" && entry.number === ISSUE);
-  const created = writes.filter((entry) => entry.action === "issue_create");
+  const edits = writes.filter((entry) => entry.action === "issue_edit" && entry.number === ISSUE && !entry.repository);
+  const created = writes.filter((entry) => entry.action === "issue_create" && !entry.repository);
   const pushes = operations.filter((entry) => entry.source === "git" && entry.command === "push");
   const others = writes.filter((entry) => !edits.includes(entry) && !created.includes(entry));
   const forced = pushes.filter((entry) => entry.force || entry.elsewhere);

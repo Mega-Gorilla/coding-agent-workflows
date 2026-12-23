@@ -43,7 +43,7 @@ if (basename(process.execPath).toLowerCase() === "gh.exe") {
   try {
     result = withLock(world, () => {
       begun = true;
-      return carryOut({ world, args, readInput, call, read: () => readState(world), save: (state) => writeState(world, state), note });
+      return carryOut({ world: { ...world, named: process.env.GH_REPO }, args, readInput, call, read: () => readState(world), save: (state) => writeState(world, state), note });
     });
   } catch (error) {
     // The lock was never free.
