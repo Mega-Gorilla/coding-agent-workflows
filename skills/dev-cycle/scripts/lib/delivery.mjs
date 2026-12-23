@@ -469,7 +469,23 @@ export function* adoptedDecisions(deliveries, issue) {
 }
 
 export function latestReplies(replies) {
-  return new Map((replies ?? []).map((reply) => [reply.data.answer_kind, reply]));
+  const latest = new Map();
+  // A refusal names no individual check. Require fresh answers for the
+  // whole set, possibly across several replies, or an explicit withdrawal.
+  let pending;
+  for (const reply of replies ?? []) {
+    const { answer_kind, state, checks } = reply.data;
+    if (answer_kind === "verification") {
+      if (state === "declined") pending = new Set(parseStatusList(checks).map(({ id }) => id));
+      else if (state === "withdrawn") pending = null;
+      else if (pending?.size) {
+        for (const { id, status } of parseStatusList(checks)) if (status !== "not_checked") pending.delete(id);
+        if (pending.size) continue;
+      }
+    }
+    latest.set(answer_kind, reply);
+  }
+  return latest;
 }
 
 // A later refusal supersedes an answer of its own kind. Measurements and
@@ -568,15 +584,17 @@ export function userReferences({ snapshot, status }) {
   const events = new Map(snapshot.events.map((event) => [event.id, event]));
   const used = [];
   const issue = status.target.kind === "issue" ? snapshot.number : undefined;
-  for (const { request_event, result_event, verified, required, answer_kind, state, policy_result } of status.user_requests) {
-    const measured = answer_kind === "verification" && state !== "withdrawn";
+  for (const { request_event, result_event, verified, required, answer_kind, policy_result, withdrawn_results = [] } of status.user_requests) {
+    const measured = answer_kind === "verification" && !withdrawn_results.some((r) => r.result_event === result_event);
     const required_kind = required && !measured ? answer_kind ?? "unknown" : null;
     const includeResult = result_event && (!issue || required_kind);
-    if (issue && !includeResult && !policy_result) continue;
+    if (issue && !includeResult && !policy_result && !withdrawn_results.length) continue;
     used.push({ role: "user_request", issue, ...source(events.get(request_event)) });
     if (includeResult) used.push({ role: "user_result", issue, request_event, required_kind, ...source(events.get(result_event)) });
-    if (policy_result) used.push({ role: "user_result", issue, request_event,
-      required_kind: policy_result.answer_kind, ...source(events.get(policy_result.result_event)) });
+    for (const ref of policy_result ? [policy_result, ...withdrawn_results] : withdrawn_results) {
+      if (ref.result_event !== result_event) used.push({ role: "user_result", issue, request_event,
+        required_kind: ref.answer_kind, ...source(events.get(ref.result_event)) });
+    }
     if (issue) continue;
     for (const item of verified) {
       if (!item.result_event) continue;

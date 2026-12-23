@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { computeStatus, readRecords } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { checkRequest, cleanup, consistency, finalReport, followup, HEAD, OLD, REQ, review, snapshot, userResult, WF, WF2 } from "./fixtures.mjs";
+import { checkRequest, cleanup, consistency, finalReport, followup, HEAD, OLD, REQ, review, snapshot, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
 import { history } from "./review-history.mjs";
 
 const OTHER = "44444444-4444-4444-8444-444444444444";
@@ -99,11 +99,13 @@ async function checksOn(t, where, required) {
   const version = () => issue ? world.issue.read().target.issue_version : HEAD;
   // Ask about the same target, but post each result at its own version.
   const fields = { required, workflow_id: "none", head_sha: version() };
+  const unchecked = "V1=not_checked,V2=not_checked";
   const ask = (request_id, action = "login") =>
-    add(checkRequest("V1=not_checked,V2=not_checked", { ...fields, request_id }) + "\nV1: " + action + "\nV2: refresh");
+    add(checkRequest(unchecked, { ...fields, request_id }) + "\nV1: " + action + "\nV2: refresh");
+  const end = (state) => add(userResult("verification", { ...fields, head_sha: version(), checks: unchecked, state }));
   const reply = (request_id, checks, verified_sha = HEAD, author) =>
     add(userResult("verification", { ...fields, request_id, checks, verified_sha, head_sha: version() }), author);
-  return { world, comments, ask, reply, status: (pr) => issue ? world.issue.read() : pr };
+  return { world, comments, ask, reply, end, status: (pr) => issue ? world.issue.read() : pr };
 }
 
 for (const where of ["pr", "linked pr", "issue"]) for (const bFirst of [false, true]) {
@@ -221,6 +223,46 @@ for (const where of ["pr", "linked pr", "issue"]) for (const loss of ["edit", "d
 }
 
 for (const where of ["pr", "linked pr", "issue"]) {
+  test(`F123 a declined check needs a new answer for each item (${where})`, async (t) => {
+    const { world, ask, reply, end, status } = await checksOn(t, where, "yes");
+    ask(REQ);
+    reply(REQ, both);
+    const refusal = end("declined");
+    reply(REQ, v1);
+    const held = await world.read();
+    const item = request(status(held), REQ);
+    assert.deepEqual([held.next, item.state, item.blocking], ["user", "declined", true]);
+    assert.deepEqual(item.outstanding_declines, [{ answer_kind: "verification", result_event: refusal.id }]);
+    reply(REQ, v2);
+    assert.equal((await world.read()).next, "review");
+  });
+
+  test(`F124 an operation cannot replace a lost verification withdrawal on a v1 request (${where})`, async (t) => {
+    const world = await history(t, where !== "pr");
+    const side = where === "issue" ? world.issue : world;
+    const fields = () => ({ workflow_id: "none", head_sha: side === world ? HEAD : side.read().target.issue_version });
+    side.add(userRequest("waiting", fields()));
+    const withdrawal = side.add(userResult("verification", { ...fields(), state: "withdrawn" }));
+    side.add(userResult("operation", fields()));
+    const { id } = await report(world);
+    side.comments.splice(side.comments.indexOf(withdrawal), 1);
+    const held = await world.read();
+    assert.deepEqual(view(held), ["user", false, [], [id]]);
+    assert.ok(held.blocked_targets.some((target) => target.events.includes(withdrawal.id)));
+  });
+
+  test(`F125 replaying V1 cannot reopen a withdrawn V2 (${where})`, async (t) => {
+    const { world, ask, reply, end, status } = await checksOn(t, where, "yes");
+    ask(REQ);
+    reply(REQ, v1);
+    end("withdrawn");
+    const { before } = await report(world);
+    reply(REQ, v1);
+    const same = await world.read();
+    assert.deepEqual(view(same), view(before));
+    assert.equal(request(status(same), REQ).state, "withdrawn");
+  });
+
   for (const split of [true, false]) {
     test(`F39 repeating both checks after a lost result cannot restore approval (${where}, split: ${split})`, async (t) => {
       const { world, comments, ask, reply, status } = await checksOn(t, where, "yes");

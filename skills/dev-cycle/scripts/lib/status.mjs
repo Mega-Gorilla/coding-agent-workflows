@@ -988,6 +988,9 @@ const correctionAfter = (since) => ({ request, ambiguous, result }) =>
 // Copies keep the original object, so references to it count as one source.
 function recordChecks(entry, peers, record, changedChecks) {
   const checks = checksOf(record);
+  if (record.data.required === "yes" && record.data.answer_kind === "verification" && record.data.state === "declined") {
+    entry.declinedAt = record;
+  }
   if (record.data.state !== "answered" || !checks.length) return false;
   const prior = new Map();
   for (const other of peers) {
@@ -996,13 +999,14 @@ function recordChecks(entry, peers, record, changedChecks) {
       prior.set(id, prior.has(id) && prior.get(id) !== source ? null : source);
     }
   }
-  let replay = !entry.result || entry.result.data.state === "answered";
+  let replay = entry.result?.data.state !== "declined";
   for (const { id, status } of checks) {
     const source = entry.checked.get(id) ?? prior.get(id);
     // Conflicting origins leave the check open and require fresh review.
     if (status === "not_checked" && (entry.result || source !== null)) continue;
     const sha = record.data.verified_sha;
-    if (source?.status === status && sha !== "unknown" && source.record.data.verified_sha === sha) {
+    if (source?.status === status && sha !== "unknown" && source.record.data.verified_sha === sha &&
+        (!entry.declinedAt || after(source.record, entry.declinedAt))) {
       entry.checked.set(id, source);
     } else {
       if (source !== undefined) changedChecks.add(record.event.id);
@@ -1103,6 +1107,11 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       // A later operation or measurement does not replace the user's terms.
       if (record.data.required === "yes" && ["decision", "criteria_change"].includes(record.data.answer_kind)) {
         first.policy = record.data.state === "declined" ? null : record;
+      } else if (record.data.required === "yes" && !replay && record.data.answer_kind) {
+        // A different kind of result cannot replace a required withdrawal.
+        const { answer_kind, state } = record.data;
+        if (state === "withdrawn") (first.withdrawals ??= new Map()).set(answer_kind, record);
+        else first.withdrawals?.delete(answer_kind);
       }
       first.result = record;
       if (!replay || first.checked.size > previous) first.settled = record;
@@ -1112,7 +1121,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
         first.outcome = { result: record, checked: new Map(first.checked) };
         if ([...first.checked.values()].some((item) => item.record === record && item.status === "failed")) lastFailure = record;
       }
-      accepted?.(record, first.request.event.id, replay ? undefined : first.checked, first.policy);
+      accepted?.(record, first.request.event.id, replay ? undefined : first.checked, first.policy, first.withdrawals);
     }
   }
   const unresolved = [];
@@ -1198,7 +1207,8 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     const declines = required ? [...latestReplies(history).values()]
       .filter(({ data }) => data.state === "declined")
       .map(({ data, event }) => ({ answer_kind: data.answer_kind ?? null, result_event: event.id })) : [];
-    const recorded = declines.length ? "declined" : result?.data.state ?? "waiting";
+    // A replay updates the displayed reply, not the terms of the request.
+    const recorded = declines.length ? "declined" : (entry.outcome?.result ?? result)?.data.state ?? "waiting";
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
     return {
       request_id: request.data.request_id,
@@ -1210,6 +1220,8 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       blocking: required && ((WAITING.includes(state) && !reissue) || state === "declined"),
       ...(declines.length && { outstanding_declines: declines }),
       ...(policy && policy !== result && { policy_result: { answer_kind: policy.data.answer_kind, result_event: policy.event.id } }),
+      ...(entry.withdrawals?.size && { withdrawn_results: [...entry.withdrawals].map(([answer_kind, reply]) =>
+        ({ answer_kind, result_event: reply.event.id })) }),
       answer_kind: result?.data.answer_kind ?? null,
       verified: verifiedBy(entry, head),
       request_event: request.event.id,
@@ -1718,13 +1730,14 @@ function issueQuestions(snapshot, records, events, diagnostics) {
   const decisions = () => [...new Set([...taken.values()].flat())].sort(byTime).map((event) => ({ id: event.rest_id, body: event.body }));
   let version = snapshot.events_truncated ? null : versionOf(snapshot.issue, plans, []);
   const givenFor = new Map();
-  const questions = userRequestStates(requests, diagnostics, null, events, ({ data, event }, requestEvent, checked, policy) => {
+  const questions = userRequestStates(requests, diagnostics, null, events, ({ data, event }, requestEvent, checked, policy, withdrawals) => {
     if (!version) return;
     const before = version;
     if (checked) {
       const used = new Set([...checked.values()].map(({ record }) => record.event));
       if (used.size || data.state !== "declined") used.add(event);
       if (policy) used.add(policy.event);
+      for (const reply of withdrawals?.values() ?? []) used.add(reply.event);
       taken.set(requestEvent, [...used]);
       version = versionOf(snapshot.issue, plans, decisions());
     }

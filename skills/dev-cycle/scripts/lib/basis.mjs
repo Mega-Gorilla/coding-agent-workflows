@@ -60,8 +60,9 @@ async function reviewChanges({ status, snapshot, deliveries }, home) {
   // Losing the original request cannot undo a reported failure.
   const failures = new Set(questions.failures);
   const resolutions = new Set();
-  for (const item of status.user_requests) {
+  for (const item of questions.effective) {
     if (item.policy_result) decisions.add(item.policy_result.result_event);
+    for (const reply of item.withdrawn_results ?? []) decisions.add(reply.result_event);
     for (const check of item.verified) if (check.result === "failed") failures.add(check.result_event);
     if (item.state === "withdrawn" || (item.state === "answered" &&
         (item.answer_kind === "criteria_change" || (item.required && !["verification", "operation"].includes(item.answer_kind))))) {

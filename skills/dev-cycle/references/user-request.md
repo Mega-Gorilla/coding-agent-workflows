@@ -18,7 +18,7 @@ Below it, the request explains as much as the weight of the choice needs (Decisi
 
 For an early decision, ask for the one choice that changes the next step. Describe what you tried, compare the current plan with the alternative, and explain the cost, lost guarantees and recommendation. Use the existing required decision request even at automatic pace. Include the exact Issue edits or creation that need consent in that same question. Reuse a valid answer for the same target and conditions, or a pending request, instead of duplicating it. If the decision could change an Issue's terms, save both versions in the body before asking. Keep the same baseline for any outstanding part. Trace the result by `request_id` to the original request. The PR's `head_sha` alone cannot identify the Issue version.
 
-A record of version 2 is the first thing in its comment, with nothing before it, not even an empty line: `status` uses none that stands further down, and reads no other record in a comment that starts with one. After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result, with what you wrote. The `state` of an `answered` result is `partial` there while something is left to check. When it names the comment nowhere, `diagnostics` says why, as with `malformed_record`: post it again in a new comment.
+A record of version 2 is the first thing in its comment, with nothing before it, not even an empty line: `status` uses none that stands further down, and reads no other record in a comment that starts with one. After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result, with what you wrote. Check the request's `state` separately (Fields below). When it names the comment nowhere, `diagnostics` says why, as with `malformed_record`: post it again in a new comment.
 
 ## The request for a decision or an operation
 
@@ -141,7 +141,7 @@ Implementer: <agent> (<model>)
 
 ### Holds after edits or deletions
 
-Until the database migration (Issue #98), automatic recovery from a hold caused by editing or deleting a formal record is not guaranteed. This applies on a PR with or without a linked Issue and on the linked Issue itself. If a hold remains, preserve the evidence, explain it to the user and stop. Never edit or delete records to clear it.
+Until the database migration (Issue #98), automatic recovery is not guaranteed when editing or deleting a formal record breaks a link to its source. This applies on a PR with or without a linked Issue and on the linked Issue itself. If a hold remains, preserve the evidence, explain it to the user and stop. Never edit or delete records to clear it.
 
 In two unresolved cases from PR #96, an edit removed the original request marker after review. The delivery records remained. The identical request was reissued and the checks passed again on the same known SHA. There was no conflict, refusal or failure.
 
@@ -149,6 +149,8 @@ In two unresolved cases from PR #96, an edit removed the original request marker
 - **Round 30, F39.** Required checks V1 and V2 passed in separate replies, with no policy decision. Only the V2 reply was deleted. Even after a new reply covered both checks, the old V1 alone can keep `unverified_record` in force. With both results originally in one reply and that reply deleted, the test returned to review.
 
 Neither hold has a verified manual recovery. While held, `next` is `user`. Start no review and post no review answer. Never fall back to an earlier approval or final material.
+
+**Round 31, F126.** Even with the required request, answer and delivery verified, adding an explanation to an unused identical copy of the request with its marker intact can trigger `user_request_ambiguous`. Apply the same stop. Put explanations in separate comments. Editing an unrelated plain comment or deleting only that unused copy does not warrant a hold.
 
 ## A supplement
 
@@ -190,11 +192,11 @@ Implementer: <agent> (<model>)
 
 - Write 「なし」 on a line that has nothing, such as 選択肢 and 調べたこと when you ask for an operation.
 - Put in no secrets, and nothing from behind a login beyond the point that matters.
-- For a required request, check the latest valid result of each `answer_kind` separately, including after a permission change. Show each `outstanding_declines` entry with its source `result_event` and required kind. A later measurement or operation leaves a declined decision in force. The user can answer again for the same target and kind or explicitly withdraw that requirement. Keep the other refusals.
+- For a required request, check the latest valid result for each `answer_kind` and each check ID separately, including after a permission change. Show each `outstanding_declines` entry with its source `result_event` and required kind. A later measurement or operation leaves a declined decision in force. The user can answer again for the same target and kind or explicitly withdraw that requirement. Keep the other refusals.
 - The request's own `result_event` and `answer_kind` still identify the most recent valid result for read-back. While any required refusal remains, `state` stays `declined` and `blocking` stays true.
 - A request has one `required`, so required and optional checks go into two requests.
 - One result speaks of one commit. When the user checked `V1` and `V2` on two commits, post a result for each, with the other one `not_checked`. `verified` keeps the original source for an unchanged measurement. A later `not_checked` takes nothing back.
-- While an ID is left `not_checked`, the request is `partial`, and a required one keeps the flow stopped. Ask the user for the rest. When the rest is no longer needed, the user says so, and the result is `withdrawn`.
+- For a `partial` request, ask the user for the remaining checks. A required one keeps the flow stopped. When the rest is no longer needed, the user says so, and the result is `withdrawn`. Repeating a different item's result neither clears a refusal nor makes a withdrawn check required again.
 - `declined` and `withdrawn` repeat the IDs of the request, each `not_checked`, with `verified_sha: none`. What was recorded as checked before stays in `verified`.
 - A check that has to be made again, because the change went on (What an answer covers, in the Skill), is a new request with a new `request_id`. The old one stays answered.
 - GitHub records of version 1 stay valid. An old result stays an answer. What it covers is not known: `answer_kind` is `null`, and `verified_head` is `unknown`.

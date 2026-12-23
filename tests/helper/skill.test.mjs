@@ -1323,7 +1323,7 @@ test("both reviews distinguish holds after edits or deletions from normal resump
     const rules = section(prompt, "決まり");
     assert.match(rules, /指摘 ID の一致だけで見送らず.*`open` のまま/);
     assert.match(rules, /PR 単体・連携済み PR・関連 Issue.*追記による訂正.*再送.*再開.*必須判断の失効.*誤承認.*拒否や失敗.*重複実行・投稿/);
-    assert.match(rules, /本人が DB 移行までの見送りを明示.*正式記録の編集・削除に起因する保留の自動解除だけ.*記録を保全.*止めて本人に相談.*旧承認・旧資料の復活は指摘.*方針の再確認.*再開できていた対照例/);
+    assert.match(rules, /本人が DB 移行までの見送りを明示.*保留の自動解除だけ.*正式記録の編集・削除で根拠の対応を失った.*未採用の同文の複製.*印を残して説明を追記.*通常コメントの整理や複製だけの削除は含みません.*記録を保全.*止めて本人に相談.*旧承認・旧資料の復活は指摘.*方針の再確認.*再開できていた対照例/);
     assert.match(rules, /GitHub と試行ごとの JSON.*SQLite を LLM の作業履歴の正本.*計画.*GitHub で再確認.*本人の許可やマージ承認を代替しません/);
   }
 });
