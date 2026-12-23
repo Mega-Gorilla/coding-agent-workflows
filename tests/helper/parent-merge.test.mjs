@@ -80,6 +80,8 @@ test("the starting session checks, shows, and asks in this order, and changes no
   has(line(steps, "1. "), ["as they are installed now", "when `skill.version` changed or this conversation was summarized since"]);
   has(line(steps, "2. "), ["it is idle", "No review of the pull request runs", "its worktree holds no work left behind", "merge nothing, show it to the user, and ask how to go on"]);
   has(line(steps, "3. "), ["check everything that step 3 of Finish checks", "`final_reports.current` names one comment and no other", "ask for no approval: go to step 7"]);
+  // What would send the work back again and again for nothing.
+  has(steps, ["A post in `later_feedback` that is older than the material", "Read each one that came after the material.", "A check that is still running: ask, and say so, and wait for its end before the merge."]);
   has(line(steps, "4. "), ["what stands under 概要 and under 確認点 as it stands there", "the full `head_sha` and `base_sha`", "Rewrite none of it, shorten none of it, and fill in nothing."]);
   has(steps, ["Ask about one pull request at a time, and name it in the question.", "An answer that does not tell which pull request it means, while more than one question is open, approves nothing: ask which one."]);
   has(line(steps, "5. "), ["Do steps 2 and 3 again, and then what Approval and the merge in the Skill says", "from the records on GitHub", "Delete a private page only with the user's confirmation."]);
@@ -159,6 +161,10 @@ test("whatever moves after the material was shown, the starting session finds no
   // Finish says, so the starting session cannot go by the material alone.
   const talked = state([...shown, "ひとつ気になる点があります。"]);
   assert.deepEqual([ready(talked), talked.later_feedback.length], [true, 1]);
+  // One from before the material stays listed as well: its age tells the
+  // starting session that the material was written with it.
+  const before = state([...settled, "ありがとうございます。", finalReport()]);
+  assert.deepEqual([ready(before), before.later_feedback.length, before.final_reports.current], [true, 1, ["issue_comment:104"]]);
 });
 
 test("the documents say where the merge is approved now", () => {
