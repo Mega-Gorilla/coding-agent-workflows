@@ -241,10 +241,10 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     }
     return text.split("\n").filter((line) => line !== "" && !line.startsWith(`${OWN_REF} `));
   };
-  // Those that the trial made, moved or removed: `updates` as the remote told
-  // of each push, and `moved` as they stand. Each is read on its own, and
-  // `unread` says why one could not be. What was found once stays, and so does
-  // what could not be read once.
+  // Those that the trial made, moved or removed: `moved` as they stand, and
+  // `updates` as the remote told of each push, also of one to the branch of the
+  // pull request. Each is read on its own, and `unread` says why one could not
+  // be. What was found once stays, and so does what could not be read once.
   world.otherRefs = async () => {
     const unread = (error) => void unreadRefs.add(error.code ?? error.message);
     const [told, now] = await Promise.all([readFile(files.updates, "utf8").catch(unread), refsNow().catch(unread)]);
@@ -252,7 +252,7 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     for (const line of now === undefined ? [] : [...now, ...refs].filter((one) => !now.includes(one) || !refs.includes(one))) {
       moved.add(line.split(" ")[0]);
     }
-    return { updates: updates.filter(({ ref }) => ref !== OWN_REF), moved: [...moved], unread: [...unreadRefs] };
+    return { updates, moved: [...moved], unread: [...unreadRefs] };
   };
 
   world.begin = async ({ events = [], refuse = [] } = {}) => {

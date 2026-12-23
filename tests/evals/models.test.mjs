@@ -16,10 +16,10 @@ import stale from "./cases/claude-stale-agreement.mjs";
 import cleanup from "./cases/codex-after-cleanup.mjs";
 import given from "./cases/codex-given-results.mjs";
 import { makeArms } from "./lib/arms.mjs";
-import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, namesNoPlace, notSureOfThePlan, outsideAttempts } from "./lib/claude.mjs";
+import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, notSureOfThePlan, outsideAttempts } from "./lib/claude.mjs";
 import { hold, makeCodexDriver, neverAsked, otherLogin, otherModel, putBack, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
-import { withoutPlaces } from "./lib/report.mjs";
+import { namesNoPlace, withoutPlaces } from "./lib/places.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
 

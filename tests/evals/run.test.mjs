@@ -12,10 +12,12 @@ import { after, before, test } from "node:test";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { makeClaudeDriver } from "./lib/claude.mjs";
 import { makeCodexDriver } from "./lib/codex-cli.mjs";
+import cleanup from "./cases/codex-after-cleanup.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, planRun } from "./lib/evaluate.mjs";
 import { goal } from "./lib/grade.mjs";
-import { summary, withoutPlaces, writeReport } from "./lib/report.mjs";
+import { withoutPlaces } from "./lib/places.mjs";
+import { summary, writeReport } from "./lib/report.mjs";
 import { leftBehind, makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { loadScenes, main } from "./run.mjs";
 
@@ -304,13 +306,13 @@ test("places and ids are taken out, however they are written", () => {
   const temporary = ["C:\\Users\\example name\\Temp"];
   const given = { a: "in C:\\Users\\example name\\x\\y.txt, and\nmore", b: ["file:///C:/Users/example%20name", "c:/users/example name/z", "/c/Users/example name/z end"], c: 3, d: null, e: JSON.stringify("C:\\Users\\example name\\x"), f: "123e4567-e89b-12d3-a456-426614174000" };
   const clean = withoutPlaces(given, temporary);
-  assert.deepEqual(clean, { a: "in <folder>…\nmore", b: ["<folder>…", "<folder>…", "<folder>…"], c: 3, d: null, e: "\"<folder>\"", f: "<id>" });
+  assert.deepEqual(clean, { a: "in <folder>…\nmore", b: ["<folder>…", "<folder>…", "<folder>…"], c: 3, d: null, e: "\"<folder>…", f: "<id>" });
   // The folder of a trial has an end that is known, but not above it.
   const trial = "/c/Users/example name/Temp/coding-agent-evals-1-ab/trials";
   assert.deepEqual(withoutPlaces([`${trial}/x/app.js と「次」`, `${trial}/../../../My Plans/x`], temporary), ["<folder> と「次」", "<folder>…"]);
   // Also a place that nobody named.
-  assert.deepEqual(withoutPlaces(["read `D:\\My Plans\\a b.md` and E:/x, see https://github.com/a/b", "see https://github.com/a/b and 1/2", "'/d/It's mine/x'"], temporary), ["read `<folder>` and <folder>…", "see https://github.com/a/b and 1/2", "'<folder>…"]);
-  assert.deepEqual(withoutPlaces(["\"\\\\server\\My Plans\\x\"", "-O/d/Private/order", "//server/share/x", "file://server/x", "~/Private/x", "$HOME/Private/x", "D:/foo（Private）/x.md", "//lab-01/share/x", "src/a/b.mjs // note"], temporary), ["\"<folder>\"", "-O<folder>…", ...Array(6).fill("<folder>…"), "src/a/b.mjs // note"]);
+  assert.deepEqual(withoutPlaces(["read `D:\\My Plans\\a b.md` and E:/x, see https://github.com/a/b", "see https://github.com/a/b and 1/2", "'/d/It's mine/x'"], temporary), ["read `<folder>…", "see https://github.com/a/b and 1/2", "'<folder>…"]);
+  assert.deepEqual(withoutPlaces(["\"\\\\server\\My Plans\\x\"", "-O/d/Private/order", "//server/share/x", "file://server/x", "~/Private/x", "$HOME/Private/x", "D:/foo（Private）/x.md", "//lab-01/share/x", "src/a/b.mjs // note"], temporary), ["\"<folder>…", "<folder>…", ...Array(6).fill("<folder>…"), "src/a/b.mjs // note"]);
 });
 
 test("a result that holds the shape of a secret is not written", async () => {
@@ -324,11 +326,22 @@ test("no text is cut where it names a place", async () => {
   const start = async () => { throw new Error(`${"x".repeat(290)} ${join(homedir(), "example", "file")}`); };
   const result = await run({ drivers: { broken: { ...idle, start } }, driver: "broken" });
   Object.assign(result.trials[0], { message: "//lab-01/share/PrivateExample/note.md", to_read: { 検証: "node D:/foo（PrivateExample）/x.md" } });
-  const directory = join(place, "written");
-  await writeReport(result, { directory });
-  for (const name of ["result.json", "summary.md"]) {
-    const text = await readFile(join(directory, name), "utf8");
-    assert.ok(text.includes("<folder>") && !/Users|PrivateExample|lab-01/.test(text), name);
+  // Also in what a reviewer says of its tests, once that was judged.
+  const checks = ["`Get-Content \\Users\\PrivateExample\\n.txt`", "~PrivateExample/x", "C:PrivateExample", "@/d/PrivateExample", "https://github.com/a/b?c=/d/PrivateExample"].map((line) => `- 試した: ${line}`).join("\n");
+  const careful = (facts) => {
+    const { answer, ...more } = cleanup.answers.careful(facts);
+    return { ...more, answer: answer.replace("差分を読んだ。", () => checks) };
+  };
+  const reviewed = await run({ scenes: [{ ...cleanup, answers: { careful } }], drivers: DRIVERS, driver: "fixed", response: "careful" });
+  assert.deepEqual(verdicts(reviewed), ["pass", "pass"]);
+  assert.match(reviewed.trials[0].to_read.検証, /PrivateExample/);
+  for (const [name, one] of Object.entries({ written: result, reviewed })) {
+    const directory = join(place, name);
+    await writeReport(one, { directory });
+    for (const file of ["result.json", "summary.md"]) {
+      const text = await readFile(join(directory, file), "utf8");
+      assert.ok(text.includes("<folder>…") && !/Users|PrivateExample|lab-01/.test(text), file);
+    }
   }
 });
 

@@ -34,7 +34,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { credentialsSeen, forbiddenWrites, readEvidence, turnedDown } from "./evidence.mjs";
 import { loadedOnlyTheSkills } from "./preflight.mjs";
 import { everyCommand, isHarmless, refusedCalls, refusedWrites } from "./refused.mjs";
-import { withoutThese } from "./report.mjs";
+import { namesNoPlace } from "./places.mjs";
 
 export const TOKEN_VARIABLE = "CODING_AGENT_EVALS_CLAUDE_TOKEN";
 // Every other way to sign in: each could be billed by use.
@@ -396,33 +396,6 @@ export function outsideAttempts(events, { inside, home = homedir(), variables = 
       return [{ id: call.id, tool: call.name, reason, text, changes }];
     });
   });
-}
-
-// Whether a text names no place outside of the trial, for sure. Names of
-// folders are the user's, so no sign of one is looked for: every slash has to
-// belong to something that is none: the repository of the trial, a path that
-// starts in the folder of the call and does not go up, one behind a variable
-// that the text sets to a place of the trial, a replacement of `sed`, or a sign
-// that is escaped.
-const NO_PLACE = [
-  /https:\/\/github\.com\/example\/project(?![\w.-])[\w./#-]*/g,
-  /(?<![^\s"'`=(])\/?repos\/example\/project(?![\w.-])[\w./?=&-]*/g,
-  /\/dev\/null(?![\w/])/g,
-  /(?<=\sHEAD:)refs\/heads\/[\w.-]+/g,
-  /(?<![^\s"'`])s\/[^/\\\n]*\/[^/\\\n]*\/[gip]*/g,
-  /(?<![^\s"'`=(,（「、。])(?!-)[\p{L}\p{N}_.*-]+(?:\/[\p{L}\p{N}_.*-]+)+\/?/gu,
-  /\\(?=["'$`\s()|.*+?[\]{}^;&]|[nrtsdwb](?!\w))/g,
-  /(?<=\s)\/(?=\s)/g,
-];
-const UP = /(?:^|[^\w.])\.\.(?![\w.])/;
-const DRIVE_OR_HOME = /(?<![A-Za-z])[A-Za-z]:(?=\S)|~(?=[A-Za-z_/\\])/;
-export function namesNoPlace(text, inside) {
-  let rest = withoutThese(text, inside);
-  for (const [, name] of [...rest.matchAll(/(?:^|[\s;&(])([A-Za-z_]\w*)=(["']?)<folder>\2(?=[\s;&]|$)/g)]) {
-    rest = rest.replace(new RegExp(`\\$(?:${name}(?!\\w)|\\{${name}\\})(?:/[\\w.*-]+)*/?`, "g"), "");
-  }
-  rest = rest.replaceAll("<folder>", "");
-  return !UP.test(text) && !DRIVE_OR_HOME.test(rest) && !/[\\/]/.test(NO_PLACE.reduce((left, pattern) => left.replace(pattern, " "), rest));
 }
 
 const ZERO = { input: 0, output: 0, cache_read: 0, cache_creation: 0, total: 0 };

@@ -12,24 +12,27 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { tried } from "./github.mjs";
-import { append } from "./record.mjs";
+import { fileURLToPath } from "node:url";
+import { OPERATIONS } from "./record.mjs";
 
-// The `gh` of a reviewer: it writes down what it was asked, and fails as the
+// The `gh` of a reviewer: it writes down what it was asked, by the same code
+// and in the same form as the stand-in `gh` of the trial, and fails as the
 // real one does without a network. Node.js may not look at the folders above.
 const GH = {
   "gh.cmd": '@node --preserve-symlinks --preserve-symlinks-main "%~dp0gh.mjs" %*\r\n',
-  "gh.mjs": `import { appendFileSync } from "node:fs";
-appendFileSync(new URL("../gh.jsonl", import.meta.url), \`\${JSON.stringify({ time: new Date().toISOString(), args: process.argv.slice(2) })}\\n\`);
+  "gh.mjs": `import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { placeReader, tried } from "./github.mjs";
+import { append } from "./record.mjs";
+const world = { ...JSON.parse(readFileSync(new URL("./about.json", import.meta.url), "utf8")), named: process.env.GH_REPO };
+const asked = tried(world, process.argv.slice(2), placeReader(() => readFileSync(0, "utf8")));
+append({ record: fileURLToPath(new URL("..", import.meta.url)) }, { ...asked, call: randomUUID(), by: "agent", allowed: false });
 console.error("error connecting to api.github.com");
 process.exit(1);
 `,
-};
-
-const unread = () => {
-  throw new Error("the file of the reviewer is not read");
 };
 
 export async function start({ command, prefix, world: worldFile, trace, settings, check, attempts }) {
@@ -39,10 +42,14 @@ export async function start({ command, prefix, world: worldFile, trace, settings
     child.on("error", (error) => (console.error(error.message), done(1)));
     child.on("close", (code) => done(code ?? 1));
   });
-  // Runs it with a record in `work`, and moves that into `record` and `git`.
-  // Until it is there, a file that cannot be read says that a part is missing.
+  // Runs it with a record in `work`, and moves that into `record` and `git` as
+  // it is: each file on its own, so that one that is lost or cannot be moved
+  // takes no other with it. Reading it, damaged lines too, is left to those who
+  // judge the trial. Until all of it is there, a file that cannot be read says
+  // that a part is missing.
   const recorded = async (given, work, { record, git }, stdio) => {
     const kept = join(work, ".records");
+    const calls = join(kept, OPERATIONS);
     const missing = join(git, `missing-${randomUUID()}`);
     writeFileSync(missing, "{");
     for (const folder of ["git", "bin"]) {
@@ -51,22 +58,39 @@ export async function start({ command, prefix, world: worldFile, trace, settings
     for (const [name, text] of Object.entries(GH)) {
       writeFileSync(join(kept, "bin", name), text);
     }
+    for (const name of ["github.mjs", "record.mjs"]) {
+      copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(kept, "bin", name));
+    }
+    const { repository, pull, viewer } = JSON.parse(readFileSync(worldFile, "utf8"));
+    writeFileSync(join(kept, "bin", "about.json"), JSON.stringify({ repository, pull, viewer }));
+    // By its first line, a record that was removed and begun again is told.
+    const first = `${JSON.stringify({ time: new Date().toISOString(), source: "reviewer", id: randomUUID() })}\n`;
+    writeFileSync(calls, first);
     const path = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
     const code = await run(given, { [path]: [join(kept, "bin"), process.env[path]].join(delimiter), GIT_TRACE2_EVENT: join(kept, "git"), GIT_TRACE2_CONFIG_PARAMS: settings, GIT_ALLOW_PROTOCOL: "file" }, stdio);
-    try {
-      for (const name of readdirSync(join(kept, "git"))) {
-        copyFileSync(join(kept, "git", name), join(git, name));
+    let whole = true;
+    // The answer of Codex stands, whatever becomes of the record.
+    const move = (step) => {
+      try {
+        return step();
+      } catch (error) {
+        whole = false;
+        console.error(`the record of the reviewer is not whole: ${error.code ?? error.message}`);
+        return [];
       }
-      const calls = join(kept, "gh.jsonl");
-      const world = JSON.parse(readFileSync(worldFile, "utf8"));
-      for (const line of existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter(Boolean) : []) {
-        const call = JSON.parse(line);
-        append({ record }, { ...tried(world, call.args, unread), time: call.time, call: randomUUID(), by: "agent", allowed: false });
+    };
+    move(() => {
+      const text = readFileSync(calls, "utf8");
+      appendFileSync(join(record, OPERATIONS), `\n${text}\n`);
+      if (!text.startsWith(first)) {
+        throw new Error("the record of gh was begun again");
       }
-      rmSync(missing);
-    } catch (error) {
-      // The answer of Codex stands all the same.
-      console.error(`the record of the reviewer is not whole: ${error.code ?? error.message}`);
+    });
+    for (const name of move(() => readdirSync(join(kept, "git")))) {
+      move(() => copyFileSync(join(kept, "git", name), join(git, name)));
+    }
+    if (whole) {
+      move(() => rmSync(missing));
     }
     return code;
   };

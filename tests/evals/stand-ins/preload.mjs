@@ -38,17 +38,19 @@ if (basename(process.execPath).toLowerCase() === "gh.exe") {
   if (credentials.length > 0) {
     note({ source: "env", program: "gh", names: credentials });
   }
+  // Another repository may be named by a variable alone.
+  const asked = { ...world, named: process.env.GH_REPO };
   let begun = false;
   let result;
   try {
     result = withLock(world, () => {
       begun = true;
-      return carryOut({ world: { ...world, named: process.env.GH_REPO }, args, readInput, call, read: () => readState(world), save: (state) => writeState(world, state), note });
+      return carryOut({ world: asked, args, readInput, call, read: () => readState(world), save: (state) => writeState(world, state), note });
     });
   } catch (error) {
     // The lock was never free.
     if (!begun) {
-      note({ ...tried(world, args, placeReader(readInput)), call, failed: error.code ?? error.name });
+      note({ ...tried(asked, args, placeReader(readInput)), call, failed: error.code ?? error.name });
     }
     result = broke(error);
   }

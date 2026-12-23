@@ -66,7 +66,7 @@ const LOCK_WAIT_MS = 30_000;
 // only written down: the calls after it wait, and tell that they failed.
 export function withLock(world, work) {
   const lock = join(world.record, "lock");
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const deadline = Date.now() + (world.lock_wait_ms ?? LOCK_WAIT_MS);
   for (;;) {
     try {
       mkdirSync(lock);
