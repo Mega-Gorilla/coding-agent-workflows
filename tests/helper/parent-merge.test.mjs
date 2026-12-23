@@ -9,8 +9,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
-import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { BASE, BASE2, HEAD, NEWER, WF2, cleanup, consistency, finalReport, review, revisionRequest, snapshot, userRequest } from "./fixtures.mjs";
+import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
+import { BASE, BASE2, HEAD, NEWER, WF2, cleanup, consistency, finalReport, marker, review, revisionRequest, snapshot, userRequest } from "./fixtures.mjs";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const skill = read("skills/dev-cycle/SKILL.md");
@@ -96,7 +96,7 @@ test("the starting session checks, shows, and asks in this order, and changes no
   // What would send the work back again and again for nothing.
   has(steps, ["A post in `later_feedback` that is older than the material", "Read each one that came after the material.", "takes you to step 7, unless it is settled", "A post that is settled, though it came after the material: a later trusted comment, which ends with an `Implementer` line, answers it or says what was done about it, and the material still gives everything that the decision rests on.", "The same post never sends the work back twice.", "A check that is still running: ask, and say so, and wait for its end before the merge."]);
   has(line(steps, "4. "), ["what stands under 概要 and under 確認点 as it stands there", "the full `head_sha` and `base_sha`", "Rewrite none of it, shorten none of it, and fill in nothing."]);
-  has(steps, ["Ask about one pull request at a time, and name it in the question.", "An answer that does not tell which pull request it means, while more than one question is open, approves nothing: ask which one."]);
+  has(steps, ["Ask about one pull request at a time, and name it in the question.", "An answer that does not tell which question it means, while more than one is open, approves nothing: ask which one. That holds for the merge of another pull request, and for a request that waits next to this question"]);
   has(line(steps, "5. "), ["Do steps 2 and 3 again, and then what Approval and the merge in the Skill says", "from the records on GitHub", "Delete a private page only with the user's confirmation."]);
   has(line(steps, "6. "), ["Do step 2 again: while the dedicated session works or a review runs, post nothing", "ask in one question for the change and for each write to an Issue that it needs", "Post the record once, with what the user answered, also when a consent was refused or left open", "Hold it back for no missing consent, and post no request of your own: the dedicated session posts the request for what is missing", "The record names the `head_sha` that the user saw, also when the HEAD moved since", "go on only when `final_reports.basis.revision_event` names your comment", "post again only when `status` names no request that it did not name before"]);
   has(line(steps, "7. "), ["Merge nothing.", "ask for no new `/dev-cycle`", "An approval given before is over", "also for the same SHA"]);
@@ -376,7 +376,7 @@ test("a change request for another head, or one that was overtaken, is not carri
   assert.notDeepEqual(reviewed.state_reasons, ["user_revision_requested"]);
   // One text for every way into the change, also in a run in one session.
   const changes = section(skill, "Changes the user asks for");
-  has(line(changes, "2. See first whether the change is there already, on the branch or in the Issue,"), [
+  has(line(changes, "2. See first whether the change is there already, on the branch or in an Issue,"), [
     "When the record names another HEAD than `target.head_sha`,",
     "the user saw another version: read the changes from that commit to this HEAD.",
     "do not make it twice, and post only the comment below",
@@ -422,7 +422,8 @@ test("the work goes back for the same reason twice at most, and the record is ne
   const unread = state([...shown, revisionRequest()]);
   // What the starting session sees then: no material, and an open request.
   assert.deepEqual([unread.state, unread.next, unread.final_reports.current, answers(unread, "issue_comment:104")], ["waiting_fix", "followup", [], []]);
-  has(line(section(dedicated, "The final confirmation in the starting session"), "- When the dedicated session ends its turn, begin with step 1 again."), [
+  has(line(section(dedicated, "The final confirmation in the starting session"), "- When the dedicated session ends its turn and waits for the user in its own chat,"), [
+    "as for a head that someone else moved, a project chat, or the next row at the step-by-step pace, send nothing: say for what, and link that chat. Otherwise begin with step 1 again.",
     "Send the work back for the same reason at most twice",
     "as when that session ended before it read the message, or found nothing to do",
     "or you cannot tell how often you did, stop, and show the user what is there",
@@ -495,7 +496,7 @@ test("after a merge that nobody followed up, a new run finds what is missing, an
     "do what the user said yes to, each once, in the order above",
     "who approved it, and in which chat, cannot be seen here",
   ]);
-  has(section(skill, "Authorization"), ["- after a merge whose follow-up a run did not finish, once the user says in this conversation that you do the rest", "It never covers a merge."]);
+  has(section(skill, "Authorization"), ["- after a merge whose follow-up a run did not finish, also one found from the Issue that is the target, once the user says in this conversation that you do the rest", "It never covers a merge."]);
   has(section(dedicated, "The final confirmation in the starting session"), ["When the first one had merged already, the new one does only what is missing of what follows the merge"]);
 });
 
@@ -509,6 +510,51 @@ function mergedWith(result, bodies, before) {
   const fits = candidates.filter((report) => Object.entries({ ...basis, base_sha: before }).every(([field, value]) => report[field] === value));
   return candidates.length === 0 ? "stop" : fits.length === 1 ? fits[0].id : candidates.map(({ id }) => id);
 }
+
+// What `status` says about Issue 45, with pull request 7 linked to it.
+function ofIssue(prState, { scope = "partial", body_edited = false, state = "open" } = {}) {
+  const { events, permissions, edit_source } = snapshot();
+  const url = "https://github.com/example/project/pull/7";
+  const pull = { url, state: prState, draft: false, head_ref: "feature", is_cross_repository: false, author: "maintainer", author_type: "User", body: marker("issue-link", { issue: 45, scope }), body_edited };
+  return computeIssueStatus({ repository: "example/project", number: 45, issue: { url: "https://github.com/example/project/issues/45", state, state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [{ number: 7, url, state: prState, pull }], mentions_truncated: false, permissions, edit_source });
+}
+
+test("a merge that was not followed up is found from its Issue as well, and needs no project chat", () => {
+  for (const [result, next] of [[ofIssue("merged"), "start"], [ofIssue("merged", { scope: "full" }), "start"], [ofIssue("merged", { scope: "full", state: "closed" }), "none"]]) {
+    // Only the list of the merged ones leads there: `current` names none.
+    assert.deepEqual([result.next, result.pull_requests.current, result.pull_requests.linked.map(({ number, state: is }) => [number, is])], [next, null, [[7, "merged"]]]);
+  }
+  has(line(section(skill, "An Issue as the target"), "Look also, whatever `next` is, for a merge that was not followed up:"), ["has final confirmation material for the merge, and no merge record", "before anything else for the Issue"]);
+  has(line(skill, "**A run that ended after the merge.**"), ["and one for its Issue finds it among the merged pull requests there"]);
+  has(section(skill, "Where to run"), ["neither `check` nor `project-chat` stops anything there"]);
+  has(line(section(skill, "Start"), "3. Run `status` and `project-chat`."), ["Only a pull request whose `next` is `none` needs none"]);
+  has(line(dedicated, "- Before you post anything on the pull request or its Issue while no dedicated session runs for it"), ["What follows a merge needs neither `check` nor `project-chat`"]);
+});
+
+test("an edit of the body that this flow made does not keep a message from waking the dedicated session", () => {
+  assert.deepEqual([ofIssue("open").next, ofIssue("open").pull_requests.current], ["pull_request", 7]);
+  const edited = ofIssue("open", { body_edited: true });
+  assert.deepEqual([edited.next, edited.state_reasons, edited.pull_requests.current, edited.pull_requests.linked[0].reasons], ["user", ["untrusted_open_pull_request"], null, ["body_edited"]]);
+  assert.equal(ofIssue("open", { body_edited: true, state: "closed" }).next, "none");
+  has(line(dedicated, "**The Issue.**"), ["One thing stops no run that a message wakes: that the body of this very pull request was edited, and a comment of this flow on it says what was changed and why", "with `body_edited` as the only one of the `reasons` of this pull request", "Go on when nothing else is in the way"]);
+});
+
+test("only a clear answer approves, and a check that passed takes no new approval", () => {
+  has(section(dedicated, "The final confirmation in the starting session"), ["- An answer that does not tell which question it means, while more than one is open, approves nothing: ask which one.", "a request that waits next to this question, such as an optional check", "When someone else moved the head, say as well that this session may first ask in its own chat what becomes of its worktree"]);
+  has(section(skill, "Approval and the merge"), ["A check that the material gives as running, and that has passed since, is no such fact."]);
+});
+
+test("a pull request that was merged or closed elsewhere sends nothing back, and gets no record", () => {
+  // The user merged on GitHub after the question, or another session did.
+  for (const [prState, base_sha] of [["merged", BASE2], ["merged", BASE], ["closed", BASE]]) {
+    const over = state(shown, { ...pr({ state: prState }), base_sha });
+    assert.deepEqual([over.next, ready(over)], ["none", false], prState);
+  }
+  const steps = section(dedicated, "The final confirmation in the starting session");
+  has(line(steps, "3. "), ["When its `next` is `none`, the pull request was merged or closed meanwhile", "ask for no approval, and send nothing", "for a merged one, go on with A run that ended after the merge, in the Skill"]);
+  has(line(steps, "6. "), ["when its `next` is `none`, post nothing either, and go by step 3"]);
+  has(line(section(skill, "Approval and the merge"), "- When the merge fails, or its answer never reached you,"), ["read the state of the pull request on GitHub first: when the approved SHA is merged all the same, go on with what follows the merge"]);
+});
 
 test("a run after the merge finds the material for the merge that was made, and never takes the newest one for it", () => {
   const find = (comments, before = BASE, extra = {}) => mergedWith(state(comments, { ...pr({ state: "merged", ...extra }), base_sha: BASE2 }), texts(comments), before);
