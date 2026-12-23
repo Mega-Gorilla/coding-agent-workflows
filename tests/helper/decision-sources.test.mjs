@@ -149,6 +149,21 @@ for (const where of ["pr", "linked pr", "issue"]) {
     });
   }
 
+  test(`F250 a corrected request still needs a decision after a legacy reply (${where})`, async (t) => {
+    const { h, side, answer } = await decisions(t, where);
+    answer("decision", "Yes");
+    const fields = { workflow_id: "none", items: "F2", head_sha: side === h ? HEAD : side.read().target.issue_version };
+    const fixed = { ...fields, request_id: WF2 };
+    side.add(userRequest("waiting", fields));
+    const old = side.add(userRequest("declined", fields));
+    side.add(userRequest("waiting", fixed));
+    answer("operation", "Done", fixed);
+    assert.equal((await h.read()).next, "user");
+    assert.ok((await side.read()).diagnostics.some((d) => d.event === old.id && d.problem === "legacy_user_result"));
+    answer("decision", "Confirmed", fixed);
+    assert.equal((await h.read()).next, "review");
+  });
+
   test(`F51 a withdrawal releases only its own refusal (${where})`, async (t) => {
     const { h, side, answer } = await decisions(t, where);
     answer("decision", "No", { state: "declined" });

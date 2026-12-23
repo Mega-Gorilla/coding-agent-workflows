@@ -237,6 +237,23 @@ for (const where of ["pr", "linked pr", "issue"]) {
     assert.equal((await world.read()).next, "review");
   });
 
+  test(`F251 explicit answers can settle a refusal using another request's measurements (${where})`, async (t) => {
+    const { world, ask, reply, end, status } = await checksOn(t, where, "yes");
+    ask(REQ);
+    end("declined");
+    ask(WF2);
+    const source = reply(WF2, both);
+    assert.equal((await world.read()).next, "user");
+    reply(REQ, v1);
+    assert.equal((await world.read()).next, "user");
+    reply(REQ, v2);
+    const done = await world.read();
+    assert.equal(done.next, "review");
+    assert.deepEqual(sources(status(done), REQ), [source.id, source.id]);
+    reply(REQ, both);
+    assert.equal((await world.read()).request.review_basis, done.request.review_basis);
+  });
+
   test(`F124 an operation cannot replace a lost verification withdrawal on a v1 request (${where})`, async (t) => {
     const world = await history(t, where !== "pr");
     const side = where === "issue" ? world.issue : world;

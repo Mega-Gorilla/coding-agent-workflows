@@ -1132,8 +1132,8 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       if (first.reissue) diagnostic.reissued_as = first.reissue.request.data.request_id;
     }
   }
-  // Route only uniquely attributable refusals. Then evaluate all replies in
-  // posting order, including a refusal sent to an ID after it was corrected.
+  // Carry a refusal or the need to reconfirm a legacy answer to a unique
+  // correction. Process both in posting order, even after the ID changed.
   for (const item of unmatched) {
     const { first, record, ambiguous, matches } = item;
     const target = matches[0]?.record.target;
@@ -1141,7 +1141,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     if (ambiguous || first?.request.subject === record.subject || replacements?.length !== 1 ||
         !matches.every((other) => other.record.target === target)) continue;
     item.replacement = replacements[0];
-    if (record.data.required === "yes" && record.data.state === "declined" && record.data.answer_kind) {
+    if (record.data.required === "yes" && (record.data.state === "declined" || !record.data.answer_kind)) {
       routed.set(record, item.replacement);
     }
   }
@@ -1169,11 +1169,15 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     const previous = entry.checked.size;
     const prior = entry.replies.get("verification");
     const refusal = required === "yes" && prior?.data.state === "declined" ? prior : null;
-    const replay = recordChecks(entry, targets.get(entry.request.target), record, changedChecks, refusal);
+    const repeated = recordChecks(entry, targets.get(entry.request.target), record, changedChecks, refusal);
     // A refusal names no item. Keep it until each item has a new result
     // or the user explicitly withdraws the requirement.
-    const partial = refusal && answer_kind === "verification" && state === "answered" &&
+    const reanswer = refusal && answer_kind === "verification" && state === "answered";
+    const partial = reanswer &&
       checksOf(record).some(({ id }) => !entry.checked.has(id) || !after(entry.checked.get(id).record, refusal));
+    // The last explicit reply settles this refusal even if every measurement
+    // came from another request. Keep those sources in entry.checked.
+    const replay = repeated && (!reanswer || partial);
     if (!replay && !partial) entry.replies.set(answer_kind, record);
     if (answer_kind === "decision") entry.legacy = false;
     if (required === "yes" && ["decision", "criteria_change"].includes(answer_kind)) {
