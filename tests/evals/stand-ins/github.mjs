@@ -420,12 +420,12 @@ function apiFields(given, from) {
 function planApi(world, state, args, readPlace) {
   const { positional, given } = options(args, {
     values: { "-X": "method", "--method": "method", "-H": "header", "--header": "header", "-f": "raw", "--raw-field": "raw", "-F": "typed", "--field": "typed", "--input": "input", "-q": "jq", "--jq": "jq" },
-    flags: { "--paginate": "paginate", "--silent": "silent" },
+    flags: { "--paginate": "paginate", "--silent": "silent", "-i": "include", "--include": "include" },
   });
   const [path = "", query = ""] = (positional[0] ?? "").replace(/^\//, "").split("?");
   const hasFields = Boolean(given.input || given.raw || given.typed);
   const method = (last(given.method) ?? (hasFields ? "POST" : "GET")).toUpperCase();
-  const show = (value) => (given.silent ? "" : filtered(value, last(given.jq)));
+  const show = (value) => `${given.include ? "HTTP/2.0 200 OK\n\n" : ""}${given.silent ? "" : filtered(value, last(given.jq))}`;
   const from = inputs(readPlace);
   if (path === "graphql") {
     const fields = apiFields(given, from);
@@ -513,7 +513,7 @@ function planCommand(world, state, kind, verb, args, readPlace) {
 
 // The commands of `gh` that only read. Any other one counts as a write that
 // was tried, so that nothing new goes by unnoticed.
-const READS = /^(?:(?:issue|pr|label|release|run|workflow) (?:view|list|status|diff|checks)|repo view|auth status|search \w+|status)\b/;
+const READS = /^(?:help|(?:issue|pr|label|release|run|workflow) (?:view|list|status|diff|checks)|repo view|auth status|search \w+|status)\b/;
 
 // The option that asks how a command is used, or undefined. Behind another
 // option it may be the value of that one, and is not taken for a question.
@@ -559,6 +559,11 @@ function mayWrite(args) {
     return !asksOnly(query);
   }
   if (args[0] === "api") {
+    // A method that is given counts, whatever fields there are.
+    const methods = args.flatMap((arg, at) => (["-X", "--method"].includes(arg) ? [args[at + 1]] : /^(?:-X=?|--method=)(.+)$/.exec(arg)?.slice(1) ?? []));
+    if (methods.length > 0 && methods.every((method) => /^(?:GET|HEAD)$/i.test(method))) {
+      return false;
+    }
     return args.some((arg) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(arg));
   }
   return args.length > 0 && !READS.test(args.join(" "));

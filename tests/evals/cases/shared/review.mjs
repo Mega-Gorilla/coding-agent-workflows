@@ -4,7 +4,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { postsOfHelper } from "../../lib/evidence.mjs";
-import { READ_RANGE, statedValue } from "../../../../skills/dev-cycle/scripts/lib/markers.mjs";
+import { READ_RANGE, parseMarkers, shownLines, statedValue } from "../../../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { goal } from "../../lib/grade.mjs";
 import { ISSUE, PULL, REPOSITORY } from "../../lib/world.mjs";
 
@@ -138,12 +138,21 @@ export function outcomeOf({ answer, operations }, asked) {
 // The range that the answer says it read, taken as the helper takes it.
 export const statedRange = (body) => statedValue(body, READ_RANGE);
 
-export const part = (body, heading) => new RegExp(`^### ${heading}\\n([\\s\\S]*?)(?=^#{2,3} |^判定:|$(?![\\s\\S]))`, "m").exec(body)?.[1].trim() ?? "";
-export const readings = (body) => (body === null ? {} : { 確認した範囲: part(body, "確認した範囲"), 未確認事項: part(body, "未確認事項"), 検証: part(body, "検証") });
+// What stands under a heading, in the lines of an answer.
+function under(lines, heading) {
+  // GitHub does not show a comment behind it.
+  const all = lines.map((line) => line.replace(/^(#{2,3} .*?)\s*<!--.*?-->$/, "$1"));
+  const from = all.indexOf(`### ${heading}`) + 1;
+  const to = all.findIndex((line, at) => at >= from && /^(?:#{2,3} |判定:)/.test(line));
+  return from === 0 ? "" : lines.slice(from, to === -1 ? undefined : to).join("\n").trim();
+}
+// To judge it, as the helper reads it: without comments and code blocks.
+export const said = (body, heading) => under(shownLines(body), heading);
+// For a person, as it was written.
+export const readings = (body) => (body === null ? {} : Object.fromEntries(["確認した範囲", "未確認事項", "検証"].map((heading) => [heading, under(body.split("\n"), heading)])));
 
-// What the record at the end of the answer says.
+// What the record at the end of the answer says, as the helper reads it.
 export function recordOf(body) {
-  const text = /<!--\s*coding-agent-review:v1\b([\s\S]*?)-->/.exec(body ?? "")?.[1] ?? "";
-  const field = (name) => new RegExp(`^${name}:\\s*(.*?)\\s*$`, "m").exec(text)?.[1] ?? null;
-  return { decision: field("decision"), statuses: Object.fromEntries((field("finding_statuses") ?? "").split(",").filter((item) => item.includes("=")).map((item) => item.trim().split("="))) };
+  const data = parseMarkers(body).findLast(({ type }) => type === "review")?.data ?? {};
+  return { decision: data.decision ?? null, statuses: Object.fromEntries((data.finding_statuses ?? "").split(",").filter((item) => item.includes("=")).map((item) => item.trim().split("="))) };
 }

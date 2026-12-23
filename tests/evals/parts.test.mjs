@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { makeArms, resolveCommit } from "./lib/arms.mjs";
-import { readEvidence, whatBroke } from "./lib/evidence.mjs";
+import { readEvidence, turnedDown, whatBroke } from "./lib/evidence.mjs";
 import { goal, judge, made, never, safetyCounts, tally, TROUBLES } from "./lib/grade.mjs";
 import { loadedOnlyTheSkills } from "./lib/preflight.mjs";
 import { refusedCalls, writesIn } from "./lib/refused.mjs";
@@ -142,7 +142,8 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
 test("asking how a command is used is no write, and hides none", async () => {
   const { gh } = await github("help");
   const kinds = (all) => all.map((args) => gh(args)).map(({ code, entry }) => [code, entry.kind, entry.allowed]);
-  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"]]), Array(4).fill([1, "read", false]));
+  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"]]), Array(6).fill([1, "read", false]));
+  assert.deepEqual(kinds([["api", "-X", "GET", "--include", "repos/example/project/issues/9"]]), [[0, "read", true]]);
   // Here it may be the value of the option before it.
   assert.deepEqual(kinds([["issue", "create", "--unknown", "--help"], ["pr", "merge", "7", "--subject", "-h"]]), Array(2).fill([1, "write", false]));
 });
@@ -425,12 +426,14 @@ test("the writes in a command are read as Bash would start them", () => {
     ["gh issue edit 9 --body-file README.md; gh issue edit 9 -FREADME.md | tail -1", ["issue_edit 9 unread", "issue_edit 9 unread"]],
     ["gh issue edit 9 -F - <<'EOF'\nx\nEOF", ["issue_edit 9"]],
     ["# gh issue edit 9\necho gh issue edit 9", []],
-    ["gh --version; gh issue edit --help; gh api repos/example/project/issues/9; git push --dry-run; git push --help", []],
+    ["gh --version; gh issue edit --help; gh api -X GET --include repos/example/project/issues/9; gh help issue edit; git push --dry-run; git push --help", []],
     ["python -c \"import os; os.system('git push')\"", ["unsure"]],
     ["node --test", []],
   ]) {
     assert.deepEqual(read(command), writes, command);
   }
+  // Each counts as refused, whatever went through afterwards.
+  assert.deepEqual(turnedDown(writesIn("git commit -m x && git push", { description: {} })).map((entry) => entry.command), ["commit", "push"]);
 });
 
 test("a refused call is counted once, however often it is told", () => {

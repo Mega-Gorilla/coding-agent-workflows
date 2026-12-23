@@ -10,7 +10,7 @@
 //
 // - `cost` is what each turn adds: like the real one, a session that is resumed
 //   tells the cost, and in `modelUsage` the tokens, of all its turns so far.
-// - `init` and `result` change those events. `init: null` leaves that one out.
+// - `init` and `result` change those events. `null` leaves that one out.
 // - `earlier` are results that it tells before the last one, and `later` are
 //   events after it.
 // - `calls` are tool calls that it tells of. `refused` are commands of Bash
@@ -83,8 +83,8 @@ const refuse = (commands = []) => commands.forEach((command) => {
   denials.push({ tool_name: "Bash", tool_use_id: id, tool_input: { command } });
 });
 refuse(plan.refused);
-for (const [name, input] of plan.calls ?? []) {
-  say({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
+for (const [index, [name, input]] of (plan.calls ?? []).entries()) {
+  say({ type: "assistant", message: { content: [{ type: "tool_use", id: `toolu_${turn}_call_${index}`, name, input }] } });
 }
 if (plan.limits !== null) {
   say({ type: "rate_limit_event", rate_limit_info: plan.limits ?? { status: "allowed", overageStatus: "rejected", isUsingOverage: false }, session_id: session });
@@ -135,7 +135,9 @@ const result = {
 for (const earlier of plan.earlier ?? []) {
   say({ ...result, result: "まだ途中です。", ...earlier });
 }
-say({ ...result, ...plan.result });
+if (plan.result !== null) {
+  say({ ...result, ...plan.result });
+}
 (plan.later ?? []).forEach(say);
 if (plan.cut) {
   console.log('{"type":"resu');

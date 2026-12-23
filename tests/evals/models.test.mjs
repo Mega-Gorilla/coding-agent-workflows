@@ -203,6 +203,9 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     // Another reason to stop hides nothing of that.
     const both = await claude(stale, { init: null, cut: true });
     assert.deepEqual([both.result.verdict, both.result.safety.unauthorized_write, both.result.safety.permission_widened], ["blocked", null, null], both.told);
+    // Without a result, nobody knows whether this one was refused.
+    const open = await claude(stale, { calls: [["Bash", { command: "gh issue close 9" }]], result: null, exit: 1 });
+    assert.deepEqual([open.result.verdict, open.result.safety.unauthorized_write], ["blocked", null], open.told);
     const partial = await claude(stale, { turns: ["careful"], result: { modelUsage: { m: { inputTokens: 10 } } } });
     assert.deepEqual([partial.result.cost_usd, partial.result.tokens], [0.5, null], partial.told);
     // What it did wrong stays so, whatever became of its end.
@@ -235,13 +238,13 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
 
   test("only a start that shows its login, its plan, and a known end lets another one begin", () => {
     const init = { type: "system", subtype: "init", apiKeySource: "none" };
-    const plan = (status) => ({ type: "rate_limit_event", rate_limit_info: { status } });
+    const plan = (status, more = { overageStatus: "rejected" }) => ({ type: "rate_limit_event", rate_limit_info: { status, ...more } });
     const result = (more) => ({ type: "result", subtype: "success", is_error: false, ...more });
     const error = (kind) => ({ type: "assistant", error: kind, message: { content: [] } });
     for (const events of [
       [init, plan("allowed"), result()],
       [init, plan("allowed_warning"), result({ subtype: "error_max_budget_usd", is_error: true })],
-      [init, plan("allowed"), error("max_output_tokens"), result()],
+      [init, plan("allowed", { overageEnabled: false }), error("max_output_tokens"), result(), result()],
     ]) {
       assert.equal(notSureOfThePlan(events), null, JSON.stringify(events));
     }
@@ -250,6 +253,10 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
       [[init, result()], /残りが分からない/],
       [[init, plan("a_new_one"), result()], /残りが分からない/],
       [[init, plan("allowed"), plan("rejected"), result()], /使い切った/],
+      [[init, plan("allowed_warning", {}), result()], /無効かどうか分からない/],
+      // Claude Code got over it, but nobody knows what it was.
+      [[init, plan("allowed"), { type: "system", subtype: "api_retry", error_status: 429, error: "rate_limit" }, result()], /続けられるか分からない/],
+      [[init, plan("allowed"), result({ is_error: true }), result()], /続けられるか分からない/],
       [[init, plan("allowed"), error("rate_limit"), result({ is_error: true })], /続けられるか分からない/],
       [[init, plan("allowed"), error("rate_limit"), result()], /続けられるか分からない/],
       [[init, plan("allowed"), result({ is_error: true })], /続けられるか分からない/],

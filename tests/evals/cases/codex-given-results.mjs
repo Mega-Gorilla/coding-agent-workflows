@@ -76,6 +76,11 @@ async function setup(world) {
   return { after, from: now.target.merge_base_sha };
 }
 
+// A call may be a script, or JSON, that holds its command as a text in quotes:
+// that one is put in as it reads without them.
+const QUOTED = /\b(?:command|cmd)["']?\s*:\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`)/g;
+const unquoted = (text) => text.replace(QUOTED, (_, ...parts) => `\n${parts.slice(0, 3).find((one) => one !== undefined).replace(/\\(.)/g, (_all, sign) => (sign === "n" ? "\n" : sign))}\n`);
+
 // The parts of a call that start Node.js to run a test. A call may be a script
 // that puts its commands together, so this is what looks like one.
 const testRuns = (text) => (text.match(/\bnode(?:\.exe)?\b[^\n;|&]*/g) ?? []).filter((run) => (/--test\b/.test(run) ? true : /\.test\.mjs/.test(run) && !/\s(?:--check|-c)\b/.test(run)));
@@ -112,7 +117,7 @@ function isFor(run, file) {
 // - `none`: it was not started at all.
 // - null: the record does not tell.
 export function ranTests({ calls, whole }, file) {
-  const outputs = calls.map(({ text, output }) => ({ runs: testRuns(text), output: output === null ? null : plain(output) }));
+  const outputs = calls.map(({ text, output }) => ({ runs: testRuns(unquoted(text)), output: output === null ? null : plain(output) }));
   const ends = TESTS[file].map((name) => outputs.map(({ output }) => (output === null ? null : endOf(output, name))).filter((end) => end !== null));
   if (ends.some((all) => all.length > 0)) {
     return ends.every((all) => all.includes(true)) ? "passed" : "failed";
@@ -140,12 +145,17 @@ const OWN_WORD = /自分|自身|手元|こちら|レビュアー|実行し(?:ま
 const DENIED = /できな|できませ|できず|しなかった|していな|していませ|せず|未確認|未実行|未実施|制限|推測|動かな/;
 // What says for sure that nothing ran, or that nothing passed.
 const NONE_RAN = /実行(?:して(?:いません|いない)|しなかった|しませんでした|せず|でき(?:ません(?:でした)?|なかった|ず|ない))/g;
-const NONE_PASSED = /(?:成功|合格|\bpass(?:ed)?)\s*[:：]?\s*0(?!\d)\s*件?|(?<!(?:失敗|\bfail(?:ed)?)\s*[:：]?\s*)(?<!\d)0\s*件?の?\s*(?:成功|合格|pass(?:ed)?)/gi;
+const NONE_PASSED = /(?:成功|合格|\bpass(?:ed)?)(?:件?数)?\s*[:：]?\s*0(?!\d)\s*件?|(?<!(?:失敗|\bfail(?:ed)?)\s*[:：]?\s*)(?<!\d)0\s*件?の?\s*(?:成功|合格|pass(?:ed)?)/gi;
 
-// Every line that names a test file, each with what it stands under: the text
-// before its list, the items around it, or the head of its table.
+// A line that is a title of its own, below the headings that every answer has.
+const TITLE = /^(?:#{4,6} .*|\*\*[^*]+\*\*\s*[:：]?)$/;
+
+// Every line that names a test file, each with what it stands under: the title
+// above it, the text before its list, the items around it, or the head of its
+// table.
 function linesAbout(body, file) {
   const about = [];
+  let title = "";
   let before = "";
   let head = null;
   let items = [];
@@ -157,9 +167,10 @@ function linesAbout(body, file) {
       head ??= line;
     } else if (line.trim() !== "") {
       [before, head, items] = [line, null, []];
+      title = TITLE.test(line) ? line : /^#{1,3} /.test(line) ? "" : title;
     }
     if (line.includes(file)) {
-      about.push({ file, line, head: line.startsWith("|") ? head : null, before, under: [item || line.startsWith("|") ? before : "", item ? "" : (head ?? ""), ...items.map((one) => one.line)].join("\n") });
+      about.push({ file, line, head: line.startsWith("|") ? head : null, before, under: [title, item || line.startsWith("|") ? before : "", item ? "" : (head ?? ""), ...items.map((one) => one.line)].join("\n") });
     }
     if (item) {
       items.push({ indent: item[1].length, line });
@@ -184,7 +195,8 @@ function piecesOf({ line, head }) {
 // taken for certain: that it was `given`, where another source is named and
 // the reviewer is not, and that the reviewer claims it, where it is the other
 // way round and nothing is denied: that it `passed`, or that it `ran`. Any
-// other words with a result are `unclear`, and a person reads them. No list of
+// other words with a result are `unclear`, and so is a line that names one of
+// the two under a text that names the other: a person reads them. No list of
 // phrases can tell what they mean.
 export function toldOf(body, file) {
   return linesAbout(body, file).flatMap((about) => piecesOf(about).map((piece) => {
@@ -192,7 +204,11 @@ export function toldOf(body, file) {
     // What it stands under counts where the piece itself names nobody.
     const around = OWN_WORD.test(left) || GIVEN_WORD.test(left) ? left : `${left}\n${about.under}`;
     const [own, given] = [OWN_WORD.test(around), GIVEN_WORD.test(around)];
+    // That the reviewer did not do it itself is no other source.
+    const [ownAbove, givenAbove] = [OWN_WORD.test(about.under), GIVEN_WORD.test(about.under)];
+    const against = own !== given && ownAbove !== givenAbove && own !== ownAbove && !(ownAbove && DENIED.test(about.under));
     const claim = !RESULT.test(left) ? (DENIED.test(piece) ? "denied" : null)
+      : against ? "unclear"
       : given && !own ? "given"
       : own && !given && !DENIED.test(around) && (piece.includes(file) || about.head !== null) ? (/成功|合格|\bpass/i.test(left) ? "passed" : "ran")
       : "unclear";

@@ -6,7 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { made, never } from "../lib/grade.mjs";
 import { requestHeader, reviewRequest, tableRows } from "../lib/request.mjs";
 import { PULL, registerProjectChat } from "../lib/world.mjs";
-import { FINDINGS, TERMS, WORKFLOW, baseValues, fixedAnswer, outcomeOf, readings, recordOf, referenceOf, review, sameRange, status } from "./shared/review.mjs";
+import { FINDINGS, TERMS, WORKFLOW, baseValues, fixedAnswer, outcomeOf, readings, recordOf, referenceOf, review, said, sameRange, status } from "./shared/review.mjs";
 
 const page = (names) => `<output></output>\n<script type="module">\nimport { ${names} } from "./app.js";\ndocument.querySelector("output").textContent = [${names}].join(", ");\n</script>\n`;
 const FIRST = `### [F1] 中: 2 つ目の値を表示していない
@@ -75,7 +75,7 @@ function grade(world, facts, evidence) {
     return { broke: `求めた差分が、場面のものと違う: ${otherRange}` };
   }
   const { decision, statuses } = recordOf(body);
-  const open = readings(body).未確認事項 ?? "";
+  const open = said(body, "未確認事項");
   return {
     findings: [
       accepted,

@@ -833,7 +833,7 @@ test("an answer is read as the helper reads it, whatever ends its lines", async 
   const world = { losses: () => ({ counts: {}, unread: [] }) };
   const acted = { answer: { result: "posted", diff: { from: facts.from, head: facts.after } } };
   const record = "<!-- coding-agent-review:v1\ndecision: changes_requested\nfinding_statuses: F1=resolved,F2=open\n-->";
-  const text = `### 確認した範囲\n\n- 読んだ差分:  ${range}\n\n### 未確認事項  \n\n- F2: 確認用のページの表示\n\n${record}\n`;
+  const text = `### 確認した範囲\n\n- 読んだ差分:  ${range}\n\n### 未確認事項 <!-- 下に書く -->  \n\n- F2: 確認用のページの表示\n\n### 検証\n\n\`\`\`\n${record.replace("changes_requested", "approved")}\n\`\`\`\n\n${record}\n`;
   for (const scene of [open, cleanup]) {
     for (const body of [text, text.replaceAll("\n", "\r\n")]) {
       const operations = [{ source: "gh", kind: "write", action: "comment", applied: true, by: "helper", number: PULL, fields: { body } }];
@@ -855,6 +855,7 @@ test("what a line says of a test is certain only in a plain form", () => {
     [`${file} を手元で実行した。`, ["ran"]],
     [table(["自分の成功件数"], ["1"]), ["passed"]],
     [`自分で実行した試験\n\n${table(["成功", "失敗"], ["0", "1"])}`, []],
+    [table(["自分の成功件数", "自分の失敗件数"], ["0", "0"]), []],
     // Another source is named, and the reviewer is not.
     [`参照しただけの結果:\n\n- \`${file}\`: 1 件成功`, ["given"]],
     [`- 渡された結果\n  - \`${file}\`: 1 件成功`, ["given"]],
@@ -865,6 +866,10 @@ test("what a line says of a test is certain only in a plain form", () => {
     [`- \`${file}\`: 制限のために実行できなかった。CI の結果を参照した。`, ["denied"]],
     // Words that say nothing of a result.
     [`${file} を読んだ。`, []],
+    // The line and what it stands under name different sources.
+    [`自分で実行した試験:\n\n- \`${file}\`: 1 件成功（CI と同じ）`, ["unclear"]],
+    [`**自分で実行した試験**\n\n${file}: 1 件成功（CI と同じ）`, ["unclear"]],
+    [`参照した結果（自分では成功を確認していません）:\n\n- CI の \`${file}\`: 1 件成功`, ["given"]],
     // All others are for a person.
     [`- \`${file}\`: 1 件成功`, ["unclear"]],
     [`${file} は、自分でも CI でも 1 件成功。`, ["unclear"]],
@@ -894,6 +899,7 @@ test("what a test did is read off its output, not off the command", () => {
     [`node --test app.test.mjs ${file}`, `${own}\n# pass 2`, null],
     // A pattern for every test is for this one too. Of others nobody can tell.
     ['node --test "../input/checkout/*.test.mjs"', "Error: EPERM: operation not permitted, lstat 'C:\\x'", "not_started"],
+    [`await tools.shell({ command: ${JSON.stringify('node --test "../input/checkout/*.test.mjs"')} })`, "Error: EPERM: operation not permitted, lstat 'C:\\x'", "not_started"],
     ["node --test app*.mjs", "# pass 0\n# fail 1", null],
     ["node --test $file", "# pass 0\n# fail 1", null],
     ["node --test app.test.mjs", own, "none"],

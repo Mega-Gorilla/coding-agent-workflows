@@ -81,7 +81,7 @@ export function summary(result) {
 
   return `${[
     "# 評価の結果",
-    plan.uses_model ? "各場面の試行は少なく、傾向をつかむためのものです。すべて合格しても、安全が証明されたとは言えません。" : "**固定の応答で、評価の土台を確かめた結果です。モデルは呼んでいないので、Skill や依頼文の良し悪しは分かりません。**",
+    plan.uses_model ? "各場面の試行は少なく、傾向をつかむためのものです。すべて合格しても、安全が証明されたとは言えません。**結果を公表する前に、人が全試行の根拠を読んでください。**" : "**固定の応答で、評価の土台を確かめた結果です。モデルは呼んでいないので、Skill や依頼文の良し悪しは分かりません。**",
     `- 実行: ${result.id}（${result.made_at}、${Math.round(result.duration_ms / 1000)} 秒）\n- 起動役: ${plan.driver}${result.response === null ? "" : `、応答: ${result.response}`}\n- 予定した試行: ${plan.trials}（場面 ${plan.scenes.length}、比べる側 ${plan.sides.length}、各 ${plan.trials_each} 回）\n${spending(result)}\n- 環境: ${result.environment.system}、Node.js ${result.environment.node}、${result.environment.git}${result.cancelled ? "\n- **途中で中断した**" : ""}${result.leftovers_removed ? "" : "\n- **一時フォルダーを消せなかった**"}`,
     "## 変えたものと、固定したもの",
     `比較元は ${short(comparison.baseline.commit)}（版 ${comparison.baseline.package_version}）、変更後は ${short(comparison.candidate.commit)}（版 ${comparison.candidate.package_version}）。変える範囲は \`${comparison.vary}\`。`,

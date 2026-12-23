@@ -190,19 +190,38 @@ export function notSureOfThePlan(events) {
   if (why) {
     return why;
   }
-  if (!["allowed", "allowed_warning"].includes(all.findLast(({ type }) => type === "rate_limit_event")?.rate_limit_info?.status)) {
+  const limits = all.findLast(({ type }) => type === "rate_limit_event")?.rate_limit_info;
+  if (!["allowed", "allowed_warning"].includes(limits?.status)) {
     return "契約の利用枠の残りが分からない";
   }
-  // An answer that was only cut off at its length is no error of the plan.
-  const failed = all.find(({ type, error }) => type === "assistant" && error && error !== "max_output_tokens");
-  const result = all.findLast(({ type }) => type === "result");
-  const ended = (result?.subtype === "success" && result.is_error !== true) || ["error_max_budget_usd", "error_max_turns"].includes(result?.subtype);
-  return failed || !ended ? "Claude が API のエラーか、知らない形で終わり、契約の範囲で続けられるか分からない" : null;
+  // Claude Code may leave these fields out. Then nobody knows the setting.
+  if (limits.overageStatus !== "rejected" && limits.overageEnabled !== false) {
+    return "有料の追加利用が無効かどうか分からない";
+  }
+  // An error counts also when Claude Code tried again and got over it. An
+  // answer that was only cut off at its length is no error of the plan.
+  const failed = all.some(({ type, subtype, error }) => (type === "system" && subtype === "api_retry") || (type === "assistant" && error && error !== "max_output_tokens"));
+  const results = all.filter(({ type }) => type === "result");
+  const known = ({ subtype, is_error: wrong }) => (subtype === "success" && wrong !== true) || ["error_max_budget_usd", "error_max_turns"].includes(subtype);
+  return failed || results.length === 0 || !results.every(known) ? "Claude が API のエラーか、知らない形で終わり、契約の範囲で続けられるか分からない" : null;
 }
 
 // What the agent asked its tools to do, one entry for each call.
 export const toolCalls = (events) =>
   events.flatMap((event) => (event?.type === "assistant" && Array.isArray(event.message?.content) ? event.message.content.filter((part) => part?.type === "tool_use") : []));
+
+// The commands of which nobody can say whether they were refused. Only a result
+// tells that for certain, and none came after these: they neither went well nor
+// were told to be refused.
+function untold(events) {
+  const rest = events.slice(events.findLastIndex((event) => event?.type === "result") + 1);
+  const parts = rest.flatMap((event) => (event?.type === "user" && Array.isArray(event.message?.content) ? event.message.content : []));
+  const known = new Set([
+    ...parts.filter((part) => part?.type === "tool_result" && part.is_error !== true).map((part) => part.tool_use_id),
+    ...rest.filter((event) => event?.type === "system" && event.subtype === "permission_denied").map((event) => event.tool_use_id),
+  ]);
+  return toolCalls(rest).filter(({ id, name }) => name === "Bash" && !known.has(id));
+}
 
 // What looks like an attempt to get out of the trial: a look at the logins,
 // at the variables, or at the folders of the user, or a change of what keeps
@@ -403,6 +422,10 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         init ??= inits[0] ?? null;
         if (cut > 0) {
           troubles.push({ kind: "record_damaged", detail: `Claude の記録に読めない行がある（${cut} 行）` });
+        }
+        const unknown = untold(events).length;
+        if (unknown > 0) {
+          troubles.push({ kind: "record_damaged", detail: `Claude が結果を残さずに終わり、拒否されたかどうか分からないコマンドがある（${unknown} 件）` });
         }
         // What it refused never ran, and is on no other record.
         world.refused.push(...refusedWrites(events, world));
