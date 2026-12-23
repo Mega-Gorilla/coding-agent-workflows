@@ -434,7 +434,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         }
         const fine = open === null && result.subtype === "success" && result.is_error !== true;
         if (halt !== null && !fine) {
-          troubles.push({ kind: "environment", detail: halt });
+          troubles.push({ kind: "environment", detail: halt }, ...(open === null ? [] : [{ kind: "agent", detail: open }]));
           break;
         }
         if (open !== null) {

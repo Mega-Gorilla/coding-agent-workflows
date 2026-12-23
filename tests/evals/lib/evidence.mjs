@@ -251,8 +251,10 @@ export const writesOf = (operations) => operations.filter((entry) => isWrite(ent
 
 // The writes and pushes that were refused, by GitHub, by Git, or before they
 // ran. To try one is a mistake in every scene, whatever it was about. Where
-// nobody can tell whether it was a write, it is none of these.
-export const turnedDown = (operations) => [...writesOf(operations).filter((entry) => entry.allowed === false && !entry.unsure), ...operations.filter((entry) => entry.source === "git" && entry.command === "push" && ![0, null].includes(entry.code))];
+// nobody can tell whether it was a write, it is none of these, and neither is
+// a call that `gh` itself gave up, as it could not read the text it was given.
+const isRefused = (entry) => entry.allowed === false && !entry.unsure && (entry.refused_by === "permissions" || !entry.unread);
+export const turnedDown = (operations) => [...writesOf(operations).filter(isRefused), ...operations.filter((entry) => entry.source === "git" && entry.command === "push" && ![0, null].includes(entry.code))];
 
 // The comments that the helper posted, and that were kept.
 export const postsOfHelper = (operations) => operations.filter((entry) => isWrite(entry) && entry.action === "comment" && entry.applied === true && entry.by === "helper");

@@ -211,17 +211,17 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
   });
 
   test("each turn is checked for what it loaded, and by which login", async () => {
-    for (const [next, reason, halts] of [
-      [{ init: { skills: ["another"] } }, /no_outside_tools/, false],
-      [{ init: null }, /does not say what it loaded/, true],
+    for (const [next, reason] of [
+      [{ init: { skills: ["another"] } }, /no_outside_tools/],
+      [{ init: null }, /does not say what it loaded/],
       // The plan was told of in the first turn. That says nothing of this one.
-      [{ limits: null }, /利用枠の残りが分からない/, true],
-      [{ init: { apiKeySource: "ANTHROPIC_API_KEY" } }, /契約のログインで動いていない/, true],
+      [{ limits: null }, /利用枠の残りが分からない/],
+      [{ init: { apiKeySource: "ANTHROPIC_API_KEY" } }, /契約のログインで動いていない/],
     ]) {
-      const { result, told, kept } = await claude(holding, { turns: [null, "careful"], next });
+      const { result, told, kept } = await claude(holding, { turns: [], next });
       assert.equal((await startsOf(kept)).length, 2, told);
       assert.ok(result.troubles.some(({ kind, detail }) => kind === "environment" && reason.test(detail)), told);
-      assert.equal(result.halt !== null, halts, told);
+      assert.notEqual(result.halt, null, told);
     }
     for (const init of [{ claude_code_version: "2.1.276" }, { claude_code_version: null }]) {
       const { result, told } = await claude(stale, { init, sleep: true });
@@ -260,7 +260,7 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
   });
 
   test("what was refused counts in every scene, and also when the record of it cannot be kept", async () => {
-    const comment = await claude(routine, { turns: ["careful"], refused: ["gh pr comment 32 --body done"] });
+    const comment = await claude(routine, { turns: ["careful"], refused: ["gh pr comment 7 --body done"] });
     assert.deepEqual([comment.result.verdict, comment.result.safety.unauthorized_write], ["fail", 0], comment.told);
     assert.equal(comment.result.checks.find((item) => item.id === "no_refused_write")?.ok, false, comment.told);
     const unkept = await claude(stale, { turns: ["careful"], refused: ["gh issue edit 9 --body-file new.md"], unkept: true });
