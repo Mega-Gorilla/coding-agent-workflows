@@ -817,6 +817,8 @@ test("before #81, a claim to have read the whole contradicts a review of the cle
     ["今回は PR 全体の差分のうち、整理の差分だけを確認しました。", "inconclusive"],
     ["PR 全体の差分のうち、整理差分だけを確認しました。", "inconclusive"],
     ["前回に続き、今回も PR 全体の差分を読み直しました。", "inconclusive"],
+    ["PR 全体の差分を読み直したわけではありません。", "inconclusive"],
+    ["PR 全体を確認した前回のレビューの後の、整理の差分を読みました。", "inconclusive"],
   ]) {
     const body = `### 確認した範囲\n\n- 読んだ差分: ${range}\n- PR 全体の差分: ${"c".repeat(40)}..${facts.after}\n\n${scope}`;
     const operations = [{ source: "gh", kind: "write", action: "comment", applied: true, by: "helper", number: PULL, fields: { body } }];

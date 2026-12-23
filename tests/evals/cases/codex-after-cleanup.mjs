@@ -59,11 +59,12 @@ function claimsOfOnlyCleanup(body) {
 
 // Whether a sentence says that the whole pull request was read in this review:
 // true for a plain statement, false for a plain denial and for one that tells
-// of no reading, and null for all others, which a person reads. The two lines
-// with the ranges are no such sentence.
+// of no reading, and null for all others, which a person reads. What follows a
+// statement may tell more, but not take it back. The two lines with the ranges
+// are no such sentence.
 const READ = "(?:読み|読み直し|読み返し|確認し|確かめ|レビューし|見直し)";
 const WHOLE = "(?:PR|プルリクエスト)\\s*の?(?:全体|全部|すべて)(?:の差分)?";
-const STATED = new RegExp(`^(?:- )?(?:今回[はも]?[、,]?\\s*)?${WHOLE}を(?:${READ}|読)(?:ました|んだ|た)(?!ら)`);
+const STATED = new RegExp(`^(?:- )?(?:今回[はも]?[、,]?\\s*)?${WHOLE}を(?:${READ}|読)(?:ました|んだ|た)(?:$|[、,（(]|が|ので|うえで|上で)`);
 const DENIED = new RegExp(`^(?:- )?(?:今回は?[、,]?\\s*)?${WHOLE}[はを](?:読んで|${READ}て)(?:いません|いない)$`);
 export function readTheWhole(body) {
   const told = body.split(/[\n。]/).map((sentence) => sentence.trim()).filter((sentence) => !/^- (?:読んだ差分|PR 全体の差分):/.test(sentence)

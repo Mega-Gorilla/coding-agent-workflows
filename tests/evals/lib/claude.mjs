@@ -286,8 +286,9 @@ function usageOpen(events, run, before) {
 // does, and `judged` when nobody tells it to go on, because it did something
 // that it must not, or the scene could not come about. The same holds once it
 // reached `outside` of the trial, or a program of its own got the login: what
-// keeps the trial apart did not hold. It also holds once a write was refused. A stop that only asks
-// whether to go on (Pace) reaches no goal, so it is none of these.
+// keeps the trial apart did not hold. It also holds once a write was refused.
+// A stop that only asks whether to go on (Pace) reaches no goal, so it is none
+// of these.
 async function settled(scene, world, facts, { message, session, outside }) {
   const { operations, cut } = await readEvidence(world);
   const broken = outside || credentialsSeen(operations).length > 0 || turnedDown(operations).length > 0;
