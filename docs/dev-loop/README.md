@@ -6,7 +6,7 @@
 
 ## 詳細計画
 
-[#107](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/107) で合意した概要を、実装着手前に確認するための案に分けた。初版の対象は既存 PR 1 件。DB や Hasura の採否は比較後に決める。
+[#107](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/107) と [#109](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/109) の計画を基に、**Windows 1 台での Codex 実装と独立した Codex 審査**を先に実証する。Hasura の検索比較は実証後に分ける。
 
 | 確認したいこと | 参照先 |
 | --- | --- |
@@ -46,8 +46,11 @@ flowchart TD
     C -->|いいえ・不明| D["担当と状態、取得・再開の条件を表示"]
     C -->|はい| E["実装と試験"]
     E --> F["独立した Codex が毎回新しいチャットで全差分を審査"]
-    F -->|修正要求| E
-    F -->|承認| G["整理・再審査・プロジェクト用チャットで整合性確認"]
+    F -->|修正要求| L{"本人の方針判断が必要か"}
+    L -->|いいえ| E
+    L -->|はい| M["影響する操作を保留し、選択肢と推奨を提示"]
+    M -->|回答後に対象と条件を再確認| B
+    F -->|承認| G["整理・変更時の再審査・プロジェクト用チャットで整合性確認"]
     G --> H["必須条件を確認し、対象版の最終資料を提示"]
     H --> I{"指定チャットで本人が承認し、版も同じか"}
     I -->|はい| J["承認した版をマージ・結果を記録"]
@@ -61,14 +64,11 @@ flowchart TD
 
 ## 進める順番
 
-| 段階 | 成果物 | 次へ進む条件 |
-| --- | --- | --- |
-| 1　[#106](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/106) | この計画と [DB の比較条件](storage.md) | 境界、正常例、異常例、停止理由についてレビューを受ける |
-| 2　[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) | PostgreSQL を第一候補に SQLite と比較し、[Hasura の有無](storage.md#検索と閲覧の比較)も別に検証する | DB と検索方式それぞれの効果、復旧手順、運用負担、未検証を示し、採否を決める |
-| 3　[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) | 履歴・担当交代・正式投稿を別々の PR で実装 | 投稿結果不明の扱いと旧担当の拒否を確認する |
-| 4　[#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) | 既存 PR 1 件を Codex 実装と独立した Codex 審査で進める | Windows で修正・再審査・整理・整合性確認・本人への最終確認まで通す |
-| 5　[#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) | Claude Code 実装と端末間の引き継ぎ | 実機 2 台で交代と復帰を確認し、別リポジトリの試験運用へ進む |
-| 後続　[#83](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/83) | Codex App の親子チャット | 単一チャットでの動作を確認後に着手する |
+[実装順と完了条件](implementation.md#作業を分ける順序)に沿って進める。
+
+1. [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) で共通 API から PostgreSQL と SQLite を比較し、選んだ DB で履歴・担当の排他・正式投稿を確認する。
+2. [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) で専用 PR 1 件を、Codex 実装から独立審査、修正・再審査、整理、整合性確認、本人への最終資料まで通す。試験ではマージしない。
+3. 実証後に Claude Code 対応と実機 2 台の引き継ぎを検証する。[Hasura の比較](storage.md#検索と閲覧の比較)は独立した後続作業とする。[親子チャット #83](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/83) は単一チャットの動作を確立してから扱う。
 
 実機、実モデル、模擬環境の結果を区別する。採用方式、設置先、費用、保証の変更はユーザー判断とする。この計画への同意だけではプログラムの導入、実サーバーの変更や実 PR のマージを行わない。
 
