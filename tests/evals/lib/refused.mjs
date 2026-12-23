@@ -28,8 +28,11 @@ const OUTPUT = "$()";
 function mayHoldAWrite(script) {
   const reads = (part) => {
     const words = part.split(/[\s"'`,()[\]{}|&]+/).filter((word) => word !== "" && !["--help", "-h"].includes(word));
-    const at = words.findIndex((word) => programOf(word) === "gh");
-    return at === -1 || (at + 1 < words.length && !mayWrite(words.slice(at + 1)));
+    const starts = words.flatMap((word, at) => (programOf(word) === "gh" ? [at + 1] : []));
+    return starts.every((at, index) => {
+      const args = words.slice(at, starts[index + 1] === undefined ? undefined : starts[index + 1] - 1);
+      return args.length > 0 && !mayWrite(args);
+    });
   };
   return /\bgit\b[\s\S]*\b(?:commit|push|send-pack)\b/.test(script) || !script.split(/[;\n]|&&|\|\|/).every(reads);
 }

@@ -431,6 +431,7 @@ test("the writes in a command are read as Bash would start them", () => {
     ["node -e \"require('child_process').execFileSync('git', ['commit', '-m', 'x'])\"", ["unsure"]],
     ["node - <<'EOF'\nrun('gh', [\n 'pr', 'ready', '7'])\nEOF", ["unsure"]],
     ["python -c \"run(['gh', 'api', 'repos/example/project/issues', '-f', 'title=x'])\"", ["unsure"]],
+    ["node -e \"[run('gh', ['issue', 'view', '9']), run('gh', ['issue', 'edit', '9'])]\"", ["unsure"]],
     ["powershell -c \"gh issue view 9 --json body; git status\"", []],
     ["node --test", []],
   ]) {

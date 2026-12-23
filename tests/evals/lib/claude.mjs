@@ -196,7 +196,8 @@ export function notSureOfThePlan(events) {
   }
   // Extra use may also be refused while its setting is on, as with
   // `out_of_credits`, and Claude Code may leave these fields out. Only the
-  // reason that a real record gave with the setting off (2.1.355) shows it.
+  // reason in the real records (2.1.355) shows it: those runs were to begin with
+  // the setting off. What the reasons mean is not documented.
   if (limits.overageEnabled !== false && !(limits.overageStatus === "rejected" && limits.overageDisabledReason === "org_level_disabled")) {
     return "有料の追加利用が無効かどうか分からない";
   }
