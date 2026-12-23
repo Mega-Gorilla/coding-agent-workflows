@@ -352,9 +352,11 @@ test("a rework needs technical agreement and the user alone can change the terms
   assert.ok(!steps.includes(-1));
   assert.deepEqual([...steps].sort((a, b) => a - b), steps);
   // A new session finds it before it follows `next`.
-  const resume = line(section(skill, "Loop"), "When a run starts on a pull request that was reviewed before");
-  const [stop, first] = ["A stop comes first: when `next` is `user` or `none`, or a rule here says to stop, carry out no rework.", "Otherwise a rework that was agreed on and is not carried out yet comes before what `next` says, as long as the agreement holds"].map((part) => resume.indexOf(part));
-  assert.ok(stop > 0 && stop < first);
+  const loop = section(skill, "Loop");
+  const rows = ["| `none` |", "| `user`, and any other while a rule here says to stop |", "| Any, while a rework that was agreed on is not carried out | Carry it out, as long as the agreement holds (Rework) |", "| `review` |"].map((start) => loop.indexOf(`\n${start}`));
+  assert.ok(!rows.includes(-1));
+  assert.deepEqual([...rows].sort((a, b) => a - b), rows);
+  assert.ok(line(loop, "When a run starts on a pull request that was reviewed before").includes("Before you carry out a rework, also on resume, check whether the proposal needs the user's decision"));
   has("4. **Not agreed:**", "once", "Undo that edit only with explicit user consent to undo it.", "stop, as a required step");
   // The undo is a write to the Issue too, and is checked like one.
   has("4. **Not agreed:**", "That is a write to the Issue too: right before it, check the three things as step 3 does, against the version that the refused proposal named.", "Undo only when all of this holds: `status` gives that same `target.issue_version`; work on the Issue may go on, by its state and by the comments since; and nothing but the edit you undo changed the Issue since the proposal that was agreed", "`target.issue_version_without_body` is the one that proposal named, and the edit history of the body shows that one edit only", "Take out what that edit added, and nothing else.", "as when something else changed the Issue, before the refused proposal or after it, when it is closed, when a required request to the user waits on it or was turned down, when `status` gives no version, also when run once more, or when you cannot tell, leave the Issue as it is, and stop and report what it still carries");
@@ -945,11 +947,11 @@ test("the material has the seven headings of the plan, and the records it needs"
   assert.equal(markers[0].valid, true);
   const fixed = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("approved"), { body: example.replace("<the full head_sha in the material the user saw>", HEAD) }]));
   assert.deepEqual([fixed.state, ...fixed.state_reasons], ["waiting_fix", "user_revision_requested"]);
-  assert.ok(section(skill, "Findings").includes("If `state` is `waiting_fix` and `state_reasons` is `user_revision_requested`"));
+  assert.ok(section(skill, "Findings").includes("- `user_revision_requested` is no finding: the user asked for changes at the final confirmation"));
   const changes = section(skill, "Changes the user asks for");
   assert.ok(changes.includes("Post no follow-up record"));
   // A change with nothing to push still ends the wait, and comes round again.
-  assert.ok(changes.includes("When the change needs no push, such as an edit of the Issue alone, write a code review request for the same HEAD, and run `review --kind code`"));
+  assert.ok(changes.includes("The review of a change comes after that comment, also when nothing was pushed, so that it sees what was done."));
   assert.ok(changes.includes("counts no cleanup or consistency check from before it"));
   // A small change skips the check only while none is on record.
   assert.ok(line(skill, "| `consistency` |").includes("It is false once a check is on record"));
@@ -1347,7 +1349,7 @@ test("a choice on the way is looked into first, and the user decides only what i
   assert.ok(section(skill, "Before every push").includes("Decisions, under Requests to the user, says which choices are not yours"));
   assert.ok(section(skill, "Finish").includes("- what you decided yourself on the way, and why, and what the user decided on the way;"));
   // A change the user asks for leaves what the implementer decided on GitHub too.
-  assert.ok(section(skill, "Changes the user asks for").includes("Post instead one comment without a marker, which links the record, after the push, or when nothing is pushed, before the review request: what you changed for the request, or why nothing was, and what you decided yourself and why."));
+  assert.ok(section(skill, "Changes the user asks for").includes("Post instead one comment without a marker, which links the record, after the push, or once the change is made when nothing is pushed: what you changed for the request, or why nothing was, and what you decided yourself and why."));
   // The reviewer reads what the implementer decided, and says whether it was the implementer's
   // to decide; the material shows it to the user.
   const [code, check] = await templates();

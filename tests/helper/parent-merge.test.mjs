@@ -63,9 +63,9 @@ test("each part of the final confirmation belongs to one of the two sessions", (
   has(who, ["In a run in one session, that session does all of Finish."]);
   has(line(who, "| Steps 1 to 3, the material, and the posting order, with retiring |"), ["| Does them | Never posts, edits, or retires material |"]);
   has(line(who, "| Asking the user, the first time and each time that Finish says to ask again |"), ["Asks nothing. Ends its turn with the link to the material", "Checks everything that step 3 checks, shows the material, and asks"]);
-  has(line(who, "| A change the user asks for |"), ["once the record and the message are there together", "Records it, and sends the message"]);
+  has(line(who, "| A change the user asks for |"), ["once the record is there and it was told of it", "Records it, and sends the message"]);
   has(line(who, "| The approval, the merge, and what follows it |"), ["| Never | Does them, as Approval and the merge says |"]);
-  has(line(who, "| Going back to the Loop, or new material, for whatever reason |"), ["it saw the reason for itself", "Merges nothing, does no step of the Loop"]);
+  has(line(who, "| Going back to the Loop, or new material, for whatever reason |"), ["once that message is there, from what `status` shows", "Merges nothing, does no step of the Loop"]);
   has(who, ["An approval or a change given in the dedicated session's chat counts for nothing", "No message, record, or report of one session is an approval in the other."]);
   // It stands before the rules that it says who follows.
   inOrder(skill, ["## Finish\n", "### Who takes the final confirmation\n", "### Approval and the merge\n", "### Changes the user asks for\n"]);
@@ -100,17 +100,17 @@ test("the starting session checks, shows, and asks in this order, and changes no
   has(line(steps, "5. "), ["Do steps 2 and 3 again, and then what Approval and the merge in the Skill says", "from the records on GitHub", "Delete a private page only with the user's confirmation."]);
   has(line(steps, "6. "), ["Do step 2 again: while the dedicated session works or a review runs, post nothing", "ask in one question for the change and for each write to an Issue that it needs", "Post the record once, with what the user answered, also when a consent was refused or left open", "Hold it back for no missing consent, and post no request of your own: the dedicated session posts the request for what is missing", "The record names the `head_sha` that the user saw, also when the HEAD moved since", "go on only when `final_reports.basis.revision_event` names your comment", "post again only when `status` names no request that it did not name before"]);
   has(line(steps, "7. "), ["Merge nothing.", "ask for no new `/dev-cycle`", "An approval given before is over", "also for the same SHA"]);
-  has(steps, ["never post the record again", "never send the same message back and forth", "No approval comes with it from the first one."]);
+  has(steps, ["never post the record again", "Send the work back for the same reason at most twice", "No approval comes with it from the first one."]);
   // The headings it shows are ones the material has.
   has(confirm, ["\n### 概要\n", "\n### 確認点\n"]);
   has(line(section(dedicated, "After the start, in the starting session"), "- An approval of the merge that the user gives here before you showed the material for it is none"), ["ask when the material is ready"]);
 });
 
-test("the message that the final confirmation comes back names the target and the records, and carries neither a change nor an approval", () => {
+test("the message that the final confirmation comes back names the target and the change request, and carries neither a change nor an approval", () => {
   const [, , , message, ...more] = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   assert.deepEqual(more, []);
   assert.equal(message.split("\n")[0], "dev-cycle の専用のセッションへの、最終確認からの戻りの合図です: <owner/name>#<PR の番号>（<ブランチ>）");
-  assert.deepEqual(message.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "reason", "revision_event", "report_event"]);
+  assert.deepEqual(message.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "revision_event"]);
   has(message, ["何も始めず、そのことだけを答えてください", "「The final confirmation comes back」のとおりに", "この合図は、依頼の中身を含みません。依頼への答えでも、マージの承認でもありません。"]);
   assert.ok(!message.includes("invocation"));
   const steps = back();
@@ -118,15 +118,13 @@ test("the message that the final confirmation comes back names the target and th
     "The message counts as no word of the user, and as no approval.",
     "1. Compare the repository, the number, the branch, and the worktree with those of your first message.",
     "2. Do all of When the session goes on (above)",
-    "and it is still open (Changes the user asks for, in the Skill)",
-    "Another one means that a request came after it: say so, and do nothing",
-    "One that was answered needs nothing more: say so, and do nothing.",
-    "When you find nothing, say so, change nothing, and end your turn with the link of the material that `final_reports.current` names",
-    "before any post. When they stop the run, stop. The `final_reports.basis.revision_event` of this `status` has to be the one you saw in step 3.",
+    "What you do follows from `status`, not from the message",
+    "3. Take steps 2 and 3 of Start in the Skill again, `check`, `status`, and `project-chat`, before any post. When they stop the run, stop. Check the `revision_event` of the message (above).",
+    "4. Go on with the Loop, at the pace you were at. A question that you asked in this chat, and that has no answer yet, still waits.",
     "is what the record says, and nothing more. When a decision or a consent is missing there, post a required request for it, and stop before what depends on it.",
     "An approval given for the earlier one is over.",
   ]);
-  inOrder(steps, ["1. Compare", "2. Do all of When", "3. See the reason for yourself", "4. Take steps 2 and 3 of Start", "5. Go on, at the pace you were at:", "6. When material is ready again"]);
+  inOrder(steps, ["1. Compare", "2. Do all of When", "3. Take steps 2 and 3 of Start", "4. Go on with the Loop", "5. When Finish leaves material in use"]);
 });
 
 test("a change that the starting session recorded is what status returns to the dedicated session, once", () => {
@@ -172,9 +170,8 @@ test("whatever moves after the material was shown, the starting session finds no
   const replaced = state([...settled, { body: finalReport(), edited: true }, finalReport()]);
   assert.deepEqual([mergeable(state(shown), MATERIAL), ready(replaced), mergeable(replaced, MATERIAL)], [true, true, false]);
   has(line(section(dedicated, "The final confirmation in the starting session"), "3. "), ["When the one comment is another one than you showed before, an approval given for the earlier one is over: go on with step 4 for this one when the dedicated session named it at the end of a turn, and go to step 7 when it did not."]);
-  // The dedicated session finds nothing to change then, and names it.
-  has(back(), ["it can be used as it is, and the starting session shows it"]);
-  has(section(dedicated, "The final confirmation in the starting session"), ["material that it named is shown and asked about"]);
+  // The dedicated session finds it in use then, and names it.
+  has(back(), ["end your turn with its link, also when it is the same as before"]);
   // A skipped check is ready only while no check is on record.
   const small = [review("approved"), cleanup("clean"), finalReport({ consistency_event: "none" })];
   assert.equal(ready(state(small)), true);
@@ -189,6 +186,93 @@ test("whatever moves after the material was shown, the starting session finds no
   assert.deepEqual([ready(before), before.later_feedback.length, before.final_reports.current], [true, 1, ["issue_comment:104"]]);
 });
 
+// Where the Loop leads, as its table says: the first row that fits. `told` is
+// the change request that the brief or a message named, and `bodies` the text
+// of each comment, as `status` gives none. Row 5, a rework, needs a reader.
+function whereTo(result, bodies, told) {
+  const used = result.events.filter((event) => event.used && event.records.includes(revisionRequestType()));
+  const answersTo = (request) => result.events.filter((event) => event.trusted && event.records.length === 0 && event.created_at > request.created_at && bodies[event.id].includes(`#issuecomment-${request.id.split(":")[1]}`));
+  const open = used.filter((request) => answersTo(request).length === 0);
+  const named = used.find((request) => request.id === told);
+  const answered = used.flatMap(answersTo).at(-1);
+  if (result.next === "none" || result.next === "user") {
+    return "stop";
+  }
+  if (open.length > 0) {
+    return named && named.created_at >= open.at(-1).created_at ? "change" : "wait";
+  }
+  const reviewed = result.review.latest?.created_at ?? "";
+  if (answered && answered.created_at > reviewed && (["cleanup", "consistency", "final_confirmation"].includes(result.next) || (result.next === "followup" && result.state_reasons.includes("user_revision_requested")))) {
+    return "review";
+  }
+  return result.next === "consistency" && result.ready_if_consistency_is_skipped && result.final_reports.current.length > 0 ? "final_confirmation" : result.next;
+}
+
+test("one table says where to go on, for every way the records can stand at the final confirmation", () => {
+  const loop = section(skill, "Loop");
+  inOrder(loop, ["| `none` |", "| `user`, and any other while a rule here says to stop |", "| Any, while a change that the user asked for at the final confirmation is open", "| `followup` with `user_revision_requested` in `state_reasons`, `cleanup`, `consistency`, or `final_confirmation`, while the newest code review is older than the comment that answers such a change |", "| Any, while a rework that was agreed on is not carried out |", "| `review` |", "| `followup` |", "| `answer` |", "| `cleanup` |", "| `consistency` |", "| `final_confirmation` |", "This table alone says where to go on"]);
+  has(loop, ["do what the first row of this table that fits says", "right before each push, and before each write to an Issue for a change or a rework, run `status` again"]);
+  has(line(loop, "| `none` |"), ["whatever else waits", "a dedicated session leaves that to the session that started it"]);
+  has(line(loop, "| Any, while a change that the user asked for"), ["A dedicated session does so only when it was told of that very record", "Otherwise it changes nothing, asks for no review, and ends its turn with the record that waits for its message"]);
+  has(line(loop, "| `followup` with `user_revision_requested`"), ["Only a review of what was done is missing", "Change nothing, and post nothing again"]);
+  has(line(loop, "| `consistency` |"), ["When `ready_if_consistency_is_skipped` is true and `final_reports.current` names material, the check was skipped for this very pair: go to Finish"]);
+
+  const small = [review("approved"), cleanup("clean"), "整合性の確認は省きます。"];
+  const report = { settled: finalReport(), small: finalReport({ consistency_event: "none" }) };
+  const materials = { one: (text) => [text, "-"], two: (text) => [text, text], deleted: () => ["-", "-"], unreadable: (text) => [{ body: text, edited: true }, "-"] };
+  // The first change request is comment 105, in every case.
+  const FIRST = "issue_comment:105";
+  const reply = (number) => `対応しました（https://github.com/example/project/pull/7#issuecomment-${number}）。\n\nImplementer: Claude (model unknown)`;
+  const approval = (head_sha) => review("approved", "none", { workflow_id: WF2, head_sha });
+  // What was asked for, and to which of the named records it leads there.
+  const cases = {
+    nothing: { after: () => [], leads: null },
+    open: { after: () => [revisionRequest()], change: [FIRST] },
+    "open, and reviewed since": { after: (head) => [revisionRequest(), approval(head)], change: [FIRST] },
+    "answered, and cut short": { after: () => [revisionRequest(), reply(105)], leads: "review" },
+    "reviewed before the answer": { after: (head) => [revisionRequest(), approval(head), reply(105)], leads: "review" },
+    "reviewed after the answer": { after: (head) => [revisionRequest(), reply(105), approval(head)], leads: "cleanup" },
+    "a second one open": { after: () => [revisionRequest(), reply(105), revisionRequest()], change: ["issue_comment:107"] },
+    "two open": { after: () => [revisionRequest(), revisionRequest()], change: ["issue_comment:106"] },
+    "two open, the second edited": { after: () => [revisionRequest(), { body: revisionRequest(), edited: true }], change: [FIRST] },
+  };
+  let count = 0;
+  for (const prState of ["open", "closed", "merged"]) {
+    for (const head_sha of [HEAD, NEWER]) {
+      for (const base_sha of [undefined, BASE2]) {
+        for (const [size, first] of Object.entries({ settled, small })) {
+          for (const [kind, material] of Object.entries(materials)) {
+            for (const [what, { after, leads, change }] of Object.entries(cases)) {
+              for (const told of ["none", FIRST, "issue_comment:106", "issue_comment:107"]) {
+                for (const waits of [false, true]) {
+                  const comments = [...first, ...material(report[size]), ...after(head_sha), ...(waits ? [userRequest("waiting")] : [])];
+                  const bodies = Object.fromEntries(comments.map((entry, index) => [`issue_comment:${100 + index}`, entry.body ?? entry]));
+                  const result = state(comments, { ...pr({ state: prState, head_sha }), ...(base_sha && { base_sha }) });
+                  let expected = leads;
+                  if (prState !== "open" || waits) {
+                    expected = "stop";
+                  } else if (change) {
+                    expected = change.includes(told) ? "change" : "wait";
+                  } else if (!leads && head_sha !== HEAD) {
+                    expected = "review";
+                  } else if (!leads) {
+                    // Without a check, only material that is in use shows that it was skipped.
+                    const inUse = kind === "one" || kind === "two";
+                    expected = !base_sha && (size === "settled" || inUse) ? "final_confirmation" : "consistency";
+                  }
+                  assert.equal(whereTo(result, bodies, told), expected, [prState, head_sha === HEAD, base_sha, size, kind, what, told, waits].join(" / "));
+                  count += 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.equal(count, 3 * 2 * 2 * 2 * 4 * 9 * 4 * 2);
+});
+
 test("an old message, or one for something else, never leads to a change request that has no message yet", () => {
   // The material was replaced after `changed` named the first one, and then
   // the user asked for a change of the second one.
@@ -198,20 +282,22 @@ test("an old message, or one for something else, never leads to a change request
   const asked = state([...replaced, revisionRequest()]);
   // Without the rule, the Loop would lead right to the change.
   assert.deepEqual([asked.next, asked.state_reasons, asked.final_reports.current, asked.final_reports.outdated], ["followup", ["user_revision_requested"], [], [SECOND]]);
-  // What tells: the first material is not the newest, and the record of the
-  // newest one names no change request, while `basis` names one.
-  const named = parseMarkers(finalReport())[0].data.revision_event;
-  assert.deepEqual([named, asked.final_reports.basis.revision_event], ["none", "issue_comment:105"]);
-  const steps = back();
-  has(steps, [
-    "Material that was posted after the one in `report_event` means that you, or a session before you, dealt with it already: say so, and do nothing.",
-    "compare `final_reports.basis.revision_event` with the `revision_event` in the record of that material",
-    "Another one, which is still open, means that the user asked for a change after it. `changed` never takes that up: do nothing, and say which record waits for its own message.",
+  // What tells: no text named that record. A message that names none, or an
+  // older one, comes to nothing here, whatever it was sent for.
+  assert.equal(asked.final_reports.basis.revision_event, "issue_comment:105");
+  // A record that was named and is edited since: `status` goes back to the
+  // one before it, which the message does not lead to.
+  const edited = state([...shown, revisionRequest(), { body: revisionRequest(), edited: true }]);
+  assert.equal(edited.final_reports.basis.revision_event, "issue_comment:104");
+  assert.deepEqual(edited.events.slice(-2).map(({ id, records, used }) => [id, records, used]), [["issue_comment:104", [revisionRequestType()], true], ["issue_comment:105", [revisionRequestType()], false]]);
+  has(line(dedicated, "**The change request that you were told of.**"), [
+    "The `revision_event` of the brief, of a message to go on, or of the message that the final confirmation comes back names it.",
+    "it has to be there, with `revision-request` in `records`, and with `used` true",
+    "as when that comment was edited or deleted, begin nothing by that text",
+    "you were told of it, and of the older ones that are open next to it, for as long as `status` uses it. Of a newer one you were not told.",
   ]);
-  has(dedicated, ["- `report_event` is the newest material there is, by the time it was posted, also when the user was shown an earlier one"]);
-  // The same holds wherever the Loop leads to the change.
-  has(line(section(skill, "Findings"), "- If `state` is `waiting_fix` and `state_reasons` is `user_revision_requested`"), ["see Changes the user asks for, under Finish."]);
-  has(section(skill, "Changes the user asks for"), ["A dedicated session takes up an open request only when it was told of that very record: by the message that the final confirmation comes back, or by the `revision_event` in its brief or in a message to go on. Until then it changes nothing, asks for no review, and ends its turn with the record that waits for its message."]);
+  has(section(dedicated, "The final confirmation in the starting session"), ["- When `status` does not use a record any more that you posted, as when it was edited or deleted, send nothing for it: tell the user, ask whether the change still stands, and record it anew when it does."]);
+  has(line(section(skill, "Findings"), "- `user_revision_requested` is no finding"), ["the table of the Loop says what to do"]);
 });
 
 test("a change request for another head, or one that was overtaken, is not carried out as it stands", () => {
@@ -227,16 +313,15 @@ test("a change request for another head, or one that was overtaken, is not carri
   // not: so the change comes before the next review.
   const reviewed = state([...shown, revisionRequest(), review("approved", "none", { workflow_id: WF2 })]);
   assert.notDeepEqual(reviewed.state_reasons, ["user_revision_requested"]);
-  has(back(), ["for `revision_requested`, from step 2 of Changes the user asks for in the Skill, also when the HEAD moved since the record"]);
   // One text for every way into the change, also in a run in one session.
   const changes = section(skill, "Changes the user asks for");
-  has(line(changes, "2. Run `status`."), [
-    "When the record names another HEAD, the user saw another version: read the changes from that commit to this HEAD.",
+  has(line(changes, "2. When the record names another HEAD than `target.head_sha`,"), [
+    "the user saw another version: read the changes from that commit to this HEAD.",
     "do not make it twice, and post only the comment below",
     "When it does not fit any more, or you cannot tell, change nothing, and ask what the user wants on this HEAD, as a required step",
     "Post instead one comment without a marker, which links the record,",
   ]);
-  has(line(changes, "**A request stays open**"), ["until the comment of step 2 answers it", "it comes before what `next` says, and no review is asked for", "a review after the record ends the wait, whether anything was changed or not"]);
+  has(line(changes, "**A request stays open**"), ["until the comment of step 2 answers it, whatever `next` is", "a review came after the record, `status` waits for the change no more, whether it was made or not", "a trusted comment after a record that links it answers it", "The review of a change comes after that comment, also when nothing was pushed"]);
 });
 
 test("a change request that nobody was told of is found again, and comes before what status says", () => {
@@ -258,30 +343,27 @@ test("a change request that nobody was told of is found again, and comes before 
   // An older one that is still open is listed as well.
   const two = state([...recorded, revisionRequest()]);
   assert.deepEqual(two.events.filter((event) => event.records.includes(revisionRequestType())).map((event) => event.id), [RECORD, "issue_comment:105"]);
-  has(line(section(skill, "Changes the user asks for"), "**A request stays open**"), ["who was told of the newest was told of the older ones too"]);
+  has(line(section(skill, "Changes the user asks for"), "**A request stays open**"), ["Deal with several open ones together"]);
   // No material is made, and no approval asked for, while one is open.
-  has(line(section(skill, "Finish"), "3. Run `status` again."), ["no change that the user asked for is still open"]);
-  has(section(skill, "Loop"), ["So does, at every step, a change that the user asked for at the final confirmation and that is still open"]);
+  has(line(section(skill, "Finish"), "3. Run `status` again."), ["the table of the Loop still leads here, with `next` `final_confirmation`"]);
   // Whoever begins or goes on is told which one it is.
   const [brief, goOn] = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   for (const text of [brief, goOn]) {
     has(line(text, "revision_event: <"), ["まだ対応の済んでいない、変更の依頼のコメント", "なければ none"]);
   }
-  has(line(dedicated, "**A change request that is still open.**"), ["When they differ, change nothing, ask for no review", "begin with step 2 of Changes the user asks for, before what `next` says, also when the HEAD moved since the record"]);
-  has(line(dedicated, "5. Take steps 2 and 3 of Start in the Skill again"), ["Then see whether a change request is still open (above)."]);
-  has(line(section(dedicated, "The final confirmation in the starting session"), "- When the starting session is gone,"), ["the message to go on names it, and so does the brief of a new session"]);
+  has(line(dedicated, "3. Run `status` for the pull request. Its repository,"), ["Whether it names one or not, check its `revision_event`"]);
+  has(line(dedicated, "5. Take steps 2 and 3 of Start in the Skill again"), ["Check the `revision_event` of the message (above). Then go on with the Loop."]);
+  has(line(section(dedicated, "The final confirmation in the starting session"), "- When the starting session is gone,"), ["the message to go on names it, or the brief of a new session"]);
 });
 
-test("a message that was sent and never read is sent once more, and the record is not", () => {
+test("the work goes back for the same reason twice at most, and the record is never posted again", () => {
   const unread = state([...shown, revisionRequest()]);
   // What the starting session sees then: no material, and an open request.
   assert.deepEqual([unread.state, unread.next, unread.final_reports.current, answers(unread, "issue_comment:104")], ["waiting_fix", "followup", [], []]);
-  has(line(section(dedicated, "The final confirmation in the starting session"), "- When the message was sent and the dedicated session did not take it up"), [
-    "send the same message once more, and never post the record again",
-    "only while that session is idle",
-    "the request is still open, and no required request of that session waits",
-    "for `changed`, step 3 still does not hold",
-    "When the second message moves nothing either, stop, and tell the user.",
+  has(line(section(dedicated, "The final confirmation in the starting session"), "- When the dedicated session ends its turn, begin with step 1 again."), [
+    "Send the work back for the same reason at most twice",
+    "as when that session ended before it read the message, or found nothing to do",
+    "or you cannot tell how often you did, stop, and show the user what is there",
   ]);
 });
 
@@ -290,7 +372,31 @@ test("a question that was answered after the material does not send the work bac
   const answered = state([...asked, "効きません。\n\nImplementer: Claude (model unknown)"]);
   // Both stay listed, next to the same material: only their text tells.
   assert.deepEqual([mergeable(answered, MATERIAL), answered.later_feedback], [true, ["issue_comment:104", "issue_comment:105"]]);
-  has(back(), ["a post that came after it asks for something and is not settled", "also when it is the same material because nothing in it had to change, and name the posts that you settled"]);
+  has(back(), ["also when it is the same as before, and name the posts that you settled"]);
+  // Before that, `status` offers the final confirmation all the same: the
+  // dedicated session answers the question, and only then uses the material.
+  const open = state(asked);
+  assert.deepEqual([open.next, open.final_reports.current, open.later_feedback], ["final_confirmation", [MATERIAL], ["issue_comment:104"]]);
+  has(line(section(skill, "Loop"), "Before each step, read the posts in `later_feedback`."), [
+    "If one asks a question, answer it once, from the trusted records and the code, in one comment that links it and carries no marker",
+    "When the answer is the user's to give, post a request instead",
+    "when you cannot answer for another reason, say why, and stop",
+    "A post is settled once a later trusted comment, which ends with an `Implementer` line, answers it or says what was done about it: do nothing more for it.",
+  ]);
+  has(line(section(skill, "Finish"), "3. Run `status` again."), ["holds nothing that is unread, or that asks for something and is not settled (Loop)"]);
+});
+
+test("material that is gone is made again, and material in use is not", () => {
+  // Deleted, or its record taken out: `status` lists it nowhere, and nothing
+  // in the message has to be found in it.
+  for (const comments of [settled, [...settled, "## 最終確認の資料"]]) {
+    const gone = state(comments);
+    assert.deepEqual([gone.next, gone.final_reports.current, gone.final_reports.outdated], ["final_confirmation", [], []]);
+  }
+  // Comments that could not all be read are a stop, and no missing material.
+  const partly = state(settled, { events_truncated: true });
+  assert.deepEqual([partly.next, partly.state_reasons], ["user", ["events_incomplete"]]);
+  has(section(skill, "Finish"), ["When `final_reports.current` names material already, as when the final confirmation came back, read the newest first. When it still gives everything that the decision rests on, make none, and go on from step 4 of the posting order with that comment.", "Otherwise make the final confirmation material for that pair"]);
 });
 
 test("after a merge that nobody followed up, a new run finds what is missing, and does it once the user says so", () => {
@@ -306,7 +412,7 @@ test("after a merge that nobody followed up, a new run finds what is missing, an
   has(follows, ["post it also when one of them failed, and say so in it", "Right before each post, see on GitHub that it is not there yet."]);
   const [, record] = /```markdown\n(## マージの記録[\s\S]*?)\n```/.exec(confirm);
   has(line(record, "- Issue への報告: <"), ["投稿できなかった場合はその理由"]);
-  has(line(record, "- プロジェクトのチャットへの報告: <close の結果。"), ["「送った」", "「登録がないので省いた」", "「送れなかった（理由）」", "「不明（送ったかどうかを確かめられない）」"]);
+  has(line(record, "- プロジェクトのチャットへの報告: <close の結果。"), ["「送った」", "「登録がないので省いた」", "「送れなかった（理由）」", "「不明（送ったかどうかを確かめられない）」", "Codex が報告に取りかかった後の失敗", "届いた可能性があるので「不明」"]);
   const rule = between(skill, "**A run that ended after the merge.**", "### Changes the user asks for\n");
   has(rule, [
     "Merge nothing, and do only what is missing",

@@ -363,7 +363,7 @@ test("the rest of a rest leads back to the first request, and a rest is posted o
 test("a change asked for at the final confirmation is taken in the starting session", () => {
   const authorization = section(skill, "Authorization");
   has(authorization, ["or at the final confirmation, in the conversation that takes it (see Decisions and Changes the user asks for)"]);
-  has(section(skill, "Changes the user asks for"), ["With a dedicated session, the starting session then sends it the message that the final confirmation comes back, and the dedicated session goes on from step 2:"]);
+  has(section(skill, "Changes the user asks for"), ["With a dedicated session, the starting session then sends it the message that the final confirmation comes back, and the dedicated session goes on with the Loop, which leads to step 2:"]);
 });
 
 // What the fourth code review found (F3, F14): the change and the consent
