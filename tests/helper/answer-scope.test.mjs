@@ -283,20 +283,16 @@ test("a decision is answered for good, and says whether the head moved since", (
   assert.deepEqual(request.verified, [{ check: null, result: null, verified_sha: OLD, verified_head: "different", result_head_sha: HEAD, head_moved_since_result: false, result_event: "issue_comment:102" }]);
 });
 
-test("a result of the first version stays an answer, and what it covers is not known", () => {
-  for (const head of [HEAD, NEWER]) {
-    const status = state([approved, userRequest("waiting"), userRequest("answered")], head);
+test("v1 results are diagnosed, never used as answers or evidence of a check", () => {
+  for (const result of ["answered", "declined", "withdrawn"]) {
+    const status = state([approved, userRequest("waiting"), userRequest(result)], NEWER);
     const [request] = status.user_requests;
-    assert.notEqual(status.state, "stopped");
-    assert.deepEqual([request.state, request.blocking, request.answer_kind], ["answered", false, null]);
-    assert.deepEqual(request.verified, [{ check: null, result: null, verified_sha: null, verified_head: "unknown", result_head_sha: HEAD, head_moved_since_result: head !== HEAD, result_event: "issue_comment:102" }]);
-    assert.equal(request.head_moved_since_result, head !== HEAD);
+    assert.deepEqual(status.diagnostics, [{ event: "issue_comment:102", problem: "legacy_user_result" }]);
+    assert.deepEqual([request.state, request.blocking, request.result_event, request.verified], ["waiting", true, null, []]);
   }
-  // Without an answer there is nothing to tell the range of.
-  for (const more of [[], [userRequest("declined")], [userRequest("withdrawn")]]) {
-    const request = only([approved, userRequest("waiting"), ...more]);
-    assert.deepEqual([request.verified, request.head_moved_since_result], [[], more.length === 0 ? null : false]);
-  }
+  const optional = { required: "no" };
+  const request = only([approved, userRequest("waiting", optional), userRequest("answered", optional)]);
+  assert.deepEqual([request.blocking, request.result_event], [false, null]);
 });
 
 test("an answer on an Issue says what it covers, with no head to compare with", () => {
@@ -306,7 +302,9 @@ test("an answer on an Issue says what it covers, with no head to compare with", 
   const waiting = on([userRequest("waiting", fields)]);
   const decided = on([userRequest("waiting", fields), userResult("decision", { ...fields, head_sha: waiting.target.issue_version })]);
   assert.deepEqual([decided.state, decided.user_requests[0].state, decided.user_requests[0].answer_kind, decided.user_requests[0].for_current_version, decided.user_requests[0].head_moved_since_result], ["waiting_start", "answered", "decision", true, null]);
-  // The decision is part of the version, as one of the first version is.
+  // Only the current decision contributes to the version.
+  const legacy = on([userRequest("waiting", fields), userRequest("answered", fields)]);
+  assert.equal(legacy.target.issue_version, waiting.target.issue_version);
   assert.notEqual(decided.target.issue_version, waiting.target.issue_version);
   const part = on([checkRequest("V1=not_checked,V2=not_checked", fields), userResult("verification", { ...fields, checks: "V1=passed,V2=not_checked", verified_sha: OLD })]);
   assert.deepEqual([part.state, part.state_reasons, part.user_requests[0].state], ["stopped", ["user_request_waiting"], "partial"]);

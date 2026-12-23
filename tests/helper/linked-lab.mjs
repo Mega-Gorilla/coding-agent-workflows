@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { status } from "../../skills/dev-cycle/scripts/bridge.mjs";
-import { marker, userRequest } from "./fixtures.mjs";
+import { marker, userRequest, userResult } from "./fixtures.mjs";
 import { REPOSITORY } from "./review-lab.mjs";
 
 // Pull request #7 implements Issue #45. The next implementer reads GitHub
@@ -38,7 +38,8 @@ export async function linked(context) {
     const at = `2026-01-01T00:0${comments.length}:00Z`;
     comments.push({ id, node_id: `IC_${id}`, created_at: at, updated_at: at, user: { login: "maintainer", type: "User" }, body });
   };
-  const record = (state) => comment(userRequest(state, { workflow_id: "none", head_sha: version }));
+  const fields = { workflow_id: "none", head_sha: version };
+  const record = (state) => comment(state === "waiting" ? userRequest(state, fields) : userResult("decision", { ...fields, state }));
   const request = async (kind = "code") => {
     const { review_basis, resume_from, responds_to, outside_decision, [kind]: { workflow_id, previous_review } } = (await read()).request;
     assert.match(review_basis, /^[a-f0-9]{64}$/);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { checkLinkedIssues } from "../../skills/dev-cycle/scripts/lib/basis.mjs";
 import { computeStatus, computeIssueStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { marker, review, snapshot, userRequest, WF2 } from "./fixtures.mjs";
+import { marker, review, snapshot, userRequest, userResult, WF2 } from "./fixtures.mjs";
 
 const link = (issue) => marker("issue-link", { issue, scope: "partial" });
 
@@ -34,9 +34,10 @@ test("the second linked Issue can block an explicit PR, and malformed links neve
 });
 
 test("report every blocked target and remove only the waits that have cleared", async () => {
-  const at = (issue, ...states) => linked(issue, states.map((state) => userRequest(state, {
-    head_sha: linked(issue, []).status.target.issue_version, workflow_id: "none",
-  })));
+  const at = (issue, ...states) => {
+    const fields = { head_sha: linked(issue, []).status.target.issue_version, workflow_id: "none" };
+    return linked(issue, states.map((state) => state === "waiting" ? userRequest(state, fields) : userResult("decision", { ...fields, state })));
+  };
   const first = at(45, "waiting");
   const second = at(46, "waiting", "declined");
   const blocked = await joinIssues([userRequest("waiting")], [first, second]);

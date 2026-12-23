@@ -24,6 +24,10 @@ function issueSnapshot(comments = [], { title = "Start from an Issue", body = "#
 
 const state = (comments, options) => computeIssueStatus(issueSnapshot(comments, options));
 const version = (comments, options) => state(comments, options).target.issue_version;
+function ask(state, extra) {
+  const fields = { workflow_id: "none", ...extra };
+  return state === "waiting" ? userRequest(state, fields) : userResult("decision", { ...fields, state });
+}
 
 const plan = (text = "実装方針") => `## 実装方針\n\n${text}\n\n${marker("issue-plan", { route: "plan" })}`;
 const link = (issue, scope = "partial") => `## 対象 Issue\n\n- 実装対象: #${issue}\n\n${marker("issue-link", { issue, scope })}`;
@@ -80,13 +84,13 @@ test("the version follows the title, the body, the plans, and the decisions of t
   assert.equal(version([`${plan()}\n\n${marker("issue-plan", { route: "split" })}`]), base);
 
   // A request, a declined one, or any other comment leaves it as it is.
-  const asked = userRequest("waiting", { head_sha: base, workflow_id: "none" });
-  const declined = userRequest("declined", { head_sha: base, workflow_id: "none" });
+  const asked = ask("waiting", { head_sha: base });
+  const declined = ask("declined", { head_sha: base });
   assert.equal(version([asked, declined, "進めてください。"]), base);
   // A decision the user took changes it, and so does one whose requirement
   // the user changed.
   for (const said of ["answered", "withdrawn"]) {
-    assert.notEqual(version([asked, userRequest(said, { head_sha: base, workflow_id: "none" })]), base, said);
+    assert.notEqual(version([asked, ask(said, { head_sha: base })]), base, said);
   }
 });
 
@@ -105,8 +109,8 @@ test("the version without the body follows everything but the body", () => {
   const planned = without([plan()]);
   assert.notEqual(planned, base);
   assert.notEqual(without([{ body: plan("編集した方針"), edited: true }]), planned);
-  const asked = userRequest("waiting", { head_sha: version([]), workflow_id: "none" });
-  const answered = userRequest("answered", { head_sha: version([]), workflow_id: "none" });
+  const asked = ask("waiting", { head_sha: version([]) });
+  const answered = ask("answered", { head_sha: version([]) });
   const decided = without([asked, answered]);
   assert.notEqual(decided, base);
   // Whether a plan or a decision counts goes by who can push now: with the
@@ -116,7 +120,7 @@ test("the version without the body follows everything but the body", () => {
   assert.equal(without([by("outsider")(asked), by("outsider")(answered)]), base);
   assert.equal(without([by("maintainer")(plan())]), planned);
   // What leaves the version as it is leaves this one too.
-  assert.equal(without([asked, userRequest("declined", { head_sha: version([]), workflow_id: "none" }), "進めてください。"]), base);
+  assert.equal(without([asked, ask("declined", { head_sha: version([]) }), "進めてください。"]), base);
   // No version, no version without the body: records may be missing.
   assert.equal(state([], { events_truncated: true }).target.issue_version_without_body, null);
   // A closed Issue has both.
@@ -126,7 +130,6 @@ test("the version without the body follows everything but the body", () => {
 
 test("an answer of the user is for the current version until the version changes after it", () => {
   const base = version([]);
-  const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });
   const SECOND = "44444444-4444-4444-8444-444444444444";
   const answered = [ask("waiting", { head_sha: base }), ask("answered", { head_sha: base })];
   const decided = state(answered);
@@ -156,7 +159,6 @@ test("an answer is for the current version only while no decision taken after it
   const base = version([]);
   const SECOND = "44444444-4444-4444-8444-444444444444";
   const THIRD = "55555555-5555-4555-8555-555555555555";
-  const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });
   const at = (rest_id, body) => ({ body, rest_id, id: `issue_comment:${rest_id}` });
   // A is answered, and B is answered for the version with A.
   const first = [at(901, ask("waiting", { head_sha: base })), at(902, ask("answered", { head_sha: base }))];
@@ -178,7 +180,6 @@ test("an answer is for the current version only while no decision taken after it
 
 test("an answer given again to the same request is for the version with the earlier answer", () => {
   const base = version([]);
-  const ask = (said, extra = {}) => userRequest(said, { workflow_id: "none", ...extra });
   // The user answers, and then corrects the answer on the same request. The
   // version holds the newest answer only, and the corrected one was given
   // for the version that held the first.
@@ -299,9 +300,9 @@ test("an answer to a part of an old request on an Issue keeps the stop when the 
 
 test("a required request on an Issue stops it until the user answers", () => {
   const current = version([]);
-  const ask = (said, extra = {}) => userRequest(said, { head_sha: current, workflow_id: "none", ...extra });
+  const here = (said, extra) => ask(said, { head_sha: current, ...extra });
 
-  const waiting = state([ask("waiting")]);
+  const waiting = state([here("waiting")]);
   assert.equal(waiting.state, "stopped");
   assert.deepEqual(waiting.state_reasons, ["user_request_waiting"]);
   assert.equal(waiting.state_without_stop, "waiting_start");
@@ -309,37 +310,37 @@ test("a required request on an Issue stops it until the user answers", () => {
   assert.equal(waiting.user_requests[0].request_id, REQ);
   assert.equal(waiting.user_requests[0].for_current_version, true);
 
-  const declined = state([ask("waiting"), ask("declined")]);
+  const declined = state([here("waiting"), here("declined")]);
   assert.deepEqual(declined.state_reasons, ["user_request_declined"]);
 
   // When the comments could not be read to the end, the wait is still
   // reported, after the reason that comes first: there is no version to
   // record an answer for, and an answer may be among those not read.
-  const unread = state([ask("waiting")], { events_truncated: true });
+  const unread = state([here("waiting")], { events_truncated: true });
   assert.equal(unread.state, "stopped");
   assert.deepEqual(unread.state_reasons, ["events_incomplete", "user_request_waiting"]);
   assert.equal(unread.target.issue_version, null);
 
-  const answered = state([ask("waiting"), ask("answered")]);
+  const answered = state([here("waiting"), here("answered")]);
   assert.equal(answered.state, "waiting_start");
   assert.equal(answered.user_requests[0].result_head_sha, current);
   assert.equal(answered.user_requests[0].for_current_version, true);
   assert.notEqual(answered.target.issue_version, current);
 
   // After the Issue is edited, the answer is for an earlier version.
-  const edited = state([ask("waiting"), ask("answered")], { body: "## 目的\n\n変わった目的。" });
+  const edited = state([here("waiting"), here("answered")], { body: "## 目的\n\n変わった目的。" });
   assert.equal(edited.state, "waiting_start");
   assert.equal(edited.user_requests[0].for_current_version, false);
 
   // An answer for the version that is current counts as such, also when the
   // request was made for an earlier one.
   const earlier = `sha256:${"0".repeat(64)}`;
-  const later = state([ask("waiting", { head_sha: earlier }), ask("answered")]);
+  const later = state([here("waiting", { head_sha: earlier }), here("answered")]);
   assert.equal(later.user_requests[0].head_sha, earlier);
   assert.equal(later.user_requests[0].for_current_version, true);
 
   // A request that is not required does not stop anything.
-  assert.equal(state([ask("waiting", { required: "no" })]).state, "waiting_start");
+  assert.equal(state([here("waiting", { required: "no" })]).state, "waiting_start");
 });
 
 test("on an Issue, only trusted requests that name an Issue version, and plans, are records", () => {

@@ -18,6 +18,7 @@ import {
   revisionRequest,
   snapshot,
   userRequest,
+  userResult,
 } from "./fixtures.mjs";
 
 const state = (comments, overrides, options) => computeStatus(snapshot(comments, overrides), options);
@@ -243,7 +244,7 @@ test("checking cleanup ancestry reuses the review scope and matched answers for 
     workflow_id: "new", responds_to: "none", outside_decision: "none", merge_base_sha: MERGE_BASE });
   const posted = `${review("approved")}\n${requestIdLine(id)}`;
   const cleaned = cleanup("clean", { before_head_sha: NEWER, after_head_sha: NEWER });
-  const comments = [posted, cleaned, userRequest("waiting"), userRequest("waiting"), userRequest("answered")];
+  const comments = [posted, cleaned, userRequest("waiting"), userRequest("waiting"), userResult("decision")];
   const data = snapshot(comments);
   let reads = 0;
   Object.defineProperty(data.events[0], "body", { get() { reads++; return posted; } });
@@ -270,7 +271,8 @@ test("checking cleanup ancestry reuses the review scope and matched answers for 
 test("Issue version and answer matching come from the same read", () => {
   const issue = (comments) => ({ ...snapshot(comments), issue: { title: "T", body: "B", state: "open" }, mentions: [] });
   const head_sha = computeIssueStatus(issue([])).target.issue_version;
-  const data = issue(["waiting", "answered"].map((state) => userRequest(state, { head_sha, workflow_id: "none" })));
+  const fields = { head_sha, workflow_id: "none" };
+  const data = issue([userRequest("waiting", fields), userResult("decision", fields)]);
   const first = computeIssueStatus(data);
   const { questions } = readRecords(data);
   const second = computeIssueStatus(data);
@@ -602,23 +604,24 @@ test("a required user request stops until it is answered or withdrawn", () => {
   assert.deepEqual(waiting.state_reasons, ["user_request_waiting"]);
   assert.equal(waiting.state_without_stop, "waiting_fix");
   assert.equal(waiting.review.latest.decision, "changes_requested");
-  assert.equal(state([...base, userRequest("waiting"), userRequest("answered")]).state, "waiting_fix");
-  assert.equal(state([...base, userRequest("waiting"), userRequest("withdrawn")]).state, "waiting_fix");
+  for (const result of ["answered", "withdrawn"]) {
+    assert.equal(state([...base, userRequest("waiting"), userResult("decision", { state: result })]).state, "waiting_fix");
+  }
 });
 
 test("a declined required request keeps the stop, also after the head moves", () => {
-  const comments = [review("changes_requested", "F9=open"), userRequest("waiting", { head_sha: OLD }), userRequest("declined", { head_sha: OLD })];
+  const comments = [review("changes_requested", "F9=open"), userRequest("waiting", { head_sha: OLD }), userResult("decision", { state: "declined", head_sha: OLD })];
   const declined = state(comments);
   assert.equal(declined.state, "stopped");
   assert.deepEqual(declined.state_reasons, ["user_request_declined"]);
-  assert.equal(state([...comments, userRequest("answered", { head_sha: OLD })]).state, "waiting_fix");
+  assert.equal(state([...comments, userResult("decision", { head_sha: OLD })]).state, "waiting_fix");
 });
 
 test("a result that is about something else answers no request", () => {
   const asked = userRequest("waiting", { items: "F1,F2" });
   for (const other of [{ workflow_id: WF2 }, { workflow_id: "none" }, { items: "F1" }, { items: "none" }, { required: "no" }]) {
     for (const said of ["answered", "declined", "withdrawn"]) {
-      const result = state([review("approved"), asked, userRequest(said, { items: "F1,F2", ...other })]);
+      const result = state([review("approved"), asked, userResult("decision", { state: said, items: "F1,F2", ...other })]);
       assert.deepEqual([result.state, result.state_reasons], ["stopped", ["user_request_waiting"]], JSON.stringify(other));
       assert.equal(result.user_requests[0].result_event, null);
       assert.deepEqual(result.diagnostics, [{ event: "issue_comment:102", problem: "user_request_result_mismatch" }]);
@@ -626,8 +629,8 @@ test("a result that is about something else answers no request", () => {
   }
   // One that repeats what was asked counts, also after the head moved, and
   // a later one about something else does not take its place.
-  const answer = userRequest("answered", { items: "F2,F1", head_sha: NEWER });
-  for (const more of [[], [userRequest("declined", { workflow_id: WF2, items: "F1,F2" })]]) {
+  const answer = userResult("decision", { items: "F2,F1", head_sha: NEWER });
+  for (const more of [[], [userResult("decision", { state: "declined", workflow_id: WF2, items: "F1,F2" })]]) {
     const result = state([review("approved"), asked, answer, ...more]);
     assert.deepEqual([result.state, result.user_requests[0].state], ["approved_waiting_cleanup", "answered"]);
   }
@@ -637,9 +640,9 @@ test("an optional request, an untrusted result, and a result without a request d
   const optional = state([review("approved"), userRequest("waiting", { required: "no" })]);
   assert.equal(optional.state, "approved_waiting_cleanup");
   assert.equal(optional.user_requests[0].blocking, false);
-  const untrusted = state([userRequest("waiting"), { body: userRequest("answered"), author: "outsider" }]);
+  const untrusted = state([userRequest("waiting"), { body: userResult("decision"), author: "outsider" }]);
   assert.equal(untrusted.state, "stopped");
-  const orphan = state([userRequest("answered")]);
+  const orphan = state([userResult("decision")]);
   assert.equal(orphan.state, "waiting_review");
   // Before anything was reviewed there is no workflow to name.
   assert.deepEqual(computeStatus(snapshot([userRequest("waiting", { workflow_id: "none" })])).state_reasons, ["user_request_waiting"]);
@@ -722,7 +725,7 @@ test("counts the reviews in a row that asked for changes", () => {
   assert.equal(count([no(), no(), review("approved"), no()]), 1);
   assert.equal(count([no(), review("blocked"), no()]), 1);
   // So does the user's answer to a required request, and nothing less.
-  const said = (result, extra) => [no(), no(), no(), userRequest("waiting", extra), ...(result ? [userRequest(result, extra)] : [])];
+  const said = (result, extra) => [no(), no(), no(), userRequest("waiting", extra), ...(result ? [userResult("decision", { state: result, ...extra })] : [])];
   for (const result of ["answered", "withdrawn"]) {
     assert.equal(count(said(result)), 0);
     assert.equal(count([...said(result), no()]), 1);
@@ -753,8 +756,8 @@ test("a rework goes to the reviewer, then to the implementer, and back, before a
   assert.equal(state([...agreed, carried(HEAD), review("approved", "F1=resolved")]).next, "cleanup");
   // What stops the flow comes before an agreed rework.
   assert.equal(state([...agreed, userRequest("waiting")]).next, "user");
-  assert.equal(state([...agreed, userRequest("waiting"), userRequest("declined")]).next, "user");
-  assert.equal(state([...agreed, userRequest("waiting"), userRequest("answered")]).next, "followup");
+  assert.equal(state([...agreed, userRequest("waiting"), userResult("decision", { state: "declined" })]).next, "user");
+  assert.equal(state([...agreed, userRequest("waiting"), userResult("decision")]).next, "followup");
   assert.equal(state(agreed, { events_truncated: true }).next, "user");
   assert.equal(state(agreed, { pr: { ...snapshot().pr, state: "closed" } }).next, "none");
   // The Skill acts on an agreement only while the review that gave it is the
@@ -798,7 +801,7 @@ test("counts the consistency checks in a row that asked for changes on their own
   const counts = (comments) => ((result) => [result.review.changes_requested_in_a_row, result.consistency.changes_requested_in_a_row])(state(comments));
   assert.deepEqual(counts([review("approved"), no, review("changes_requested", "F2=open"), review("approved"), no, no]), [0, 3]);
   assert.deepEqual(counts([no, no, consistency("needs_user_decision"), no]), [0, 1]);
-  assert.deepEqual(counts([review("changes_requested", "F2=open"), no, no, userRequest("waiting"), userRequest("answered"), no]), [0, 1]);
+  assert.deepEqual(counts([review("changes_requested", "F2=open"), no, no, userRequest("waiting"), userResult("decision"), no]), [0, 1]);
 });
 
 test("a merged or closed pull request needs nothing", () => {

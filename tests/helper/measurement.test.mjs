@@ -11,13 +11,13 @@ const request = (seen, id) => seen.user_requests.find((r) => r.request_id === id
 const sources = (seen, id) => request(seen, id).verified.map((v) => v.result_event);
 const view = (s) => [s.next, s.consistency.valid, s.final_reports.current, s.final_reports.outdated];
 
-async function report({ add, post, read }, findings = "none") {
+async function report({ add, post, read }, findings = "none", outdated = []) {
   await post("code", review("approved", findings));
   add(cleanup("clean"));
   await post("consistency", consistency("approved"));
   const id = add(finalReport((await read()).final_reports.basis)).id;
   const before = await read();
-  assert.deepEqual(view(before), ["final_confirmation", true, [id], []]);
+  assert.deepEqual(view(before), ["final_confirmation", true, [id], outdated]);
   return { before, id };
 }
 
@@ -105,7 +105,7 @@ async function checksOn(t, where, required) {
   const end = (state) => add(userResult("verification", { ...fields, head_sha: version(), checks: unchecked, state }));
   const reply = (request_id, checks, verified_sha = HEAD, author) =>
     add(userResult("verification", { ...fields, request_id, checks, verified_sha, head_sha: version() }), author);
-  return { world, comments, ask, reply, end, status: (pr) => issue ? world.issue.read() : pr };
+  return { world, add, fields, comments, ask, reply, end, status: (pr) => issue ? world.issue.read() : pr };
 }
 
 for (const where of ["pr", "linked pr", "issue"]) for (const bFirst of [false, true]) {
@@ -251,16 +251,65 @@ for (const where of ["pr", "linked pr", "issue"]) {
     assert.ok(held.blocked_targets.some((target) => target.events.includes(withdrawal.id)));
   });
 
-  test(`F125 replaying V1 cannot reopen a withdrawn V2 (${where})`, async (t) => {
-    const { world, ask, reply, end, status } = await checksOn(t, where, "yes");
+  test(`F187 a late refusal on the original ID invalidates the corrected ID's approval (${where})`, async (t) => {
+    const { world, add, fields, ask, reply, end, status } = await checksOn(t, where, "yes");
+    add(userRequest("waiting", fields));
+    add(userResult("decision", fields));
     ask(REQ);
-    reply(REQ, v1);
+    ask(WF2);
+    reply(WF2, both);
+    const { id } = await report(world);
+    end("declined");
+    assert.equal((await world.read()).next, "user");
+    const first = reply(WF2, v1);
+    assert.equal((await world.read()).next, "user");
+    const second = reply(WF2, v2);
+    const seen = await world.read();
+    assert.deepEqual(view(seen), ["review", false, [], [id]]);
+    assert.deepEqual(sources(status(seen), WF2), [first.id, second.id]);
+  });
+
+  for (const reconfirm of [false, true]) {
+    const reason = reconfirm ? "F188 permission loss" : "F125 a refusal";
+    test(`${reason} followed by withdrawal keeps V2 closed on a V1 replay (${where})`, async (t) => {
+      const { world, ask, reply, end, status } = await checksOn(t, where, "yes");
+      ask(REQ);
+      const first = reply(REQ, v1);
+      const outdated = [];
+      if (reconfirm) {
+        end("withdrawn").author = "reviewer";
+        outdated.push((await report(world)).id);
+        world.permissions.reviewer = false;
+        assert.equal((await world.read()).next, "user");
+      } else end("declined");
+      const withdrawal = end("withdrawn");
+      const { before } = await report(world, "none", outdated);
+      reply(REQ, v1);
+      const same = await world.read();
+      assert.deepEqual(view(same), view(before));
+      const item = request(status(same), REQ);
+      assert.equal(item.state, "withdrawn");
+      assert.equal(item.withdrawn_results[0].result_event, withdrawal.id);
+      assert.deepEqual(sources(status(same), REQ), [first.id, null]);
+    });
+  }
+
+  test(`F189 a replay after withdrawal cannot reset the review count (${where})`, async (t) => {
+    const { world, ask, reply, end, status } = await checksOn(t, where, "yes");
+    ask(WF2);
+    const original = reply(WF2, both);
+    ask(REQ);
+    reply(REQ, v2);
     end("withdrawn");
-    const { before } = await report(world);
+    const open = review("changes_requested", "F1=open");
+    const pushback = followup("not_applied", "F1=not_applied", { reviewed_head_sha: HEAD });
+    for (const body of [open, pushback, open, pushback, open]) world.add(body);
+    assert.equal((await world.read()).review.changes_requested_in_a_row, 3);
     reply(REQ, v1);
     const same = await world.read();
-    assert.deepEqual(view(same), view(before));
+    assert.deepEqual([same.review.changes_requested_in_a_row, same.review.findings[0].unchanged_dispute_rounds], [3, 2]);
     assert.equal(request(status(same), REQ).state, "withdrawn");
+    assert.deepEqual(sources(status(same), REQ), [original.id, original.id]);
   });
 
   for (const split of [true, false]) {

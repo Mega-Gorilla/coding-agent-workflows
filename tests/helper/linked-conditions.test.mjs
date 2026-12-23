@@ -280,7 +280,7 @@ test("unmatched required results stay on hold, and an optional result does not s
       record(state);
       assert.equal((await read()).next, "user", state);
       comments.length = 0;
-      comment(userRequest(state, { head_sha: version, workflow_id: "none", required: "no" }));
+      comment(userResult("decision", { state, head_sha: version, workflow_id: "none", required: "no" }));
       assert.equal((await read()).next, "review", state);
       comments.length = 0;
     }

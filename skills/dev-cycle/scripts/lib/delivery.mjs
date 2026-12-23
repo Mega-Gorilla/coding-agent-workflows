@@ -468,32 +468,10 @@ export function* adoptedDecisions(deliveries, issue) {
   }
 }
 
-export function latestReplies(replies) {
-  const latest = new Map();
-  // A refusal names no individual check. Require fresh answers for the
-  // whole set, possibly across several replies, or an explicit withdrawal.
-  let pending;
-  for (const reply of replies ?? []) {
-    const { answer_kind, state, checks } = reply.data;
-    if (answer_kind === "verification") {
-      if (state === "declined") pending = new Set(parseStatusList(checks).map(({ id }) => id));
-      else if (state === "withdrawn") pending = null;
-      else if (pending?.size) {
-        for (const { id, status } of parseStatusList(checks)) if (status !== "not_checked") pending.delete(id);
-        if (pending.size) continue;
-      }
-    }
-    latest.set(answer_kind, reply);
-  }
-  return latest;
-}
-
-// A later refusal supersedes an answer of its own kind. Measurements and
-// other actions cannot remove it or stand in for a decision.
-export function confirmingReply(result, kind, replies) {
-  const reply = kind === "unknown"
-    ? replies?.findLast(({ event }) => digest(event.body) === result.body_hash)
-    : latestReplies(replies).get(kind);
+// Use the same effective reply as status. A replay cannot hide a
+// withdrawal, and an old untyped result needs a new explicit decision.
+export function confirmingReply(kind, replies) {
+  const reply = replies?.get(kind === "unknown" ? "decision" : kind);
   if (!reply || reply.data.state === "declined") return;
   if (kind !== "verification" || reply.data.state === "withdrawn") return reply;
 }
@@ -522,7 +500,7 @@ export function missingDecisions({ snapshot, status }, deliveries, answers) {
         if (event?.author !== request.author || event?.created_at !== request.created_at) return false;
       } else if (!(commentNumber(id) > prior)) return false;
       const since = Math.max(prior, commentNumber(id));
-      const reply = confirmingReply(result, kind, answers.get(id));
+      const reply = confirmingReply(kind, answers.get(id));
       return reply && commentNumber(reply.event.id) > since;
     });
   };
@@ -586,7 +564,7 @@ export function userReferences({ snapshot, status }) {
   const issue = status.target.kind === "issue" ? snapshot.number : undefined;
   for (const { request_event, result_event, verified, required, answer_kind, policy_result, withdrawn_results = [] } of status.user_requests) {
     const measured = answer_kind === "verification" && !withdrawn_results.some((r) => r.result_event === result_event);
-    const required_kind = required && !measured ? answer_kind ?? "unknown" : null;
+    const required_kind = required && !measured ? answer_kind : null;
     const includeResult = result_event && (!issue || required_kind);
     if (issue && !includeResult && !policy_result && !withdrawn_results.length) continue;
     used.push({ role: "user_request", issue, ...source(events.get(request_event)) });

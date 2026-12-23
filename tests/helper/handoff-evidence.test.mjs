@@ -15,7 +15,7 @@ const held = (s, report, next = "review") => assert.deepEqual(view(s), [next, fa
 
 for (const linked of [false, true]) {
   for (const withdrawal of [false, true]) {
-    test(`F26 a measurement cannot replace a lost ${withdrawal ? "withdrawal" : "untyped answer"} (linked: ${linked})`, async (t) => {
+    test(`F26 a lost ${withdrawal ? "withdrawal" : "decision"} needs confirmation (linked: ${linked})`, async (t) => {
       const h = await history(t, linked);
       if (withdrawal) {
         h.add(checkRequest("V1=not_checked,V2=not_checked"), "reviewer");
@@ -23,7 +23,7 @@ for (const linked of [false, true]) {
       } else h.add(userRequest("waiting"), "reviewer");
       const result = h.add(withdrawal
         ? userResult("verification", { checks: "V1=not_checked,V2=not_checked", state: "withdrawn" })
-        : userRequest("answered"), "reviewer");
+        : userResult("decision"), "reviewer");
       const id = await report(h);
       h.permissions.reviewer = false;
       const state = await h.read();
@@ -47,7 +47,7 @@ for (const linked of [false, true]) {
 }
 
 for (const [kind, request, answer] of [
-  ["untyped", userRequest("waiting"), userRequest("answered")],
+  ["decision", userRequest("waiting"), userResult("decision")],
   ["withdrawn", checkRequest("V1=not_checked"), userResult("verification", { checks: "V1=not_checked", state: "withdrawn" })],
 ]) test(`F22 a lost ${kind} required answer still needs the user`, async (t) => {
   const h = await history(t);
@@ -56,6 +56,24 @@ for (const [kind, request, answer] of [
   const id = await report(h);
   h.comments.splice(0, 2);
   held(await h.read(), id, "user");
+});
+
+test("F1/F124 only a fresh decision can settle a required v1 result", async (t) => {
+  for (const where of ["pr", "linked pr", "issue"]) for (const state of ["answered", "withdrawn"]) {
+    const h = await history(t, where !== "pr");
+    const side = where === "issue" ? h.issue : h;
+    const fields = () => ({ workflow_id: "none", head_sha: side === h ? HEAD : side.read().target.issue_version });
+    side.add(userRequest("waiting", fields()));
+    side.add(userResult("decision", fields()) + "\nA");
+    const result = side.add(userRequest(state, fields()) + "\nB");
+    side.add(userResult("operation", fields()));
+    const held = await h.read();
+    const local = side === h ? held : side.read();
+    assert.ok(local.diagnostics.some((d) => d.event === result.id && d.problem === "legacy_user_result"));
+    assert.deepEqual([held.next, local.user_requests[0].state], ["user", "waiting"], where);
+    side.add(userResult("decision", fields()) + "\nB");
+    assert.equal((await h.read()).next, "review", where);
+  }
 });
 
 test("losing the sources of a receipt cannot hide a failed measurement", async (t) => {

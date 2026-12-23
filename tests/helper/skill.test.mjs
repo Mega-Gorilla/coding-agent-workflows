@@ -173,6 +173,7 @@ test("the records of a request to the user are ones the helper accepts, and stop
   // The post is checked, and a request of version 1 that was answered only
   // in part is followed by one for the rest before its result.
   assert.ok(line(text, "A record of version 2 is the first thing in its comment").includes("After each post, run `status`, and go on only when `user_requests` names that comment, as the `request_event` of a request, or as the `result_event` of a result"));
+  assert.match(text, /Never rely on a GitHub `coding-agent-user-request:v1` result.*`answered`.*`declined`.*`withdrawn`.*legacy_user_result.*hold dependent work.*v2 result.*same `request_id`.*`answer_kind: decision`/);
   const rest = line(text, "- A request of version 1 that is still open");
   for (const part of ["first post a new required request for what is left, which names the old one under 前の依頼 as the one whose rest it asks for, see in `status` that it waits, and only then post the result of the old one", "a check is of version 2, a decision or an operation of version 1", "When both are left, post one of each.", "This holds on an Issue as on a pull request, and the new request goes where the old one stands.", "When you post a new request for the rest, and it cannot be posted, or `status` does not show it waiting, post no result of the old one"]) {
     assert.ok(rest.includes(part), part);
@@ -194,6 +195,7 @@ test("the Skill judges whether an answer still holds, and asks again for a requi
     assert.ok(name in request && text.includes(`\`${name}\``), name);
   }
   assert.ok("verified_head" in request.verified[0] && text.includes("`verified_head`"));
+  assert.match(text, /v1` remains valid for `waiting` requests only.*Other v1 record types are unchanged.*fresh explicit answer.*Never convert an old answer/);
   for (const part of ["(`same`, `different`, or `unknown`)", "stops nothing", "when the user has answered, when a run starts or goes on, before each push, before each request to Codex, and when you make the final confirmation material"]) {
     assert.ok(text.includes(part), part);
   }
@@ -202,7 +204,6 @@ test("the Skill judges whether an answer still holds, and asks again for a requi
     ["| `decision` |", "Do not ask again because the HEAD moved."],
     ["| `criteria_change` |", "the version of the Issue"],
     ["| `operation` |"],
-    ["| `null`, with the state `answered` |", "Do not ask again only because the record is an old one"],
     ["| required: an acceptance criterion", "Post a new request for it, and stop, as a required step.", "To name it in the final confirmation material is not enough"],
     ["| one that the user expressly asked for |", "Post a new request for it.", "It is required only when a criterion needs it. Otherwise it is an optional one: go on without waiting for the answer"],
     ["| optional |", "Go on, and name it as not checked"],

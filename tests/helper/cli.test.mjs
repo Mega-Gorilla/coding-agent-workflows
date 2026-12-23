@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { main, PROJECT_CHAT_SCHEMA, projectChat, status } from "../../skills/dev-cycle/scripts/bridge.mjs";
 import { isRevision, noteAsking, readProjectChat, readProjectChatId, RegistryError, removeProjectChat, whyNotToAsk, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { parseTarget, UsageError } from "../../skills/dev-cycle/scripts/lib/target.mjs";
-import { BASE, BASE2, HEAD, MERGE_BASE, NEWER, OLD, WF2, cleanup, consistency, review } from "./fixtures.mjs";
+import { BASE, BASE2, HEAD, MERGE_BASE, NEWER, OLD, WF2, cleanup, consistency, review, userRequest, userResult } from "./fixtures.mjs";
 import { history } from "./review-history.mjs";
 
 const REPO = "repos/example/project";
@@ -473,9 +473,9 @@ test("an Issue whose mentions cannot be read is an error, not an Issue without p
 
 test("a request on an Issue is read with the trust rules of a pull request", async () => {
   const first = await run(fakeGh(issueRoutes()));
-  const request = (state, extra = {}) =>
-    `<!-- coding-agent-user-request:v1\nworkflow_id: none\nrequest_id: 33333333-3333-4333-8333-333333333333\nhead_sha: ${first.target.issue_version}\nitems: none\nrequired: yes\nstate: ${state}\n-->`;
-  const waiting = await run(fakeGh(issueRoutes({ comments: [comment(1, request("waiting"))] })));
+  const fields = { head_sha: first.target.issue_version, workflow_id: "none" };
+  const request = userRequest("waiting", fields);
+  const waiting = await run(fakeGh(issueRoutes({ comments: [comment(1, request)] })));
   assert.equal(waiting.state, "stopped");
   assert.deepEqual(waiting.state_reasons, ["user_request_waiting"]);
   assert.equal(waiting.user_requests[0].for_current_version, true);
@@ -483,11 +483,11 @@ test("a request on an Issue is read with the trust rules of a pull request", asy
   assert.equal(waiting.target.issue_version, first.target.issue_version);
 
   // Edited, it is not used.
-  const edited = issueRoutes({ comments: [comment(1, request("waiting"))] });
+  const edited = issueRoutes({ comments: [comment(1, request)] });
   edited.edited = ["IC_1"];
   assert.equal((await run(fakeGh(edited))).state, "pull_request_open");
 
-  const answered = await run(fakeGh(issueRoutes({ comments: [comment(1, request("waiting")), comment(2, request("answered"))] })));
+  const answered = await run(fakeGh(issueRoutes({ comments: [comment(1, request), comment(2, userResult("decision", fields))] })));
   assert.equal(answered.state, "pull_request_open");
 });
 

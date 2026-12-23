@@ -2,7 +2,7 @@
 // Only callers perform I/O. Parsed history is shared within a single snapshot.
 
 import { createHash } from "node:crypto";
-import { adoptedDecisions, confirmingReply, digest as bodyHash, latestReplies, stopFingerprint } from "./delivery.mjs";
+import { adoptedDecisions, confirmingReply, digest as bodyHash, stopFingerprint } from "./delivery.mjs";
 import { isIssueNumber, isIssueVersion, markersIn, parseMarkers, parseStatusList, requestText, statedMergeBase, withoutFences } from "./markers.mjs";
 import { KINDS, requestFooter, requestId } from "./request.mjs";
 import { decideSearch } from "./search.mjs";
@@ -949,9 +949,8 @@ const recordedAt = (result, head) => ({
 // the head there is now, and nothing more: what changed in between, and
 // whether it matters, is for the agent to find out. Each entry also says at
 // which head its own result was posted, which the newest result of the
-// request does not tell when the answers came one by one. An answer of version 1
-// does not say what kind it is, nor what was checked. Other answers check
-// nothing. On an Issue there is no head to compare with.
+// request does not tell when the answers came one by one. On an Issue
+// there is no head to compare with.
 function verifiedBy({ request, result, checked }, head) {
   const entry = (check, status, record) => {
     const named = record?.data.verified_sha ?? "unknown";
@@ -966,7 +965,7 @@ function verifiedBy({ request, result, checked }, head) {
       return entry(id, check?.status ?? "not_checked", check?.record ?? null);
     });
   }
-  const answered = result?.data.state === "answered" && ["verification", undefined].includes(result.data.answer_kind);
+  const answered = result?.data.state === "answered" && result.data.answer_kind === "verification";
   return answered ? [entry(null, null, result)] : [];
 }
 
@@ -981,16 +980,13 @@ function requestScope(data, body, plain) {
 }
 
 // A reply accepted before a later collision remains attributable.
-const correctionAfter = (since) => ({ request, ambiguous, result }) =>
-  (!ambiguous || result) && after(request, since);
+const correctionAfter = (since) => ({ request, ambiguous, last }) =>
+  (!ambiguous || last) && after(request, since);
 
 // Only an explicit answer can reuse a measurement from another request.
 // Copies keep the original object, so references to it count as one source.
-function recordChecks(entry, peers, record, changedChecks) {
+function recordChecks(entry, peers, record, changedChecks, refusal) {
   const checks = checksOf(record);
-  if (record.data.required === "yes" && record.data.answer_kind === "verification" && record.data.state === "declined") {
-    entry.declinedAt = record;
-  }
   if (record.data.state !== "answered" || !checks.length) return false;
   const prior = new Map();
   for (const other of peers) {
@@ -999,14 +995,14 @@ function recordChecks(entry, peers, record, changedChecks) {
       prior.set(id, prior.has(id) && prior.get(id) !== source ? null : source);
     }
   }
-  let replay = entry.result?.data.state !== "declined";
+  let replay = true;
   for (const { id, status } of checks) {
     const source = entry.checked.get(id) ?? prior.get(id);
     // Conflicting origins leave the check open and require fresh review.
     if (status === "not_checked" && (entry.result || source !== null)) continue;
     const sha = record.data.verified_sha;
     if (source?.status === status && sha !== "unknown" && source.record.data.verified_sha === sha &&
-        (!entry.declinedAt || after(source.record, entry.declinedAt))) {
+        (!refusal || after(source.record, refusal))) {
       entry.checked.set(id, source);
     } else {
       if (source !== undefined) changedChecks.add(record.event.id);
@@ -1040,8 +1036,13 @@ function reconfirmedReply({ event, lost }, answers) {
   if (!saved) return;
   const { result, kind } = saved;
   if (result.author !== event.author || result.created_at !== event.created_at || result.body_hash !== bodyHash(event.body)) return;
-  const reply = confirmingReply(result, kind, answers.get(reissue.event.id));
+  const reply = confirmingReply(kind, answers.get(reissue.event.id));
   if (reply && after(reply, reissue)) return reply;
+}
+
+function withdrawals({ request, replies }) {
+  return new Map([...replies].filter(([kind, reply]) => request.data.required === "yes" &&
+    ["verification", "operation"].includes(kind) && reply.data.state === "withdrawn"));
 }
 
 // Match replies by ID and subject before comparing measurements. A change
@@ -1052,6 +1053,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
   const answers = new Map();
   const targets = new Map();
   const unmatched = [];
+  const routed = new Map();
   let lastFailure = null;
   const changedChecks = new Set();
   for (const record of requestRecords) {
@@ -1083,13 +1085,13 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
           answers.set(record.event.id, answers.get(first.request.event.id));
         }
       } else {
-        const entry = { request: record, result: null, outcome: null, checked: new Map(), collisions: [] };
-        answers.set(record.event.id, []);
+        const entry = { request: record, result: null, outcome: null, checked: new Map(), collisions: [], replies: new Map() };
+        answers.set(record.event.id, entry.replies);
         if (separate) diagnostics.push({ event: record.event.id, problem: "repeated_user_request", conflicts_with: original.event.id });
         requests.set(key, entry);
         if (!targets.has(record.target)) targets.set(record.target, []);
         targets.get(record.target).push(entry);
-        accepted?.(record, record.event.id);
+        routed.set(record, entry);
       }
     } else if (!first || ambiguous || first.ambiguous || record.subject !== first.request.subject) {
       const diagnostic = { event: record.event.id, problem: first ? "user_request_result_mismatch" : "user_request_result_without_request" };
@@ -1098,30 +1100,8 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       const matches = first?.collisions.filter((other) => other.record.subject === record.subject) ?? [];
       unmatched.push({ first, record, diagnostic, ambiguous, matches });
     } else {
-      // A replay can supply the last missing item. End the required wait
-      // at that reply without counting the same measurements as a new
-      // decision or letting later deliveries move the end of the wait.
-      const previous = first.checked.size;
-      const replay = recordChecks(first, targets.get(first.request.target), record, changedChecks);
-      answers.get(first.request.event.id).push(record);
-      // A later operation or measurement does not replace the user's terms.
-      if (record.data.required === "yes" && ["decision", "criteria_change"].includes(record.data.answer_kind)) {
-        first.policy = record.data.state === "declined" ? null : record;
-      } else if (record.data.required === "yes" && !replay && record.data.answer_kind) {
-        // A different kind of result cannot replace a required withdrawal.
-        const { answer_kind, state } = record.data;
-        if (state === "withdrawn") (first.withdrawals ??= new Map()).set(answer_kind, record);
-        else first.withdrawals?.delete(answer_kind);
-      }
-      first.result = record;
-      if (!replay || first.checked.size > previous) first.settled = record;
-      if (!replay) {
-        // Bind the review to the checks at the last new decision. A later
-        // replay may complete this request without adding any evidence.
-        first.outcome = { result: record, checked: new Map(first.checked) };
-        if ([...first.checked.values()].some((item) => item.record === record && item.status === "failed")) lastFailure = record;
-      }
-      accepted?.(record, first.request.event.id, replay ? undefined : first.checked, first.policy, first.withdrawals);
+      routed.set(record, first);
+      if (record.data.answer_kind) first.last = record;
     }
   }
   const unresolved = [];
@@ -1152,7 +1132,66 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       if (first.reissue) diagnostic.reissued_as = first.reissue.request.data.request_id;
     }
   }
-  for (const { first, record, diagnostic, ambiguous, matches } of unmatched) {
+  // Route only uniquely attributable refusals. Then evaluate all replies in
+  // posting order, including a refusal sent to an ID after it was corrected.
+  for (const item of unmatched) {
+    const { first, record, ambiguous, matches } = item;
+    const target = matches[0]?.record.target;
+    const replacements = first?.corrections?.get(target);
+    if (ambiguous || first?.request.subject === record.subject || replacements?.length !== 1 ||
+        !matches.every((other) => other.record.target === target)) continue;
+    item.replacement = replacements[0];
+    if (record.data.required === "yes" && record.data.state === "declined" && record.data.answer_kind) {
+      routed.set(record, item.replacement);
+    }
+  }
+  for (const record of requestRecords) {
+    const entry = routed.get(record);
+    if (!entry) continue;
+    const { state, answer_kind, required } = record.data;
+    const id = entry.request.event.id;
+    if (state === "waiting") {
+      accepted?.(record, id);
+      continue;
+    }
+    if (!answer_kind) {
+      diagnostics.push({ event: record.event.id, problem: "legacy_user_result" });
+      if (required === "yes") {
+        entry.legacy = true;
+        entry.replies.delete("decision");
+      }
+      continue;
+    }
+    if (record.data.request_id !== entry.request.data.request_id) {
+      entry.replies.set(answer_kind, record);
+      continue;
+    }
+    const previous = entry.checked.size;
+    const prior = entry.replies.get("verification");
+    const refusal = required === "yes" && prior?.data.state === "declined" ? prior : null;
+    const replay = recordChecks(entry, targets.get(entry.request.target), record, changedChecks, refusal);
+    // A refusal names no item. Keep it until each item has a new result
+    // or the user explicitly withdraws the requirement.
+    const partial = refusal && answer_kind === "verification" && state === "answered" &&
+      checksOf(record).some(({ id }) => !entry.checked.has(id) || !after(entry.checked.get(id).record, refusal));
+    if (!replay && !partial) entry.replies.set(answer_kind, record);
+    if (answer_kind === "decision") entry.legacy = false;
+    if (required === "yes" && ["decision", "criteria_change"].includes(answer_kind)) {
+      entry.policy = state === "declined" ? null : record;
+    }
+    // A replay can finish an open check, but cannot move an already
+    // settled request past a review or restart the review count.
+    const completed = entry.outcome?.result.data.state !== "withdrawn" &&
+      entry.checked.size > previous && entry.checked.size === checksOf(entry.request).length;
+    entry.result = record;
+    if (!replay || completed) entry.settled = record;
+    if (!replay) {
+      entry.outcome = { result: record, checked: new Map(entry.checked) };
+      if ([...entry.checked.values()].some((item) => item.record === record && item.status === "failed")) lastFailure = record;
+    }
+    accepted?.(record, id, replay ? undefined : entry.checked, entry.policy, withdrawals(entry));
+  }
+  for (const { first, record, diagnostic, ambiguous, matches, replacement } of unmatched) {
     const { data, subject, event } = record;
     const original = first?.request.subject === subject;
     const failed = checksOf(record).filter(({ status }) => status === "failed");
@@ -1167,20 +1206,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
         continue;
       }
     }
-    // A later answer can correct one distinct target. Matching results on
-    // different operations still cannot tell us which one this reply meant.
-    const target = matches[0]?.record.target;
-    const replacements = first?.corrections?.get(target);
-    if (!ambiguous && !original && replacements?.length === 1 && matches.every((item) => item.record.target === target)) {
-      const [replacement] = replacements;
-      // Correcting an ID preserves the refusal. It never supplies an answer
-      // to the new request or moves a measurement to it.
-      if (data.required === "yes" && data.state === "declined") {
-        (replacement.refusals ??= []).push(record);
-        continue;
-      }
-      if (replacement.result && after(replacement.result, record)) continue;
-    }
+    if (replacement && (routed.has(record) || (replacement.result && after(replacement.result, record)))) continue;
     if (matches.length || ambiguous || (!first && data.required === "yes" && data.state === "declined")) {
       diagnostic.candidates = [
         ...(original ? [first.request.event.id] : []),
@@ -1202,13 +1228,12 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
     const required = request.data.required === "yes";
     // Keep the latest post visible for read-back, but only a reply of
     // the same kind can release a required refusal.
-    const replies = answers.get(request.event.id);
-    const history = entry.refusals ? [...entry.refusals, ...replies].sort((a, b) => byTime(a.event, b.event)) : replies;
-    const declines = required ? [...latestReplies(history).values()]
+    const declines = required ? [...entry.replies.values()]
       .filter(({ data }) => data.state === "declined")
       .map(({ data, event }) => ({ answer_kind: data.answer_kind ?? null, result_event: event.id })) : [];
     // A replay updates the displayed reply, not the terms of the request.
-    const recorded = declines.length ? "declined" : (entry.outcome?.result ?? result)?.data.state ?? "waiting";
+    const recorded = declines.length ? "declined" : entry.legacy ? "waiting" : (entry.outcome?.result ?? result)?.data.state ?? "waiting";
+    const withdrawn = withdrawals(entry);
     const state = recorded === "answered" && checked.size < checksOf(request).length ? "partial" : recorded;
     return {
       request_id: request.data.request_id,
@@ -1217,10 +1242,10 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
       items: request.data.items,
       required,
       state,
-      blocking: required && ((WAITING.includes(state) && !reissue) || state === "declined"),
+      blocking: required && ((WAITING.includes(state) && (!reissue || entry.legacy)) || state === "declined"),
       ...(declines.length && { outstanding_declines: declines }),
       ...(policy && policy !== result && { policy_result: { answer_kind: policy.data.answer_kind, result_event: policy.event.id } }),
-      ...(entry.withdrawals?.size && { withdrawn_results: [...entry.withdrawals].map(([answer_kind, reply]) =>
+      ...(withdrawn.size && { withdrawn_results: [...withdrawn].map(([answer_kind, reply]) =>
         ({ answer_kind, result_event: reply.event.id })) }),
       answer_kind: result?.data.answer_kind ?? null,
       verified: verifiedBy(entry, head),
@@ -1248,7 +1273,7 @@ function userRequestStates(requestRecords, diagnostics, head, events, accepted) 
         lastDecided = settled;
       }
     }
-    if (reissue && !result) continue;
+    if (reissue && !result && !entry.legacy) continue;
     states.push(latest);
     if (!result || outcome?.result === result) effective.push(latest);
     else if (outcome) effective.push(describe({ ...entry, ...outcome }));

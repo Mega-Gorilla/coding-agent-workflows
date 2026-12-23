@@ -230,7 +230,7 @@ const DRIFTS = {
     before: async (setting) => {
       const asked = await setting.issueVersion();
       setting.issue.comment(userRequest("waiting", { head_sha: asked, workflow_id: "none" }), by("colleague"));
-      setting.issue.comment(userRequest("answered", { head_sha: asked, workflow_id: "none" }), by("colleague"));
+      setting.issue.comment(userResult("decision", { head_sha: asked, workflow_id: "none" }), by("colleague"));
     },
     change: (setting) => setting.issue.pushers.delete("colleague"),
   },
@@ -894,7 +894,7 @@ test("83: the version after the edit of this run is held to only when nothing bu
     decision: (setting, planned, named) =>
       setting.elsewhere("decision", () => {
         setting.issue.comment(userRequest("waiting", { head_sha: named, workflow_id: "none" }));
-        setting.issue.comment(userRequest("answered", { head_sha: named, workflow_id: "none" }));
+        setting.issue.comment(userResult("decision", { head_sha: named, workflow_id: "none" }));
       }),
     body: (setting) => setting.elsewhere("body", () => (setting.issue.body += "\n- [ ] ほかの人が足した条件\n")),
   };
@@ -963,7 +963,7 @@ test("83: a decision of the user taken before the proposal does not stop the rew
     await linkedRework(async (context, setting) => {
       const asked = await setting.issueVersion();
       setting.issue.comment(userRequest("waiting", { head_sha: asked, workflow_id: "none" }));
-      setting.issue.comment(userRequest(state, { head_sha: asked, workflow_id: "none" }));
+      setting.issue.comment(userResult("decision", { state, head_sha: asked, workflow_id: "none" }));
       const { a, named } = await agreedOnA(context, setting);
       assert.notEqual(named, asked, state);
       const before = (await setting.issueStatus()).user_requests;
@@ -1076,7 +1076,7 @@ test("83: with the version the proposal named, a closed Issue or an open request
     user_request_waiting: waiting,
     user_request_declined: (setting, named) => {
       waiting(setting, named);
-      setting.issue.comment(userRequest("declined", { head_sha: named, workflow_id: "none" }));
+      setting.issue.comment(userResult("decision", { state: "declined", head_sha: named, workflow_id: "none" }));
     },
   };
   for (const [reason, stop] of Object.entries(stops)) {
@@ -1191,7 +1191,7 @@ test("83: an edit of the Issue for a proposal that is refused later is undone on
     "a required request to the user waits": (setting, refused) => (waiting(setting, refused), []),
     "a required request to the user was turned down": (setting, refused) => {
       waiting(setting, refused);
-      setting.issue.comment(userRequest("declined", { head_sha: refused, workflow_id: "none" }));
+      setting.issue.comment(userResult("decision", { state: "declined", head_sha: refused, workflow_id: "none" }));
       return [];
     },
     "the title changed": (setting) => (setting.elsewhere("title", () => (setting.issue.title = "別の題名")), []),
