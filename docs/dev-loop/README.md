@@ -4,6 +4,17 @@
 
 **1 PR・1 PC・1実装セッション。** リポジトリと PR 番号の組ごとに、実装できるのは同時に 1 台の PC 上の 1 セッションだけとする。担当者、実装エージェント、PC、セッション、作業状態、対象版、次に必要な操作を確認できるようにする。Codex から始め、次に Claude Code でも同じ手順を検証する。
 
+## 詳細計画
+
+[#107](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/107) で合意した概要を、実装着手前に確認するための案に分けた。初版の対象は既存 PR 1 件。DB や Hasura の採否は比較後に決める。
+
+| 確認したいこと | 参照先 |
+| --- | --- |
+| どの順で作り、どの段階で本人が決めるか | [実装と PR の分割](implementation.md) |
+| どの事実を保存し、どんなときに止めるか | [記録・操作・復元後の扱い](records.md) |
+| 旧 CAW の手順をどこまで共通化するか | [Skill の構成と権限](skills.md) |
+| 以前の停止事例をどう再現し、合否を判定するか | [予備試験と受け入れ条件](verification.md) |
+
 ## 現行 CAW との分担
 
 | 項目 | [現行 CAW](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) | Dev Loop |
