@@ -122,7 +122,7 @@ test("what is posted names the role, the agent, and the model, in no other form"
   assert.ok(section(skill, "Authorization").includes("if you are Codex, stop"));
   const user = await read("skills/dev-cycle/references/user-request.md");
   const final = await read("skills/dev-cycle/references/final-confirmation.md");
-  for (const [ref, count] of [[user, 4], [final, 3]]) {
+  for (const [ref, count] of [[user, 4], [final, 4]]) {
     assert.deepEqual(ref.match(/^Implementer:.*$/gm), Array(count).fill("Implementer: <agent> (<model>)"));
   }
   assert.equal(user.match(/^回答は、この依頼をお伝えしたチャットで受けます。/gm)?.length, 2);

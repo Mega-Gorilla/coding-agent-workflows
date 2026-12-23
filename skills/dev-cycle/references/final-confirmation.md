@@ -217,6 +217,24 @@ Implementer: <agent> (<model>)
 - A dedicated session makes the change from this comment alone, so it holds everything the user said that the change needs, and each consent. Write no more than the user said.
 - Post nothing when the user approves. The merge is the record of the approval.
 
+### The comment that answers it
+
+Once the change is made, or it is clear that nothing is to be changed, the session that dealt with the request posts one comment on the pull request, without a record:
+
+```markdown
+## 最終確認での修正の依頼への対応
+
+- 対応した依頼: <依頼のコメントへのリンク。いくつかにまとめて対応した場合は、そのすべて>
+- 変えたこと: <変えた内容と、そのコミットか、編集した Issue。変えなかった場合は「変えていない」と、その理由>
+- 自分で決めたこと: <決めたことと、その理由。なければ「なし」>
+
+Implementer: <agent> (<model>)
+```
+
+- It closes each request that it links under 対応した依頼, and no other. A comment is such an answer only when all of this holds: `events` lists it after the request, as trusted and without a record; the heading is its first line; 対応した依頼 links the very comment of the request; 変えたこと says what was changed, or why nothing was; and it ends with the `Implementer` line.
+- Any other comment leaves the request open, also one that links it: a question about the request, the answer to that question, or a supplement.
+- `events` gives the order, also for two posts of the same second. It does not trust an edited comment, so an edited answer closes nothing: post it anew.
+
 ## After the merge
 
 Post one comment on the pull request, after the report on the Issue and after `close`: that it is there tells a later run that both were dealt with. The material stays where it is, so the record is short and links to it:
@@ -235,7 +253,8 @@ Post one comment on the pull request, after the report on the Issue and after `c
 Implementer: <agent> (<model>)
 ```
 
-- A record that another run writes later says so, and links the material for the merged version instead of the one the user approved (A run that ended after the merge, in the Skill).
+- A record that another run writes later says so, and links the material for the merged version instead of the one the user approved, or each one that it may have been when nobody can tell (A run that ended after the merge, in the Skill).
+- Keep the heading as the first line and the `Implementer` line as the last: a later run knows the record by them.
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
 - Earlier material stays as well. Delete none of it.
 
