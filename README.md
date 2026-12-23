@@ -1,4 +1,12 @@
-# Coding Agent Workflows
+# Dev Loop
+
+**設計中** · [開発計画](docs/dev-loop/README.md) · [データと引き継ぎの設計](docs/dev-loop/storage.md) · [Epic #108](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108)
+
+このブランチでは、作業履歴を DB に記録し、別の PC でも担当を引き継げる Dev Loop を開発します。開発先は `dev-loop` です。まだインストールできません。
+
+**現行 CAW を使う方は [main の導入手順](https://github.com/Mega-Gorilla/coding-agent-workflows/tree/main#readme) をご覧ください。** 以下は分岐元の資料です。このブランチに残るインストーラー、Skill、版番号は CAW のものです。
+
+## 分岐元の Coding Agent Workflows
 
 **Claude CodeとCodexで、PRのcleanup・レビュー・修正・再レビュー・承認までを安全に進めるGitHubワークフロー集です。**
 
