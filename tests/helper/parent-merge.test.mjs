@@ -177,7 +177,7 @@ test("the documents say where the merge is approved now", () => {
     assert.ok(line(tests, `| ${number} |`), number);
   }
   has(read("README.md"), ["最終確認とマージの承認も、元のセッションで受けます。"]);
-  has(read("docs/migration.md"), ["- package 0.20.0から、専用のセッションで進める場合、最終確認とマージの承認も、元のセッション"]);
+  has(read("docs/migration.md"), ["- package 0.19.0から、専用のセッションで進める場合、最終確認とマージの承認も、元のセッション"]);
   // No text still sends the user to the other chat, or waits for this change.
   for (const text of [skill, dedicated, confirm, read("CLAUDE.md"), read("README.md")]) {
     assert.doesNotMatch(text, /until the later pull requests of Issue #69|the final confirmation and the approval of the merge in (?:its own|that session's) chat|最終確認とマージの承認は、今のところ/i);
