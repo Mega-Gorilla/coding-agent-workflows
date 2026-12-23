@@ -4,6 +4,8 @@ While the pull request waits for something only the user can do or decide, GitHu
 
 There are two forms of the request. One that asks the user to check something, such as how a build behaves on a device, names each thing to check. Any other, for a decision or an operation, has none to name. The result has one form. Post them from a body file, and not while a review is running.
 
+Give a check or an operation its own `request_id`, separate from the decision it follows. Link the decision in the new request. Leave existing records intact and post corrections as new comments.
+
 The request is also what the user reads to decide. It opens with a summary of three lines, 要点, which the session that asks shows in the conversation as it stands, with the link to the comment: in a dedicated session, the session that started it (Who asks, in the Skill). Write it so that the user can answer from it alone.
 
 | Request | The three lines of 要点 |
@@ -136,6 +138,18 @@ state: <answered か declined か withdrawn>
 
 Implementer: <agent> (<model>)
 ````
+
+### An old measurement on a reissued decision request
+
+When the saved evidence identifies the original question, `status` normally matches an exact reissue and a unique, trusted new answer of the same kind. This applies on a PR with or without a linked Issue and on the linked Issue itself, including when only an `operation` followed the decision.
+
+One case can still stop at `user_request_ambiguous` (PR #96, round 29, F2). Issue #98 will reassess it.
+
+1. A review relied on a required decision B and a `verification` with a known SHA on the same request. B either replaced an earlier decision A used in review or was the first decision.
+2. An edit removed the original request marker. B was deleted. The old measurement and delivery records remain.
+3. The identical request was reissued. The user gave a valid, uniquely matched answer C of the same kind and a fresh measurement on the same SHA. There is no conflict, refusal or failed check.
+
+Only automatic recovery from the hold on the old measurement is outside the guarantee. No manual recovery has been verified. Keep the evidence, explain the hold to the user and stop. Never edit or delete records to clear it.
 
 ## A supplement
 

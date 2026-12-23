@@ -337,6 +337,44 @@ for (const where of ["pr", "linked pr", "issue"]) {
     await adopt(WF2);
     assert.equal((await h.read()).next, "cleanup");
   });
+
+  for (const kind of ["verification", "operation"]) {
+    test(`F2 a reissued question and fresh ${kind} cannot reuse the lost decision's approval (${where})`, async (t) => {
+      const { h, side, ask, answer, adopt } = await decisions(t, where);
+      ask.body += "\nAllow the trial?";
+      const original = ask.body;
+      const done = (text) => answer(kind, text, kind === "verification" ? { verified_sha: HEAD } : {});
+      answer("decision", "A");
+      await adopt();
+      const b = answer("decision", "B");
+      const prior = done("Done");
+      await adopt(WF2);
+      h.add(cleanup("clean"));
+      await h.post("consistency", consistency("approved", { workflow_id: WF2 }));
+      const report = h.add(finalReport((await h.read()).final_reports.basis));
+      const ready = await h.read();
+      assert.deepEqual([ready.next, ready.final_reports.current], ["final_confirmation", [report.id]]);
+
+      ask.edited = true;
+      ask.body = "Marker removed";
+      side.comments.splice(side.comments.indexOf(b), 1);
+      const copy = side.add(original);
+      const c = answer("decision", "C");
+      const fresh = done("Done again");
+      const seen = await h.read();
+      const [{ request_event, policy_result, result_event }] = (await side.read()).user_requests;
+      assert.deepEqual([request_event, policy_result.result_event, result_event], [copy.id, c.id, fresh.id]);
+      const { basis, current, outdated } = seen.final_reports;
+      assert.deepEqual([seen.consistency.valid, basis.review_event, current, outdated], [false, null, [], [report.id]]);
+      // The older measurement may still block recovery even after a fresh check on the same SHA.
+      if (kind === "verification" && seen.next === "user") {
+        const [target] = seen.blocked_targets;
+        assert.deepEqual([target.reasons, target.events], [["user_request_ambiguous"], [prior.id]]);
+      } else {
+        assert.equal(seen.next, "review");
+      }
+    });
+  }
 }
 
 async function question(context, where) {

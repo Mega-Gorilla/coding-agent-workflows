@@ -1308,6 +1308,22 @@ test("a feasible but costly solution can still require an early user choice", as
   assert.match(consistency, /needs_user_decision.*早期相談.*無断で変更した場合は .changes_requested/);
 });
 
+test("both reviews limit the exception to automatic recovery for an old measurement", async () => {
+  const skill = await read("skills/dev-cycle/SKILL.md");
+  const request = await read("skills/dev-cycle/references/user-request.md");
+  assert.match(request, /a check or an operation its own `request_id`, separate from the decision/);
+  assert.match(request, /No manual recovery has been verified.*Never edit or delete records/);
+  assert.match(section(skill, "Missing or changed evidence"), /old measurement.*Never bypass the hold or reuse the old permission, approval or final material/);
+  const [code, consistency] = await templates();
+  for (const prompt of [code, consistency.replace("<コードレビューの「決まり」と同じ文>", section(code, "決まり"))]) {
+    const rules = section(prompt, "決まり");
+    assert.match(rules, /指摘 ID の一致だけで見送らず.*`open` のまま/);
+    assert.match(rules, /PR 単体・連携済み PR・関連 Issue.*必須判断 B の失効.*同一の再発行.*同種の新回答 C.*旧実測がない場合や操作完了/);
+    assert.match(rules, /旧実測（SHA 既知）.*同じ SHA で再測定.*競合・辞退・失敗がなくても.*user_request_ambiguous.*本人.*自動解除だけ.*旧承認の復活や停止の迂回は指摘/);
+    assert.match(rules, /GitHub と試行ごとの JSON.*SQLite を LLM の作業履歴の正本.*計画.*GitHub で再確認.*本人の許可やマージ承認を代替しません/);
+  }
+});
+
 test("direct changes use the Issue versions shown before the decision, even after a restart", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const request = await read("skills/dev-cycle/references/user-request.md");

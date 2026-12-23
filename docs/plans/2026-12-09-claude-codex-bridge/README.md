@@ -282,7 +282,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 12 | 子 C から引き継いだ受け入れ試験を、実モデルの評価で確かめる | [#63](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/63) |
 | 13 | 子 K の第 2 段階（画像の添付。時期は仮で、ユーザーが決める）と、第 3 段階（11 の方法での資料の評価） | [#62](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/62) |
 | 14 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
-| 将来 | 実運用の結果をもとに審査記録の SQLite 移行を判断する。JSON を続ける場合も [#96 の既知の制約](stop-and-resume.md#段階-a-の既知の制約)と、保存後の破損に対する追加の検証が必要かを再評価する。#81 の完了条件には含めない | [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) |
+| 将来 | #81 の試験運用後に、[単一 PC の SQLite を LLM の作業履歴の正本とする計画](helper.md#将来の作業履歴)の実装時期を別途決める。[既知の制約](stop-and-resume.md#段階-a-の既知の制約)も再評価する。移行は #81・#96 の完了条件に含めない | [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) |
 
 ## 12. 決定事項
 
