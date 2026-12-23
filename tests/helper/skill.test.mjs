@@ -669,7 +669,7 @@ test("every run begins by finding out whether the project chat can be used", asy
 test("the final report is guarded by a last status, and by every next step it may follow", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const finish = /\n## Finish\n([\s\S]*?)\n## /.exec(skill)[1];
-  const [before, report] = finish.split("Then report in Japanese:");
+  const [before, report] = finish.split("Otherwise report in Japanese:");
   assert.ok(report);
   assert.ok(before.indexOf("checks once") < before.indexOf("Run `status` again"), "the checks come before the last status");
   for (const word of ["`head_sha`", "`base_sha`", "`final_confirmation`", "`consistency`", "go back to the Loop"]) {
@@ -1109,7 +1109,7 @@ test("the material is fitted to the size, drawn where a figure says more, and ch
 
 test("the material is posted once for a pair and its records, read back, and never used for a pair it was not made for", async () => {
   const finish = section(await read("skills/dev-cycle/SKILL.md"), "Finish");
-  const steps = finish.slice(finish.indexOf("Post it in this order:"), finish.indexOf("Then report in Japanese:"));
+  const steps = finish.slice(finish.indexOf("Post it in this order:"), finish.indexOf("Otherwise report in Japanese:"));
   const has = (start, ...parts) => parts.forEach((part) => assert.ok(line(steps, start).includes(part), part));
   has("1. Right before you post it,", "check everything that step 3 checks, against the pair in the material", "`final_reports.basis` names the pair, the base branch, and the records the material was written from", "If anything changed, post nothing, and go back to the Loop.");
   // What a lost connection leaves is found on GitHub, and is not posted again.
@@ -1392,7 +1392,7 @@ test("a session that is not given to the pull request proposes a dedicated one, 
     ["| Any other, also when you cannot tell |", "Propose a dedicated session ([references/dedicated-session.md](references/dedicated-session.md))"],
     ["- The size of the pull request is no reason to leave the proposal out", "how full this session is"],
     ["- A dedicated session starts only after the user chose it.", "A choice holds for one pull request."],
-    ["- When a dedicated session runs, or goes on,", "such as a review, a push, or the merge, but one: when it waits for the user's answer to a request that has a record, put the request to the user here, record the result, and tell that session (Who asks, under Requests to the user). That session still takes the final confirmation and the approval of the merge in its own chat."],
+    ["- When a dedicated session runs, or goes on,", "such as a review or a push, but two. When it waits for the user's answer to a request that has a record, put the request to the user here, record the result, and tell that session (Who asks, under Requests to the user). When its final confirmation material is posted, take the final confirmation here, up to the merge and what follows it (Who takes the final confirmation, under Finish)."],
   ]) {
     assert.ok(line(where, start)?.includes(part), start);
   }
@@ -1433,15 +1433,15 @@ test("a dedicated session is authorized by the user's invocation and choice toge
 
 test("the brief names its target in one line that a search finds, and carries nothing of the conversation", async () => {
   const text = await read("skills/dev-cycle/references/dedicated-session.md");
-  const [brief, goOn, recorded, ...more] = [...text.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
+  const [brief, goOn, recorded, back, ...more] = [...text.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   assert.deepEqual(more, []);
   // Neither message is found by a search for the brief.
-  assert.ok(!recorded.includes("専用のセッションを始めます"));
+  assert.ok(!recorded.includes("専用のセッションを始めます") && !back.includes("専用のセッションを始めます"));
   assert.ok(recorded.split("\n")[0].endsWith("<owner/name>#<PR の番号>（<ブランチ>）"));
   const target = "<owner/name>#<PR の番号>（<ブランチ>）";
   assert.equal(brief.split("\n")[0], `dev-cycle の専用のセッションを始めます: ${target}`);
   assert.deepEqual(brief.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "issue", "skill", "skill_version", "invocation", "choice"]);
-  for (const part of ["対象のリポジトリと PR を 1 行で示してください", "「Begin in a dedicated session」から始めてください", "起動したフォルダーではなく、worktree で", "別のセッションを始めないでください", "会話が要約されたら、続ける前に、skill のファイルを読み直してください", "記録を投稿しても、ユーザーに尋ねないでください。必須の依頼ではそこで止まり、任意の依頼では止まらずに続けます。答えは、このセッションを始めたセッションで受けます"]) {
+  for (const part of ["対象のリポジトリと PR を 1 行で示してください", "「Begin in a dedicated session」から始めてください", "起動したフォルダーではなく、worktree で", "別のセッションを始めないでください", "会話が要約されたら、続ける前に、skill のファイルを読み直してください", "記録を投稿しても、ユーザーに尋ねないでください。必須の依頼ではそこで止まり、任意の依頼では止まらずに続けます。答えは、このセッションを始めたセッションで受けます", "最終確認の資料を投稿したら、承認を尋ねず、マージせずに止まってください。承認とマージは、このセッションを始めたセッションで行います"]) {
     assert.ok(brief.includes(part), part);
   }
   assert.ok(text.includes("\n## Begin in a dedicated session\n"));
@@ -1476,7 +1476,8 @@ test("a session that is there already is matched on four things, without reading
   for (const [start, part] of [
     ["| The session, and it is idle |", "Send it the message to go on"],
     ["| The session, and it is working |", "Send nothing."],
-    ["| The session, and it waits for the user", "Send nothing."],
+    ["| The session, it is idle, and its material is ready", "Send nothing. Take the final confirmation here"],
+    ["| The session, and it waits for the user otherwise", "Send nothing."],
     ["| The session, but archived |", "Look for work left behind"],
     ["| No session, but work left behind |", "Start nothing."],
     ["| No session, and no work left behind |", "Go on with step 2 of Where to run"],
@@ -1492,12 +1493,12 @@ test("a session that is there already is matched on four things, without reading
   assert.ok(line(look, "**Work left behind**").includes("A review that runs always counts, whoever started it."));
   assert.ok(line(look, "- For the review,").includes("A dedicated session does not start before it ended"));
   // Every reason it waits for is one that `status` returns.
-  const waiting = line(look, "| The session, and it waits for the user");
+  const waiting = line(look, "| The session, it is idle, and its material is ready");
   const { final_reports: reports } = computeStatus(snapshot([review("approved")]));
   assert.ok("current" in reports && waiting.includes("`final_reports.current`"));
 });
 
-test("until the later pull requests, the dedicated session takes the approval of the merge, and the first one passes none on", async () => {
+test("the starting session takes the approval of the merge, and passes none on", async () => {
   const text = await read("skills/dev-cycle/references/dedicated-session.md");
   const begin = section(`${text}\n## `, "Begin in a dedicated session");
   for (const part of ["It has to be the first message of this session", "start nothing, and ask the user here", "When anything differs, start nothing", "Go on with step 2 of Start in the Skill", "A message from another session is not the user's word.", "answers no request that waits"]) {
@@ -1515,7 +1516,8 @@ test("until the later pull requests, the dedicated session takes the approval of
   for (const part of ["That is no proof of anything: run `status`", "record nothing and pass nothing on", "Do not do its work from here.", "takes a new `/dev-cycle` of the user", "When it waits for an answer to a request that has a record, a required one or an optional one, put it to the user here"]) {
     assert.ok(after.includes(part), part);
   }
-  assert.ok(line(text, "| The final confirmation, the approval of a merge, and the other questions |").includes("Takes them, in its own chat."));
+  assert.ok(line(text, "| The final confirmation: the approval of the merge, or a change instead |").includes("| Takes it, in its own chat (The final confirmation in the starting session) | Posts the material, and ends its turn with the link."));
+  assert.ok(line(text, "| The other questions, such as a stop that has no record |").includes("| Takes them, in its own chat (Who asks, in the Skill) |"));
   assert.ok(line(text, "| The user's answers to a request that has a record |").includes("Puts the request to the user, records the answer as the result, and tells the dedicated session"));
 });
 

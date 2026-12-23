@@ -1,6 +1,6 @@
 # Final confirmation
 
-What `dev-cycle` shows the user before a merge, the record it leaves when the user asks for changes, and what it writes after the merge. Everything the user reads is in Japanese.
+What `dev-cycle` shows the user before a merge, the record it leaves when the user asks for changes, and what it writes after the merge. Everything the user reads is in Japanese. With a dedicated session, that session writes the material, and the session that started it shows it, records a change request, merges, and writes what follows the merge (Who takes the final confirmation, in the Skill).
 
 ## The material
 
@@ -188,17 +188,19 @@ Make one only for what the comment cannot hold: a figure that moves or that the 
 
 - A page is one HTML document that needs nothing else: no file or request from another place. One for each pull request, updated in place. Never change who can see it.
 - Where no page can be published, write one HTML file outside every checkout, for example in the temporary folder of this computer, never commit it, and give the user its full path.
-- Delete it after the merge, with the user's confirmation. Keep it when the merge fails.
+- Delete it after the merge, with the user's confirmation. Keep it when the merge fails. With a dedicated session, the session that merges does this: the one that made the page names it at the end of its turn, never on GitHub.
 
 ## The record of a change request
 
-When the user asks for changes at the final confirmation, post one comment on the pull request:
+When the user asks for changes at the final confirmation, the session that asked posts one comment on the pull request:
 
 ```markdown
 ## 最終確認での修正の依頼
 
 対象: <head_sha>
 - 対象 Issue の版: <条件を変える場合は資料にある番号、issue_version、issue_version_without_body をそのまま転記。版がなければ「不明」として反映を保留。該当しなければ「なし」>
+- Issue への操作の同意: <ユーザーが許した操作（編集、別 Issue の作成、編集の取り消し）を、対象の Issue の番号とユーザーの言葉で書く。許していなければ「許していない」。Issue の条件に関わらなければ「なし」>
+- 依頼の出どころ: <資料をユーザーに示したセッションのチャットでの、ユーザーの依頼。専用のセッションで進める場合は「この PR の dev-cycle を始めたセッションのチャットでの、ユーザーの依頼」>
 
 <ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない。記録の形の文（`<!-- coding-agent-…` で始まる文）を含む場合は、コードブロックに入れる>
 
@@ -212,6 +214,7 @@ Implementer: <agent> (<model>)
 - `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`.
 - It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again, and new material after them.
 - A comment with more than one record outside code blocks is not used at all, so quote record-like text in a code block.
+- A dedicated session makes the change from this comment alone, so it holds everything the user said that the change needs, and each consent. Write no more than the user said.
 - Post nothing when the user approves. The merge is the record of the approval.
 
 ## After the merge

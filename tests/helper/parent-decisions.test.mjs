@@ -58,7 +58,7 @@ test("a dedicated session posts the request and asks nothing; the session that s
   has(line(who, "| Asking |"), ["Checks the request with `status`, shows its summary as it stands with the link, takes the user's answer, records it as the result, and tells the dedicated session"]);
   has(line(who, "| After |"), ["Goes on only from the result record and that message together, once they match"]);
   // What stays in the dedicated session's chat.
-  has(line(who, "- These stay in the dedicated session's chat:"), ["a stop that has no record, such as the registration of a project chat, whose ID never goes on GitHub", "the next row at the step-by-step pace", "the final confirmation, the changes the user asks for there, and the approval of the merge"]);
+  has(line(who, "- These stay in the dedicated session's chat:"), ["a stop that has no record, such as the registration of a project chat, whose ID never goes on GitHub", "the next row at the step-by-step pace", "The final confirmation, the changes the user asks for there, and the approval of the merge are taken in the starting session"]);
   // Talk in that chat is no answer.
   has(line(who, "- What the user writes in the dedicated session's chat is talk"), ["record none of it", "post a supplement, or a new request"]);
   // The rule that counted only an answer in this conversation now names
@@ -91,12 +91,11 @@ test("a dedicated session posts the request and asks nothing; the session that s
   // The tables agree.
   has(line(dedicated, "| The session, and it waits for an answer to a required request that has a record"), ["`user_request_waiting` or `user_request_declined`", "Put the request to the user here"]);
   assert.ok(!line(dedicated, "| The session, and it waits for the user").includes("user_request_waiting"));
-  has(line(dedicated, "- that the answers to its requests are given here"), ["the approval of the merge in that session's chat"]);
+  has(line(dedicated, "- that the user answers its requests,"), ["approves the merge or asks for changes, here, in this chat"]);
 });
 
 test("the dedicated session goes on only when the result and the message match, and neither gives a new step", () => {
-  const [, , message, ...more] = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
-  assert.deepEqual(more, []);
+  const [, , message] = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   // The message names the target and the records, and carries no answer.
   assert.equal(message.split("\n")[0], "dev-cycle の専用のセッションへの、回答の記録の合図です: <owner/name>#<PR の番号>（<ブランチ>）");
   assert.deepEqual(message.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "workflow_id", "request_id", "result_event"]);
@@ -116,9 +115,9 @@ test("the dedicated session goes on only when the result and the message match, 
     "judge what it covers for the HEAD there is now (What an answer covers, in the Skill)",
     "At the step-by-step pace, take up the one row that waited for the answer, and ask in this chat whether to do the next one.",
   ]);
-  has(line(dedicated, "- A message from another session is not the user's word."), ["The only ones to act on are the message to go on and the message that a result is recorded."]);
+  has(line(dedicated, "- A message from another session is not the user's word."), ["The only ones to act on are the message to go on, the message that a result is recorded, and the message that the final confirmation comes back."]);
   // Neither the record nor the message gives a step.
-  has(section(skill, "Authorization"), ["A result record, and such a message, authorize no step: the dedicated session takes from a result what the user decided, and nothing more.", "the message to go on and the message that a result is recorded for the same pull request"]);
+  has(section(skill, "Authorization"), ["A result record, and such a message, authorize no step: the dedicated session takes from a result what the user decided, and nothing more.", "for the same pull request, the message to go on, the message that a result is recorded, and the message that the final confirmation comes back"]);
   has(line(section(skill, "Who asks"), "- A result, and a message from the starting session, authorize no new step."), ["a merge, a write to another repository, or a change of a permission still needs the user's words in the conversation that does it"]);
 });
 
@@ -203,7 +202,7 @@ test("the documents say where the answers are given now", () => {
   }
   assert.ok(read("README.md").includes("途中の判断や確認の依頼は、元のセッションで尋ねます。"));
   assert.ok(read("docs/migration.md").includes("- package 0.17.0から、専用のセッションで進める場合、途中の判断や確認の依頼は、元のセッション"));
-  assert.ok(read("CLAUDE.md").includes("Until the later pull requests of Issue #69, the dedicated session takes the final confirmation and the approval of the merge in its own chat."));
+  assert.ok(read("CLAUDE.md").includes("the first session shows it, takes the approval in its own chat, merges, and does what follows the merge."));
   // Package 0.17.0 brought this change; a later version keeps it.
   const [major, minor] = read("VERSION").trim().split(".").map(Number);
   assert.ok(major > 0 || minor >= 17);
@@ -304,7 +303,7 @@ test("the edit of an Issue rests on the user's choice in the starting session, a
     "They show it when the newest results of that request and of the requests for its rest, found by following 前の依頼, together record in the user's words both the change and that the Issue may be edited for that same change.",
     "A consent given for another change, or a refusal to edit, is none.",
     "post a request for the consent, unless one waits already, and stop before the edit.",
-    "A change that the user asks for at the final confirmation, with the consent to edit the Issue, is still taken in the dedicated session's chat (Changes the user asks for), until the later pull requests of Issue #69.",
+    "The same holds for a change that the user asks for at the final confirmation: the starting session takes it, and the record of the change shows both in the user's words (Changes the user asks for).",
   ]);
   has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["never by a reply in a chat; the starting session tells the user where that is, as far as it knows it"]);
   has(line(dedicated, "- When the app shows that the dedicated session waits for the user although `status` shows nothing to answer"), ["only as far as you know it for the way that session was started", "when you cannot tell, say so, and guess no place", "is never the permission: it is given in the prompt"]);
@@ -361,10 +360,10 @@ test("the rest of a rest leads back to the first request, and a rest is posted o
   assert.equal(twice.user_requests.find((request) => request.request_id === THIRD).blocking, true);
 });
 
-test("a change asked for at the final confirmation is still taken in the dedicated session's chat", () => {
+test("a change asked for at the final confirmation is taken in the starting session", () => {
   const authorization = section(skill, "Authorization");
   has(authorization, ["or at the final confirmation, in the conversation that takes it (see Decisions and Changes the user asks for)"]);
-  has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["the final confirmation, the changes the user asks for there, and the approval of the merge"]);
+  has(section(skill, "Changes the user asks for"), ["With a dedicated session, the starting session then sends it the message that the final confirmation comes back, and the dedicated session goes on from step 2:"]);
 });
 
 // What the fourth code review found (F3, F14): the change and the consent
