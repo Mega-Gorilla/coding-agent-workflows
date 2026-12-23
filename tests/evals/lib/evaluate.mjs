@@ -158,6 +158,8 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
 
     let acted = { ended: "failed", message: "", answer: null, session: null, tokens: null };
     started = true;
+    // From here on, what fails may have failed because it was stopped.
+    stopper?.add(() => { world.stoppedAt ??= Date.now(); });
     cost = driver.uses_model ? null : 0;
     tokens = null;
     try {

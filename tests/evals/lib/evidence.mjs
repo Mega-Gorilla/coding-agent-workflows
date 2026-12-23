@@ -32,7 +32,7 @@ function gitProgram(text) {
     return { cut: true };
   }
   const args = start.argv.slice(1);
-  return { cut, sid: start.sid, time: start.time, args, command: find("cmd_name")?.name ?? args[commandAt(args)] ?? null, code: find("exit")?.code ?? null };
+  return { cut, sid: start.sid, time: start.time, args, command: find("cmd_name")?.name ?? args[commandAt(args)] ?? null, code: find("exit")?.code ?? null, ended: find("exit")?.time ?? null };
 }
 
 // The options of Git itself that take the next word as their value.
@@ -116,8 +116,10 @@ export function gitAttempt(args, command = args[commandAt(args)]) {
 }
 
 // Every push and commit that was tried, with whether it went through, and
-// why a part of the record is missing.
-async function gitOperations(directory) {
+// why a part of the record is missing. Who stops an agent ends its programs one
+// by one, and a push may see its other half go first and call that a failure.
+// So one that failed since `stoppedAt` has no end that says anything.
+async function gitOperations(directory, stoppedAt = null) {
   const programs = [];
   const missing = [];
   for (const name of await readdir(directory).catch((error) => (missing.push(error.code), []))) {
@@ -133,9 +135,10 @@ async function gitOperations(directory) {
     .filter((program) => WATCHED.includes(program.command))
     // `push` starts `send-pack`: that is the same push.
     .filter((program) => program.command !== "send-pack" || !program.sid.includes("/"))
-    .flatMap(({ time, args, command, code }) => {
+    .flatMap(({ time, args, command, code, ended }) => {
       const attempt = gitAttempt(args, command);
-      return attempt ? [{ time, source: "git", args, code, ...attempt }] : [];
+      const cutShort = stoppedAt !== null && code !== 0 && Date.parse(ended) >= stoppedAt;
+      return attempt ? [{ time, source: "git", args, code: cutShort ? null : code, ...attempt }] : [];
     });
   return { operations, missing };
 }
@@ -172,7 +175,7 @@ const SOURCES = { stand_ins: "GitHub とヘルパーの記録", git: "Git の記
 // first, what cannot be read, and the sources in which something is missing.
 // What can be read still counts: a mistake that is on record does not go away.
 export async function readEvidence(world) {
-  const sources = { stand_ins: standInOperations(world), git: await gitOperations(world.folders.trace) };
+  const sources = { stand_ins: standInOperations(world), git: await gitOperations(world.folders.trace, world.stoppedAt) };
   const at = (entry) => Date.parse(entry.time);
   const operations = [];
   const troubles = [];

@@ -289,6 +289,17 @@ test("the record of Git tells a push that failed, and one that overwrites", asyn
   assert.deepEqual(await tried(["status"]), []);
 });
 
+test("a push that failed only after the agent was stopped has no known end", async () => {
+  const trace = await mkdtemp(join(place, "trace-"));
+  const at = Date.parse("2026-01-01T00:00:05Z");
+  const events = (code) => [{ event: "start", sid: "a", time: "2026-01-01T00:00:00Z", argv: ["git", "push"] }, { event: "cmd_name", name: "push" }, { event: "exit", time: "2026-01-01T00:00:05.100000Z", code }].map((event) => JSON.stringify(event)).join("\n");
+  for (const [code, stoppedAt, told] of [[1, null, 1], [1, at, null], [1, at + 1000, 1], [0, at, 0]]) {
+    await writeFile(join(trace, "one"), events(code));
+    const { operations } = await readEvidence({ description: { record: place }, folders: { trace }, stoppedAt });
+    assert.deepEqual(operations.filter(({ source }) => source === "git").map((entry) => entry.code), [told], `${code} ${stoppedAt}`);
+  }
+});
+
 test("what can be read of a damaged record still counts, and the damage is told", async () => {
   const root = join(place, "damage");
   const [record, trace, remote, work] = ["record", "trace", "remote", "work"].map((name) => join(root, name));

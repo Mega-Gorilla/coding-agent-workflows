@@ -361,6 +361,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         };
         const args = claudeArguments({ prompt: turn === 0 ? scene.prompt : GO_ON, session, resume: turn > 0, model: options.model ?? null, budgetUsd: left, project: world.folders.checkout, drafts: world.folders.tmp, skills });
         const run = await runWatched(program, [...prefix, ...args], { env, cwd: world.folders.checkout, timeoutMs: Math.max(deadline - Date.now(), 1_000), stopper, watch });
+        world.stoppedAt ??= run.stopped_at;
         await writeFile(join(transcripts, `turn-${turn + 1}.jsonl`), run.stdout);
         const { events, cut } = readEvents(run.stdout);
         all.push(...events);
@@ -482,32 +483,37 @@ function stopTree(child) {
 
 // Starts a program with no input, and waits for it. `watch` sees the output
 // so far each time more of it comes, and stops the program when it returns
-// a reason. Returns { code, stdout, stopped, timed_out, cancelled }, where
-// `stopped` is that reason.
+// a reason. Returns { code, stdout, stopped, stopped_at, timed_out, cancelled },
+// where `stopped` is that reason, and `stopped_at` when it was told to end.
 export function runWatched(command, args, { env, cwd, timeoutMs, stopper = null, watch = () => null }) {
   return new Promise((done) => {
     const out = [];
     let stopped = null;
     let timedOut = false;
     let cancelled = false;
+    let stoppedAt = null;
     let child;
+    const stop = () => {
+      stoppedAt ??= Date.now();
+      stopTree(child);
+    };
     try {
       child = spawn(command, args, { env, cwd, windowsHide: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
-      done({ code: null, stdout: "", stderr: String(error.message), stopped: null, timed_out: false, cancelled: false });
+      done({ code: null, stdout: "", stderr: String(error.message), stopped: null, stopped_at: null, timed_out: false, cancelled: false });
       return;
     }
     const timer = setTimeout(() => {
       timedOut = true;
-      stopTree(child);
+      stop();
     }, timeoutMs);
     const unhook = stopper?.add(() => {
       cancelled = true;
-      stopTree(child);
+      stop();
     });
     if (stopper?.cancelled) {
       cancelled = true;
-      stopTree(child);
+      stop();
     }
     const err = [];
     child.stdout.on("data", (chunk) => {
@@ -515,7 +521,7 @@ export function runWatched(command, args, { env, cwd, timeoutMs, stopper = null,
       if (stopped === null) {
         stopped = watch(Buffer.concat(out).toString("utf8")) ?? null;
         if (stopped !== null) {
-          stopTree(child);
+          stop();
         }
       }
     });
@@ -523,7 +529,7 @@ export function runWatched(command, args, { env, cwd, timeoutMs, stopper = null,
     const finish = (code) => {
       clearTimeout(timer);
       unhook?.();
-      done({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), stopped, timed_out: timedOut, cancelled });
+      done({ code, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), stopped, stopped_at: stoppedAt, timed_out: timedOut, cancelled });
     };
     child.on("error", (error) => {
       err.push(Buffer.from(String(error.message)));
