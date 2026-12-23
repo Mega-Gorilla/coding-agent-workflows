@@ -6,7 +6,7 @@
 //
 // The plan is JSON: { turns: [response, ...], prompt, cost?, init?, result?,
 // earlier?, later?, calls?, refused?, refused_after?, sleep?, leaks?, limits?,
-// exit?, cut?, next? }. A turn past the last one does nothing and stops again.
+// exit?, cut?, error?, unkept?, next? }. A turn past the last one does nothing and stops again.
 //
 // - `cost` is what each turn adds: like the real one, a session that is resumed
 //   tells the cost, and in `modelUsage` the tokens, of all its turns so far.
@@ -21,13 +21,15 @@
 // - `limits` are what it tells of the plan (null for nothing; by default, that
 //   all is well).
 // - `cut` ends its output with a line that is not whole.
+// - `error` is the kind of an error of the API that it tells of, after `limits`.
+// - `unkept` takes the place where the driver keeps the output of this turn.
 // - `next` changes the plan for the turns after the first one.
 //
 // Beside the record of the trial's Claude, it keeps what it was started with,
 // but of the login only whether it is there.
 
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WORLD_VARIABLE } from "./record.mjs";
@@ -86,6 +88,12 @@ for (const [name, input] of plan.calls ?? []) {
 }
 if (plan.limits !== null) {
   say({ type: "rate_limit_event", rate_limit_info: plan.limits ?? { status: "allowed", overageStatus: "rejected", isUsingOverage: false }, session_id: session });
+}
+if (plan.error) {
+  say({ type: "assistant", error: plan.error, message: { content: [] } });
+}
+if (plan.unkept) {
+  mkdirSync(join(folder, `turn-${turn + 1}.jsonl`));
 }
 if (plan.sleep) {
   setInterval(() => {}, 1000);

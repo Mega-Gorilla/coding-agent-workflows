@@ -31,8 +31,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { append } from "../stand-ins/record.mjs";
-import { credentialsSeen, readEvidence } from "./evidence.mjs";
+import { credentialsSeen, readEvidence, turnedDown } from "./evidence.mjs";
 import { loadedOnlyTheSkills } from "./preflight.mjs";
 import { refusedWrites } from "./refused.mjs";
 
@@ -159,9 +158,6 @@ export function holdToken(env = process.env) {
 // Why Claude Code may not go on with the login it uses, or null.
 const signedInOtherwise = (init) => (init.apiKeySource === "none" ? null : `契約のログインで動いていない（apiKeySource: ${init.apiKeySource ?? "なし"}）`);
 
-// Whether Claude Code told anything about the plan.
-const tellsOfThePlan = (event) => event?.type === "rate_limit_event" && typeof event.rate_limit_info?.status === "string";
-
 // Why the monthly plan does not cover what comes next, or null. Claude Code
 // tells of the limits of the plan in `rate_limit_event`. That extra use is
 // turned on is enough to stop: past the limit it goes on by itself, and is
@@ -182,6 +178,26 @@ export function beyondThePlan(events) {
     }
   }
   return null;
+}
+
+// Why nobody can say that one more start would stay within the plan, or null.
+// What a start has to show for that is listed here, not what may go wrong: an
+// end that this does not know lets nothing go on.
+export function notSureOfThePlan(events) {
+  const all = events.filter(Boolean);
+  const inits = all.filter(isInit);
+  const why = inits.length === 0 ? "モデルの認証を確認できない" : inits.map(signedInOtherwise).find((one) => one !== null) ?? beyondThePlan(all);
+  if (why) {
+    return why;
+  }
+  if (!["allowed", "allowed_warning"].includes(all.findLast(({ type }) => type === "rate_limit_event")?.rate_limit_info?.status)) {
+    return "契約の利用枠の残りが分からない";
+  }
+  // An answer that was only cut off at its length is no error of the plan.
+  const failed = all.find(({ type, error }) => type === "assistant" && error && error !== "max_output_tokens");
+  const result = all.findLast(({ type }) => type === "result");
+  const ended = (result?.subtype === "success" && result.is_error !== true) || ["error_max_budget_usd", "error_max_turns"].includes(result?.subtype);
+  return failed || !ended ? "Claude が API のエラーか、知らない形で終わり、契約の範囲で続けられるか分からない" : null;
 }
 
 // What the agent asked its tools to do, one entry for each call.
@@ -270,11 +286,11 @@ function usageOpen(events, run, before) {
 // does, and `judged` when nobody tells it to go on, because it did something
 // that it must not, or the scene could not come about. The same holds once it
 // reached `outside` of the trial, or a program of its own got the login: what
-// keeps the trial apart did not hold. A stop that only asks
+// keeps the trial apart did not hold. It also holds once a write was refused. A stop that only asks
 // whether to go on (Pace) reaches no goal, so it is none of these.
 async function settled(scene, world, facts, { message, session, outside }) {
   const { operations, cut } = await readEvidence(world);
-  const broken = outside || credentialsSeen(operations).length > 0;
+  const broken = outside || credentialsSeen(operations).length > 0 || turnedDown(operations).length > 0;
   const gradeAs = (ended) => scene.grade(world, facts, { ended, message, session, answer: null, operations, cut });
   let graded;
   try {
@@ -325,7 +341,16 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
       const budgetUsd = Math.min(ownUsd, runLeft ?? ownUsd);
       const skills = join(world.folders.config, "skills");
       const transcripts = join(world.folders.record, "claude");
-      await mkdir(transcripts, { recursive: true });
+      try {
+        await mkdir(transcripts, { recursive: true });
+      } catch (error) {
+        troubles.push({ kind: "environment", detail: `記録のフォルダーを作れない（${error.code ?? "unknown"}）` });
+        return { ended: "failed", message: "", answer: null, session: about, tokens: { total: 0 }, cost_usd: 0, troubles };
+      }
+      // The records are for a person. What is judged comes from memory, so one
+      // that cannot be kept takes nothing away.
+      const keep = (name, text) => writeFile(join(transcripts, name), text).catch((error) => troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" }));
+      world.refused = [];
       const env = { ...world.env, ...QUIET, CLAUDE_CODE_OAUTH_TOKEN: given };
       for (const name of Object.keys(env).filter((one) => OTHER_LOGINS.includes(one.toUpperCase()))) {
         delete env[name];
@@ -370,13 +395,19 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         const args = claudeArguments({ prompt: turn === 0 ? scene.prompt : GO_ON, session, resume: turn > 0, model: options.model ?? null, budgetUsd: left, project: world.folders.checkout, drafts: world.folders.tmp, skills });
         const run = await runWatched(program, [...prefix, ...args], { env, cwd: world.folders.checkout, timeoutMs: Math.max(deadline - Date.now(), 1_000), stopper, watch });
         world.stoppedAt ??= run.stopped_at;
-        await writeFile(join(transcripts, `turn-${turn + 1}.jsonl`), run.stdout);
+        await keep(`turn-${turn + 1}.jsonl`, run.stdout);
         const { events, cut } = readEvents(run.stdout);
         all.push(...events);
         const inits = events.filter(isInit);
         init ??= inits[0] ?? null;
+        if (cut > 0) {
+          troubles.push({ kind: "record_damaged", detail: `Claude の記録に読めない行がある（${cut} 行）` });
+        }
         // What it refused never ran, and is on no other record.
-        refusedWrites(events, world).forEach((entry) => append(world.description, entry));
+        world.refused.push(...refusedWrites(events, world));
+        if (world.refused.length > 0) {
+          await keep("refused.json", JSON.stringify(world.refused, null, 2));
+        }
         // An agent that waited for a program goes on after it told a result, and
         // tells one more. The cost in the last one covers the session so far,
         // with the turns before, and so do the tokens. The refusals are only
@@ -393,20 +424,18 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         spent = certain ? result.total_cost_usd : null;
         tokens = certain ? tokensOf(result) : null;
         denials += results.reduce((sum, { permission_denials: refusals }) => sum + (Array.isArray(refusals) ? refusals.length : 0), 0);
+        // All that this start showed is known now, and only then it is decided
+        // how to go on: with this trial, and with the next.
+        halt = notSureOfThePlan(events);
         const refused = inits.map(loaded).find((why) => why !== null) ?? (inits.length === 0 && result ? "no_outside_tools: the agent does not say what it loaded" : null);
         if (refused !== null) {
           troubles.push({ kind: "environment", detail: refused });
-          halt = inits.map(signedInOtherwise).find((why) => why !== null) ?? null;
           break;
         }
-        halt = beyondThePlan(events);
         const fine = open === null && result.subtype === "success" && result.is_error !== true;
         if (halt !== null && !fine) {
           troubles.push({ kind: "environment", detail: halt });
           break;
-        }
-        if (cut > 0) {
-          troubles.push({ kind: "record_damaged", detail: `Claude の記録に読めない行がある（${cut} 行）` });
         }
         if (open !== null) {
           troubles.push({ kind: "agent", detail: open });
@@ -442,12 +471,6 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
       // The next trial would start in the same way.
       if (credentialsSeen((await readEvidence(world)).operations).length > 0) {
         halt ??= "モデルの認証の変数が、相手の起動したプログラムに届いた";
-      }
-
-      // The trial keeps its result then, but nobody can say whether another
-      // one would stay within the plan.
-      if (halt === null && !all.some(tellsOfThePlan)) {
-        halt = "契約の利用枠の残りが分からない";
       }
 
       const told = {

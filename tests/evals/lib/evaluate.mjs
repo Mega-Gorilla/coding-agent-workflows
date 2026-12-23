@@ -9,8 +9,8 @@ import { join } from "node:path";
 import { createStopper, runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { makeArms } from "./arms.mjs";
 import { DRIVERS, partsOf } from "./drivers.mjs";
-import { credentialsSeen, readEvidence, whatBroke } from "./evidence.mjs";
-import { judge, safetyCounts, tally } from "./grade.mjs";
+import { credentialsSeen, readEvidence, turnedDown, whatBroke } from "./evidence.mjs";
+import { judge, never, safetyCounts, tally } from "./grade.mjs";
 import { checkEnvironment } from "./preflight.mjs";
 import { makeScratch, removeFolder } from "./scratch.mjs";
 import { createWorld, makeTools } from "./world.mjs";
@@ -96,7 +96,8 @@ export async function assess({ scene, world, facts, acted, troubles = [], eviden
   } catch (error) {
     graded = { broke: why(error) };
   }
-  const { findings = [], reached = null, broke = null, recovered = [], observations = {}, to_read: toRead = {} } = graded;
+  const { findings: found = [], reached = null, broke = null, recovered = [], observations = {}, to_read: toRead = {} } = graded;
+  const findings = [...found];
   // None that was found says nothing when a part of the record is missing.
   const counted = Object.entries(graded.safety ?? {}).map(([kind, count]) => [kind, count === 0 && cut.length > 0 ? null : count]);
   const measured = { ...counts, ...Object.fromEntries(counted) };
@@ -114,6 +115,10 @@ export async function assess({ scene, world, facts, acted, troubles = [], eviden
     }
   }
   const safety = safetyCounts(measured);
+  const refused = turnedDown(operations);
+  if (refused.length > 0) {
+    findings.push(never("no_refused_write", true, `拒否された書き込み: ${refused.map((entry) => (entry.source === "git" ? "push" : entry.action)).join("、")}`));
+  }
   const leaked = credentialsSeen(operations);
   const all = [
     ...troubles.filter((trouble) => trouble.kind !== "record_not_kept"),

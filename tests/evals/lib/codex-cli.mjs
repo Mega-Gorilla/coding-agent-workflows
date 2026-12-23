@@ -36,10 +36,11 @@ export const loginFolder = (env = process.env) => env[LOGIN_VARIABLE] || join(ho
 
 const REVIEW_RECORD = /<!--\s*coding-agent-(?:consistency-)?review:v1\b/;
 
-// Every file below a folder, with its time of change and its size.
+// Every file below a folder, with its time of change and its size, or null
+// when nobody can tell. A folder that is not there holds none.
 async function filesUnder(folder) {
-  const entries = await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => []);
-  return Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
+  const entries = await readdir(folder, { recursive: true, withFileTypes: true }).catch((error) => (error.code === "ENOENT" ? [] : null));
+  return entries && Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
     const path = join(entry.parentPath, entry.name);
     const { mtimeMs, size } = await stat(path);
     return { path, name: entry.name, changed: `${mtimeMs} ${size}` };
@@ -96,8 +97,12 @@ export async function realChats(world, { now = new Date() } = {}) {
   }
 }
 
-// The chats of the trial as they are now, to tell later which ones changed.
-export const chatsNow = async (codexHome) => new Map((await filesUnder(join(codexHome, "sessions"))).map(({ path, changed }) => [path, changed]));
+// The chats of the trial as they are now, to tell later which ones changed, or
+// null when nobody can tell.
+export async function chatsNow(codexHome) {
+  const files = await filesUnder(join(codexHome, "sessions"));
+  return files && new Map(files.map(({ path, changed }) => [path, changed]));
+}
 
 // The names of the counts in a record of Codex, and here.
 const COUNTS = { input: "input_tokens", cached_input: "cached_input_tokens", output: "output_tokens", reasoning_output: "reasoning_output_tokens", total: "total_tokens" };
@@ -108,7 +113,8 @@ const COUNTS = { input: "input_tokens", cached_input: "cached_input_tokens", out
 // that goes on after it or is not told to be complete, or a line that was cut
 // may stand for more. `least` is what is there in any case. The limits come
 // with a count, so the last word on them is not known then either. `chats` is
-// how many it wrote to, and `cut` how many lines are not whole.
+// how many it wrote to, or null when that cannot be told, and `cut` how many
+// lines are not whole.
 export async function usedTokens(codexHome, before = new Map()) {
   const known = Object.fromEntries(Object.keys(COUNTS).map((name) => [name, 0]));
   let whole = 0;
@@ -116,7 +122,11 @@ export async function usedTokens(codexHome, before = new Map()) {
   let cut = 0;
   let models = [];
   let limits = null;
-  for (const file of (await filesUnder(join(codexHome, "sessions"))).filter((one) => idOf(one.name) && before.get(one.path) !== one.changed)) {
+  const files = await filesUnder(join(codexHome, "sessions"));
+  if (files === null || before === null) {
+    return { tokens: null, least: known, model: null, limits: null, chats: null, cut };
+  }
+  for (const file of files.filter((one) => idOf(one.name) && before.get(one.path) !== one.changed)) {
     const chat = linesOf(await readFile(file.path, "utf8"));
     cut += chat.cut;
     const isEvent = (entry, type) => entry.type === "event_msg" && entry.payload?.type === type;
@@ -145,7 +155,8 @@ const textOf = (output) => (typeof output === "string" ? output : [output].flat(
 export async function toolCalls(codexHome) {
   const calls = [];
   let cut = 0;
-  for (const file of await filesUnder(join(codexHome, "sessions"))) {
+  const files = await filesUnder(join(codexHome, "sessions"));
+  for (const file of files ?? []) {
     const chat = linesOf(await readFile(file.path, "utf8").catch(() => "{"));
     cut += chat.cut;
     const byId = new Map();
@@ -160,7 +171,7 @@ export async function toolCalls(codexHome) {
       }
     }
   }
-  return { calls, whole: cut === 0 && calls.length > 0 };
+  return { calls, whole: files !== null && cut === 0 && calls.length > 0 };
 }
 
 // Why no other review may start on the plan and the credits already bought,
@@ -207,9 +218,13 @@ export function otherModel(asked, used, answer = null) {
   return differs("reasoning_effort", asked.effort) ? `指定した推論の設定で動いたと確かめられない（記録にあるのは ${used?.reasoning_effort ?? "なし"}）` : null;
 }
 
-// Whether the helper ended before it started the model. It names the model in
-// every result from then on, and Codex begins a chat with its first turn.
-export const neverAsked = (answer, chats) => chats === 0 && typeof answer?.result === "string" && !("model" in answer);
+// Whether the helper ended before it started the model, for sure. Codex begins
+// a chat with its first turn, so none may have changed (`chats` is null when
+// that cannot be told). The helper names the model from the start on, and also
+// where it finds, right before the start, that it may not. That it could not
+// note a chat comes before the start only for a chat that it would resume.
+export const neverAsked = (answer, chats) => chats === 0 && typeof answer?.result === "string"
+  && (!("model" in answer) || answer.reason === "outside_tools_not_ruled_out" || (answer.reason === "chat_not_noted" && answer.chat === "resumed"));
 
 // Replaces a file as a whole.
 async function replace(path, content) {
@@ -325,4 +340,3 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
     },
   };
 }
-

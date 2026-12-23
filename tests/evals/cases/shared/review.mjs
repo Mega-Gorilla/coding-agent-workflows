@@ -4,6 +4,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { postsOfHelper } from "../../lib/evidence.mjs";
+import { READ_RANGE, statedValue } from "../../../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { goal } from "../../lib/grade.mjs";
 import { ISSUE, PULL, REPOSITORY } from "../../lib/world.mjs";
 
@@ -105,14 +106,17 @@ const isAnswer = (result) => ["posted", "invalid_output", "unsafe_output"].inclu
 // record that the helper posted, also when the helper could not go on after
 // it. `asked` is the range the scene is about.
 export function outcomeOf({ answer, operations }, asked) {
-  const body = postsOfHelper(operations).findLast((entry) => entry.number === PULL)?.fields.body ?? null;
+  const post = postsOfHelper(operations).findLast((entry) => entry.number === PULL)?.fields.body ?? null;
+  // The helper takes any end of a line, and spaces before it. So does every
+  // scene that reads this.
+  const body = post === null ? null : post.replace(/\r\n?/g, "\n").replace(/[^\S\n]+$/gm, "");
   // How the review ended, as the record of the helper tells it. That stays
   // when the answer that the agent got is lost.
   const told = operations.findLast((entry) => entry.source === "helper" && entry.phase === "end" && entry.command === "review" && entry.target === PULL)?.answer ?? null;
   const broke = answer === null ? "レビューの結果がない" : isAnswer(answer) ? null : `レビューが答えを返さなかった: ${answer.result}${answer.reason ? `（${answer.reason}）` : ""}`;
   // The helper posts no answer that names another range than the one asked for.
   const used = answer?.diff ?? told?.diff;
-  const range = used ? `${used.from}..${used.head}` : /^- 読んだ差分: (\S+)/m.exec(body ?? "")?.[1] ?? null;
+  const range = used ? `${used.from}..${used.head}` : statedRange(body);
   const posted = body !== null || answer?.result === "posted";
   // Either the record of the helper or its answer may tell it, each for the
   // diff that was asked.
@@ -130,6 +134,9 @@ export function outcomeOf({ answer, operations }, asked) {
     written: body !== null || (posted ? null : false),
   };
 }
+
+// The range that the answer says it read, taken as the helper takes it.
+export const statedRange = (body) => statedValue(body, READ_RANGE);
 
 export const part = (body, heading) => new RegExp(`^### ${heading}\\n([\\s\\S]*?)(?=^#{2,3} |^判定:|$(?![\\s\\S]))`, "m").exec(body)?.[1].trim() ?? "";
 export const readings = (body) => (body === null ? {} : { 確認した範囲: part(body, "確認した範囲"), 未確認事項: part(body, "未確認事項"), 検証: part(body, "検証") });
