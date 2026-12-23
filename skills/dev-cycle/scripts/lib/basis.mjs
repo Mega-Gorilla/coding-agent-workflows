@@ -61,6 +61,7 @@ async function reviewChanges({ status, snapshot, deliveries }, home) {
   const failures = new Set(questions.failures);
   const resolutions = new Set();
   for (const item of status.user_requests) {
+    if (item.policy_result) decisions.add(item.policy_result.result_event);
     for (const check of item.verified) if (check.result === "failed") failures.add(check.result_event);
     if (item.state === "withdrawn" || (item.state === "answered" &&
         (item.answer_kind === "criteria_change" || (item.required && !["verification", "operation"].includes(item.answer_kind))))) {

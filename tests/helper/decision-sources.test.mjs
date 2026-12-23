@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { confirmed, latestPath } from "../../skills/dev-cycle/scripts/lib/delivery.mjs";
-import { finalReport, HEAD, OLD, review, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
+import { cleanup, consistency, finalReport, HEAD, OLD, review, userRequest, userResult, WF, WF2 } from "./fixtures.mjs";
 import { clean, linked, stale } from "./linked-lab.mjs";
 import { history } from "./review-history.mjs";
 import { lab } from "./review-lab.mjs";
@@ -33,6 +33,57 @@ async function lostCorrection(t, where) {
 }
 
 for (const where of ["pr", "linked pr", "issue"]) {
+  test(`F1 a later measurement keeps the corrected terms in the request basis (${where})`, async (t) => {
+    const { h, side, answer } = await decisions(t, where);
+    answer("decision", "A");
+    const b = answer("criteria_change", "B only");
+    answer("verification", "Tested", { verified_sha: HEAD });
+    const before = (await h.read()).request.review_basis;
+    const version = (await side.read()).target.issue_version;
+    b.edited = true;
+    assert.notEqual((await h.read()).request.review_basis, before);
+    if (where === "issue") assert.notEqual(side.read().target.issue_version, version);
+  });
+
+  for (const loss of ["edited", "deleted", "permission"]) {
+    test(`F1 an operation cannot hide a lost decision correction (${where}, ${loss})`, async (t) => {
+      const { h, side, answer, adopt } = await decisions(t, where);
+      const a = answer("decision", "A");
+      const b = answer("decision", "B only");
+      b.author = "reviewer";
+      const done = answer("operation", "Done");
+      const { event: code } = await adopt();
+      h.add(cleanup("clean"));
+      await h.post("consistency", consistency("approved"));
+      const report = h.add(finalReport((await h.read()).final_reports.basis));
+      a.edited = true; // The replaced decision is no longer a dependency.
+      const current = await h.read();
+      assert.deepEqual(current.final_reports.current, [report.id]);
+      a.edited = false;
+      const [request] = (await side.read()).user_requests;
+      assert.equal(request.result_event, done.id);
+
+      if (loss === "edited") b.edited = true;
+      if (loss === "deleted") side.comments.splice(side.comments.indexOf(b), 1);
+      if (loss === "permission") h.permissions.reviewer = false;
+      const held = await h.read();
+      assert.deepEqual([held.next, held.consistency.valid, held.final_reports.current], ["user", false, []]);
+      assert.deepEqual(request.policy_result, { answer_kind: "decision", result_event: b.id });
+      assert.ok(held.blocked_targets.some((target) => target.reasons.includes("unverified_record") && target.events.includes(b.id)));
+      assert.notEqual(held.request.review_basis, current.request.review_basis);
+      if (loss === "permission") {
+        h.permissions.reviewer = true;
+        assert.deepEqual((await h.read()).final_reports.current, [report.id]);
+      } else {
+        answer("decision", "C");
+        const renewed = await h.read();
+        assert.equal(renewed.next, "review");
+        assert.equal(renewed.request.code.previous_review, code.id);
+        assert.deepEqual(renewed.final_reports.outdated, [report.id]);
+      }
+    });
+  }
+
   for (const prior of ["none", "present", "restored"]) {
     for (const kind of ["operation", "verification"]) {
       test(`F51 ${kind} cannot lift a decision refusal (${where}, prior: ${prior})`, async (t) => {

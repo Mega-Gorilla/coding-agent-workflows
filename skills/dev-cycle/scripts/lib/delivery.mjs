@@ -568,12 +568,15 @@ export function userReferences({ snapshot, status }) {
   const events = new Map(snapshot.events.map((event) => [event.id, event]));
   const used = [];
   const issue = status.target.kind === "issue" ? snapshot.number : undefined;
-  for (const { request_event, result_event, verified, required, answer_kind, state } of status.user_requests) {
+  for (const { request_event, result_event, verified, required, answer_kind, state, policy_result } of status.user_requests) {
     const measured = answer_kind === "verification" && state !== "withdrawn";
     const required_kind = required && !measured ? answer_kind ?? "unknown" : null;
-    if (issue && (!result_event || !required_kind)) continue;
+    const includeResult = result_event && (!issue || required_kind);
+    if (issue && !includeResult && !policy_result) continue;
     used.push({ role: "user_request", issue, ...source(events.get(request_event)) });
-    if (result_event) used.push({ role: "user_result", issue, request_event, required_kind, ...source(events.get(result_event)) });
+    if (includeResult) used.push({ role: "user_result", issue, request_event, required_kind, ...source(events.get(result_event)) });
+    if (policy_result) used.push({ role: "user_result", issue, request_event,
+      required_kind: policy_result.answer_kind, ...source(events.get(policy_result.result_event)) });
     if (issue) continue;
     for (const item of verified) {
       if (!item.result_event) continue;
