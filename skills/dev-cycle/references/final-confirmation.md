@@ -199,7 +199,7 @@ When the user asks for changes at the final confirmation, the session that asked
 
 対象: <head_sha>
 - 対象 Issue の版: <条件を変える場合は資料にある番号、issue_version、issue_version_without_body をそのまま転記。版がなければ「不明」として反映を保留。該当しなければ「なし」>
-- Issue への操作の同意: <ユーザーが許した操作（編集、別 Issue の作成、編集の取り消し）を、対象の Issue の番号とユーザーの言葉で書く。許していなければ「許していない」。Issue の条件に関わらなければ「なし」>
+- Issue への操作の同意: <ユーザーが許した操作（編集、別 Issue の作成、編集の取り消し）を、対象の Issue の番号とユーザーの言葉で書く。断ったものは「許していない」、答えがなかったものは「答えていない」と、操作ごとに書く。Issue の条件に関わらなければ「なし」>
 - 依頼の出どころ: <資料をユーザーに示したセッションのチャットでの、ユーザーの依頼。専用のセッションで進める場合は「この PR の dev-cycle を始めたセッションのチャットでの、ユーザーの依頼」>
 
 <ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない。記録の形の文（`<!-- coding-agent-…` で始まる文）を含む場合は、コードブロックに入れる>
@@ -233,6 +233,7 @@ Post one comment on the pull request. The material stays where it is, so the rec
 Implementer: <agent> (<model>)
 ```
 
+- A record that another run writes later says so, and links the material for the merged version instead of the one the user approved (A run that ended after the merge, in the Skill).
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
 - Earlier material stays as well. Delete none of it.
 

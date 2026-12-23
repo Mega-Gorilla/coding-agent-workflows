@@ -1102,7 +1102,7 @@ test("the material is fitted to the size, drawn where a figure says more, and ch
     assert.ok(page.includes(part), part);
   }
   const skill = await read("skills/dev-cycle/SKILL.md");
-  assert.ok(section(skill, "Authorization").includes("and deleting a private page you made for the final confirmation."));
+  assert.ok(section(skill, "Authorization").includes("and deleting a private page you made for the final confirmation;"));
   assert.ok(section(skill, "Approval and the merge").includes("The material stays."));
   assert.ok(!/since the material goes away|update the material in the same place|write it in the conversation/.test(skill));
 });
