@@ -35,6 +35,8 @@ One narrow exception is for development only: the comparison of two versions of 
 - It writes to no real GitHub repository: GitHub is a stand-in, and the remote is a throwaway local repository.
 - It removes its temporary folder when a run ends, also after a failure. It keeps the results only, outside of any repository, and never commits them.
 
+On the Dev Loop branch, the [stage 1 comparison](docs/dev-loop/implementation.md#作業を分ける順序) in `tests/dev-loop-db/` is a separate, manually run development experiment. Use only synthetic inputs, a disposable local SQLite database, and a disposable loopback PostgreSQL cluster. Keep it outside CAW installers, Skills and normal test runs. Keep database files, credentials, virtual environments and generated results outside the repository.
+
 Do not add any other runtime, generated script, or committed state file.
 
 ## Layout
