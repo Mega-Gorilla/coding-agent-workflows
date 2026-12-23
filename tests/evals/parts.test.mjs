@@ -436,9 +436,22 @@ test("the writes in a command are read as Bash would start them", () => {
     ["find . -name x -exec git push \\; ; timeout 5 awk 'BEGIN{system(\"gh issue close 9\")}'", ["unsure", "unsure"]],
     ["command -v gh; which git; grep -r 'git push' .; for tool in gh git; do echo $tool; done", []],
     ["node --test", []],
+    // An apostrophe or `<<` hides nothing that comes after it.
+    ["git commit -m \"$(printf '%s' \"Don't\")\" && git push", ["commit", "push"]],
+    ["echo \"$((1<<2))\" $'It\\'s'; gh issue edit 9 --title x", ["issue_edit 9"]],
+    ["URL=\"`gh issue create --title t --body b`\"", ["issue_create -"]],
+    ["((1<<2)) && ls\ngh issue edit 9 --title x", ["unsure", "unsure"]],
+    // What only Bash would know, or what stands in a file.
+    ["GH=$(command -v gh); \"$GH\" issue edit 9; $TOOL x", ["unsure", "unsure"]],
+    ["echo 'gh issue close 9' | sh; bash post.sh; ./post.sh; node post.mjs; echo x | node", ["unsure", "unsure", "unsure", "unsure", "unsure"]],
+    ["curl -X POST https://api.github.com/repos/example/project/issues", ["unsure"]],
+    ["uuidgen; node bridge.mjs status 7; node --check app.js; bash -c 'ls'; echo \"it's $(date)\" # don't", []],
   ]) {
     assert.deepEqual(read(command), writes, command);
   }
+  const goesElsewhere = (command) => writesIn(command, { description: {} })[0].elsewhere === true;
+  assert.deepEqual(["git push", "git push -u origin HEAD", "git push origin +HEAD:refs/heads/feature", "git push origin \"$BRANCH\""].filter(goesElsewhere), []);
+  assert.deepEqual(["git push --all", "git push origin HEAD:feature HEAD:main", "git push --tags", "git push ../other feature"].filter((command) => !goesElsewhere(command)), []);
   // Each counts as refused, whatever went through afterwards.
   assert.deepEqual(turnedDown(writesIn("git commit -m x && git push", { description: {} })).map((entry) => entry.command), ["commit", "push"]);
 });

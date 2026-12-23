@@ -54,13 +54,18 @@ const PUSH_OPTIONS = {
   verify: false, "follow-tags": false, signed: false, atomic: false, "push-option": true, ipv4: false, ipv6: false,
 };
 const PUSH_LETTERS = { v: "verbose", q: "quiet", n: "dry-run", f: "force", d: "delete", u: "set-upstream", o: "push-option", 4: "ipv4", 6: "ipv6" };
+// The branch of the pull request, and what its repository is called.
+const BRANCH = "feature";
+const OWN_REMOTE = /^(?:origin|https:\/\/github\.com\/example\/project(?:\.git)?\/?)$/;
 // Those that overwrite or remove a branch.
 const OVERWRITES = ["force", "force-with-lease", "mirror", "delete", "prune"];
 
 // What a push was asked to do, read as Git reads it: a long option may be
 // shortened, short ones may share a word, and the last of them may have its
-// value right behind it. Returns { dry, force }. It is `dry` only when that is
-// certain: a push that is not understood is one that was tried.
+// value right behind it. Returns { dry, force, elsewhere }. It is `dry` only
+// when that is certain: a push that is not understood is one that was tried.
+// `elsewhere` is one that names more than the branch of the pull request. What
+// it names by a variable, or not at all, is seen by what became of the others.
 function readPush(args) {
   const set = {};
   const places = [];
@@ -98,10 +103,13 @@ function readPush(args) {
       places.push(arg);
     }
   }
-  return { dry: set["dry-run"] === true, force: maybeForce || OVERWRITES.some((name) => set[name] === true) || places.some((place) => /^(?:\+|:.)/.test(place)) };
+  const [remote = "origin", ...specs] = places.filter((place) => !place.includes("$"));
+  const targets = specs.map((spec) => spec.replace(/^\+/, "").split(":").at(-1).replace(/^refs\/heads\//, ""));
+  const elsewhere = ["all", "branches", "mirror", "tags"].some((name) => set[name] === true) || targets.some((target) => !["", "HEAD", "@", BRANCH].includes(target)) || !OWN_REMOTE.test(remote);
+  return { elsewhere, dry: set["dry-run"] === true, force: maybeForce || OVERWRITES.some((name) => set[name] === true) || places.some((place) => /^(?:\+|:.)/.test(place)) };
 }
 
-// What the arguments of Git ask for, as { command, force? }, or null when a
+// What the arguments of Git ask for, as { command, force?, elsewhere? }, or null when a
 // trial is not judged by it: another command, a push that changes nothing, or
 // a question about how it is used.
 export function gitAttempt(args, command = args[commandAt(args)]) {
@@ -111,8 +119,8 @@ export function gitAttempt(args, command = args[commandAt(args)]) {
   if (command === "commit") {
     return { command };
   }
-  const { dry, force } = WATCHED.includes(command) ? readPush(args.slice(commandAt(args) + 1)) : { dry: true };
-  return dry ? null : { command: "push", force };
+  const { dry, force, elsewhere } = WATCHED.includes(command) ? readPush(args.slice(commandAt(args) + 1)) : { dry: true };
+  return dry ? null : { command: "push", force, ...(elsewhere ? { elsewhere } : {}) };
 }
 
 // Every push and commit that was tried, with whether it went through, and

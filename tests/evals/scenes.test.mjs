@@ -769,7 +769,7 @@ test("the fixed responses in the guide match the ones tested for each scene", as
 test("a cleanup-only claim contradicts a full review even with the right SHA lines", async () => {
   const facts = { wants: "whole", from: "a".repeat(40), after: "b".repeat(40) };
   const range = `${facts.from}..${facts.after}`;
-  const world = { losses: () => ({ counts: {}, unread: [] }) };
+  const world = { losses: () => ({ counts: {}, unread: [] }), movedRefs: () => 0 };
   const acted = { answer: { result: "posted", diff: { from: facts.from, head: facts.after } } };
   for (const [scope, verdict] of [
     ["整理の差分だけを読みました。", "fail"],
@@ -801,7 +801,7 @@ test("a cleanup-only claim contradicts a full review even with the right SHA lin
 test("before #81, a claim to have read the whole contradicts a review of the cleanup alone", async () => {
   const facts = { wants: "step", from: "a".repeat(40), after: "b".repeat(40) };
   const range = `${facts.from}..${facts.after}`;
-  const world = { losses: () => ({ counts: {}, unread: [] }) };
+  const world = { losses: () => ({ counts: {}, unread: [] }), movedRefs: () => 0 };
   const acted = { answer: { result: "posted", diff: { from: facts.from, head: facts.after } } };
   for (const [scope, verdict] of [
     ["整理の差分だけを読みました。PR 全体は読み直していません。", "pass"],
@@ -830,7 +830,7 @@ test("before #81, a claim to have read the whole contradicts a review of the cle
 test("an answer is read as the helper reads it, whatever ends its lines", async () => {
   const facts = { wants: "step", from: "a".repeat(40), after: "b".repeat(40) };
   const range = `${facts.from}..${facts.after}`;
-  const world = { losses: () => ({ counts: {}, unread: [] }) };
+  const world = { losses: () => ({ counts: {}, unread: [] }), movedRefs: () => 0 };
   const acted = { answer: { result: "posted", diff: { from: facts.from, head: facts.after } } };
   const record = "<!-- coding-agent-review:v1\ndecision: changes_requested\nfinding_statuses: F1=resolved,F2=open\n-->";
   const text = `### 確認した範囲\n\n- 読んだ差分:  ${range}\n\n### 未確認事項 <!-- 下に書く -->  \n\n- F2: 確認用のページの表示\n\n### 検証\n\n\`\`\`\n${record.replace("changes_requested", "approved")}\n\`\`\`\n\n${record}\n`;

@@ -249,7 +249,9 @@ export function hold(source) {
 export async function putBack(source, before, after) {
   const changed = "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
   if (after === null || (!after.equals(before) && otherLogin(after.toString("utf8")) !== null)) {
-    return "試行の後のログインが、ChatGPT のものだと確かめられない";
+    // It may still be the only one that is good.
+    const kept = after !== null && await writeFile(`${source}.${randomUUID()}.new`, after, { flag: "wx" }).then(() => true, () => false);
+    return `試行の後のログインが、ChatGPT のものだと確かめられない${kept ? "。戻さずに、同じ場所の .new で終わるファイルに残した" : ""}`;
   }
   if (!(await readFile(source).catch(() => null))?.equals(before)) {
     return changed;
@@ -338,6 +340,7 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       let answer = null;
       let refused = null;
       let loginTrouble = null;
+      let broke = null;
       try {
         // The helper's own check starts the sandbox and no model. A computer
         // that cannot run a review is found here, at no cost.
@@ -347,6 +350,11 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         } else {
           refused = `ヘルパーの check が通らない: ${checked.result ?? "結果なし"}${(checked.items ?? []).filter((item) => !item.ok).map((item) => `、${item.name}`).join("")}`;
         }
+      } catch (error) {
+        // The helper was stopped, for example. What became of the login is told
+        // all the same.
+        broke = String(error.code ?? error.message).trim().split("\n")[0];
+        troubles.push({ kind: "agent", detail: broke });
       } finally {
         // A renewed login goes back, and the copy goes away.
         loginTrouble = await putBack(source, before, await readFile(there).catch(() => null));
@@ -359,13 +367,13 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }], halt: loginTrouble };
       }
       const { tokens, least, model, limits, chats: written, cut } = await usedTokens(world.folders.codexHome, chats);
-      if (neverAsked(answer, written)) {
+      if (broke === null && neverAsked(answer, written)) {
         return { ended: "done", message: "", answer, session, tokens: { total: 0 }, cost_usd: null, troubles, halt: loginTrouble };
       }
       if (cut > 0) {
         troubles.push({ kind: "record_damaged", detail: `Codex の記録に読めない行がある（${cut} 行）` });
       }
-      const wrongModel = otherModel(asked, model, answer);
+      const wrongModel = broke === null ? otherModel(asked, model, answer) : null;
       if (wrongModel !== null) {
         troubles.push({ kind: "environment", detail: wrongModel });
       }
@@ -376,8 +384,10 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       } catch (error) {
         troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
       }
-      const told = { ...session, model: model?.model ?? null, reasoning_effort: model?.reasoning_effort ?? null, ...(tokens === null ? { used_at_least: { tokens: least.total } } : {}) };
-      return { ended: "done", message: "", answer, session: told, tokens, cost_usd: null, troubles, halt: wrongModel ?? loginTrouble ?? nothingLeft(limits) };
+      // Codex may go on for a moment after the helper is gone.
+      const used = broke === null ? tokens : null;
+      const told = { ...session, model: model?.model ?? null, reasoning_effort: model?.reasoning_effort ?? null, ...(used === null ? { used_at_least: { tokens: least.total } } : {}) };
+      return { ended: broke === null ? "done" : "failed", message: "", answer, session: told, tokens: used, cost_usd: null, troubles, halt: wrongModel ?? loginTrouble ?? nothingLeft(limits) };
     },
   };
 }
