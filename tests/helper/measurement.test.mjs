@@ -221,6 +221,36 @@ for (const where of ["pr", "linked pr", "issue"]) for (const loss of ["edit", "d
 }
 
 for (const where of ["pr", "linked pr", "issue"]) {
+  for (const split of [true, false]) {
+    test(`F39 repeating both checks after a lost result cannot restore approval (${where}, split: ${split})`, async (t) => {
+      const { world, comments, ask, reply, status } = await checksOn(t, where, "yes");
+      const original = ask(REQ);
+      const first = split && reply(REQ, v1);
+      const last = reply(REQ, split ? v2 : both);
+      const { before, id } = await report(world);
+      assert.deepEqual(sources(status(before), REQ), [split ? first.id : last.id, last.id]);
+
+      original.edited = true;
+      original.body = "Marker removed";
+      comments.splice(comments.indexOf(last), 1);
+      const copy = ask(REQ);
+      const fresh = reply(REQ, both);
+      const seen = await world.read();
+      const answered = status(seen);
+      assert.equal(request(answered, REQ).request_event, copy.id);
+      assert.deepEqual(sources(answered, REQ), [fresh.id, fresh.id]);
+      assert.equal(seen.final_reports.basis.review_event, null);
+      // A surviving V1 may still hold the review even after both checks pass again.
+      if (split && seen.next === "user") {
+        const [target] = seen.blocked_targets;
+        assert.deepEqual([target.reasons, target.events], [["unverified_record"], [first.id]]);
+        assert.deepEqual(view(seen), ["user", false, [], [id]]);
+      } else {
+        assert.deepEqual(view(seen), ["review", false, [], [id]]);
+      }
+    });
+  }
+
   test(`an old V2 alone cannot answer a reissue or restore approval during the wait (${where})`, async (t) => {
     const { world, ask, reply, status } = await checksOn(t, where, "yes");
     ask(REQ);

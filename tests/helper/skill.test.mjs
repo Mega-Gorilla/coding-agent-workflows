@@ -1308,18 +1308,22 @@ test("a feasible but costly solution can still require an early user choice", as
   assert.match(consistency, /needs_user_decision.*早期相談.*無断で変更した場合は .changes_requested/);
 });
 
-test("both reviews limit the exception to automatic recovery for an old measurement", async () => {
+test("both reviews distinguish holds after edits or deletions from normal resumption", async () => {
   const skill = await read("skills/dev-cycle/SKILL.md");
   const request = await read("skills/dev-cycle/references/user-request.md");
   assert.match(request, /a check or an operation its own `request_id`, separate from the decision/);
-  assert.match(request, /No manual recovery has been verified.*Never edit or delete records/);
-  assert.match(section(skill, "Missing or changed evidence"), /old measurement.*Never bypass the hold or reuse the old permission, approval or final material/);
+  const holds = section(request, "Holds after edits or deletions");
+  assert.match(holds, /editing or deleting a formal record.*Never edit or delete records/);
+  assert.match(holds, /Round 29, F2.*old measurement.*user_request_ambiguous/);
+  assert.match(holds, /Round 30, F39.*separate replies.*V2 reply was deleted.*old V1 alone.*unverified_record.*one reply.*returned to review/);
+  assert.match(holds, /Neither hold has a verified manual recovery.*Start no review and post no review answer/);
+  assert.match(section(skill, "Missing or changed evidence"), /Until the database migration.*editing or deleting a formal record.*stop automatic work.*Never bypass the hold or reuse the old permission, approval or final material/);
   const [code, consistency] = await templates();
   for (const prompt of [code, consistency.replace("<コードレビューの「決まり」と同じ文>", section(code, "決まり"))]) {
     const rules = section(prompt, "決まり");
     assert.match(rules, /指摘 ID の一致だけで見送らず.*`open` のまま/);
-    assert.match(rules, /PR 単体・連携済み PR・関連 Issue.*必須判断 B の失効.*同一の再発行.*同種の新回答 C.*旧実測がない場合や操作完了/);
-    assert.match(rules, /旧実測（SHA 既知）.*同じ SHA で再測定.*競合・辞退・失敗がなくても.*user_request_ambiguous.*本人.*自動解除だけ.*旧承認の復活や停止の迂回は指摘/);
+    assert.match(rules, /PR 単体・連携済み PR・関連 Issue.*追記による訂正.*再送.*再開.*必須判断の失効.*誤承認.*拒否や失敗.*重複実行・投稿/);
+    assert.match(rules, /本人が DB 移行までの見送りを明示.*正式記録の編集・削除に起因する保留の自動解除だけ.*記録を保全.*止めて本人に相談.*旧承認・旧資料の復活は指摘.*方針の再確認.*再開できていた対照例/);
     assert.match(rules, /GitHub と試行ごとの JSON.*SQLite を LLM の作業履歴の正本.*計画.*GitHub で再確認.*本人の許可やマージ承認を代替しません/);
   }
 });

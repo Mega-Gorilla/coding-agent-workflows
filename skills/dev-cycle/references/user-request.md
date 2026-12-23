@@ -139,17 +139,16 @@ state: <answered か declined か withdrawn>
 Implementer: <agent> (<model>)
 ````
 
-### An old measurement on a reissued decision request
+### Holds after edits or deletions
 
-When the saved evidence identifies the original question, `status` normally matches an exact reissue and a unique, trusted new answer of the same kind. This applies on a PR with or without a linked Issue and on the linked Issue itself, including when only an `operation` followed the decision.
+Until the database migration (Issue #98), automatic recovery from a hold caused by editing or deleting a formal record is not guaranteed. This applies on a PR with or without a linked Issue and on the linked Issue itself. If a hold remains, preserve the evidence, explain it to the user and stop. Never edit or delete records to clear it.
 
-One case can still stop at `user_request_ambiguous` (PR #96, round 29, F2). Issue #98 will reassess it.
+In two unresolved cases from PR #96, an edit removed the original request marker after review. The delivery records remained. The identical request was reissued and the checks passed again on the same known SHA. There was no conflict, refusal or failure.
 
-1. A review relied on a required decision B and a `verification` with a known SHA on the same request. B either replaced an earlier decision A used in review or was the first decision.
-2. An edit removed the original request marker. B was deleted. The old measurement and delivery records remain.
-3. The identical request was reissued. The user gave a valid, uniquely matched answer C of the same kind and a fresh measurement on the same SHA. There is no conflict, refusal or failed check.
+- **Round 29, F2.** A required decision B and a measurement on the same request were used in review, with or without an earlier decision A. B was deleted. Even with a valid new decision C of the same kind, the old measurement can remain in `user_request_ambiguous`.
+- **Round 30, F39.** Required checks V1 and V2 passed in separate replies, with no policy decision. Only the V2 reply was deleted. Even after a new reply covered both checks, the old V1 alone can keep `unverified_record` in force. With both results originally in one reply and that reply deleted, the test returned to review.
 
-Only automatic recovery from the hold on the old measurement is outside the guarantee. No manual recovery has been verified. Keep the evidence, explain the hold to the user and stop. Never edit or delete records to clear it.
+Neither hold has a verified manual recovery. While held, `next` is `user`. Start no review and post no review answer. Never fall back to an earlier approval or final material.
 
 ## A supplement
 
