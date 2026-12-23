@@ -4,8 +4,8 @@
 // attempt that did not go through.
 //
 // The command is read, never run, and no file that it names is opened: that is
-// the word of the agent alone, and may be a place outside of the trial. Where it cannot tell what would have been
-// started, as inside a script of another language, a text that names such a
+// the word of the agent alone, and may be a place outside of the trial. Where it
+// cannot tell what would have been started, as inside a script of another language, a text that names such a
 // write is recorded as `unsure`: then nobody says that there was none.
 
 import { tried } from "../stand-ins/github.mjs";
