@@ -11,7 +11,7 @@ def shared_measurement(route, origin, follow_up, call, check):
     sources = {}
     for item in items:
         state = call("measure", request=origin, item=item, result="pass")
-        sources[item] = state["last"]
+        sources[item] = state["receipt_id"]
         check(f"{origin}/{item}" in state["pending"], "実測だけでは回答にならない")
         call("answer", request=origin, item=item, kind="test", source=sources[item])
 
@@ -25,7 +25,7 @@ def shared_measurement(route, origin, follow_up, call, check):
         check(set(state["pending"]) == pending and state["answers"] == original,
               "出典の省略・不明・項目違いで回答を成立させない")
 
-    refusal = call("decline", request=other, item="V2", kind="test")["last"]
+    refusal = call("decline", request=other, item="V2", kind="test")["receipt_id"]
     state = call("answer", request=other, item="V1", kind="test", source=sources["V1"])
     check(state["answers"] == {**original, f"{other}/V1": sources["V1"]}
           and f"{other}/V1" not in state["pending"], "明示回答のある項目だけに実測を再利用")
@@ -46,7 +46,7 @@ def shared_measurement(route, origin, follow_up, call, check):
     else:
         if follow_up == "reconsider":
             held = call("decline", **target)
-            check(held["declines"] == {"B/V1": held["last"]} and held["issue_version"] == 0,
+            check(held["declines"] == {"B/V1": held["receipt_id"]} and held["issue_version"] == 0,
                   "条件変更を辞退中は本人待ちで版を維持")
         call("change", **target)
     state = call("status")
@@ -57,7 +57,7 @@ def shared_measurement(route, origin, follow_up, call, check):
     if not replay:
         call("answer", **target, source=sources["V1"], expect="stale_source")
         check(call("status")["pending"] == ["B/V1"], "変更前の実測では再開しない")
-        new = call("measure", request="B", item="V1", result="pass")["last"]
+        new = call("measure", request="B", item="V1", result="pass")["receipt_id"]
         updated = call("answer", **target, source=new)
         check(not updated["pending"] and not updated["reviewed"], "新実測で再審査へ")
 
@@ -70,7 +70,7 @@ def refusal_source(corrected, legacy, call, check):
     call("request", request="D", items=["F2"], kind="test")
     current = "B" if corrected else "A"
     target = dict(request=current, item="F2", kind="test")
-    refusal = call("decline", **target)["last"]
+    refusal = call("decline", **target)["receipt_id"]
 
     def check_hold():
         state = call("status")
@@ -83,7 +83,7 @@ def refusal_source(corrected, legacy, call, check):
         check_hold()
     call("answer", request="C", item="F2", kind="operation")
     check_hold()
-    source = call("measure", request=current, item="F2", result="pass")["last"]
+    source = call("measure", request=current, item="F2", result="pass")["receipt_id"]
     check_hold()
     call("answer", **target, source=source)
     state = call("status")

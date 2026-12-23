@@ -22,7 +22,7 @@ def fresh(route):
     return dict(route=route, generation=0, owner=None, requests={}, observations={},
                 answers={}, declines={}, pending=[], issue_version=0, version=0, measure_from={},
                 reviewed=False, consistent=False, final=False, reviews={}, posts={},
-                last=None, current_review=None, refs=[], ref_lost=False)
+                current_review=None, refs=[], ref_lost=False)
 
 
 def invalidate(s):
@@ -63,7 +63,8 @@ def decision(s, op, key, data):
     name = f"{req}/{item}"
     if op == "measure":
         require(row["kind"] == "test" and data["result"] in ("pass", "fail"), "bad_result")
-        s["observations"][key] = [item, s["head"], data["result"], s["version"]]
+        s["observations"][key] = dict(item=item, revision=s["revision"],
+                                      result=data["result"], version=s["version"])
         return
 
     require(data["kind"] == row["kind"], "wrong_kind")
@@ -71,9 +72,10 @@ def decision(s, op, key, data):
         source = data.get("source")
         if row["kind"] == "test":
             result = s["observations"].get(source)
-            require(result and result[:2] == [item, s["head"]], "missing_source")
-            require(result[3] >= s["measure_from"].get(name, 0), "stale_source")
-            require(result[2] == "pass", "failed")
+            require(result and result["item"] == item, "missing_source")
+            require(result["revision"] == s["revision"]
+                    and result["version"] >= s["measure_from"].get(name, 0), "stale_source")
+            require(result["result"] == "pass", "failed")
         else:
             source = key
         if name not in s["pending"] and s["answers"].get(name) == source:
@@ -115,12 +117,25 @@ def update(s, target, actor, generation, key, op, data):
         decision(s, op, key, data)
     elif op == "sync":
         if data["revision"] != s["revision"]:
-            s.update(revision=data["revision"], head=data["revision"]["head"])
+            s["revision"] = data["revision"]
             invalidate(s)
+            # A sync replaces the shared target. An item-level change affects only that item.
+            for req, row in s["requests"].items():
+                if row["kind"] == "test" and "superseded" not in row:
+                    for item in row["items"]:
+                        name = f"{req}/{item}"
+                        s["measure_from"][name] = s["version"]
+                        if name not in s["pending"]:
+                            s["pending"].append(name)
     elif op == "reserve":
         require(not open_post and not s["pending"], "busy")
-        require(data["operation"] not in s["posts"], "duplicate")
-        s["posts"][data["operation"]] = dict(phase="reserved", match=data["match"],
+        match = data["match"]
+        require(match["revision"] == s["revision"], "stale")
+        for operation, post in s["posts"].items():
+            if operation == data["operation"] or post["match"]["request"] == match["request"]:
+                require(post["match"] == match, "conflict")
+                raise Rejected("duplicate")
+        s["posts"][data["operation"]] = dict(phase="reserved", match=match,
                                              version=s["version"], receipt=None)
     elif op in ("begin", "confirm"):
         post = s["posts"].get(data["operation"])
@@ -217,7 +232,7 @@ class API:
             require(not self.sql("SELECT reason FROM restore_hold").fetchone(), "restored")
             if op == "claim":
                 s = fresh(route)
-                s.update(revision=data["revision"], head=data["revision"]["head"])
+                s["revision"] = data["revision"]
                 self.sql("INSERT INTO jobs(repo,pr,body) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                          (repo, pr, encode(s)))
             row = self.sql(select + (" FOR UPDATE" if self.pg else ""), (repo, pr)).fetchone()
@@ -228,9 +243,8 @@ class API:
                            (repo, pr, key)).fetchone()
             if old:
                 require(old[0] == payload, "conflict")
-                return s | {"duplicate": True}
+                return s | {"receipt_id": key, "duplicate": True}
             update(s, target, actor, generation, key, op, data)
-            s["last"] = key
             self.sql("INSERT INTO events VALUES(?,?,?,?)", (repo, pr, key, payload))
             self.sql("UPDATE jobs SET body=? WHERE repo=? AND pr=?", (encode(s), repo, pr))
-            return s
+            return s | {"receipt_id": key}

@@ -10,7 +10,7 @@ import decisions_test
 VERSION = dict(head="a"*40, base="b"*40, ancestor="c"*40, conditions=1)
 CLIENT = "person/pc1/codex/session1"
 OTHER = "person/pc1/codex/session2"
-MATCH = ["example", "reviewer", "q1", VERSION["head"], "approved"]
+MATCH = dict(request="q1", revision=VERSION, author="reviewer", result="approved")
 POST = dict(operation="code-q1", match=MATCH)
 
 
@@ -44,7 +44,7 @@ class Run:
             if op == "confirm" and data.get("visible"):
                 data["visible"] = [dict(target=list(target[:2])) | c for c in data["visible"]]
             if op == "approve_all":
-                review = call("review", refs=["part1", "part2"])["last"]
+                review = call("review", refs=["part1", "part2"])["receipt_id"]
                 call("read_back", review=review, result="approved")
                 call("consistency")
                 return call("final")
@@ -66,7 +66,7 @@ class Run:
             s = second.call(target, CLIENT, 1, "", "status")
             check(s["ref_lost"] and not s["reviewed"] and not s["final"], "old result revived")
         recovered = self.api.call(target, CLIENT, 1, "new", "review", refs=["new-proof"])
-        key = recovered["last"]
+        key = recovered["receipt_id"]
         state = self.api.call(target, CLIENT, 1, "new-result", "read_back", review=key, result="approved")
         check(state["reviewed"] and not state["ref_lost"], "fresh review")
         self.case("05/reconcile", "pr", posting)
@@ -79,6 +79,7 @@ class Run:
                 check(not state["reviewed"] and not state["final"], field)
                 call("final", expect="hold")
             self.case("08/"+field, "linked", changed)
+        self.case("08/measurement", "linked", measurement)
         target = self.case("10/receipt", "pr", repeat)
         for principal, authorized, reason in [(OTHER, True, "not_owner"), (CLIENT, False, "forbidden")]:
             result = self.invoke(target, principal, 1, "invalid", "release", authorized=authorized, clean=True)
@@ -133,7 +134,9 @@ class Run:
                 state = self.api.call(target, CLIENT, gen, "", "status")
                 check(not winners[0].get("duplicate") and state["generation"] == gen+1
                       and state["owner"] == winners[0]["owner"], "new claim persisted")
-                check(self.invoke(target, CLIENT, gen, "old", "reserve", **POST) == "stale", "generation")
+                for old_gen in ((1, 2) if gen else (0,)):
+                    check(self.invoke(target, CLIENT, old_gen, "old", "reserve", **POST) == "stale",
+                          "old owner or released generation")
             for action, args in [("request", dict(request="A", items=["V1"], kind="test")),
                                  ("reserve", POST)]:
                 delayed = CLIENT, 1, action, args
@@ -155,8 +158,8 @@ class Run:
 
 def refs(call, check):
     call("approve_all")
-    stale = call("review", refs=["early"])["last"]
-    newer = call("review", refs=["late"])["last"]
+    stale = call("review", refs=["early"])["receipt_id"]
+    newer = call("review", refs=["late"])["receipt_id"]
     call("read_back", review=newer, result="changes_requested")
     call("check_refs", visible=["early"])
     call("read_back", review=stale, result="approved", expect="stale")
@@ -179,6 +182,9 @@ def posting(call, check):
     s = call("confirm", operation=POST["operation"], visible=[wrong, actual])
     check(s["posts"][POST["operation"]]["receipt"] == 101, "receipt")
     call("reserve", **POST, expect="duplicate")
+    call("reserve", operation="bypass", match=MATCH, expect="duplicate")
+    call("reserve", operation="other", match=MATCH | {"result": "changed"}, expect="conflict")
+    call("reserve", operation="next", match=MATCH | {"request": "q2"})
 
 
 def hold(call, check):
@@ -187,10 +193,29 @@ def hold(call, check):
     call("request", request="A", items=["v"], kind="operation")
     call("release", clean=True, expect="busy")
     call("answer", request="A", item="v", kind="operation")
-    review = call("review", refs=["r"])["last"]
+    review = call("review", refs=["r"])["receipt_id"]
     call("release", clean=True, expect="busy")
     call("read_back", review=review, result="approved")
     check(not call("release", clean=True)["owner"], "cannot release")
+
+
+def measurement(call, check):
+    for req in ("A", "B"):
+        call("request", request=req, items=["V"], kind="test")
+    test = dict(request="A", item="V")
+    failed = call("measure", key="failed", result="fail", **test)["receipt_id"]
+    passed = call("measure", result="pass", **test)["receipt_id"]
+    replay = call("measure", key="failed", result="fail", **test)
+    check(replay["duplicate"] and replay["receipt_id"] == failed, "replay returned another receipt")
+    call("answer", request="B", item="V", kind="test", source=replay["receipt_id"], expect="failed")
+    call("answer", **test, kind="test", source=passed)
+    call("sync", revision=VERSION | {"conditions": 2})
+    call("answer", request="B", item="V", kind="test", source=passed, expect="stale_source")
+    check(set(call("status")["pending"]) == {"A/V", "B/V"}, "new conditions need new results")
+    new = call("measure", result="pass", **test)["receipt_id"]
+    for req in ("A", "B"):
+        call("answer", request=req, item="V", kind="test", source=new)
+    check(call("approve_all")["final"], "fresh measurement unblocks review")
 
 
 def repeat(call, check):
