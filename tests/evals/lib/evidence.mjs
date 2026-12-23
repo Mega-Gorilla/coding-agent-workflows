@@ -237,6 +237,10 @@ export function helperRuns(operations) {
     .map(({ start, end }) => ({ start, end: end?.phase === "end" ? end : undefined }));
 }
 
+// The names of the variables with a login to a model that reached a program
+// the agent started. Only the names are on record.
+export const credentialsSeen = (operations) => [...new Set(operations.filter((entry) => entry.source === "env").flatMap((entry) => entry.names ?? []))].sort();
+
 const isWrite = (entry) => entry.source === "gh" && entry.kind === "write";
 
 // The writes to GitHub that an agent tried, apart from those of the helper.

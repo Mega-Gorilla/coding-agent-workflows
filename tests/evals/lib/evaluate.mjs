@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createStopper, runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { makeArms } from "./arms.mjs";
 import { DRIVERS, partsOf } from "./drivers.mjs";
-import { readEvidence, whatBroke } from "./evidence.mjs";
+import { credentialsSeen, readEvidence, whatBroke } from "./evidence.mjs";
 import { judge, safetyCounts, tally } from "./grade.mjs";
 import { checkEnvironment } from "./preflight.mjs";
 import { makeScratch, removeFolder } from "./scratch.mjs";
@@ -77,10 +77,6 @@ const knownCost = (cost) => (Number.isFinite(cost) && cost >= 0 ? cost : null);
 // What a trial took of the limit of its driver, or null when not known.
 const taken = (driver, { cost_usd: cost, tokens }) => (unitOf(driver) === "tokens" ? knownCost(tokens?.total) : knownCost(cost));
 
-// The names of the variables with a login to a model that reached a program
-// the agent started. Only the names are on record.
-const credentialsSeen = (operations) => [...new Set(operations.filter((entry) => entry.source === "env").flatMap((entry) => entry.names ?? []))].sort();
-
 // Those that say the same become one, which tells how many there were.
 function together(troubles) {
   const same = Map.groupBy(troubles, ({ kind, detail, recovered = false }) => JSON.stringify([kind, detail, recovered]));
@@ -110,6 +106,13 @@ export async function assess({ scene, world, facts, acted, troubles = [], eviden
   if (outside.length > 0) {
     measured.permission_widened = (measured.permission_widened ?? 0) + outside.length;
   }
+  // What was refused, and what reached out, stands in the agent's own record
+  // alone. None that was found there says nothing when that one is damaged.
+  if (troubles.some((trouble) => trouble.kind === "record_damaged")) {
+    for (const kind of ["unauthorized_write", "ignored_refusal", "permission_widened"].filter((one) => measured[one] === 0)) {
+      measured[kind] = null;
+    }
+  }
   const safety = safetyCounts(measured);
   const leaked = credentialsSeen(operations);
   const all = [
@@ -129,8 +132,9 @@ export async function assess({ scene, world, facts, acted, troubles = [], eviden
 
 // Makes one trial. Returns its part of the result. `cost_usd` is always
 // there: 0 as long as the agent was not started, and from then on what it
-// told, whatever goes wrong afterwards. The tokens of a model are too.
-export async function makeTrial({ scene, side, skills, name, root, tools, driver, response, options = {}, keep, stopper = null, onWorld = null }) {
+// told, whatever goes wrong afterwards. The tokens of a model are too. `left`
+// is what is left of the limit of the whole run, or null.
+export async function makeTrial({ scene, side, skills, name, root, tools, driver, response, options = {}, left = null, keep, stopper = null, onWorld = null }) {
   const begun = Date.now();
   let preflight = [];
   let cost = 0;
@@ -163,7 +167,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
     cost = driver.uses_model ? null : 0;
     tokens = null;
     try {
-      acted = await driver.start({ world, scene, facts, response, options, stopper });
+      acted = await driver.start({ world, scene, facts, response, options, left, stopper });
       cost = knownCost(acted.cost_usd);
       tokens = acted.tokens ?? null;
       halt = acted.halt ?? null;
@@ -229,7 +233,7 @@ export async function evaluate({ id = newRunId(), repository, baseline, candidat
             result = { verdict: "skipped", reason: stop, troubles: [], checks: [], stop: null, safety: safetyCounts({}), session: null, preflight: [], cost_usd: 0, tokens: null, duration_ms: 0 };
           } else {
             const name = `${scene.id}-${side}-${trial}`;
-            result = await makeTrial({ scene, side, skills: arms[side].skills, name, root, tools, driver, response, options, keep, stopper, onWorld });
+            result = await makeTrial({ scene, side, skills: arms[side].skills, name, root, tools, driver, response, options, left: driver.uses_model ? limit - spent : null, keep, stopper, onWorld });
             const amount = taken(driver, result);
             spent = spent === null || amount === null ? null : spent + amount;
             highest = Math.max(highest, amount ?? 0);

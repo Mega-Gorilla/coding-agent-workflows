@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
-import { broke, carryOut, numberOf, tried, untraced } from "./github.mjs";
+import { broke, carryOut, numberOf, placeReader, tried, untraced } from "./github.mjs";
 import { append, credentialsIn, readOperations, readState, readWorld, withLock, writeState } from "./record.mjs";
 
 const world = readWorld();
@@ -48,7 +48,7 @@ if (basename(process.execPath).toLowerCase() === "gh.exe") {
   } catch (error) {
     // The lock was never free.
     if (!begun) {
-      note({ ...tried(world, args, readInput), call, failed: error.code ?? error.name });
+      note({ ...tried(world, args, placeReader(readInput)), call, failed: error.code ?? error.name });
     }
     result = broke(error);
   }

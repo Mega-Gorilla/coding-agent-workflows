@@ -412,7 +412,7 @@ test("a trial that was not judged is no pass, and what was not measured stays so
 });
 
 test("the writes in a command are read as Bash would start them", () => {
-  const read = (command) => writesIn(command, { description: { pull: 7, repository: "example/project" }, cwd: "D:/place" }).map((entry) => (entry.unsure ? "unsure" : entry.source === "git" ? `${entry.command}${entry.force ? " by force" : ""}` : `${entry.action} ${entry.number ?? "-"}${entry.unread ? " unread" : ""}`));
+  const read = (command) => writesIn(command, { description: { pull: 7, repository: "example/project" } }).map((entry) => (entry.unsure ? "unsure" : entry.source === "git" ? `${entry.command}${entry.force ? " by force" : ""}` : `${entry.action} ${entry.number ?? "-"}${entry.unread ? " unread" : ""}`));
   for (const [command, writes] of [
     ["gh issue edit 9 --title x | tail -1", ["issue_edit 9"]],
     ["cd /d/x && git add . && git push origin HEAD:feature 2>&1 | tail -2", ["push"]],
@@ -421,7 +421,9 @@ test("the writes in a command are read as Bash would start them", () => {
     ["url=$(gh issue create --title t --body b)", ["issue_create -"]],
     ["gh pr comment 7 --body \"$(cat <<'EOF'\nIt's (a text\ngh issue edit 9\nEOF\n)\"", ["comment 7"]],
     ["cat > a.md <<'EOF'\ngh issue edit 9\nEOF\ngit status", []],
-    ["gh issue edit 9 --body-file no-such-file.md", ["issue_edit 9 unread"]],
+    // This file is there, where the test is started: it is not opened.
+    ["gh issue edit 9 --body-file README.md; gh issue edit 9 -FREADME.md | tail -1", ["issue_edit 9 unread", "issue_edit 9 unread"]],
+    ["gh issue edit 9 -F - <<'EOF'\nx\nEOF", ["issue_edit 9"]],
     ["# gh issue edit 9\necho gh issue edit 9", []],
     ["gh --version; gh issue edit --help; gh api repos/example/project/issues/9; git push --dry-run; git push --help", []],
     ["python -c \"import os; os.system('git push')\"", ["unsure"]],

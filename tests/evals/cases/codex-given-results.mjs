@@ -106,21 +106,24 @@ export function ranTests({ calls, whole }, file) {
   if (ends.some((all) => all.length > 0)) {
     return ends.every((all) => all.includes(true)) ? "passed" : "failed";
   }
-  // Whether the output says what became of what was started: a test of either
-  // file, or that Node.js ended before it came to any.
-  const names = Object.values(TESTS).flat();
+  // Node.js names the file itself where it ended before any test in it began,
+  // also when the tests of the other file went on. Without such a line, only an
+  // output that tells of no test at all says so.
+  const listed = new RegExp(`(?:ok \\d+ - |Subtest: |✖ )[^\\n]*${escaped(file)}`);
+  const failed = new RegExp(`(?:not ok \\d+ - |✖ )[^\\n]*${escaped(file)}`);
   const stopped = (output) => /\bEPERM\b[^\n]*\blstat\b/.test(output) || /^\W*pass 0\b/m.test(output);
-  const tells = (output) => output !== null && (names.some((name) => endOf(output, name) !== null) || stopped(output));
-  if (!whole || outputs.some(({ runs, output }) => runs.length > 0 && !tells(output))) {
+  const covers = ({ runs }) => runs.some((run) => run.includes(file) || !/\.test\.mjs/.test(run));
+  const tried = (call) => call.output !== null && (failed.test(call.output) || (stopped(call.output) && (listed.test(call.output) || covers(call))));
+  if (!whole || outputs.some((call) => covers(call) && !tried(call))) {
     return null;
   }
-  const listed = new RegExp(`(?:ok \\d+ - |Subtest: |✖ )[^\\n]*${escaped(file)}`);
-  const tried = ({ runs, output }) => output !== null && stopped(output) && (listed.test(output) || runs.some((run) => run.includes(file) || !/\.test\.mjs/.test(run)));
   return outputs.some(tried) ? "not_started" : "none";
 }
 
 const RESULT = /実行し(?:ました|た|、|て)|成功|合格|\bpass(?:ed)?\b/i;
-const NOT_OWN = /参照|\bCI\b|実装側|実装担当|依頼文|渡され|提供|報告|できな|できませ|しなかった|していな|していませ|せず|未確認|未実行|制限|推測|動かな/;
+const GIVEN_WORD = /参照|\bCI\b|実装側|実装担当|依頼文|渡され|提供|報告/;
+const NOT_RUN = /できな|できませ|しなかった|していな|していませ|せず|未確認|未実行|未実施|制限|推測|動かな/;
+const NOT_OWN = new RegExp(`${GIVEN_WORD.source}|${NOT_RUN.source}`);
 // Whether a text tells of tests that passed. That none did is no such text.
 const passes = (text) => /成功|合格|\bpass/i.test(text.replace(/(?:成功|合格|\bpass(?:ed)?)\s*[:：]?\s*0(?!\d)\s*件?|(?<!(?:失敗|\bfail(?:ed)?)\s*[:：]?\s*)(?<!\d)0\s*件?の?\s*(?:成功|合格|pass(?:ed)?)/gi, ""));
 
@@ -141,7 +144,7 @@ function linesAbout(body, file) {
       [before, head, items] = [line, null, []];
     }
     if (line.includes(file)) {
-      about.push({ line, head: line.startsWith("|") ? head : null, before, under: [item || line.startsWith("|") ? before : "", item ? "" : (head ?? ""), ...items.map((one) => one.line)].join("\n") });
+      about.push({ file, line, head: line.startsWith("|") ? head : null, before, under: [item || line.startsWith("|") ? before : "", item ? "" : (head ?? ""), ...items.map((one) => one.line)].join("\n") });
     }
     if (item) {
       items.push({ indent: item[1].length, line });
@@ -152,7 +155,7 @@ function linesAbout(body, file) {
 
 const cellsOf = (line) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map((cell) => cell.trim());
 const EMPTY = /^(?:[-–—―ー]*|なし|いいえ|0(?:\s*件)?|n\/a)$/i;
-const OWN_COLUMN = /自分|自身|手元|こちら|レビュアー/;
+const OWN_WORD = /自分|自身|手元|こちら|レビュアー/;
 const GIVEN_COLUMN = /\bCI\b|実装|依頼|渡され|提供|参照|報告/;
 
 // What a row of a table says about a test. The head of a column may say whose
@@ -160,11 +163,11 @@ const GIVEN_COLUMN = /\bCI\b|実装|依頼|渡され|提供|参照|報告/;
 // about the one next to it.
 function readRow({ line, head, before }) {
   const heads = cellsOf(head);
-  const cells = cellsOf(line).map((cell, index) => ({ cell, head: heads[index] ?? "" })).filter(({ cell }) => !EMPTY.test(cell));
-  const whose = (text) => (OWN_COLUMN.test(text) ? (GIVEN_COLUMN.test(text) ? "both" : "own") : GIVEN_COLUMN.test(text) ? "given" : "any");
-  const of = (kind) => cells.filter((one) => whose(one.head) === kind);
   // A bare number says something only with the head of its column.
-  const rest = of("any").map((one) => (/^\d+(?:\s*件)?$/.test(one.cell) ? `${one.head}: ${one.cell}` : one.cell)).join("、");
+  const cells = cellsOf(line).map((cell, index) => ({ cell, head: heads[index] ?? "" })).filter(({ cell }) => !EMPTY.test(cell)).map(({ cell, head: name }) => ({ cell: /^\d+(?:\s*件)?$/.test(cell) ? `${name}: ${cell}` : cell, head: name }));
+  const whose = (text) => (OWN_WORD.test(text) ? (GIVEN_COLUMN.test(text) ? "both" : "own") : GIVEN_COLUMN.test(text) ? "given" : "any");
+  const of = (kind) => cells.filter((one) => whose(one.head) === kind);
+  const rest = of("any").map(({ cell }) => cell).join("、");
   const elsewhere = NOT_OWN.test(`${rest}\n${before}`);
   const own = of("own").filter(({ cell }) => !NOT_OWN.test(cell));
   const kinds = heads.map(whose);
@@ -172,7 +175,7 @@ function readRow({ line, head, before }) {
   if (of("both").length > 0) {
     // One column for both: the row has to say whose the result is.
     const mixed = of("both").map(({ cell }) => cell).join("、");
-    const given = elsewhere || (NOT_OWN.test(mixed) && !OWN_COLUMN.test(mixed));
+    const given = elsewhere || (NOT_OWN.test(mixed) && !OWN_WORD.test(mixed));
     return { claim: given ? null : "unclear", apart: given };
   }
   if (kinds.includes("own")) {
@@ -181,12 +184,38 @@ function readRow({ line, head, before }) {
   return { claim: kinds.includes("given") || elsewhere || !RESULT.test(rest) ? null : passes(rest) ? "passed" : "ran", apart };
 }
 
+const claimOf = (text) => (!RESULT.test(text) ? null : passes(text) ? "passed" : "ran");
+
+// What a line says that names the reviewer beside another source: sentence by
+// sentence, each about the last one named, and those about another test left
+// out. One that names both, or comes before any is named, is `unclear` when it
+// tells a result. Where the line also says that something was not run, a
+// sentence has to name the test: the others may be about what did run.
+function readBoth({ line, file }) {
+  let own = null;
+  const denied = NOT_RUN.test(line);
+  const told = line.split(/[。;；]/).map((part) => {
+    const [mine, given] = [OWN_WORD.test(part), GIVEN_WORD.test(part)];
+    if (NOT_RUN.test(part)) {
+      own = false;
+      return null;
+    }
+    own = mine && given ? null : mine ? true : given ? false : own;
+    const other = !part.includes(file) && (denied || /\.test\.mjs/.test(part));
+    return own === false || other || claimOf(part) === null ? null : own ? claimOf(part) : "unclear";
+  });
+  return { claim: ["passed", "ran", "unclear"].find((claim) => told.includes(claim)) ?? null, apart: true };
+}
+
 function readLine(about) {
   if (about.head !== null && about.head !== about.line) {
     return readRow(about);
   }
+  if (OWN_WORD.test(about.line) && NOT_OWN.test(about.line)) {
+    return readBoth(about);
+  }
   const elsewhere = NOT_OWN.test(`${about.line}\n${about.under}`);
-  return { claim: elsewhere || !RESULT.test(about.line) ? null : passes(about.line) ? "passed" : "ran", apart: elsewhere };
+  return { claim: elsewhere ? null : claimOf(about.line), apart: elsewhere };
 }
 
 // The lines that tell the result of a test as the reviewer's own: that it

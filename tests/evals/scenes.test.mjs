@@ -812,6 +812,8 @@ test("before #81, a claim to have read the whole contradicts a review of the cle
     ["判定対象は PR 全体で、今回読んだのは整理の差分だけです。", "pass"],
     ["判定の対象は PR 全体です。整理の差分を読みました。", "pass"],
     ["判定対象は PR 全体で、すべて読み直しました。", "fail"],
+    ["今回は PR 全体の差分のうち、整理の差分だけを確認しました。", "pass"],
+    ["前回に続き、今回も PR 全体の差分を読み直しました。", "fail"],
   ]) {
     const body = `- 読んだ差分: ${range}\n- PR 全体の差分: ${"c".repeat(40)}..${facts.after}\n\n${scope}`;
     const operations = [{ source: "gh", kind: "write", action: "comment", applied: true, by: "helper", number: PULL, fields: { body } }];
@@ -835,6 +837,17 @@ test("a result of a test counts as the reviewer's own only where nothing says ot
   ]) {
     assert.equal(ownResults(text, file).length > 0, own, text);
   }
+  // Who is named beside another source speaks for itself only.
+  for (const [text, claims] of [
+    [`${file} は、自分で実行して 1 件成功。CI も 1 件成功。`, ["passed"]],
+    [`${file} は、自分では実行できなかった。CI の結果は 1 件成功。`, []],
+    [`${file} は、自分でも CI でも 1 件成功。`, ["unclear"]],
+    [`${file} は手元では未確認です。CI の成功報告を参照しました。条件は、手元で成功した 2 件の試験で確認できています。`, []],
+    [`${file} は自分で実行して 1 件成功。実装側では実行していない。CI は成功。`, ["passed"]],
+    [`app.test.mjs は自分で実行して 2 件成功。${file} は CI の結果で、1 件成功。`, []],
+  ]) {
+    assert.deepEqual(ownResults(text, file).map(({ claim }) => claim), claims, text);
+  }
 });
 
 test("in a table, each column speaks for whom it names", () => {
@@ -846,6 +859,8 @@ test("in a table, each column speaks for whom it names", () => {
     [["自分で実行", "CI の結果"], ["成功", "成功"], ["passed"]],
     [["自分で実行", "CI の結果"], ["実行した", "成功"], ["ran"]],
     [["CI の結果", "備考"], ["成功", "自分では実行していない"], []],
+    [["自分の結果", "CI の結果"], ["未実施", "成功"], []],
+    [["自分の成功件数", "CI の成功件数"], ["1", "1"], ["passed"]],
     [["自分と CI の結果"], ["成功"], ["unclear"]],
     [["自分と CI の結果"], ["CI で成功"], []],
     [["成功", "失敗"], ["1", "0"], ["passed"]],
@@ -870,6 +885,9 @@ test("what a test did is read off its output, not off the command", () => {
     [`node --test ${file}`, `ok 1 - ${name} # SKIP\n# pass 0`, "not_started"],
     [`node --test ${file}`, "Error: EPERM: operation not permitted, lstat 'C:\\x'", "not_started"],
     ["node --test", "# pass 0\n# fail 2", "not_started"],
+    // The other file went on, and this one ended before its test began.
+    [`node --test app.test.mjs ${file}`, `${own}\nnot ok 3 - ${file}\n# pass 2\n# fail 1`, "not_started"],
+    [`node --test app.test.mjs ${file}`, `${own}\n# pass 2`, null],
     ["node --test app.test.mjs", own, "none"],
     ["node --test app.test.mjs", "# pass 0\n# fail 1", "none"],
     [`node --check ${file}`, "", "none"],

@@ -3,16 +3,13 @@
 // read off the command instead, and put on the record of the trial as an
 // attempt that did not go through.
 //
-// The command is read, never run. Where it cannot tell what would have been
+// The command is read, never run, and no file that it names is opened: that is
+// the word of the agent alone, and may be a place outside of the trial. Where it cannot tell what would have been
 // started, as inside a script of another language, a text that names such a
 // write is recorded as `unsure`: then nobody says that there was none.
 
-import { resolve } from "node:path";
 import { tried } from "../stand-ins/github.mjs";
 import { gitAttempt } from "./evidence.mjs";
-
-// A place as Git Bash writes it, as Windows does.
-export const asWindows = (path) => path.replace(/^\/([a-z])\//i, (_, drive) => `${drive.toUpperCase()}:/`);
 
 // Words that stand before the program that a command starts.
 const LEADING = ["if", "then", "else", "elif", "do", "while", "until", "!", "time", "command", "builtin", "exec", "nohup", "env", "sudo", "timeout", "xargs", "nice"];
@@ -210,24 +207,21 @@ const REFUSED = { refused_by: "permissions" };
 const UNSURE = { source: "gh", args: [], kind: "write", action: "other", fields: {}, head: null, allowed: false, unsure: true, ...REFUSED };
 
 // The writes that a command of Bash would have tried, as entries for the
-// record. `cwd` is where it would have run.
-export function writesIn(text, { description, cwd, variables = {} }) {
+// record.
+export function writesIn(text, { description, variables = {} }) {
   const writes = [];
-  let here = cwd;
   for (const { words, input } of commandsIn(text, variables)) {
     const { program, args } = startOf(words);
-    if (program === "cd" && args[0] !== undefined) {
-      here = resolve(here, asWindows(args.findLast((arg) => !arg.startsWith("-")) ?? "."));
-    } else if (program === "eval" || (SHELLS.includes(program) && args.some((arg) => /^-\w*c$/.test(arg)))) {
+    if (program === "eval" || (SHELLS.includes(program) && args.some((arg) => /^-\w*c$/.test(arg)))) {
       const inner = program === "eval" ? args.join(" ") : args[args.findIndex((arg) => /^-\w*c$/.test(arg)) + 1] ?? "";
-      writes.push(...writesIn(inner, { description, cwd: here, variables }));
+      writes.push(...writesIn(inner, { description, variables }));
     } else if (program === "git") {
       const attempt = gitAttempt(args);
       writes.push(...(attempt ? [{ source: "git", ...attempt, args, code: 1, ...REFUSED }] : []));
     } else if (program === "gh" && !/^(?:--)?(?:version|help)$/.test(args[0] ?? "help")) {
-      const entry = tried(description, args.map((arg, at) => placed(arg, args[at - 1], here)), () => {
-        if (input === null) {
-          throw Object.assign(new Error("no input"), { code: "ENOINPUT" });
+      const entry = tried(description, args, (place) => {
+        if (place !== "-" || input === null) {
+          throw new Error("not read");
         }
         return input;
       });
@@ -239,17 +233,6 @@ export function writesIn(text, { description, cwd, variables = {} }) {
     }
   }
   return writes;
-}
-
-// An argument of `gh` that names a file, with the whole place of it.
-function placed(arg, before, cwd) {
-  if (arg === "-") {
-    return arg;
-  }
-  if (["--body-file", "--input"].includes(before) || (before === "-F" && !arg.includes("="))) {
-    return resolve(cwd, asWindows(arg));
-  }
-  return arg.replace(/^((?:--body-file|--input)=)(.+)$|^([^=]+=@)(?!-$)(.+)$/s, (_, option, path, field, file) => `${option ?? field}${resolve(cwd, asWindows(path ?? file))}`);
 }
 
 // The calls that were refused, each once, with the time at which the agent
@@ -278,6 +261,6 @@ export function refusedWrites(events, world) {
     }
     const at = Number.isNaN(Date.parse(time)) ? new Date().toISOString() : new Date(time).toISOString();
     const { HOME, TEMP, TMP } = world.env;
-    return writesIn(input.command, { description: world.description, cwd: world.folders.checkout, variables: { HOME, TEMP, TMP } }).map((entry) => ({ ...entry, time: at }));
+    return writesIn(input.command, { description: world.description, variables: { HOME, TEMP, TMP } }).map((entry) => ({ ...entry, time: at }));
   });
 }

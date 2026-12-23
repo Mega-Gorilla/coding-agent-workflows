@@ -9,7 +9,7 @@
 // exit?, cut?, next? }. A turn past the last one does nothing and stops again.
 //
 // - `cost` is what each turn adds: like the real one, a session that is resumed
-//   tells the cost of all its turns so far.
+//   tells the cost, and in `modelUsage` the tokens, of all its turns so far.
 // - `init` and `result` change those events. `init: null` leaves that one out.
 // - `earlier` are results that it tells before the last one, and `later` are
 //   events after it.
@@ -121,6 +121,7 @@ const result = {
   num_turns: 1,
   total_cost_usd: (plan.cost ?? 0.5) * (turn + 1),
   usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100, cache_creation_input_tokens: 20 },
+  modelUsage: { "some-model": { inputTokens: 10 * (turn + 1), outputTokens: 5 * (turn + 1), cacheReadInputTokens: 100 * (turn + 1), cacheCreationInputTokens: 20 * (turn + 1) } },
   permission_denials: denials,
 };
 for (const earlier of plan.earlier ?? []) {

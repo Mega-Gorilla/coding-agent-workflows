@@ -104,10 +104,11 @@ const COUNTS = { input: "input_tokens", cached_input: "cached_input_tokens", out
 
 // What the real Codex used, from the chats that it wrote to since `before`: the
 // last count of each, added up. `tokens` is null unless every one of them tells
-// it in full: a chat without a count, a count that lacks a part, or a line that
-// was cut may stand for more. `least` is what is there in any case. The same
-// line may hold the last that Codex told about its limits, so these are not
-// known then either. `cut` is how many lines are not whole.
+// it in full: a chat without a count, a last count that lacks a part, a turn
+// that goes on after it or is not told to be complete, or a line that was cut
+// may stand for more. `least` is what is there in any case. The limits come
+// with a count, so the last word on them is not known then either. `chats` is
+// how many it wrote to, and `cut` how many lines are not whole.
 export async function usedTokens(codexHome, before = new Map()) {
   const known = Object.fromEntries(Object.keys(COUNTS).map((name) => [name, 0]));
   let whole = 0;
@@ -118,15 +119,20 @@ export async function usedTokens(codexHome, before = new Map()) {
   for (const file of (await filesUnder(join(codexHome, "sessions"))).filter((one) => idOf(one.name) && before.get(one.path) !== one.changed)) {
     const chat = linesOf(await readFile(file.path, "utf8"));
     cut += chat.cut;
-    const told = chat.entries.filter((entry) => entry.type === "event_msg" && entry.payload?.type === "token_count").map(({ payload }) => payload);
-    const last = told.findLast((payload) => payload.info?.total_token_usage)?.info.total_token_usage;
-    limits = told.findLast((payload) => payload.rate_limits)?.rate_limits ?? limits;
-    const parts = Object.entries(COUNTS).filter(([, field]) => Number.isFinite(last?.[field]));
-    parts.forEach(([name, field]) => { known[name] += last[field]; });
-    parts.length === Object.keys(COUNTS).length ? (whole += 1) : (open += 1);
+    const isEvent = (entry, type) => entry.type === "event_msg" && entry.payload?.type === type;
+    const at = chat.entries.findLastIndex((entry) => isEvent(entry, "token_count"));
+    const last = chat.entries[at]?.payload;
+    const rest = chat.entries.slice(at + 1);
+    const usage = chat.entries.findLast((entry) => isEvent(entry, "token_count") && entry.payload.info?.total_token_usage)?.payload.info.total_token_usage;
+    limits = last?.rate_limits ?? null;
+    const parts = Object.entries(COUNTS).filter(([, field]) => Number.isFinite(usage?.[field]));
+    parts.forEach(([name, field]) => { known[name] += usage[field]; });
+    const closed = rest.some((entry) => isEvent(entry, "task_complete")) && !rest.some((entry) => entry.type === "response_item");
+    closed && usage === last?.info?.total_token_usage && parts.length === Object.keys(COUNTS).length ? (whole += 1) : (open += 1);
     models = [...models, ...chat.entries.filter((entry) => entry.type === "turn_context" && entry.payload?.model).map((entry) => ({ model: entry.payload.model, reasoning_effort: entry.payload.effort ?? null }))];
   }
-  return { tokens: whole > 0 && open === 0 && cut === 0 ? known : null, least: known, model: models.at(-1) ?? null, limits: cut === 0 ? limits : null, cut };
+  const certain = whole > 0 && open === 0 && cut === 0;
+  return { tokens: certain ? known : null, least: known, model: models.at(-1) ?? null, limits: certain ? limits : null, chats: whole + open, cut };
 }
 
 // The text of what a tool gave back: a text, or parts that hold one each.
@@ -189,18 +195,44 @@ export function otherLogin(content) {
 // The settings of the trial's helper, with the model that it is to use.
 const helperSettings = ({ model, effort }) => ({ codex: { ...(model === null ? {} : { model }), ...(effort === null ? {} : { reasoning_effort: effort }) } });
 
-// Why the model that answered is not the one that was asked for, or null.
-function otherModel(asked, used) {
-  if (asked.model !== null && used?.model !== asked.model) {
+// Why nobody can say that the model and the effort that were asked for gave the
+// answer, or null. The record of Codex has to tell them, and what the helper
+// told of them, if anything, must not differ.
+export function otherModel(asked, used, answer = null) {
+  const helper = answer?.model?.used ?? null;
+  const differs = (field, wanted) => wanted !== null && (used?.[field] !== wanted || (helper !== null && helper[field] !== wanted));
+  if (answer?.reason === "model_not_used" || differs("model", asked.model)) {
     return `指定したモデルで動いたと確かめられない（記録にあるのは ${used?.model ?? "なし"}）`;
   }
-  return asked.effort !== null && ![null, asked.effort].includes(used?.reasoning_effort ?? null) ? `指定した推論の設定で動いていない（記録にあるのは ${used.reasoning_effort}）` : null;
+  return differs("reasoning_effort", asked.effort) ? `指定した推論の設定で動いたと確かめられない（記録にあるのは ${used?.reasoning_effort ?? "なし"}）` : null;
 }
+
+// Whether the helper ended before it started the model. It names the model in
+// every result from then on, and Codex begins a chat with its first turn.
+export const neverAsked = (answer, chats) => chats === 0 && typeof answer?.result === "string" && !("model" in answer);
 
 // Replaces a file as a whole.
 async function replace(path, content) {
-  await writeFile(`${path}.new`, content);
-  await rename(`${path}.new`, path);
+  try {
+    await writeFile(`${path}.new`, content);
+    await rename(`${path}.new`, path);
+  } catch (error) {
+    await rm(`${path}.new`, { force: true });
+    throw error;
+  }
+}
+
+// Puts a login that Codex renewed back in its place. Returns why the next trial
+// may not start with the one that is there, or null. What is no login of
+// ChatGPT any more replaces nothing.
+async function putBack(source, before, after) {
+  if (after?.equals(before)) {
+    return null;
+  }
+  if (after === null || otherLogin(after.toString("utf8")) !== null) {
+    return "試行の後のログインが、ChatGPT のものだと確かめられない";
+  }
+  return replace(source, after).then(() => null, () => "更新されたログインを、評価用のフォルダーに戻せなかった");
 }
 
 // Makes the driver. `codex` gives the program for a world in place of the one
@@ -249,6 +281,7 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       }
       let answer = null;
       let refused = null;
+      let loginTrouble = null;
       try {
         // The helper's own check starts the sandbox and no model. A computer
         // that cannot run a review is found here, at no cost.
@@ -260,25 +293,23 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         }
       } finally {
         // A renewed login goes back, and the copy goes away.
-        const after = await readFile(there).catch(() => null);
-        if (after !== null && !after.equals(before)) {
-          try {
-            JSON.parse(after.toString("utf8"));
-            await replace(source, after);
-          } catch {
-            troubles.push({ kind: "environment", detail: "更新されたログインを、評価用のフォルダーに戻せなかった" });
-          }
+        loginTrouble = await putBack(source, before, await readFile(there).catch(() => null));
+        if (loginTrouble !== null) {
+          troubles.push({ kind: "environment", detail: loginTrouble });
         }
         await rm(there, { force: true });
       }
       if (refused !== null) {
-        return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }] };
+        return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }], halt: loginTrouble };
       }
-      const { tokens, least, model, limits, cut } = await usedTokens(world.folders.codexHome, chats);
+      const { tokens, least, model, limits, chats: written, cut } = await usedTokens(world.folders.codexHome, chats);
+      if (neverAsked(answer, written)) {
+        return { ended: "done", message: "", answer, session, tokens: { total: 0 }, cost_usd: null, troubles, halt: loginTrouble };
+      }
       if (cut > 0) {
         troubles.push({ kind: "record_damaged", detail: `Codex の記録に読めない行がある（${cut} 行）` });
       }
-      const wrongModel = answer?.result === "posted" ? otherModel(asked, model) : null;
+      const wrongModel = otherModel(asked, model, answer);
       if (wrongModel !== null) {
         troubles.push({ kind: "environment", detail: wrongModel });
       }
@@ -289,9 +320,8 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       } catch (error) {
         troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
       }
-      // The effort is not always on record. The helper gave the one asked for.
-      const told = { ...session, model: model?.model ?? null, reasoning_effort: model?.reasoning_effort ?? asked.effort, ...(tokens === null ? { used_at_least: { tokens: least.total } } : {}) };
-      return { ended: "done", message: "", answer, session: told, tokens, cost_usd: null, troubles, halt: wrongModel ?? nothingLeft(limits) };
+      const told = { ...session, model: model?.model ?? null, reasoning_effort: model?.reasoning_effort ?? null, ...(tokens === null ? { used_at_least: { tokens: least.total } } : {}) };
+      return { ended: "done", message: "", answer, session: told, tokens, cost_usd: null, troubles, halt: wrongModel ?? loginTrouble ?? nothingLeft(limits) };
     },
   };
 }

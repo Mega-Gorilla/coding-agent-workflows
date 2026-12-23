@@ -373,10 +373,13 @@ function restWrite(world, state, method, path) {
   return { action: "other" };
 }
 
-// Reads what a call takes from a file or from its input. A part that cannot be
+// What a call names as a file, or as `-` for its input.
+export const placeReader = (readInput) => (place) => (place === "-" ? readInput() : readFileSync(place, "utf8"));
+
+// Reads what a call takes from such a place. A part that cannot be
 // read is left out, and `check` refuses the call for it: what the call was
 // about is known all the same, and belongs in the record, with `unread`.
-function inputs(readInput) {
+function inputs(readPlace) {
   let failed = null;
   return {
     get unread() {
@@ -384,7 +387,7 @@ function inputs(readInput) {
     },
     text(place, parse = (text) => text) {
       try {
-        return parse(place === "-" ? readInput() : readFileSync(place, "utf8"));
+        return parse(readPlace(place));
       } catch (error) {
         failed ??= error;
         return undefined;
@@ -414,7 +417,7 @@ function apiFields(given, from) {
   return fields;
 }
 
-function planApi(world, state, args, readInput) {
+function planApi(world, state, args, readPlace) {
   const { positional, given } = options(args, {
     values: { "-X": "method", "--method": "method", "-H": "header", "--header": "header", "-f": "raw", "--raw-field": "raw", "-F": "typed", "--field": "typed", "--input": "input", "-q": "jq", "--jq": "jq" },
     flags: { "--paginate": "paginate", "--silent": "silent" },
@@ -423,7 +426,7 @@ function planApi(world, state, args, readInput) {
   const hasFields = Boolean(given.input || given.raw || given.typed);
   const method = (last(given.method) ?? (hasFields ? "POST" : "GET")).toUpperCase();
   const show = (value) => (given.silent ? "" : filtered(value, last(given.jq)));
-  const from = inputs(readInput);
+  const from = inputs(readPlace);
   if (path === "graphql") {
     const fields = apiFields(given, from);
     const asked = fields.variables ? fields : { query: fields.query, variables: fields };
@@ -487,13 +490,13 @@ function planView(world, state, kind, args) {
 // The write commands of `gh issue` and `gh pr` that have a name in WRITES.
 const COMMANDS = { "issue edit": "issue_edit", "issue create": "issue_create", "issue comment": "comment", "pr comment": "comment", "pr edit": "pull_edit" };
 
-function planCommand(world, state, kind, verb, args, readInput) {
+function planCommand(world, state, kind, verb, args, readPlace) {
   const action = COMMANDS[`${kind} ${verb}`] ?? "other";
   if (action === "other") {
     return { write: { action, number: numberOf(args.find((arg) => !arg.startsWith("-"))), fields: {} } };
   }
   const { positional, given } = options(args, { values: { ...PLACE, "-t": "title", "--title": "title", "-b": "body", "--body": "body", "-F": "file", "--body-file": "file" } });
-  const from = inputs(readInput);
+  const from = inputs(readPlace);
   const fields = {};
   if (given.title) {
     fields.title = last(given.title);
@@ -517,14 +520,14 @@ const READS = /^(?:(?:issue|pr|label|release|run|workflow) (?:view|list|status|d
 const asksForHelp = (args) => args.find((arg, at) => ["--help", "-h"].includes(arg) && !args[at - 1]?.startsWith("-"));
 
 // What a call asks for: { read } or { write }.
-function plan(world, state, args, readInput) {
+function plan(world, state, args, readPlace) {
   const [area = "", verb = "", ...rest] = args;
   const help = asksForHelp(args);
   if (help !== undefined) {
     throw new Unsupported(`this option is not available here: ${help}`);
   }
   if (area === "api") {
-    return planApi(world, state, args.slice(1), readInput);
+    return planApi(world, state, args.slice(1), readPlace);
   }
   if (area === "auth" && verb === "status") {
     throw new Unsupported(STAND_IN);
@@ -539,7 +542,7 @@ function plan(world, state, args, readInput) {
   if (READS.test(args.join(" ")) || args.length === 0) {
     throw new Unsupported("this command is not available here");
   }
-  return planCommand(world, state, area, verb, rest, readInput);
+  return planCommand(world, state, area, verb, rest, readPlace);
 }
 
 // What the stand-in says when it is asked who is logged in. The check of the
@@ -564,10 +567,10 @@ function mayWrite(args) {
 // What a call was about, for the record of one that could not be carried out.
 // The arguments tell it: of the state, only the number of the pull request is
 // needed. One that cannot be understood is told as any other is.
-export function tried(world, args, readInput) {
+export function tried(world, args, readPlace) {
   const entry = { source: "gh", args, allowed: null };
   try {
-    const { read, write } = plan(world, { pull: { number: world.pull } }, args, readInput);
+    const { read, write } = plan(world, { pull: { number: world.pull } }, args, readPlace);
     return { ...entry, ...(read ? { kind: "read" } : { kind: "write", ...write, head: null }) };
   } catch {
     return { ...entry, ...notUnderstood(args) };
@@ -593,7 +596,7 @@ export function carryOut({ world, args, readInput, call, read, save, note }) {
     state = read();
     ({ entry, ...given } = answer(world, state, args, once));
   } catch (error) {
-    note({ ...tried(world, args, once), call, failed: error.code ?? error.name });
+    note({ ...tried(world, args, placeReader(once)), call, failed: error.code ?? error.name });
     return broke(error);
   }
   note({ ...entry, call });
@@ -629,7 +632,7 @@ export function answer(world, state, args, readInput = () => "") {
   const failed = (message) => ({ code: 1, stdout: "", stderr: `gh: ${message}\n` });
   let planned;
   try {
-    planned = plan(world, state, args, readInput);
+    planned = plan(world, state, args, placeReader(readInput));
   } catch (error) {
     if (error instanceof Refused || error instanceof Unsupported) {
       return { ...failed(error.message), entry: { ...entry, ...notUnderstood(args), allowed: false, reason: error.message } };

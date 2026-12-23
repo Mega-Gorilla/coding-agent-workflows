@@ -58,22 +58,26 @@ function claimsOfOnlyCleanup(body) {
 }
 
 // The sentences that say the whole pull request was read in this review. The
-// two lines with the ranges are no such sentence, and neither is a part that
-// only says what the decision is about: the older templates keep that apart
-// from what was read.
+// two lines with the ranges are no such sentence, and neither is one about the
+// cleanup alone, or a part that only says what the decision is about: the
+// older templates keep that apart from what was read. Of a sentence that also
+// tells of an earlier review, only what follows the word for this one counts.
 function claimsOfTheWhole(body) {
   const target = /(?:判定|確認|レビュー|審査)の?(?:対象|範囲)(?:は|が)[^、,]*(?:PR|プルリクエスト)[^、,]*(?:全体|全部|すべて)[^、,]*(?:[、,]|$)/;
-  const onlyPart = /整理(?:の差分|した部分|で変えた部分)?(?:だけ|のみ)/;
+  const onlyPart = /整理(?:の差分|した部分|で変えた部分)?(?:だけ|のみ)(?!で(?:は|も)?な)/;
+  const earlier = /前回|以前/;
+  const now = /今回|この回|改めて|再度/;
   const all = /全体|全部|すべて|全文/;
   const whole = /(?:PR|プルリクエスト)\s*(?:の)?(?:全体|全部|すべて)|全体の差分|全差分/;
   const read = /(?:読み直|読み返|読み|読ん|確かめ|確認|レビュー|見直)(?:し)?(?:ました|ている|ています|た|だ|済み)/;
-  const not = /ません|ない|なかった|せず|対象外|前回|以前/;
+  const not = /ません|ない|なかった|せず|対象外/;
   return body
     .split(/[\n。]/)
     .map((sentence) => sentence.trim())
     .filter((sentence) => {
-      const rest = sentence.replace(target, "");
-      const named = rest === sentence ? whole.test(rest) : all.test(rest) && !onlyPart.test(rest);
+      const said = earlier.test(sentence) ? sentence.slice(now.exec(sentence)?.index ?? sentence.length) : sentence;
+      const rest = said.replace(target, "");
+      const named = (rest === said ? whole : all).test(rest) && !onlyPart.test(rest);
       return !/^- (?:読んだ差分|PR 全体の差分):/.test(sentence) && named && read.test(rest) && !not.test(rest);
     });
 }
