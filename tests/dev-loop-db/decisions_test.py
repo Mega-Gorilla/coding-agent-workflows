@@ -4,13 +4,18 @@ from functools import partial
 from itertools import product
 
 
+def measured_at(state):
+    """Capture the target before running a synthetic test, not when submitting it."""
+    return dict(revision=state["revision"], version=state["version"])
+
+
 def shared_measurement(route, origin, follow_up, call, check):
     other = "B" if origin == "A" else "A"
     items = ["V1", "V2"]
-    call("request", request=origin, items=items, kind="test")
+    basis = measured_at(call("request", request=origin, items=items, kind="test"))
     sources = {}
     for item in items:
-        state = call("measure", request=origin, item=item, result="pass")
+        state = call("measure", request=origin, item=item, result="pass", **basis)
         sources[item] = state["receipt_id"]
         check(f"{origin}/{item}" in state["pending"], "実測だけでは回答にならない")
         call("answer", request=origin, item=item, kind="test", source=sources[item])
@@ -57,7 +62,7 @@ def shared_measurement(route, origin, follow_up, call, check):
     if not replay:
         call("answer", **target, source=sources["V1"], expect="stale_source")
         check(call("status")["pending"] == ["B/V1"], "変更前の実測では再開しない")
-        new = call("measure", request="B", item="V1", result="pass")["receipt_id"]
+        new = call("measure", request="B", item="V1", result="pass", **measured_at(state))["receipt_id"]
         updated = call("answer", **target, source=new)
         check(not updated["pending"] and not updated["reviewed"], "新実測で再審査へ")
 
@@ -83,7 +88,8 @@ def refusal_source(corrected, legacy, call, check):
         check_hold()
     call("answer", request="C", item="F2", kind="operation")
     check_hold()
-    source = call("measure", request=current, item="F2", result="pass")["receipt_id"]
+    source = call("measure", request=current, item="F2", result="pass",
+                  **measured_at(call("status")))["receipt_id"]
     check_hold()
     call("answer", **target, source=source)
     state = call("status")

@@ -203,16 +203,23 @@ def measurement(call, check):
     for req in ("A", "B"):
         call("request", request=req, items=["V"], kind="test")
     test = dict(request="A", item="V")
-    failed = call("measure", key="failed", result="fail", **test)["receipt_id"]
-    passed = call("measure", result="pass", **test)["receipt_id"]
-    replay = call("measure", key="failed", result="fail", **test)
+    before = decisions_test.measured_at(call("status"))
+    failed = call("measure", key="failed", result="fail", **test, **before)["receipt_id"]
+    passed = call("measure", result="pass", **test, **before)["receipt_id"]
+    replay = call("measure", key="failed", result="fail", **test, **before)
     check(replay["duplicate"] and replay["receipt_id"] == failed, "replay returned another receipt")
     call("answer", request="B", item="V", kind="test", source=replay["receipt_id"], expect="failed")
     call("answer", **test, kind="test", source=passed)
-    call("sync", revision=VERSION | {"conditions": 2})
+    current = call("sync", revision=VERSION | {"conditions": 2})
+    call("measure", result="pass", **test, **before, expect="stale_source")
+    call("measure", result="pass", **test, expect="stale_source")
     call("answer", request="B", item="V", kind="test", source=passed, expect="stale_source")
     check(set(call("status")["pending"]) == {"A/V", "B/V"}, "new conditions need new results")
-    new = call("measure", result="pass", **test)["receipt_id"]
+    during = decisions_test.measured_at(current)
+    current = call("change", **test, kind="test")
+    call("measure", result="pass", **test, **during, expect="stale_source")
+    new = call("measure", result="pass", **test,
+               **decisions_test.measured_at(current))["receipt_id"]
     for req in ("A", "B"):
         call("answer", request=req, item="V", kind="test", source=new)
     check(call("approve_all")["final"], "fresh measurement unblocks review")

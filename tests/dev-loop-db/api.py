@@ -30,6 +30,12 @@ def invalidate(s):
     s["version"] += 1
 
 
+def require_current_measurement(s, name, source):
+    version = source.get("version")
+    require(source.get("revision") == s["revision"] and type(version) is int
+            and s["measure_from"].get(name, 0) <= version <= s["version"], "stale_source")
+
+
 def decision(s, op, key, data):
     req = data.get("request")
     records = s["requests"]
@@ -63,8 +69,9 @@ def decision(s, op, key, data):
     name = f"{req}/{item}"
     if op == "measure":
         require(row["kind"] == "test" and data["result"] in ("pass", "fail"), "bad_result")
-        s["observations"][key] = dict(item=item, revision=s["revision"],
-                                      result=data["result"], version=s["version"])
+        require_current_measurement(s, name, data)
+        s["observations"][key] = dict(item=item, revision=data["revision"],
+                                      result=data["result"], version=data["version"])
         return
 
     require(data["kind"] == row["kind"], "wrong_kind")
@@ -73,8 +80,7 @@ def decision(s, op, key, data):
         if row["kind"] == "test":
             result = s["observations"].get(source)
             require(result and result["item"] == item, "missing_source")
-            require(result["revision"] == s["revision"]
-                    and result["version"] >= s["measure_from"].get(name, 0), "stale_source")
+            require_current_measurement(s, name, result)
             require(result["result"] == "pass", "failed")
         else:
             source = key
