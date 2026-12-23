@@ -17,7 +17,6 @@
 | この文書 | 全体像、設計方針、段階と子 Issue、決定事項、参考資料 | 1、2、8、12、13 |
 | [helper.md](helper.md) | ヘルパーの仕様、Codex への依頼の組み立て、記録の形式 | 3、6、7 |
 | [stop-and-resume.md](stop-and-resume.md) | ヘルパーと各担当の責務、[コメントの扱い](stop-and-resume.md#コメントの扱い)、止める操作、再開に必要な根拠 | 3.3 補足 |
-| [review-evidence-comparison.md](review-evidence-comparison.md) | #81 段階 A の再設計。依頼と回答の対応先を明示する効果と、保存方式の差を比べる計画 | 10.6 補足 |
 | [permissions.md](permissions.md) | 権限と作業場所 | 4 |
 | [flow.md](flow.md) | 基本フロー | 5 |
 | [chats-and-sessions.md](chats-and-sessions.md) | チャットの構成、既存の Skill の扱い | 10、11 |
@@ -274,7 +273,6 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 7d | `dev-cycle` を、PR ごとの専用のセッションで動かす。子 I から切り出した。10 の前に入れる案で、着手の時期はユーザーが決める（2026-12-15 にユーザーが Issue の作成を決定）。7c の後に実装する（2026-12-15 にユーザーが決定）。PR を 4 つに分ける。PR 1 は、提案と開始、既にある子の利用、Skill の文面の版（package 0.16.0、[10.5](chats-and-sessions.md#pr-1-件を専用のセッションで進める)）。PR 2 は、正式な判断を親で受けること（package 0.17.0） | [#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69) |
 | 7d2 | 既存 PR 1 件を Codex で引き継ぐ。役割と文面の共通化（0.17.2）、毎回新規・全差分のレビュー（0.18.0）まで完了。[10.6 の段階 A](chats-and-sessions.md#106-codex-による実装) で審査結果の有効性と[停止・再開条件](stop-and-resume.md)を検証する。#69 の完了は待たない | [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) |
 | 7d2a | [計画 PR #92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) に続き、[実装 PR #94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) を main にマージし、審査の投稿と参照元の記録を実装した（0.18.1）。#84・#89 の停止を維持する | [#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93) |
-| 7d2b | #96 は第34回後に停止。[回答先の指定と保存方法の比較](review-evidence-comparison.md)から段階 A を見直す。#98 の移行時期は変更しない | [#106](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/106) |
 | 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 10 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |

@@ -303,8 +303,6 @@ sequenceDiagram
 
 #84 と #89 は停止中。[#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) で投稿の記録を先に実装した（0.18.1）。[停止・再開条件](stop-and-resume.md)は段階 A の計画で、#89 の再開や実装用 Codex の起動は許可されていない。
 
-段階 A の [#96](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96) も第34回後に停止した。先に [#106 の比較計画](review-evidence-comparison.md)で、回答先を明示する効果と保存方式の差を分けて調べる。既存 PR の再利用範囲は比較後に決める。段階 B の #90 は #89 を比較先としているため、そのまま取り込まない。
-
 | 段階 | 対象 | [受け入れ試験](acceptance-tests.md) |
 | --- | --- | --- |
 | A に先行（[#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93)） | コード審査と整合性確認の投稿について、試行と参照元、確認できた段階を記録する（実装済み） | [投稿の記録と中断](acceptance-tests.md#投稿の記録と中断) |
