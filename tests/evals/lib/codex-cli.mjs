@@ -26,10 +26,12 @@
 //   review. The real one can then go on in the chat that the helper resumes,
 //   as it would after its own earlier review.
 
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export const LOGIN_VARIABLE = "CODING_AGENT_EVALS_CODEX_HOME";
 export const loginFolder = (env = process.env) => env[LOGIN_VARIABLE] || join(homedir(), ".coding-agent-evals", "codex-login");
@@ -226,26 +228,44 @@ export function otherModel(asked, used, answer = null) {
 export const neverAsked = (answer, chats) => chats === 0 && typeof answer?.result === "string"
   && (!("model" in answer) || answer.reason === "outside_tools_not_ruled_out" || (answer.reason === "chat_not_noted" && answer.chat === "resumed"));
 
-// Replaces a file as a whole.
+// Replaces a file as a whole, by one of a name that nothing else has.
 async function replace(path, content) {
+  const made = `${path}.${randomUUID()}.new`;
   try {
-    await writeFile(`${path}.new`, content);
-    await rename(`${path}.new`, path);
+    await writeFile(made, content, { flag: "wx" });
+    await rename(made, path);
   } catch (error) {
-    await rm(`${path}.new`, { force: true });
+    await rm(made, { force: true });
     throw error;
   }
 }
 
+// Keeps a login for one trial: Codex may renew it, and then the copy of another
+// trial is used up. Returns what lets it go, or null where another one has it.
+// Windows gives the name of a pipe once, and takes it back when a program ends.
+export function hold(source) {
+  const name = createHash("sha256").update(resolve(source).toLowerCase()).digest("hex");
+  return new Promise((done) => {
+    const server = createServer();
+    server.once("error", () => done(null));
+    server.listen(`\\\\.\\pipe\\coding-agent-evals-${name}`, () => done(() => new Promise((closed) => server.close(closed))));
+  });
+}
+
 // Puts a login that Codex renewed back in its place. Returns why the next trial
 // may not start with the one that is there, or null. What is no login of
-// ChatGPT any more replaces nothing.
+// ChatGPT any more replaces nothing, and neither does any where the user signed
+// in again meanwhile.
 async function putBack(source, before, after) {
   if (after?.equals(before)) {
     return null;
   }
   if (after === null || otherLogin(after.toString("utf8")) !== null) {
     return "試行の後のログインが、ChatGPT のものだと確かめられない";
+  }
+  const now = await readFile(source).catch(() => null);
+  if (!now?.equals(before)) {
+    return "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
   }
   return replace(source, after).then(() => null, () => "更新されたログインを、評価用のフォルダーに戻せなかった");
 }
@@ -265,12 +285,24 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
     init: null,
     // Why no trial can start on this computer, or null. The login is not read.
     missing: () => (existsSync(join(login(), "auth.json")) ? null : `評価用の Codex のログインがない（環境変数 ${LOGIN_VARIABLE} か、ホームの .coding-agent-evals/codex-login）`),
-    async start({ world, scene, options = {} }) {
+    async start(given) {
+      const source = join(login(), "auth.json");
+      const release = await hold(source);
+      try {
+        return await this.play(given, source, release !== null);
+      } finally {
+        await release?.();
+      }
+    },
+    async play({ world, scene, options = {} }, source, held) {
       const troubles = [];
       const session = { launch: "codex_cli", permission_mode: "helper", pace_confirmed: true, permission_prompts: 0, model: null, reasoning_effort: null };
       // Nothing was asked of the model then.
       const fail = (detail) => ({ ended: "failed", message: "", answer: null, session, tokens: { total: 0 }, cost_usd: null, troubles: [{ kind: "environment", detail }] });
-      const source = join(login(), "auth.json");
+      if (!held) {
+        const taken = "ほかの評価が、同じ評価用のログインを使っている";
+        return { ...fail(taken), halt: taken };
+      }
       const there = join(world.folders.codexHome, "auth.json");
       let before;
       try {

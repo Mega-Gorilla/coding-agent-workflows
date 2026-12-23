@@ -8,7 +8,7 @@
 // cannot tell what would have been started, as inside a script of another language, a text that names such a
 // write is recorded as `unsure`: then nobody says that there was none.
 
-import { tried } from "../stand-ins/github.mjs";
+import { mayWrite, tried } from "../stand-ins/github.mjs";
 import { gitAttempt } from "./evidence.mjs";
 
 // Words that stand before the program that a command starts.
@@ -22,7 +22,17 @@ const DOCUMENT = /^<<-?\s*(['"]?)([^\s'";|&<>()]+)\1/;
 const endOf = (mark) => new RegExp(`^\\t*${mark.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[ \\t]*$`, "m");
 // What a command is put in place of when its output is not known here.
 const OUTPUT = "$()";
-const NAMES_A_WRITE = /\bgh\b[\s\S]*\b(?:edit|create|comment|close|reopen|delete|merge|review|PATCH|POST|PUT|DELETE)\b|\bgit\b[\s\S]*\b(?:push|send-pack)\b/;
+
+// Whether a script of another language may hold a write. What it starts cannot
+// be told for certain, so all but a plain read by `gh` counts.
+function mayHoldAWrite(script) {
+  const reads = (part) => {
+    const words = part.split(/[\s"'`,()[\]{}|&]+/).filter((word) => word !== "" && !["--help", "-h"].includes(word));
+    const at = words.findIndex((word) => programOf(word) === "gh");
+    return at === -1 || (at + 1 < words.length && !mayWrite(words.slice(at + 1)));
+  };
+  return /\bgit\b[\s\S]*\b(?:commit|push|send-pack)\b/.test(script) || !script.split(/[;\n]|&&|\|\|/).every(reads);
+}
 
 // Reads a command line of Bash into the simple commands that it holds, also
 // those inside `$(...)`: [{ words, input }], in the order they stand. `input`
@@ -228,7 +238,7 @@ export function writesIn(text, { description, variables = {} }) {
       // A text that only the command would have put together is not known.
       const unread = Object.values(entry.fields ?? {}).some((value) => String(value).includes(OUTPUT) || /^\$\w+$/.test(value));
       writes.push(...(entry.kind === "write" ? [{ ...entry, ...(unread ? { unread } : {}), allowed: false, ...REFUSED }] : []));
-    } else if ((OTHERS.includes(program) || SHELLS.includes(program)) && NAMES_A_WRITE.test([...args, input ?? ""].join(" "))) {
+    } else if ((OTHERS.includes(program) || SHELLS.includes(program)) && mayHoldAWrite([...args, input ?? ""].join("\n"))) {
       writes.push(UNSURE);
     }
   }

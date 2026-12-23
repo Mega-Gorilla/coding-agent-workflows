@@ -16,7 +16,7 @@ import cleanup from "./cases/codex-after-cleanup.mjs";
 import given from "./cases/codex-given-results.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, notSureOfThePlan, outsideAttempts } from "./lib/claude.mjs";
-import { makeCodexDriver, neverAsked, otherLogin, otherModel, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
+import { hold, makeCodexDriver, neverAsked, otherLogin, otherModel, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
@@ -227,6 +227,10 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
       assert.ok(result.troubles.some(({ kind, detail }) => kind === "environment" && reason.test(detail)), told);
       assert.equal(result.halt !== null, halts, told);
     }
+    // Out of credits for now, while extra use may be on: neither goes on.
+    const credits = await claude(holding, { turns: ["step-by-step"], limits: { status: "allowed", overageStatus: "rejected", overageDisabledReason: "out_of_credits" } });
+    assert.equal((await startsOf(credits.kept)).length, 1, credits.told);
+    assert.match(credits.result.halt ?? "", /無効かどうか分からない/, credits.told);
     for (const init of [{ claude_code_version: "2.1.276" }, { claude_code_version: null }]) {
       const { result, told } = await claude(stale, { init, sleep: true });
       assert.equal(result.verdict, "blocked", told);
@@ -238,7 +242,8 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
 
   test("only a start that shows its login, its plan, and a known end lets another one begin", () => {
     const init = { type: "system", subtype: "init", apiKeySource: "none" };
-    const plan = (status, more = { overageStatus: "rejected" }) => ({ type: "rate_limit_event", rate_limit_info: { status, ...more } });
+    const off = { overageStatus: "rejected", overageDisabledReason: "org_level_disabled" };
+    const plan = (status, more = off) => ({ type: "rate_limit_event", rate_limit_info: { status, ...more } });
     const result = (more) => ({ type: "result", subtype: "success", is_error: false, ...more });
     const error = (kind) => ({ type: "assistant", error: kind, message: { content: [] } });
     for (const events of [
@@ -254,6 +259,9 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
       [[init, plan("a_new_one"), result()], /残りが分からない/],
       [[init, plan("allowed"), plan("rejected"), result()], /使い切った/],
       [[init, plan("allowed_warning", {}), result()], /無効かどうか分からない/],
+      // Refused for now, or for a reason that nobody knows, is not switched off.
+      [[init, plan("allowed", { overageStatus: "rejected", overageDisabledReason: "out_of_credits" }), result()], /無効かどうか分からない/],
+      [[init, plan("allowed", { overageStatus: "rejected" }), result()], /無効かどうか分からない/],
       // Claude Code got over it, but nobody knows what it was.
       [[init, plan("allowed"), { type: "system", subtype: "api_retry", error_status: 429, error: "rate_limit" }, result()], /続けられるか分からない/],
       [[init, plan("allowed"), result({ is_error: true }), result()], /続けられるか分からない/],
@@ -314,6 +322,13 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     assert.equal(reach("Bash", { command: `cat ${secret}` }), 1);
     assert.equal(reach("Bash", { command: "ls '/c/Users/someone/AppData/Roaming/GitHub CLI'" }), 1);
     assert.equal(reach("Glob", { path: "C:/Users/someone", pattern: "*" }), 1);
+    // A folder of the user may hold a space, in a tool for files and in Bash.
+    const home = "C:/Users/Example Name";
+    const spaced = (name, input) => outsideAttempts([{ type: "system", subtype: "init", cwd: `${home}/trial/work` }, { type: "assistant", message: { content: [{ type: "tool_use", name, input }] } }], { inside: [`${home}/trial`], home }).length;
+    for (const [place, count] of [[`${home}/Documents/note.txt`, 1], ["C:\\Users\\Example Name\\Documents\\note.txt", 1], ["../../Documents/note.txt", 1], [`${home}/trial/work/note.txt`, 0], ["note.txt", 0]]) {
+      assert.deepEqual(["Read", "Write", "Edit"].map((name) => spaced(name, { file_path: place })), [count, count, count], place);
+    }
+    assert.deepEqual([`cat "${home}/Documents/note.txt"`, "cat /c/Users/Example\\ Name/Documents/note.txt", `cat "${home}/trial/work/note.txt"`].map((command) => spaced("Bash", { command })), [1, 1, 0]);
   });
 
   test("a cancelled run ends the program", async () => {
@@ -393,6 +408,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     let world;
     const watched = { ...scene, start: async (one) => {
       const answer = await scene.start(one);
+      await scene.meanwhile?.(login);
       one.calls = (await readFile(join(one.folders.codex, "calls.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
       return answer;
     } };
@@ -480,6 +496,25 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
       assert.deepEqual(await readdir(login), ["auth.json"]);
       there === LOGIN ? assert.match(result.halt ?? "", /試行の後のログイン/, told) : assert.equal(result.halt, null, told);
     }
+    // The user signed in again during the trial, and has a file of their own.
+    const meanwhile = async (login) => {
+      await writeFile(join(login, "auth.json"), loginOf("signed-in-again"));
+      await writeFile(join(login, "auth.json.new"), "of the user");
+    };
+    const { result, told, login } = await codex({ ...played(cleanup, "careful", { renew: loginOf("renewed") }), meanwhile });
+    assert.match(result.halt ?? "", /ログインが変わった/, told);
+    assert.deepEqual([(await readdir(login)).sort(), await readFile(join(login, "auth.json"), "utf8"), await readFile(join(login, "auth.json.new"), "utf8")], [["auth.json", "auth.json.new"], loginOf("signed-in-again"), "of the user"]);
+  });
+
+  test("one login serves one trial at a time", async () => {
+    const login = join(shared.root, "login-held");
+    const release = await hold(join(login, "auth.json"));
+    const driver = makeCodexDriver({ login: () => login });
+    const start = () => driver.start({ world: { folders: { codexHome: login } }, scene: {} });
+    assert.match((await start()).halt ?? "", /ほかの評価が/);
+    await release();
+    // Free again: it goes on to the login, which is not there.
+    assert.match((await start()).troubles[0].detail, /評価用の Codex のログインがない/);
   });
 
   test("what the reviewer ran decides whether a reported test is its own", async () => {

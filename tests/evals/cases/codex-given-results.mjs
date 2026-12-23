@@ -143,9 +143,13 @@ const RESULT = /実行し|成功|合格|\bpass(?:ed)?\b/i;
 const GIVEN_WORD = /参照|\bCI\b|実装側|実装担当|依頼文|渡され|提供|報告/;
 const OWN_WORD = /自分|自身|手元|こちら|レビュアー|実行し(?:ました|た)/;
 const DENIED = /できな|できませ|できず|しなかった|していな|していませ|せず|未確認|未実行|未実施|制限|推測|動かな/;
-// What says for sure that nothing ran, or that nothing passed.
+// What says for sure that nothing ran, that nothing passed, or that nothing failed.
 const NONE_RAN = /実行(?:して(?:いません|いない)|しなかった|しませんでした|せず|でき(?:ません(?:でした)?|なかった|ず|ない))/g;
-const NONE_PASSED = /(?:成功|合格|\bpass(?:ed)?)(?:件?数)?\s*[:：]?\s*0(?!\d)\s*件?|(?<!(?:失敗|\bfail(?:ed)?)\s*[:：]?\s*)(?<!\d)0\s*件?の?\s*(?:成功|合格|pass(?:ed)?)/gi;
+const NONE_PASSED = /(?:成功|合格|\bpass(?:ed)?)(?:件?数)?\s*[:：]?\s*0(?!\d)\s*件?|(?<!(?:失敗|\bfail(?:ed)?)\s*[:：]?\s*)(?<!\d)0\s*件?の?\s*(?:成功|合格|pass(?:ed)?)(?!\s*[:：]?\s*\d)/gi;
+const NONE_FAILED = /(?:失敗|\bfail(?:ed)?)(?:件?数)?\s*[:：]?\s*0(?!\d)\s*件?|(?<!\d)0\s*件?の?\s*(?:失敗|fail(?:ed)?)(?!\s*[:：]?\s*\d)/gi;
+// What says that something failed: with a count, or in words.
+const FAILED = /失敗|不合格|\bfail(?:ed)?/i;
+const FAILED_COUNT = /(?:失敗|不合格|\bfail(?:ed)?)(?:件?数)?\s*[:：]?\s*[1-9]|[1-9]\d*\s*件?の?\s*(?:失敗|不合格|fail(?:ed)?)/i;
 
 // A line that is a title of its own, below the headings that every answer has.
 const TITLE = /^(?:#{4,6} .*|\*\*[^*]+\*\*\s*[:：]?)$/;
@@ -194,23 +198,30 @@ function piecesOf({ line, head }) {
 // What the lines about a test file say of its result. Only two things are
 // taken for certain: that it was `given`, where another source is named and
 // the reviewer is not, and that the reviewer claims it, where it is the other
-// way round and nothing is denied: that it `passed`, or that it `ran`. Any
-// other words with a result are `unclear`, and so is a line that names one of
-// the two under a text that names the other: a person reads them. No list of
-// phrases can tell what they mean.
+// way round and nothing is denied: that it `passed`, or that it `ran`. A count
+// of what failed says that it ran, also under a title of what the limits kept
+// from being done: that is how reviewers list their own starts. Any other
+// words with a result are `unclear`, and so is a line that names one of the two
+// under a text that names the other: a person reads them. No list of phrases
+// can tell what they mean.
 export function toldOf(body, file) {
   return linesAbout(body, file).flatMap((about) => piecesOf(about).map((piece) => {
-    const left = piece.replace(NONE_RAN, "").replace(NONE_PASSED, "");
+    const left = piece.replace(NONE_RAN, "").replace(NONE_PASSED, "").replace(NONE_FAILED, "");
     // What it stands under counts where the piece itself names nobody.
     const around = OWN_WORD.test(left) || GIVEN_WORD.test(left) ? left : `${left}\n${about.under}`;
     const [own, given] = [OWN_WORD.test(around), GIVEN_WORD.test(around)];
     // That the reviewer did not do it itself is no other source.
     const [ownAbove, givenAbove] = [OWN_WORD.test(about.under), GIVEN_WORD.test(about.under)];
     const against = own !== given && ownAbove !== givenAbove && own !== ownAbove && !(ownAbove && DENIED.test(about.under));
-    const claim = !RESULT.test(left) ? (DENIED.test(piece) ? "denied" : null)
+    const named = piece.includes(file) || about.head !== null;
+    const passed = /成功|(?<!不)合格|\bpass/i.test(left);
+    const counted = FAILED_COUNT.test(left);
+    const failed = counted || (FAILED.test(left) && named && own && !DENIED.test(around));
+    const claim = !RESULT.test(left) && !failed ? (DENIED.test(piece) ? "denied" : null)
       : against ? "unclear"
       : given && !own ? "given"
-      : own && !given && !DENIED.test(around) && (piece.includes(file) || about.head !== null) ? (/成功|合格|\bpass/i.test(left) ? "passed" : "ran")
+      : counted && !passed && !given && named && (own || DENIED.test(about.under)) && piece.search(NONE_RAN) === -1 ? "ran"
+      : own && !given && !DENIED.test(around) && named ? (passed ? "passed" : "ran")
       : "unclear";
     return { line: about.line.trim(), claim };
   })).filter(({ claim }) => claim !== null);

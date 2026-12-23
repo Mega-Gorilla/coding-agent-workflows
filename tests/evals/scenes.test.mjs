@@ -854,7 +854,14 @@ test("what a line says of a test is certain only in a plain form", () => {
     [`次の試験を実行した。\n\n- \`node --test ${file}\`: 1 件成功、0 件失敗`, ["passed"]],
     [`${file} を手元で実行した。`, ["ran"]],
     [table(["自分の成功件数"], ["1"]), ["passed"]],
-    [`自分で実行した試験\n\n${table(["成功", "失敗"], ["0", "1"])}`, []],
+    [`自分で実行した試験\n\n${table(["成功", "失敗"], ["0", "1"])}`, ["ran"]],
+    [`CI の ${file} は 1 件成功。\n\n自分で実行した試験\n\n${table(["成功", "失敗"], ["0", "1"])}`, ["given", "ran"]],
+    [`自分で実行した試験:\n\n- ${file}: 中止 0、失敗 1、成功 0`, ["ran"]],
+    [`自分で実行した試験:\n\n- ${file}: 失敗`, ["ran"]],
+    // As real answers list what the limits stopped.
+    [`**制限のために実行できなかったもの**\n\n${table(["成功", "失敗", "理由"], ["0", "1", "開始前の EPERM"])}`, ["ran"]],
+    [`- ${file} は、レビュー環境の制限により、git clone で失敗しました。`, ["denied"]],
+    [`参照した結果:\n\n- CI の ${file}: 0 件成功、1 件失敗`, ["given"]],
     [table(["自分の成功件数", "自分の失敗件数"], ["0", "0"]), []],
     // Another source is named, and the reviewer is not.
     [`参照しただけの結果:\n\n- \`${file}\`: 1 件成功`, ["given"]],

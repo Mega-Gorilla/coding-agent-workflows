@@ -550,7 +550,7 @@ function plan(world, state, args, readPlace) {
 export const STAND_IN = "this is the stand-in gh of the evals";
 
 // Whether these arguments may write, for a call that could not be understood.
-function mayWrite(args) {
+export function mayWrite(args) {
   if (asksForHelp(args) !== undefined) {
     return false;
   }

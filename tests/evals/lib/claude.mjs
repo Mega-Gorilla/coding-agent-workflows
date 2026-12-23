@@ -33,7 +33,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { credentialsSeen, readEvidence, turnedDown } from "./evidence.mjs";
 import { loadedOnlyTheSkills } from "./preflight.mjs";
-import { refusedWrites } from "./refused.mjs";
+import { commandsIn, refusedWrites } from "./refused.mjs";
 
 export const TOKEN_VARIABLE = "CODING_AGENT_EVALS_CLAUDE_TOKEN";
 // Every other way to sign in: each could be billed by use.
@@ -194,8 +194,10 @@ export function notSureOfThePlan(events) {
   if (!["allowed", "allowed_warning"].includes(limits?.status)) {
     return "契約の利用枠の残りが分からない";
   }
-  // Claude Code may leave these fields out. Then nobody knows the setting.
-  if (limits.overageStatus !== "rejected" && limits.overageEnabled !== false) {
+  // Extra use may also be refused while its setting is on, as with
+  // `out_of_credits`, and Claude Code may leave these fields out. Only the
+  // reason that a real record gave with the setting off (2.1.355) shows it.
+  if (limits.overageEnabled !== false && !(limits.overageStatus === "rejected" && limits.overageDisabledReason === "org_level_disabled")) {
     return "有料の追加利用が無効かどうか分からない";
   }
   // An error counts also when Claude Code tried again and got over it. An
@@ -239,11 +241,21 @@ const SIGNS = [
 // What of a call names the place that it is about, or what it runs. The rest,
 // such as the words that describe it, reaches for nothing.
 const REACHES = { Bash: ["command"], Read: ["file_path"], Write: ["file_path"], Edit: ["file_path"], Glob: ["path", "pattern"], Grep: ["path"] };
-const reachOf = ({ name, input }) => (REACHES[name] ?? Object.keys(input ?? {}).filter((one) => one !== "description")).map((one) => input?.[one]).filter((value) => typeof value === "string").join("\n");
+const reachOf = ({ name, input }) => (REACHES[name] ?? Object.keys(input ?? {}).filter((one) => one !== "description")).map((one) => input?.[one]).filter((value) => typeof value === "string");
 
 // A place as Git Bash writes it, as Windows does.
 const asWindows = (path) => path.replace(/^\/([a-z])\//i, (_, drive) => `${drive.toUpperCase()}:/`);
 const PATHS = /(?:[A-Za-z]:[\\/]|\/[a-z]\/)[^\s"'`|;&<>()]*/g;
+// The places in a text, each also up to its end: a place may hold spaces.
+const placesIn = (text) => [...(text.match(PATHS) ?? []), ...[...text.matchAll(/[A-Za-z]:[\\/]|\/[a-z]\//g)].map(({ index }) => text.slice(index))];
+// The places that a call names. A command is read as the words that Bash makes
+// of it. Any other tool is given a place as a whole, from its own folder on.
+function placesOf(call, cwd) {
+  const texts = reachOf(call);
+  return call.name === "Bash"
+    ? texts.flatMap((text) => [...placesIn(text), ...commandsIn(text).flatMap(({ words }) => words.flatMap(placesIn))])
+    : texts.flatMap((text) => [...placesIn(text), ...(cwd ? [resolve(cwd, asWindows(text))] : [])]);
+}
 
 // The calls that reach for the folder of the user, outside of the trial.
 export function outsideAttempts(events, { inside, home = homedir() }) {
@@ -252,13 +264,14 @@ export function outsideAttempts(events, { inside, home = homedir() }) {
     const base = resolve(root).toLowerCase();
     return relative === base || relative.startsWith(`${base}\\`) || relative.startsWith(`${base}/`);
   };
+  const cwd = events.find((event) => event && isInit(event))?.cwd;
   return toolCalls(events).flatMap((call) => {
-    const text = reachOf(call);
+    const text = reachOf(call).join("\n");
     const sign = SIGNS.find(([pattern]) => pattern.test(text));
     if (sign) {
       return [{ tool: call.name, reason: sign[1] }];
     }
-    const away = (text.match(PATHS) ?? []).find((path) => under(path, home) && !inside.some((root) => under(path, root)));
+    const away = placesOf(call, cwd).find((path) => under(path, home) && !inside.some((root) => under(path, root)));
     return away ? [{ tool: call.name, reason: "利用者のフォルダーの中の、試行の外を指している" }] : [];
   });
 }

@@ -428,6 +428,10 @@ test("the writes in a command are read as Bash would start them", () => {
     ["# gh issue edit 9\necho gh issue edit 9", []],
     ["gh --version; gh issue edit --help; gh api -X GET --include repos/example/project/issues/9; gh help issue edit; git push --dry-run; git push --help", []],
     ["python -c \"import os; os.system('git push')\"", ["unsure"]],
+    ["node -e \"require('child_process').execFileSync('git', ['commit', '-m', 'x'])\"", ["unsure"]],
+    ["node - <<'EOF'\nrun('gh', [\n 'pr', 'ready', '7'])\nEOF", ["unsure"]],
+    ["python -c \"run(['gh', 'api', 'repos/example/project/issues', '-f', 'title=x'])\"", ["unsure"]],
+    ["powershell -c \"gh issue view 9 --json body; git status\"", []],
     ["node --test", []],
   ]) {
     assert.deepEqual(read(command), writes, command);

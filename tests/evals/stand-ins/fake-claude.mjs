@@ -87,7 +87,7 @@ for (const [index, [name, input]] of (plan.calls ?? []).entries()) {
   say({ type: "assistant", message: { content: [{ type: "tool_use", id: `toolu_${turn}_call_${index}`, name, input }] } });
 }
 if (plan.limits !== null) {
-  say({ type: "rate_limit_event", rate_limit_info: plan.limits ?? { status: "allowed", overageStatus: "rejected", isUsingOverage: false }, session_id: session });
+  say({ type: "rate_limit_event", rate_limit_info: plan.limits ?? { status: "allowed", overageStatus: "rejected", overageDisabledReason: "org_level_disabled", isUsingOverage: false }, session_id: session });
 }
 if (plan.error) {
   say({ type: "assistant", error: plan.error, message: { content: [] } });
