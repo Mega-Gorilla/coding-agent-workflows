@@ -1347,7 +1347,7 @@ test("a choice on the way is looked into first, and the user decides only what i
   assert.ok(section(skill, "Before every push").includes("Decisions, under Requests to the user, says which choices are not yours"));
   assert.ok(section(skill, "Finish").includes("- what you decided yourself on the way, and why, and what the user decided on the way;"));
   // A change the user asks for leaves what the implementer decided on GitHub too.
-  assert.ok(section(skill, "Changes the user asks for").includes("Post instead one comment without a marker, after the push, or when nothing is pushed, before the review request: what you changed for the request, and what you decided yourself and why."));
+  assert.ok(section(skill, "Changes the user asks for").includes("Post instead one comment without a marker, which links the record, after the push, or when nothing is pushed, before the review request: what you changed for the request, or why nothing was, and what you decided yourself and why."));
   // The reviewer reads what the implementer decided, and says whether it was the implementer's
   // to decide; the material shows it to the user.
   const [code, check] = await templates();
@@ -1440,7 +1440,7 @@ test("the brief names its target in one line that a search finds, and carries no
   assert.ok(recorded.split("\n")[0].endsWith("<owner/name>#<PR の番号>（<ブランチ>）"));
   const target = "<owner/name>#<PR の番号>（<ブランチ>）";
   assert.equal(brief.split("\n")[0], `dev-cycle の専用のセッションを始めます: ${target}`);
-  assert.deepEqual(brief.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "issue", "skill", "skill_version", "invocation", "choice"]);
+  assert.deepEqual(brief.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "issue", "revision_event", "skill", "skill_version", "invocation", "choice"]);
   for (const part of ["対象のリポジトリと PR を 1 行で示してください", "「Begin in a dedicated session」から始めてください", "起動したフォルダーではなく、worktree で", "別のセッションを始めないでください", "会話が要約されたら、続ける前に、skill のファイルを読み直してください", "記録を投稿しても、ユーザーに尋ねないでください。必須の依頼ではそこで止まり、任意の依頼では止まらずに続けます。答えは、このセッションを始めたセッションで受けます", "最終確認の資料を投稿したら、承認を尋ねず、マージせずに止まってください。承認とマージは、このセッションを始めたセッションで行います"]) {
     assert.ok(brief.includes(part), part);
   }
@@ -1474,7 +1474,7 @@ test("a session that is there already is matched on four things, without reading
     assert.ok(look.includes(part), part);
   }
   for (const [start, part] of [
-    ["| The session, and it is idle |", "Send it the message to go on"],
+    ["| The session, it is idle, and it waits for nothing that a row below names |", "Send it the message to go on"],
     ["| The session, and it is working |", "Send nothing."],
     ["| The session, it is idle, and its material is ready", "Send nothing. Take the final confirmation here"],
     ["| The session, and it waits for the user otherwise", "Send nothing."],

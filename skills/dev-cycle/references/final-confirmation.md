@@ -211,7 +211,7 @@ head_sha: <the full head_sha in the material the user saw>
 Implementer: <agent> (<model>)
 ```
 
-- `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`.
+- `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`. The request stays open until a comment answers it, also when `status` returns something else (Changes the user asks for, in the Skill).
 - It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again, and new material after them.
 - A comment with more than one record outside code blocks is not used at all, so quote record-like text in a code block.
 - A dedicated session makes the change from this comment alone, so it holds everything the user said that the change needs, and each consent. Write no more than the user said.
@@ -219,7 +219,7 @@ Implementer: <agent> (<model>)
 
 ## After the merge
 
-Post one comment on the pull request. The material stays where it is, so the record is short and links to it:
+Post one comment on the pull request, after the report on the Issue and after `close`: that it is there tells a later run that both were dealt with. The material stays where it is, so the record is short and links to it:
 
 ```markdown
 ## マージの記録
@@ -227,6 +227,8 @@ Post one comment on the pull request. The material stays where it is, so the rec
 - マージした版: <approved head_sha>（base: <base branch> の <base_sha>）
 - マージコミット: <merge commit SHA>
 - 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク>
+- Issue への報告: <報告のコメントへのリンクと、閉じたかどうか。投稿できなかった場合はその理由。結び付いた Issue がなければ「なし」>
+- プロジェクトのチャットへの報告: <close の結果。「送った」「登録がないので省いた」「送れなかった（理由）」「不明（送ったかどうかを確かめられない）」のどれか>
 
 <資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
 
