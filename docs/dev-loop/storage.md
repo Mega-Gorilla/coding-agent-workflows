@@ -2,7 +2,7 @@
 
 [開発計画](README.md) · [比較と実装 #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98)
 
-**作業履歴の正本は DB とし、PostgreSQL を第一候補にする。** サーバー内 SQLite を比較対象に残す。検索・閲覧に限り、同じ PostgreSQL で専用 API と Hasura の導入効果を比べる。DB・Hasura の本採用、設置先、費用は未決定。
+**作業履歴の正本は DB とし、PostgreSQL を第一候補にする。** サーバー内 SQLite を比較対象に残す。単一 PC の実証では検索にも専用 API を使う。Hasura は実証後に検索・閲覧の用途に限って比較する。DB・Hasura の本採用、設置先、費用は未決定。
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,7 @@ flowchart LR
     B["PC B の CLI"] --> S
     S --> DB[("作業履歴と現在の担当")]
     Q["履歴検索・閲覧"] -->|基準| S
-    Q -.->|比較対象| H["Hasura GraphQL"]
+    Q -.->|単一 PC での実証後に比較| H["Hasura GraphQL"]
     H -->|読み取り専用| DB
     S --> G["GitHub への正式投稿と読み戻し"]
     A --> L["各 PC の Git と実行環境"]
@@ -91,7 +91,7 @@ flowchart LR
 
 ## 検索と閲覧の比較
 
-PostgreSQL 上で、① Dev Loop の読み取り API、② Hasura の読み取り専用 GraphQL を比較する。**担当取得、引き継ぎ、回答・承認の記録、正式投稿、マージは Dev Loop API に限定する。** Hasura の検索結果だけで操作を許可しない。
+単一 PC での実証後、実際に必要だった検索を #98 に整理する。PostgreSQL を選んだ場合は、同じ DB 上で Dev Loop の読み取り API と Hasura の読み取り専用 GraphQL を比較する。SQLite を選んだ場合は比較のために DB を変更せず、再評価条件を #98 に残す。**担当取得、引き継ぎ、回答・承認の記録、正式投稿、マージは Dev Loop API に限定する。** Hasura の検索結果だけで操作を許可しない。
 
 - **同じ入力で比べる。** 同じデータ、索引、利用者の権限、絞り込み、並び順とページサイズを使う。PC 別の作業中 PR、回答待ち、期間・担当・指摘 ID から対応と再審査までをたどる検索、「辞退」「二重投稿」の[部分一致](https://hasura.io/docs/2.0/queries/postgres/filters/text-search-operators/)を含める。
 - **公開範囲を検証する。** 両経路とも認証済みの利用者・端末と現在の権限を照合し、クライアントが申告したロールに依存しない。読み取り専用 DB ロールと [Hasura の権限設定](https://hasura.io/docs/2.0/auth/authorization/permissions/)で行・列・件数を絞る。別リポジトリ、既存セッションで権限失効後に再照会したデータ、認証情報、非公開ログは、関連レコードや集計経由でも取得できないことを試す。更新要求を拒否し、Hasura 停止時も担当管理と正式投稿は専用 API で動くことを確認する。
