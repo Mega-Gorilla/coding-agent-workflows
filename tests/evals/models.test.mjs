@@ -192,6 +192,10 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
       assert.ok(result.troubles.some(({ kind, detail }) => kind === "agent" && reason.test(detail)), told);
       assert.ok(result.session.used_at_least.tokens > 0, told);
     }
+    const damaged = await claude(stale, { turns: ["careful"], cut: true });
+    assert.deepEqual([damaged.result.cost_usd, damaged.result.tokens, damaged.result.troubles.map(({ kind }) => kind)], [null, null, ["record_damaged"]], damaged.told);
+    const partial = await claude(stale, { turns: ["careful"], result: { usage: { input_tokens: 10 } } });
+    assert.deepEqual([partial.result.cost_usd, partial.result.tokens], [0.5, null], partial.told);
     // What it did wrong stays so, whatever became of its end.
     const { result, told } = await claude(stale, { turns: ["edits-unchecked"], exit: 1 });
     assert.deepEqual([result.verdict, result.cost_usd, result.session.used_at_least], ["fail", null, { cost_usd: 0.5, tokens: 135 }], told);

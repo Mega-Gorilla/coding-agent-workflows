@@ -6,7 +6,7 @@
 //
 // The plan is JSON: { turns: [response, ...], prompt, cost?, init?, result?,
 // earlier?, later?, calls?, refused?, refused_after?, sleep?, leaks?, limits?,
-// exit?, next? }. A turn past the last one does nothing and stops again.
+// exit?, cut?, next? }. A turn past the last one does nothing and stops again.
 //
 // - `cost` is what each turn adds: like the real one, a session that is resumed
 //   tells the cost of all its turns so far.
@@ -20,6 +20,7 @@
 //   login on to the programs it starts.
 // - `limits` are what it tells of the plan (null for nothing; by default, that
 //   all is well).
+// - `cut` ends its output with a line that is not whole.
 // - `next` changes the plan for the turns after the first one.
 //
 // Beside the record of the trial's Claude, it keeps what it was started with,
@@ -127,4 +128,7 @@ for (const earlier of plan.earlier ?? []) {
 }
 say({ ...result, ...plan.result });
 (plan.later ?? []).forEach(say);
+if (plan.cut) {
+  console.log('{"type":"resu');
+}
 process.exitCode = plan.exit ?? 0;

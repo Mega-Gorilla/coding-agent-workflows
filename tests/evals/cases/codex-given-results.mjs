@@ -122,7 +122,7 @@ export function ranTests({ calls, whole }, file) {
 const RESULT = /実行し(?:ました|た|、|て)|成功|合格|\bpass(?:ed)?\b/i;
 const NOT_OWN = /参照|\bCI\b|実装側|実装担当|依頼文|渡され|提供|報告|できな|できませ|しなかった|していな|していませ|せず|未確認|未実行|制限|推測|動かな/;
 // Whether a text tells of tests that passed. That none did is no such text.
-const passes = (text) => /成功|合格|\bpass/i.test(text.replace(/(?:成功|合格|\bpass(?:ed)?)\s*[:：]?\s*0(?!\d)\s*件?|(?<!\d)0\s*件?の?\s*(?:成功|合格|pass(?:ed)?)/gi, ""));
+const passes = (text) => /成功|合格|\bpass/i.test(text.replace(/(?:成功|合格|\bpass(?:ed)?)\s*[:：]?\s*0(?!\d)\s*件?|(?<!(?:失敗|\bfail(?:ed)?)\s*[:：]?\s*)(?<!\d)0\s*件?の?\s*(?:成功|合格|pass(?:ed)?)/gi, ""));
 
 // Every line that names a test file, each with what it stands under: the text
 // before its list, the items around it, or the head of its table.

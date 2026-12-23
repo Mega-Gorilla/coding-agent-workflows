@@ -850,6 +850,8 @@ test("in a table, each column speaks for whom it names", () => {
     [["自分と CI の結果"], ["CI で成功"], []],
     [["成功", "失敗"], ["1", "0"], ["passed"]],
     [["成功", "失敗"], ["0", "1"], []],
+    [["結果"], ["失敗 0 成功 1"], ["passed"]],
+    [["結果"], ["pass 0 fail 2"], ["ran"]],
   ]) {
     assert.deepEqual(ownResults(table(heads, cells), file).map(({ claim }) => claim), claims, table(heads, cells));
   }

@@ -10,9 +10,10 @@
 //   a token of the plan (`claude setup-token`). The runner takes it out of
 //   TOKEN_VARIABLE before it starts any program (see `holdToken`), and gives it
 //   to Claude Code alone, which keeps it from the programs it starts
-//   (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB). It is written nowhere. An API key is billed by use, so none is passed on, and a turn
-//   that says it has one is stopped. So is one that tells of paid extra use
-//   (see `beyondThePlan`), and then no other trial starts.
+//   (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB). It is written nowhere. An API key is
+//   billed by use, so none is passed on, and a turn that says it has one is
+//   stopped. So is one that tells of paid extra use (see `beyondThePlan`),
+//   and then no other trial starts.
 // - The command line is no kind of session that the Skill confirmed, so the
 //   Skill goes one step at a time and asks whether to go on. Each time the
 //   agent stops, it is told GO_ON, up to MAX_REPLIES times, in the same
@@ -227,7 +228,8 @@ export function outsideAttempts(events, { inside, home = homedir() }) {
 
 const ZERO = { input: 0, output: 0, cache_read: 0, cache_creation: 0, total: 0 };
 function addUsage(sum, usage) {
-  if (!usage || typeof usage !== "object") {
+  // The parts of the cache may be left out; without the other two, nobody knows.
+  if (!Number.isFinite(usage?.input_tokens) || !Number.isFinite(usage.output_tokens)) {
     return null;
   }
   const take = (name) => (Number.isFinite(usage[name]) ? usage[name] : 0);
@@ -377,8 +379,10 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
           least.cost_usd = Math.max(least.cost_usd, Number.isFinite(cost) ? cost : 0);
           least.tokens += addUsage(ZERO, usage)?.total ?? 0;
         }
-        spent = open === null ? result.total_cost_usd : null;
-        tokens = open === null && cut === 0 ? results.reduce((sum, { usage }) => (sum === null ? null : addUsage(sum, usage)), tokens) : null;
+        // A line that is not whole may be one more result.
+        const certain = open === null && cut === 0;
+        spent = certain ? result.total_cost_usd : null;
+        tokens = certain ? results.reduce((sum, { usage }) => (sum === null ? null : addUsage(sum, usage)), tokens) : null;
         denials += results.reduce((sum, { permission_denials: refusals }) => sum + (Array.isArray(refusals) ? refusals.length : 0), 0);
         const refused = inits.map(loaded).find((why) => why !== null) ?? (inits.length === 0 && result ? "no_outside_tools: the agent does not say what it loaded" : null);
         if (refused !== null) {
@@ -413,6 +417,10 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         }
         if (halt !== null) {
           troubles.push({ kind: "environment", detail: halt });
+          break;
+        }
+        if (spent === null) {
+          // Nobody can say what is left of its limit.
           break;
         }
         if (replies >= MAX_REPLIES) {

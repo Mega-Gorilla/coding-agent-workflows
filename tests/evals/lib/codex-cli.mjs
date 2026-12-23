@@ -15,8 +15,9 @@
 // - Only what the user already paid for: the ChatGPT plan, and after it the
 //   credits that were bought before. A login of another kind than ChatGPT is
 //   refused before anything starts (see `otherLogin`), and no other trial
-//   starts once neither is left (see `nothingLeft`). That no new credits are bought by themselves is a setting
-//   of the account, which nothing here can see.
+//   starts once neither is left (see `nothingLeft`). That no new credits are
+//   bought by themselves is a setting of the account, which nothing here can
+//   see.
 // - The model and its reasoning effort, when given, go into the settings of the
 //   trial's helper, as a user gives them: the helper starts Codex without the
 //   settings in the Codex folder. Nothing here names a model.
