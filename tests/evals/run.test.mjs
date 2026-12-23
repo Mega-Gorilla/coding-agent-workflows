@@ -307,6 +307,8 @@ test("places and ids are taken out, however they are written", () => {
   assert.equal(clean.a, "in <folder> and");
   assert.deepEqual(clean.b.slice(1), ["<folder>", "<folder> end"]);
   assert.deepEqual([clean.c, clean.d, clean.e, clean.f], [3, null, "\"<folder>\"", "<id>"]);
+  // Also a place that nobody named.
+  assert.deepEqual(withoutPlaces(["read `D:\\My Plans\\a b.md` and E:/x, see https://github.com/a/b", "'/d/My Plans/x'"], places), ["read `<folder>` and <folder> see https://github.com/a/b", "'<folder>'"]);
 });
 
 test("a result that holds the shape of a secret is not written", async () => {

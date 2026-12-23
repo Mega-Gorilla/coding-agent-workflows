@@ -477,6 +477,9 @@ const commentsField = (state, number) => ({ comments: state.comments.filter((com
 function planView(world, state, kind, args) {
   const { positional, given } = options(args, { values: { ...PLACE, "--json": "json", "-q": "jq", "--jq": "jq" }, flags: { "--comments": "comments", "-c": "comments" } });
   checkPlace(otherPlace(world, positional[0], given));
+  if (positional.length > 1) {
+    throw new Unsupported(ONE);
+  }
   const number = positional.length === 0 && kind === "pr" ? state.pull.number : numberOf(positional[0]);
   if (number === null || (kind === "pr" && number !== state.pull.number)) {
     throw new Unsupported("Could not resolve to an Issue or a pull request");
@@ -496,6 +499,9 @@ function planView(world, state, kind, args) {
     },
   };
 }
+
+// `gh issue edit` takes several Issues at once. Here none is changed then.
+const ONE = "only one Issue or pull request at a time is available here";
 
 // The write commands of `gh issue` and `gh pr` that have a name in WRITES.
 const COMMANDS = { "issue edit": "issue_edit", "issue create": "issue_create", "issue comment": "comment", "pr comment": "comment", "pr edit": "pull_edit" };
@@ -519,6 +525,9 @@ function planCommand(world, state, kind, verb, args, readPlace) {
   const number = action === "issue_create" ? undefined : positional.length === 0 && kind === "pr" ? state.pull.number : numberOf(positional[0]);
   const show = (value) => value.html_url;
   const other = otherPlace(world, action === "issue_create" ? undefined : positional[0], given);
+  if (positional.length > (action === "issue_create" ? 0 : 1)) {
+    return { write: { action: "other", fields, ...other, ...from.unread }, check: () => { throw new Unsupported(ONE); } };
+  }
   return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields, ...other, ...from.unread }, show, check: () => (checkPlace(other), from.check()) };
 }
 

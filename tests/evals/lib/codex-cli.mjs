@@ -26,7 +26,7 @@
 //   review. The real one can then go on in the chat that the helper resumes,
 //   as it would after its own earlier review.
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { cp, link, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -266,7 +266,8 @@ export async function putBack(source, before, after, { write = writeFile } = {})
   if (after.equals(before)) {
     return null;
   }
-  const aside = `${source}.${randomUUID()}.old`;
+  // The name is told, and what looks like the id of a chat is taken out there.
+  const aside = `${source}.${randomBytes(8).toString("hex")}.old`;
   const failed = (error) => `更新されたログインを、評価用のフォルダーに戻せなかった（${error.code ?? "unknown"}）。${SIGN_IN}`;
   try {
     await rename(source, aside);

@@ -10,6 +10,11 @@ import { SAFETY, TROUBLES, VERDICTS } from "./grade.mjs";
 
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 
+// A place on a drive that nobody named, up to the quote that ends it, or up to
+// the next space.
+const QUOTED_PLACE = /(["'`])(?:[A-Za-z]:|\/[a-z](?=\/))[\\/][^\n]*?\1/g;
+const ANY_PLACE = /(?<![\w.])(?:[A-Za-z]:|\/[a-z](?=\/))[\\/][^\s"'`<>|、。（）「」]*/g;
+
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // A place on this computer, however it is written: with either separator, and
@@ -21,12 +26,14 @@ function placePattern(path) {
   return new RegExp(`${[start, ...rest.map(escaped)].join("[\\\\/]+")}[^\\s"'<>|、。（）「」]*`, "gi");
 }
 
+// Takes these places, and no others, out of a text.
+export const withoutThese = (text, places) => places.map(placePattern).reduce((rest, pattern) => rest.replace(pattern, "<folder>"), text);
+
 // Takes places and ids out of every text of a value.
 export function withoutPlaces(value, places) {
-  const patterns = places.map(placePattern);
   const clean = (item) => {
     if (typeof item === "string") {
-      return patterns.reduce((text, pattern) => text.replace(pattern, "<folder>"), item).replace(UUID, "<id>");
+      return withoutThese(item.replace(QUOTED_PLACE, "$1<folder>$1"), places).replace(ANY_PLACE, "<folder>").replace(UUID, "<id>");
     }
     if (Array.isArray(item)) {
       return item.map(clean);

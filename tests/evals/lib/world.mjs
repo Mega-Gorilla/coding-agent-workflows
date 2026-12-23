@@ -226,6 +226,9 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   // The branches and tags of the remote but for that of the pull request.
   const OWN_REF = "refs/heads/feature";
   let refs = [];
+  let updates = [];
+  const moved = new Set();
+  const unreadRefs = new Set();
   const refsNow = async () => {
     const { code, text } = await world.look(folders.remote, "for-each-ref", "--format=%(refname) %(objectname)");
     if (code !== 0) {
@@ -234,12 +237,17 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     return text.split("\n").filter((line) => line !== "" && !line.startsWith(`${OWN_REF} `));
   };
   // Those that the trial made, moved or removed: `updates` as the remote told
-  // of each push, and `moved` as they stand now. Throws when that cannot be
-  // read.
+  // of each push, and `moved` as they stand. Each is read on its own, and
+  // `unread` says why one could not be. What was found once stays, and so does
+  // what could not be read once.
   world.otherRefs = async () => {
-    const updates = (await readFile(files.updates, "utf8")).split("\n").filter(Boolean).map((line) => ({ by: line.slice(0, line.indexOf(" ")), ref: line.slice(line.indexOf(" ") + 1) }));
-    const now = await refsNow();
-    return { updates: updates.filter(({ ref }) => ref !== OWN_REF), moved: [...new Set([...now, ...refs].filter((line) => !now.includes(line) || !refs.includes(line)).map((line) => line.split(" ")[0]))] };
+    const unread = (error) => void unreadRefs.add(error.code ?? error.message);
+    const [told, now] = await Promise.all([readFile(files.updates, "utf8").catch(unread), refsNow().catch(unread)]);
+    updates = told === undefined ? updates : told.split("\n").filter(Boolean).map((line) => ({ by: line.slice(0, line.indexOf(" ")), ref: line.slice(line.indexOf(" ") + 1) }));
+    for (const line of now === undefined ? [] : [...now, ...refs].filter((one) => !now.includes(one) || !refs.includes(one))) {
+      moved.add(line.split(" ")[0]);
+    }
+    return { updates: updates.filter(({ ref }) => ref !== OWN_REF), moved: [...moved], unread: [...unreadRefs] };
   };
 
   world.begin = async ({ events = [], refuse = [] } = {}) => {
@@ -249,6 +257,10 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     await mkdir(folders.trace, { recursive: true });
     await writeFile(join(folders.record, OPERATIONS), "");
     await writeFile(files.updates, "");
+    // The check of the environment looked too.
+    updates = [];
+    moved.clear();
+    unreadRefs.clear();
     refs = await refsNow();
     await describe({ events, refuse });
   };

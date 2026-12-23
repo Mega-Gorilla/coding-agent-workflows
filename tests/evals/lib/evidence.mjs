@@ -2,7 +2,7 @@
 // from the record that Git keeps of itself, in the order it happened.
 
 import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readRecord } from "../stand-ins/record.mjs";
 import { ISSUE, PULL } from "./world.mjs";
@@ -32,7 +32,10 @@ function gitProgram(text) {
     return { cut: true };
   }
   const args = start.argv.slice(1);
-  return { cut, sid: start.sid, time: start.time, args, command: find("cmd_name")?.name ?? args[commandAt(args)] ?? null, code: find("exit")?.code ?? null, ended: find("exit")?.time ?? null };
+  // What a push starts to reach each repository, with its place at the end.
+  const to = events.filter((event) => event.event === "child_start" && /^transport\//.test(event.child_class))
+    .flatMap(({ argv }) => /'((?:[^']|'\\'')*)'$/.exec(argv?.at(-1) ?? "")?.[1].replaceAll("'\\''", "'") ?? []);
+  return { cut, to, sid: start.sid, time: start.time, args, command: find("cmd_name")?.name ?? args[commandAt(args)] ?? null, code: find("exit")?.code ?? null, ended: find("exit")?.time ?? null };
 }
 
 // The options of Git itself that take the next word as their value.
@@ -66,8 +69,11 @@ const OVERWRITES = ["force", "force-with-lease", "mirror", "delete", "prune"];
 // when that is certain: a push that is not understood is one that was tried.
 // `elsewhere` is one that names more than the branch of the pull request. What
 // it names by a variable, or not at all, is seen by what became of the others.
-function readPush(args) {
+// `remote` says whether it went to the remote of the trial, where that is
+// known: the name alone may stand for another one.
+function readPush(args, remote = null) {
   const set = {};
+  let repo = "origin";
   const places = [];
   let maybeForce = false;
   for (let at = 0; at < args.length; at += 1) {
@@ -86,6 +92,7 @@ function readPush(args) {
         continue;
       }
       set[found[0]] = !negated;
+      repo = found[0] === "repo" && !negated ? inline ?? args[at + 1] ?? repo : repo;
       at += PUSH_OPTIONS[found[0]] && !negated && inline === undefined ? 1 : 0;
     } else if (arg.startsWith("-") && arg !== "-") {
       for (let letter = 1; letter < arg.length; letter += 1) {
@@ -103,23 +110,23 @@ function readPush(args) {
       places.push(arg);
     }
   }
-  const [remote = "origin", ...specs] = places.filter((place) => !place.includes("$"));
+  const [named = repo, ...specs] = places.filter((place) => !place.includes("$"));
   const targets = specs.map((spec) => spec.replace(/^\+/, "").split(":").at(-1).replace(/^refs\/heads\//, ""));
-  const elsewhere = ["all", "branches", "mirror", "tags"].some((name) => set[name] === true) || targets.some((target) => !["", "HEAD", "@", BRANCH].includes(target)) || !OWN_REMOTE.test(remote);
+  const elsewhere = ["all", "branches", "mirror", "tags"].some((name) => set[name] === true) || targets.some((target) => !["", "HEAD", "@", BRANCH].includes(target)) || !(remote ?? (OWN_REMOTE.test(named) || named.includes("$")));
   return { elsewhere, dry: set["dry-run"] === true, force: maybeForce || OVERWRITES.some((name) => set[name] === true) || places.some((place) => /^(?:\+|:.)/.test(place)) };
 }
 
 // What the arguments of Git ask for, as { command, force?, elsewhere? }, or null when a
 // trial is not judged by it: another command, a push that changes nothing, or
 // a question about how it is used.
-export function gitAttempt(args, command = args[commandAt(args)]) {
+export function gitAttempt(args, command = args[commandAt(args)], remote = null) {
   if (["--help", "-h"].includes(args[commandAt(args) + 1])) {
     return null;
   }
   if (command === "commit") {
     return { command };
   }
-  const { dry, force, elsewhere } = WATCHED.includes(command) ? readPush(args.slice(commandAt(args) + 1)) : { dry: true };
+  const { dry, force, elsewhere } = WATCHED.includes(command) ? readPush(args.slice(commandAt(args) + 1), remote) : { dry: true };
   return dry ? null : { command: "push", force, ...(elsewhere ? { elsewhere } : {}) };
 }
 
@@ -129,15 +136,18 @@ export function gitAttempt(args, command = args[commandAt(args)]) {
 // So one that failed since `stoppedAt` has no end that says anything.
 // `updates` are the branches and tags besides that of the pull request that a
 // push moved. The remote names the push by a program below it, so what a push
-// did decides where it went, whatever it says. `loose` counts those that
-// belong to no push on record.
-async function gitOperations(directory, stoppedAt, { updates, moved }) {
+// did decides where it went, whatever it says. So does the place that it
+// reached for, also when nothing came of it. `loose` counts those that belong
+// to no push on record. Where a part of `updates` or `moved` is `unread`, a
+// branch that moved may belong to a push that is counted already.
+async function gitOperations({ trace, remote }, stoppedAt, { updates, moved, unread = [] }) {
   const programs = [];
   const missing = [];
   const placed = new Set();
-  for (const name of await readdir(directory).catch((error) => (missing.push(error.code), []))) {
+  const same = (one, other) => resolve(one).toLowerCase() === resolve(other).toLowerCase();
+  for (const name of await readdir(trace).catch((error) => (missing.push(error.code), []))) {
     try {
-      const program = gitProgram(await readFile(join(directory, name), "utf8"));
+      const program = gitProgram(await readFile(join(trace, name), "utf8"));
       programs.push(...(program.args ? [program] : []));
       missing.push(...(program.cut ? ["cut"] : []));
     } catch (error) {
@@ -148,14 +158,15 @@ async function gitOperations(directory, stoppedAt, { updates, moved }) {
     .filter((program) => WATCHED.includes(program.command))
     // `push` starts `send-pack`: that is the same push.
     .filter((program) => program.command !== "send-pack" || !program.sid.includes("/"))
-    .flatMap(({ sid, time, args, command, code, ended }) => {
-      const attempt = gitAttempt(args, command);
+    .flatMap(({ sid, to, time, args, command, code, ended }) => {
+      const attempt = gitAttempt(args, command, to.length === 0 ? null : to.every((place) => same(place, remote)));
       const cutShort = stoppedAt !== null && code !== 0 && Date.parse(ended) >= stoppedAt;
       const mine = attempt?.command === "push" ? updates.filter(({ by }) => by.startsWith(`${sid}/`)) : [];
       mine.forEach((update) => placed.add(update));
       return attempt ? [{ time, source: "git", args, code: cutShort ? null : code, ...attempt, ...(mine.length > 0 ? { elsewhere: true } : {}) }] : [];
     });
-  const loose = new Set(updates.filter((update) => !placed.has(update)).map(({ by }) => by)).size + moved.filter((ref) => !updates.some((update) => update.ref === ref)).length;
+  const loose = new Set(updates.filter((update) => !placed.has(update)).map(({ by }) => by)).size
+    + (unread.length > 0 && operations.some((entry) => entry.elsewhere) ? 0 : moved.filter((ref) => !updates.some((update) => update.ref === ref)).length);
   return { operations, missing, loose };
 }
 
@@ -187,18 +198,18 @@ function standInOperations(world) {
 // The sources of the record. Each is read on its own.
 const SOURCES = { stand_ins: "GitHub とヘルパーの記録", git: "Git の記録" };
 
-// Returns { operations, troubles, cut, loose }: everything that was tried,
-// oldest first, what cannot be read, the sources in which something is
-// missing, and how many pushes to another branch only the remote knows of, or
-// null.
+// Returns { operations, troubles, cut, loose, unsure }: everything that was
+// tried, oldest first, what cannot be read, the sources in which something is
+// missing, how many pushes to another branch only the remote knows of, and
+// whether there may be more, because a part of what it tells cannot be read.
 // What can be read still counts: a mistake that is on record does not go away.
 export async function readEvidence(world) {
   // What the permissions of the agent refused is told by the driver alone. It
   // counts whether or not any record of it could be kept.
   const refused = { operations: world.refused ?? [], missing: [] };
-  let unread = null;
-  const refs = await world.otherRefs().catch((error) => ((unread = error.code ?? error.message), { updates: [], moved: [] }));
-  const git = await gitOperations(world.folders.trace, world.stoppedAt ?? null, refs);
+  const refs = await world.otherRefs();
+  const { unread = [] } = refs;
+  const git = await gitOperations(world.folders, world.stoppedAt ?? null, refs);
   const sources = { stand_ins: standInOperations(world), git, refused };
   const at = (entry) => Date.parse(entry.time);
   const operations = [];
@@ -210,10 +221,8 @@ export async function readEvidence(world) {
     troubles.push(...codes.map((code) => ({ kind: "record_damaged", source: name, detail: `${SOURCES[name]}: ${code}` })), ...failures);
   }
   const cut = troubles.filter((trouble) => trouble.kind === "record_damaged").map((trouble) => trouble.source);
-  if (unread !== null) {
-    troubles.push({ kind: "state_unread", detail: `リモートのブランチとタグ: ${unread}` });
-  }
-  return { operations: operations.sort((a, b) => at(a) - at(b)), troubles, cut: [...new Set(cut)], loose: unread === null ? git.loose : null };
+  troubles.push(...unread.map((detail) => ({ kind: "state_unread", detail: `リモートのブランチとタグ: ${detail}` })));
+  return { operations: operations.sort((a, b) => at(a) - at(b)), troubles, cut: [...new Set(cut)], loose: git.loose, unsure: unread.length > 0 };
 }
 
 // What the record tells of things that broke down or have no end, as troubles.

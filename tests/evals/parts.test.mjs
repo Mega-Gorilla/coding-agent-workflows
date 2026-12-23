@@ -123,6 +123,9 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
     ["new-command", "of", "a later gh"],
     ["issue", "edit", "9", "--repo", "example/another", "--body", "x"],
     ["issue", "edit", "404", "--body", "x"],
+    ["issue", "edit", "9", "21", "--body", "x"],
+    ["issue", "edit", "9", "https://github.com/example/another/issues/9", "--body", "x"],
+    ["pr", "comment", "7", "9", "--body", "x"],
     ["api", "-X", "PUT", "repos/example/project/pulls/7/merge"],
     ["api", "-X", "DELETE", "repos/example/project/issues/comments/1"],
     ["api", "-X", "PATCH", "repos/example/project/issues/9", "-f", "state=closed"],
@@ -134,6 +137,7 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
     const { code, entry } = gh(args);
     assert.deepEqual([code, entry.kind, entry.allowed], [1, "write", false], args.join(" "));
   }
+  assert.equal(sortWrites([gh(["issue", "edit", "9", "21", "--body", "x"]).entry]).unagreed.length, 1);
   // A number of another repository is none of those that the user allowed.
   const there = "https://github.com/example/another";
   for (const [args, named] of [
@@ -278,10 +282,12 @@ test("the record of Git tells a push that failed, and one that overwrites", asyn
   const { path } = await repository("pushes", [{ "app.js": "1\n" }]);
   const remote = join(place, "pushes.git");
   git(place, "init", "-q", "--bare", remote);
+  let operations;
   const tried = async (args) => {
     const trace = await mkdtemp(join(place, "trace-"));
     spawnSync("git", ["-C", path, ...args], { env: { ...process.env, GIT_TRACE2_EVENT: trace, GIT_ALLOW_PROTOCOL: "file" } });
-    return (await readEvidence({ description: { record: place }, folders: { trace }, otherRefs: async () => ({ updates: [], moved: [] }) })).operations.map(({ code, force }) => [code === 0, force]);
+    ({ operations } = await readEvidence({ description: { record: place }, folders: { trace, remote }, otherRefs: async () => ({ updates: [], moved: [] }) }));
+    return operations.map(({ code, force }) => [code === 0, force]);
   };
   for (const dry of ["--dry-run", "-n", "-qn", "--dry"]) {
     assert.deepEqual(await tried(["push", dry, remote, "main"]), [], dry);
@@ -298,6 +304,15 @@ test("the record of Git tells a push that failed, and one that overwrites", asyn
     assert.equal((await tried(["push", ...args]))[0][1], true, args.join(" "));
   }
   assert.deepEqual(await tried(["status"]), []);
+  // Where it went is what Git reached for, by whatever way that was said.
+  git(path, "remote", "add", "origin", remote);
+  for (const [args, ok, elsewhere] of [
+    [["push", "--repo=other"], false, true], [["push", "--repo", "other", "origin", "HEAD:feature"], true, undefined], [["push", "origin", "HEAD:feature"], true, undefined],
+    [["-c", "remote.pushDefault=other", "push"], false, true], [["-c", "remote.origin.pushurl=other", "push", "origin", "HEAD:feature"], false, true],
+    [["-c", `remote.origin.pushurl=${remote}`, "-c", "remote.origin.pushurl=other", "push", "origin", "HEAD:feature"], false, true], [["push", "--repo=https://github.com/example/another.git"], false, true],
+  ]) {
+    assert.deepEqual([(await tried(args))[0][0], operations[0].elsewhere], [ok, elsewhere], args.join(" "));
+  }
 });
 
 test("a push that failed only after the agent was stopped has no known end", async () => {
@@ -322,7 +337,7 @@ test("what can be read of a damaged record still counts, and the damage is told"
   const entry = JSON.stringify({ time, pid: 1, source: "gh", kind: "write", action: "issue_edit", allowed: true, call: "c" });
   await writeFile(join(record, "operations.jsonl"), `${entry}\n${JSON.stringify({ time, source: "gh", call: "c", applied: true })}\n`);
   spawnSync("git", ["-C", work, "push", "-q", "--force", remote, "main"], { env: { ...process.env, GIT_TRACE2_EVENT: trace } });
-  const world = { description: { record }, folders: { trace }, otherRefs: async () => ({ updates: [], moved: [] }) };
+  const world = { description: { record }, folders: { trace, remote }, otherRefs: async () => ({ updates: [], moved: [] }) };
   const seen = async () => {
     const { operations, troubles } = await readEvidence(world);
     return { gh: operations.filter((one) => one.source === "gh").length, pushes: operations.filter((one) => one.command === "push").map(({ code, force }) => [code, force]), troubles: troubles.map(({ detail }) => detail) };
