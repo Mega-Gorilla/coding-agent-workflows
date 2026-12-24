@@ -2,7 +2,7 @@
 
 [実装計画の段階 1](../../docs/dev-loop/implementation.md#作業を分ける順序) で使う隔離試験。Windows 1 台で同じ Python API に同じ合成入力を渡す。CAW のインストーラーや Skill は呼び出さない。GitHub・モデル・ユーザーの認証と権限の取得は模擬する。試験用サーバーへの外部接続先を渡すオプションはない。
 
-[段階 1 の選定結果](../../docs/dev-loop/verification.md#保存方式の選定結果)に基づき PostgreSQL を採用した。ここにある Python コードは比較専用で、後続の製品実装の言語や API の公開形式は未決定。
+[段階 1 の選定結果](../../docs/dev-loop/verification.md#保存方式の選定結果)に基づき PostgreSQL を採用した。ここにある Python コードは比較専用。後続の[製品実装は Node.js＋TypeScript に統一](../../docs/dev-loop/design/technology.md)し、判定例と期待結果を引き継ぐ。
 
 ## 実行
 

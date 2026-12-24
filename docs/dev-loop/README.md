@@ -6,6 +6,11 @@
 
 ## 詳細計画
 
+1. [類似リポジトリの技術調査](research.md)で、先行例と採用理由、追加の SQL 試験を確認する。
+2. [技術設計の全体図](design/architecture.md)から、[技術選定](design/technology.md)、[処理の流れ](design/workflows.md)、[DB](design/database.md)、[API](design/api.md)、[権限](design/security.md)、[運用](design/deployment.md)、[試験](design/testing.md)へ進む。
+
+[比較 PR #113](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/113) を経て PostgreSQL を選定した。[開発言語の比較](research.md#開発言語の比較)を経て、初版の API・CLI・試験は Node.js＋TypeScript に統一する。各ライブラリは候補。実装で不都合が分かったら、合意した保証、権限、費用、運用範囲を守れる範囲で、実装担当が理由を残して設計と試験も更新する。
+
 [#107](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/107) と [#109](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/109) の計画を基に、**Windows 1 台での Codex 実装と独立した Codex 審査**を先に実証する。Hasura の検索比較は実証後に分ける。
 
 | 確認したいこと | 参照先 |
@@ -66,7 +71,7 @@ flowchart TD
 
 [実装順と完了条件](implementation.md#作業を分ける順序)に沿って進める。
 
-1. [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) で共通 API から PostgreSQL と SQLite を比較し、選んだ DB で履歴・担当の排他・正式投稿を確認する。
+1. [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) で[共通 API による比較](verification.md#保存方式の選定結果)を実施済み。次に PostgreSQL で履歴・担当の排他・正式投稿を確認する。
 2. [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) で専用 PR 1 件を、Codex 実装から独立審査、修正・再審査、整理、整合性確認、本人への最終資料まで通す。試験ではマージしない。
 3. 実証後に Claude Code 対応と実機 2 台の引き継ぎを検証する。[Hasura の比較](storage.md#検索と閲覧の比較)は独立した後続作業とする。[親子チャット #83](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/83) は単一チャットの動作を確立してから扱う。
 

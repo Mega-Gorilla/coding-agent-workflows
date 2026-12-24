@@ -1,8 +1,8 @@
 # Dev Loop
 
-**設計中** · [開発計画](docs/dev-loop/README.md) · [データと引き継ぎの設計](docs/dev-loop/storage.md) · [Epic #108](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108)
+**設計中** · [開発計画](docs/dev-loop/README.md) · [技術調査](docs/dev-loop/research.md) · [技術設計](docs/dev-loop/design/architecture.md) · [データと引き継ぎの設計](docs/dev-loop/storage.md) · [Epic #108](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108)
 
-このブランチでは、作業履歴を DB に記録し、別の PC でも担当を引き継げる Dev Loop を開発します。開発先は `dev-loop` です。まだインストールできません。
+このブランチでは、作業履歴を PostgreSQL に記録し、別の PC でも担当を引き継げる Dev Loop を開発します。初版は [Node.js＋TypeScript に統一](docs/dev-loop/research.md#開発言語の比較)します。開発先は `dev-loop` です。まだインストールできません。
 
 **現行 CAW を使う方は [main の導入手順](https://github.com/Mega-Gorilla/coding-agent-workflows/tree/main#readme) をご覧ください。** 以下は分岐元の資料です。このブランチに残るインストーラー、Skill、版番号は CAW のものです。
 
