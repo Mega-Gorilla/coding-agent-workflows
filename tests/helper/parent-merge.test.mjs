@@ -580,7 +580,7 @@ test("when what follows a merge was cut short, a later session tells what is lef
   const follows = line(section(skill, "Approval and the merge"), "- After the merge, do three things in this order, each once.");
   const order = ["Update the linked Issue as `pr-merge` says", "run `close` with it", "Last, post the merge record on the pull request"].map((part) => follows.indexOf(part));
   assert.ok(order[0] !== -1 && order[0] < order[1] && order[1] < order[2]);
-  has(follows, ["post it also when one of them failed, and say so in it", "Right before each post, see on GitHub that it is not there yet."]);
+  has(follows, ["post it also when one of them failed, and say so in it", "Right before each of the three, `close` included, read again as step 1 of What is left after a merge (below) says"]);
   const [, record] = /```markdown\n(## マージの記録[\s\S]*?)\n```/.exec(confirm);
   has(line(record, "- Issue への報告: <"), ["投稿できなかった場合はその理由", "「ユーザーの判断で省いた」"]);
   has(line(record, "- プロジェクトのチャットへの報告: <close の結果。"), ["「送った」", "「登録がないので省いた」", "「送れなかった（理由）」", "「不明（送ったかどうかを確かめられない）」", "「ユーザーの判断で省いた」", "Codex が報告に取りかかった後の失敗", "届いた可能性があるので「不明」"]);
@@ -604,6 +604,14 @@ test("when what follows a merge was cut short, a later session tells what is lef
   has(section(dedicated, "The final confirmation in the starting session"), ["When the first one had merged already, the new one tells the user what is left, and does of it only what the user asks for"]);
 });
 
+// The merge record, and what it says of `close`: the newest trusted comment
+// with that heading, as step 1 of What is left after a merge reads it.
+const said = (close, issue = "なし") => `## マージの記録\n\n- Issue への報告: ${issue}\n- プロジェクトのチャットへの報告: ${close}\n\nImplementer: Claude (model unknown)`;
+const at = (comments) => state(comments, { ...pr({ state: "merged" }), base_sha: BASE2 });
+const records = (comments) => at(comments).events.filter((found) => found.trusted && found.records.length === 0 && texts(comments)[found.id].startsWith("## マージの記録\n")).map((found) => found.id);
+const outcome = (comments) => line(texts(comments)[records(comments).at(-1)] ?? "", "- プロジェクトのチャットへの報告: ")?.replace(/^.*?: /, "");
+const noMore = ["送った", "登録がないので省いた", "ユーザーの判断で省いた"];
+
 test("of what is left after a merge, only what the user asks for is done, once, and not when it was done meanwhile", () => {
   const stop = line(left(), "3. **Stop.**");
   has(stop, [
@@ -618,19 +626,55 @@ test("of what is left after a merge, only what the user asks for is done, once, 
   has(section(skill, "Authorization"), ["only what the user asks for in this conversation, once told what is left (What is left after a merge, under Finish). It never covers a merge."]);
   // The first session may finish while the user answers: the record that says
   // that the report was sent is on GitHub before the second one would send it.
-  const said = (close) => `## マージの記録\n\n- プロジェクトのチャットへの報告: ${close}\n\nImplementer: Claude (model unknown)`;
-  const at = (comments) => state(comments, { ...pr({ state: "merged" }), base_sha: BASE2 });
-  // As step 1 reads it: the newest trusted comment with that heading.
-  const records = (comments) => at(comments).events.filter((found) => found.trusted && found.records.length === 0 && texts(comments)[found.id].startsWith("## マージの記録\n")).map((found) => found.id);
-  const sends = (comments, asked) => asked.includes("close") && !["送った", "登録がないので省いた", "ユーザーの判断で省いた"].some((done) => texts(comments)[records(comments).at(-1)]?.includes(`への報告: ${done}`));
+  const sends = (comments, asked) => asked.includes("close") && !noMore.some((done) => outcome(comments)?.startsWith(done));
   assert.deepEqual([records(shown), sends(shown, []), sends(shown, ["close"])], [[], false, true]);
   for (const done of ["送った", "登録がないので省いた", "ユーザーの判断で省いた"]) {
     const meanwhile = [...shown, said(done)];
     assert.deepEqual([records(meanwhile), sends(meanwhile, ["close"])], [["issue_comment:104"], false], done);
   }
   assert.equal(sends([...shown, said("送れなかった（通信の失敗）")], ["close"]), true);
+  // What was left out on the Issue says nothing of the report to the chat.
+  assert.equal(sends([...shown, said("送れなかった（通信の失敗）", "ユーザーの判断で省いた")], ["close"]), true);
   // What `status` returns does not show it: only the text of that comment does.
   assert.deepEqual([at(shown).next, at([...shown, said("送った")]).next], ["none", "none"]);
+});
+
+test("the session that merged leaves out what another one did meanwhile, `close` included", () => {
+  // The other order: the user asked a later session for the rest while the
+  // one that merged was still at work, and that one goes on afterwards.
+  has(line(section(skill, "Approval and the merge"), "- After the merge, do three things in this order"), [
+    "Right before each of the three, `close` included, read again as step 1 of What is left after a merge (below) says: the user may have had another session do some of it meanwhile.",
+    "What is done or was left out by then, leave out too, and say so;",
+    "and a `close` as well when a merge record is there that gives it as 「不明」, does not name it, or was edited since: the report may have been sent, and another `close` may send it twice.",
+    "A merge record that another session posted does not stand in for yours, which alone names the material the user approved: post yours all the same, and say in it of a step that you left out what that one says.",
+  ]);
+  assert.doesNotMatch(skill, /Right before each post, see on GitHub/);
+  // It has not run `close` yet, so what it does rests on that record alone:
+  // without one it goes on, and with one only when that says it was not sent.
+  const headed = (comments) => at(comments).events.filter((found) => texts(comments)[found.id].startsWith("## マージの記録\n") && (found.trusted || found.reasons.join() === "edited"));
+  const goesOn = (comments) => headed(comments).length === 0 || (headed(comments).at(-1).trusted && (outcome(comments)?.startsWith("送れなかった") ?? false));
+  const old = "## マージの記録\n\n- マージコミット: 1\n\nImplementer: Claude (model unknown)";
+  for (const [comments, expected] of [
+    [shown, true],
+    ...noMore.map((done) => [[...shown, said(done)], false]),
+    [[...shown, said("送れなかった（通信の失敗）")], true],
+    [[...shown, said("送れなかった（通信の失敗）", "ユーザーの判断で省いた")], true],
+    [[...shown, said("不明（送ったかどうかを確かめられない）")], false],
+    [[...shown, old], false],
+    [[...shown, { body: said("送った"), edited: true }], false],
+    // The newest one counts, and one of an outsider is none.
+    [[...shown, said("不明（送ったかどうかを確かめられない）"), said("送れなかった（通信の失敗）")], true],
+    [[...shown, { body: said("送った"), author: "outsider" }], true],
+  ]) {
+    assert.equal(goesOn(comments), expected, JSON.stringify(comments.slice(shown.length)));
+  }
+});
+
+test("only a run of Claude Code stops at what is left after a merge, and the hand-over of Issue 81 does not", () => {
+  const plan = "docs/plans/2026-12-09-claude-codex-bridge";
+  has(line(read(`${plan}/flow.md`), "5. 編集開始前、"), ["残った後処理だけを行う。"]);
+  has(line(read(`${plan}/acceptance-tests.md`), "| 135 |"), ["マージ済みなら後処理の残りに限る"]);
+  has(line(read(`${plan}/stop-and-resume.md`), "| マージ後の報告や片付けの途中で中断 |"), ["残りの報告や片付けだけを行い、", "ただし、Claude Code の `dev-cycle`（#69）でマージした後に途切れた場合は、残りも自分からは行わない。", "#81 の担当交代には、この例外を使わない。"]);
 });
 
 // What `status` says about Issue 45, with pull request 7 linked to it.
