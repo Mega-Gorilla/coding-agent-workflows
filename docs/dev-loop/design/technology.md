@@ -17,6 +17,8 @@
 | CLI | `util.parseArgs`、`fetch`、非同期の [child_process](https://nodejs.org/api/child_process.html) | 照会・1 操作・JSON 出力を先に通す。DB 接続を配らず、判定を複製しない |
 | 試験 | `node:test`、Fastify の `inject`、隔離した実 PostgreSQL | 同じ例を入力検査、並行更新、実プロセスの確認で使い分ける |
 
+段階 3A では、1 操作ごとの CLI と別に、実装セッションの生存を確認できる軽量なローカル処理から [Heartbeat](../storage.md#heartbeat-と自動失効) を送る。更新のたびに LLM を呼ばない。長い推論・試験中にも更新でき、会話の終了・識別不能・担当失効で更新を止められるかを検証する。端末やアプリが開いているだけでは継続しない。
+
 TypeScript は `strict`、モジュールは ESM。`tsc --noEmit` で型を検査し、配布用 JavaScript をビルドして Windows で実行する。[Node.js の型構文の除去](https://nodejs.org/api/typescript.html#type-stripping)だけでは型検査を担えない。CAW の既存 `.mjs` を転用するときは、必要な部分だけを分離し、JSDoc と `checkJs` で境界を確認する。
 
 ## Codex と GitHub への接続
