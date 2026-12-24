@@ -89,16 +89,16 @@ test("the invocation covers the merge in the starting session only, and nothing 
 
 test("the starting session checks, shows, and asks in this order, and changes nothing of the material", () => {
   const steps = section(dedicated, "The final confirmation in the starting session");
-  inOrder(steps, ["1. **Read the rules from disk.**", "2. **See that the work stands still.**", "3. **Check the material.**", "4. **Show it, and ask.**", "5. **The user approves.**", "6. **The user asks for a change.**", "7. **Something moved, or the material cannot be used.**"]);
+  inOrder(steps, ["1. **Read the rules from disk.**", "2. **See that the work stands still, and that the pull request is open.**", "3. **Check the material.**", "4. **Show it, and ask.**", "5. **The user approves.**", "6. **The user asks for a change.**", "7. **Something moved, or the material cannot be used.**"]);
   has(line(steps, "1. "), ["as they are installed now", "when `skill.version` changed or this conversation was summarized since"]);
-  has(line(steps, "2. "), ["it is idle", "No review of the pull request runs", "its worktree holds no work left behind", "merge nothing, show it to the user, and ask how to go on"]);
+  has(line(steps, "2. "), ["it is idle", "No review of the pull request runs", "its worktree holds no work left behind", "merge nothing, show it to the user, and ask how to go on, once for the same work. When the user leaves it to the dedicated session, send it the message of step 7"]);
   has(line(steps, "3. "), ["check everything that step 3 of Finish checks", "`final_reports.current` names one comment and no other", "ask for no approval: go to step 7"]);
   // What would send the work back again and again for nothing.
-  has(steps, ["A post in `later_feedback` that is older than the material", "Read each one that came after the material.", "takes you to step 7, unless it is settled", "A post that is settled, though it came after the material: a later trusted comment, which ends with an `Implementer` line, answers it or says what was done about it, and the material still gives everything that the decision rests on.", "The same post never sends the work back twice.", "A check that is still running: ask, and say so, and wait for its end before the merge."]);
+  has(steps, ["Two things alone are no reason to send the work back:", "A post in `later_feedback` that asks for nothing, such as thanks, or that is settled (Loop, in the Skill)", "Read each one, also one that is older than the material", "One that asks for something and is not settled, or that you cannot judge, takes you to step 7.", "A check that is still running: ask, and say so, and wait for its end before the merge. When the material gives it as running, that is a fact that changed then, also when the check passed: go to step 7."]);
   has(line(steps, "4. "), ["what stands under 概要 and under 確認点 as it stands there", "the full `head_sha` and `base_sha`", "Rewrite none of it, shorten none of it, and fill in nothing."]);
   has(steps, ["Ask about one pull request at a time, and name it in the question.", "An answer that does not tell which question it means, while more than one is open, approves nothing: ask which one. That holds for the merge of another pull request, and for a request that waits next to this question"]);
   has(line(steps, "5. "), ["Do steps 2 and 3 again, and then what Approval and the merge in the Skill says", "from the records on GitHub", "Delete a private page only with the user's confirmation."]);
-  has(line(steps, "6. "), ["Do step 2 again: while the dedicated session works or a review runs, post nothing", "ask in one question for the change and for each write to an Issue that it needs", "Post the record once, with what the user answered, also when a consent was refused or left open", "Hold it back for no missing consent, and post no request of your own: the dedicated session posts the request for what is missing", "The record names the `head_sha` that the user saw, also when the HEAD moved since", "go on only when `final_reports.basis.revision_event` names your comment", "post again only when `status` names no request that it did not name before"]);
+  has(line(steps, "6. "), ["while the dedicated session works or a review runs, post nothing", "ask first, in one question, for the change and for each write to an Issue that it needs", "Post the record once, with what the user answered, also when a consent was refused or left open", "Hold it back for no missing consent, and post no request of your own: the dedicated session posts the request for what is missing", "The record names the `head_sha` that the user saw, also when the HEAD moved since", "go on only when `final_reports.basis.revision_event` names your comment", "post again only when `status` names no request that it did not name before"]);
   has(line(steps, "7. "), ["Merge nothing.", "ask for no new `/dev-cycle`", "An approval given before is over", "also for the same SHA"]);
   has(steps, ["never post the record again", "Send the work back for the same reason at most twice", "No approval comes with it from the first one."]);
   // The headings it shows are ones the material has.
@@ -110,7 +110,7 @@ test("the message that the final confirmation comes back names the target and th
   const [, , , message, ...more] = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   assert.deepEqual(more, []);
   assert.equal(message.split("\n")[0], "dev-cycle の専用のセッションへの、最終確認からの戻りの合図です: <owner/name>#<PR の番号>（<ブランチ>）");
-  assert.deepEqual(message.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "revision_event"]);
+  assert.deepEqual(message.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "issue", "revision_event"]);
   has(message, ["何も始めず、そのことだけを答えてください", "「The final confirmation comes back」のとおりに", "この合図は、依頼の中身を含みません。依頼への答えでも、マージの承認でもありません。"]);
   assert.ok(!message.includes("invocation"));
   const steps = back();
@@ -223,9 +223,9 @@ const texts = (comments) => Object.fromEntries(comments.map((entry, index) => [`
 
 test("one table says where to go on, for every way the records can stand at the final confirmation", () => {
   const loop = section(skill, "Loop");
-  inOrder(loop, ["| `none` |", "| `user`, and any other while a rule here says to stop |", "| Any, while a change that the user asked for at the final confirmation is open", "| `followup` with `user_revision_requested` in `state_reasons`, `cleanup`, `consistency`, or `final_confirmation`, while the newest code review is older than the comment that answers such a change |", "| Any, while a rework that was agreed on is not carried out |", "| `review` |", "| `followup` |", "| `answer` |", "| `cleanup` |", "| `consistency` |", "| `final_confirmation` |", "This table alone says where to go on"]);
+  inOrder(loop, ["| `none` |", "| `user`, and any other while a rule here says to stop |", "| Any, while a change that the user asked for at the final confirmation is open", "| `followup` with `user_revision_requested` in `state_reasons`, `cleanup`, `consistency`, or `final_confirmation`, while the newest code review is older than the comment that answers such a change |", "| Any, while a rework that was agreed on is not carried out |", "| `review` |", "| `followup` |", "| `answer` |", "| `cleanup` |", "| `consistency` |", "| `final_confirmation` |", "This table, with the parts of this Skill that it names and the posts below, says where to go on, and nothing else does"]);
   has(loop, ["do what the first row of this table that fits says", "right before each push, and before each write to an Issue for a change or a rework, run `status` again"]);
-  has(line(loop, "| `none` |"), ["whatever else waits", "a dedicated session leaves that to the session that started it"]);
+  has(line(loop, "| `none` |"), ["whatever else waits", "a dedicated session leaves that to the session that started it, and when that one is gone, to a new one"]);
   has(line(loop, "| Any, while a change that the user asked for"), ["A dedicated session does so only when it was told of that very record", "Otherwise it changes nothing, asks for no review, and ends its turn with the record that waits for its message"]);
   has(line(loop, "| `followup` with `user_revision_requested`"), ["Only a review of what was done is missing", "Change nothing, and post nothing again"]);
   has(line(loop, "| `consistency` |"), ["When `ready_if_consistency_is_skipped` is true and `final_reports.current` names material, the check was skipped for this very pair: go to Finish"]);
@@ -357,7 +357,7 @@ test("an old message, or one for something else, never leads to a change request
     "as when that comment was edited or deleted, begin nothing by that text",
     "you were told of it, and of the older ones that are open next to it, for as long as `status` uses it. Of a newer one you were not told.",
   ]);
-  has(section(dedicated, "The final confirmation in the starting session"), ["- When `status` does not use a record any more that you posted, as when it was edited or deleted, send nothing for it: tell the user, ask whether the change still stands, and record it anew when it does."]);
+  has(section(dedicated, "The final confirmation in the starting session"), ["- When `status` does not use a record any more that you posted, as when it was edited or deleted, send nothing for it: tell the user, ask whether the change still stands, and record it anew, as step 6 says, when it does."]);
   has(line(section(skill, "Findings"), "- `user_revision_requested` is no finding"), ["the table of the Loop says what to do"]);
 });
 
@@ -376,10 +376,9 @@ test("a change request for another head, or one that was overtaken, is not carri
   assert.notDeepEqual(reviewed.state_reasons, ["user_revision_requested"]);
   // One text for every way into the change, also in a run in one session.
   const changes = section(skill, "Changes the user asks for");
-  has(line(changes, "2. See first whether the change is there already, on the branch or in an Issue,"), [
+  has(line(changes, "2. See first what of the change is there already, on the branch and in an Issue,"), ["make no part of it twice, and when all of it is there, post only the comment below",
     "When the record names another HEAD than `target.head_sha`,",
     "the user saw another version: read the changes from that commit to this HEAD.",
-    "do not make it twice, and post only the comment below",
     "When it does not fit any more, or you cannot tell, change nothing, and ask what the user wants on this HEAD, as a required step",
     "Post instead one comment without a marker, which links the record,",
   ]);
@@ -512,48 +511,191 @@ function mergedWith(result, bodies, before) {
 }
 
 // What `status` says about Issue 45, with pull request 7 linked to it.
-function ofIssue(prState, { scope = "partial", body_edited = false, state = "open" } = {}) {
-  const { events, permissions, edit_source } = snapshot();
+function ofIssue(prState, { scope = "partial", body_edited = false, state = "open", comments = [], truncated = false, author = "maintainer", second = null, whole = true } = {}) {
+  const { events, permissions, edit_source } = snapshot(comments);
   const url = "https://github.com/example/project/pull/7";
-  const pull = { url, state: prState, draft: false, head_ref: "feature", is_cross_repository: false, author: "maintainer", author_type: "User", body: marker("issue-link", { issue: 45, scope }), body_edited };
-  return computeIssueStatus({ repository: "example/project", number: 45, issue: { url: "https://github.com/example/project/issues/45", state, state_reason: null, title: "t", body: "b" }, events, events_truncated: false, mentions: [{ number: 7, url, state: prState, pull }], mentions_truncated: false, permissions, edit_source });
+  const pull = { url, state: prState, draft: false, head_ref: "feature", is_cross_repository: false, author, author_type: "User", body: marker("issue-link", { issue: 45, scope }), body_edited };
+  return computeIssueStatus({ repository: "example/project", number: 45, issue: { url: "https://github.com/example/project/issues/45", state, state_reason: null, title: "t", body: "b" }, events, events_truncated: truncated, mentions: [{ number: 7, url, state: prState, pull }, ...(second === null ? [] : [{ number: 8, url: url.replace(/7$/, "8"), state: second, pull: { ...pull, url: url.replace(/7$/, "8"), state: second, body_edited: false } }])], mentions_truncated: !whole, permissions, edit_source });
 }
 
-test("a merge that was not followed up is found from its Issue as well, and needs no project chat", () => {
+test("a merge that was not followed up is found from its Issue as well, when that pull request can be trusted", () => {
   for (const [result, next] of [[ofIssue("merged"), "start"], [ofIssue("merged", { scope: "full" }), "start"], [ofIssue("merged", { scope: "full", state: "closed" }), "none"]]) {
     // Only the list of the merged ones leads there: `current` names none.
     assert.deepEqual([result.next, result.pull_requests.current, result.pull_requests.linked.map(({ number, state: is }) => [number, is])], [next, null, [[7, "merged"]]]);
   }
-  has(line(section(skill, "An Issue as the target"), "Look also, whatever `next` is, for a merge that was not followed up:"), ["has final confirmation material for the merge, and no merge record", "before anything else for the Issue"]);
+  // Nothing but the material sorts one out here. A record may name a step
+  // that failed, so whether there is one decides nothing.
+  const look = line(section(skill, "An Issue as the target"), "Look also, whatever `next` is, at what follows a merge.");
+  has(look, ["For each merged pull request in `pull_requests.linked` whose `reasons` are empty, run `status`, and when it lists final confirmation material, do what A run that ended after the merge (under Finish) says", "That procedure alone tells whether something is left: a merge record does not, as it may name a step that failed.", "Ask for several in one question", "For a merged one that has `reasons`, do nothing of this from here"]);
   has(line(skill, "**A run that ended after the merge.**"), ["and one for its Issue finds it among the merged pull requests there"]);
-  has(section(skill, "Where to run"), ["neither `check` nor `project-chat` stops anything there"]);
-  has(line(section(skill, "Start"), "3. Run `status` and `project-chat`."), ["Only a pull request whose `next` is `none` needs none"]);
-  has(line(dedicated, "- Before you post anything on the pull request or its Issue while no dedicated session runs for it"), ["What follows a merge needs neither `check` nor `project-chat`"]);
+  // One that cannot be trusted, or whose body was edited, stays in the list.
+  // Its `reasons` tell it apart; what `status` says of it alone does not.
+  const reasons = (extra) => ofIssue("merged", extra).pull_requests.linked[0].reasons;
+  assert.deepEqual([reasons({}), reasons({ body_edited: true }), reasons({ body_edited: true, author: "outsider" })], [[], ["body_edited"], ["author_no_push_permission", "body_edited"]]);
+  assert.equal(state(shown, pr({ state: "merged", body_edited: true })).pr_trust.trusted, true);
 });
 
-test("an edit of the body that this flow made does not keep a message from waking the dedicated session", () => {
-  assert.deepEqual([ofIssue("open").next, ofIssue("open").pull_requests.current], ["pull_request", 7]);
-  const edited = ofIssue("open", { body_edited: true });
-  assert.deepEqual([edited.next, edited.state_reasons, edited.pull_requests.current, edited.pull_requests.linked[0].reasons], ["user", ["untrusted_open_pull_request"], null, ["body_edited"]]);
-  assert.equal(ofIssue("open", { body_edited: true, state: "closed" }).next, "none");
-  has(line(dedicated, "**The Issue.**"), ["One thing stops no run that a message wakes: that the body of this very pull request was edited, and a comment of this flow on it says what was changed and why", "with `body_edited` as the only one of the `reasons` of this pull request", "Go on when nothing else is in the way"]);
+test("what is left after a merge is read at any time, and done only when a run may begin", () => {
+  has(section(skill, "Where to run"), ["It only reads and asks: before anything is posted or run there, Start holds as for every run."]);
+  const rule = between(skill, "**A run that ended after the merge.**", "### Changes the user asks for\n");
+  const [ask, act] = [line(rule, "3. When nothing is missing"), line(rule, "4. ")];
+  has(ask, ["do nothing before the answer"]);
+  assert.ok(act.startsWith("4. Take steps 2 and 3 of Start first, `check`, `status`, and `project-chat`"));
+  has(act, ["When they stop the run, do nothing of the rest: say what is left, why it waits, and what the user can do."]);
+  // The start conditions have no exception, for a merged pull request either.
+  const start = section(skill, "Start");
+  has(line(start, "3. Run `status` and `project-chat`."), ["Do this at the start of every run", "so begin nothing, not even a fix, the cleanup, or a post."]);
+  for (const text of [skill, dedicated]) {
+    assert.doesNotMatch(text, /neither `check` nor `project-chat`|whose `next` is `none` needs none/);
+  }
+  // The starting session keeps to them too, before it shows, posts, or merges.
+  has(line(section(dedicated, "The final confirmation in the starting session"), "2. "), ["take steps 2 and 3 of Start in the Skill as well, before you show the material, and before you post or merge: when `check` or `project-chat` stops the run, do none of it"]);
 });
 
-test("only a clear answer approves, and a check that passed takes no new approval", () => {
+test("every Issue that a text named is checked, and no stop of it is passed over", () => {
+  // The three things that have to hold, for the brief and for each message.
+  const goesOn = (result) => result.next === "pull_request" && result.pull_requests.current === 7;
+  assert.equal(goesOn(ofIssue("open")), true);
+  const stops = {
+    "the body was edited": ofIssue("open", { body_edited: true }),
+    "the body was edited, and the comments are not whole": ofIssue("open", { body_edited: true, truncated: true }),
+    "a required request waits on the Issue": ofIssue("open", { comments: [userRequest("waiting", { workflow_id: "none", head_sha: ofIssue("open").target.issue_version })] }),
+    "the Issue was closed": ofIssue("open", { state: "closed" }),
+  };
+  for (const [what, result] of Object.entries(stops)) {
+    assert.equal(goesOn(result), false, what);
+  }
+  // The pull request alone shows none of it: a change request leads on.
+  assert.equal(whereTo(state([...shown, revisionRequest()]), texts([...shown, revisionRequest()]), "issue_comment:104"), "change");
+  const rule = line(dedicated, "**The Issue.**");
+  has(rule, ["go on only when all three hold", "Check every Issue that the brief names, or that a message which woke this session named, each on its own.", "A later `none` takes none of them back"]);
+  assert.doesNotMatch(rule, /body_edited|One thing stops no run/);
+  // Begun with a number of one kind, and taken up again with the other, in
+  // any order, also when an older message comes late, or from a version that
+  // had no such field.
+  const checked = (...sent) => [...new Set(sent.filter((found) => found !== undefined && found !== "none"))];
+  for (const [sent, issues] of [[["none", "45"], ["45"]], [["45", "none"], ["45"]], [["none", "45", "none"], ["45"]], [["45", undefined], ["45"]], [["none", "none"], []], [["45", "46"], ["45", "46"]]]) {
+    assert.deepEqual(checked(...sent), issues, sent.join());
+  }
+  // The user's own word for this pull request passes one stop: that the Issue
+  // may not go on with it by itself. Whatever else is there still holds.
+  const choice = ["multiple_pull_requests", "untrusted_open_pull_request", "pull_requests_incomplete"];
+  has(rule, ["One kind of stop is for the user to pass, as that table says: which pull request to go on with.", "When a message to go on names this pull request itself in its `invocation`", `the \`state_reasons\` of the Issue hold nothing but ${choice.slice(0, 2).map((reason) => `\`${reason}\``).join(", ")}, or \`${choice[2]}\``, "The other messages carry no `invocation`, so they pass no stop."]);
+  const passed = (result) => result.next === "user" && result.state_reasons.every((reason) => choice.includes(reason));
+  assert.deepEqual(Object.values(stops).map(passed), [true, false, false, false]);
+  const waiting = [userRequest("waiting", { workflow_id: "none", head_sha: ofIssue("open").target.issue_version })];
+  for (const [extra, passes] of [[{ second: "open" }, true], [{ whole: false }, true], [{ second: "open", comments: waiting }, false], [{ whole: false, truncated: true }, false], [{ second: "open", state: "closed" }, false]]) {
+    const result = ofIssue("open", extra);
+    assert.deepEqual([goesOn(result), passed(result)], [false, passes], JSON.stringify(result.state_reasons));
+  }
+  // The table that says so names the same three, and no other.
+  const table = line(section(skill, "An Issue as the target"), "| `user` |");
+  has(table, ["For `multiple_pull_requests` and `untrusted_open_pull_request`,", "For `pull_requests_incomplete`,"]);
+  assert.equal(table.split("go on with one only when the user runs `/dev-cycle` with it").length - 1, 2);
+  // The user's word reaches the session also when its material was ready.
+  has(section(dedicated, "The message that the final confirmation comes back"), ["When the user typed a `/dev-cycle` here that the dedicated session was not told of yet, as when its material was ready then, send the message to go on (above) in place of this one"]);
+  const forms = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1].split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]));
+  assert.equal(forms.length, 4);
+  for (const form of forms) {
+    assert.deepEqual(form.slice(0, 2), ["worktree", "issue"]);
+  }
+  has(line(dedicated, "- `issue` is, in the brief and in each of the three messages below,"), ["the user's newest `/dev-cycle` for this pull request in the starting session", "ask the user, and write the answer. Never take it from `target.issue_links`, and never write `none` for not knowing"]);
+  // Each of the three ways to be woken checks it.
+  assert.equal(dedicated.split("Then check the Issue (above).").length - 1, 3);
+});
+
+test("a check that ended after the material was shown takes new material and a new approval, also when it passed", () => {
+  const rule = line(section(skill, "Approval and the merge"), "- The approval covers that `head_sha`");
+  has(rule, ["When a fact that the material gives no longer holds, such as a check that has failed since, do not merge either: replace the material as step 2 of the posting order says, and ask again. When the pull request now targets"]);
+  assert.doesNotMatch(skill, /is no such fact/);
+  // New material for the same pair and records: only the new comment is the
+  // one in use once the old one is retired, and the approval was for the old.
+  const again = state([...settled, { body: finalReport(), edited: true }, finalReport()]);
+  assert.deepEqual([again.final_reports.current, mergeable(again, MATERIAL), mergeable(again, "issue_comment:104")], [["issue_comment:104"], false, true]);
+});
+
+test("a post older than the material still counts when its answer does not count any more", () => {
+  // A question, its answer, and then the material that rests on both.
+  const question = "Is the old path still there?";
+  const answer = "It is not.\n\nImplementer: Claude (Opus 5.5)";
+  const kept = state([...settled, question, answer, finalReport()]);
+  const edited = state([...settled, question, { body: answer, edited: true }, finalReport()]);
+  for (const result of [kept, edited]) {
+    assert.deepEqual([result.next, result.final_reports.current], ["final_confirmation", ["issue_comment:105"]]);
+    assert.ok(result.later_feedback.includes("issue_comment:103"));
+  }
+  assert.deepEqual([kept, edited].map((result) => result.events.find((found) => found.id === "issue_comment:104").trusted), [true, false]);
+  const steps = section(dedicated, "The final confirmation in the starting session");
+  assert.doesNotMatch(steps, /the session that wrote the material read it/);
+});
+
+test("only a clear answer approves", () => {
   has(section(dedicated, "The final confirmation in the starting session"), ["- An answer that does not tell which question it means, while more than one is open, approves nothing: ask which one.", "a request that waits next to this question, such as an optional check", "When someone else moved the head, say as well that this session may first ask in its own chat what becomes of its worktree"]);
-  has(section(skill, "Approval and the merge"), ["A check that the material gives as running, and that has passed since, is no such fact."]);
 });
 
-test("a pull request that was merged or closed elsewhere sends nothing back, and gets no record", () => {
-  // The user merged on GitHub after the question, or another session did.
+test("the starting session looks again right before each thing it does, and a pull request that is not open gets no record and no message", () => {
+  // The user merged or closed it on GitHub after the question, or while the
+  // session waited for a consent.
   for (const [prState, base_sha] of [["merged", BASE2], ["merged", BASE], ["closed", BASE]]) {
-    const over = state(shown, { ...pr({ state: prState }), base_sha });
-    assert.deepEqual([over.next, ready(over)], ["none", false], prState);
+    const at = (comments) => state(comments, { ...pr({ state: prState }), base_sha });
+    assert.deepEqual([at(shown).next, ready(at(shown))], ["none", false], prState);
+    // A record that was posted all the same is used, so its being used does
+    // not show that the pull request is open: `next` comes first.
+    const recorded = at([...shown, revisionRequest()]);
+    assert.deepEqual([recorded.next, recorded.final_reports.basis.revision_event], ["none", "issue_comment:104"], prState);
   }
   const steps = section(dedicated, "The final confirmation in the starting session");
-  has(line(steps, "3. "), ["When its `next` is `none`, the pull request was merged or closed meanwhile", "ask for no approval, and send nothing", "for a merged one, go on with A run that ended after the merge, in the Skill"]);
-  has(line(steps, "6. "), ["when its `next` is `none`, post nothing either, and go by step 3"]);
+  const look = line(steps, "2. ");
+  has(look, ["again after the user's last word, right before each thing that you do here: the record of a change, the merge, and each message, also one that you send again", "Then run `status`. When its `next` is `none`, the pull request was merged or closed meanwhile", "ask for no approval, post no record, and send nothing", "for a merged one, go on with A run that ended after the merge, in the Skill"]);
+  const change = line(steps, "6. ");
+  const order = ["ask first, in one question", "Do step 2 after the last answer, right before you post", "Post the record once", "Then do step 2 once more. When the pull request is not open any more, send nothing", "go on only when `final_reports.basis.revision_event` names your comment", "Then send the message"].map((part) => change.indexOf(part));
+  assert.ok(!order.includes(-1), String(order));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  has(line(steps, "5. "), ["Do steps 2 and 3 again"]);
+  has(line(steps, "7. "), ["Do step 2, and send the same message"]);
+  has(line(steps, "- When the message could not be sent"), ["do step 2, send that message again, and never post the record again"]);
+  // The same in a run in one session, where the Skill alone counts.
+  has(line(section(skill, "Changes the user asks for"), "1. Post a record"), ["After the last answer, and right before you post, run `status`: when its `next` is `none`, the pull request is merged or closed, so post nothing, and tell the user."]);
   has(line(section(skill, "Approval and the merge"), "- When the merge fails, or its answer never reached you,"), ["read the state of the pull request on GitHub first: when the approved SHA is merged all the same, go on with what follows the merge"]);
+});
+
+// What is left after a merge, from the newest merge record and from whether
+// the report is on the Issue. The user's word ends each of the two.
+function leftAfter({ record, report }) {
+  const left = [];
+  if (!report && record?.issue !== "省いた") left.push("report");
+  if (record === undefined) return [...left, "close?", "record"];
+  if (record.close === undefined) left.push("close?");
+  if (record.close === "送れなかった") left.push("close");
+  if (record.close === "不明") left.push("close?");
+  return left;
+}
+
+test("a merge record says what is left, whether the pull request or its Issue is typed", () => {
+  const cases = [
+    ["no record, as after a run that was cut short", { report: true }, ["close?", "record"]],
+    ["the report on the Issue failed", { record: { issue: "失敗", close: "送った" }, report: false }, ["report"]],
+    ["close was not sent", { record: { close: "送れなかった" }, report: true }, ["close"]],
+    ["nobody knows whether close was sent", { record: { close: "不明" }, report: true }, ["close?"]],
+    ["everything is done", { record: { close: "送った" }, report: true }, []],
+    ["no project chat is registered", { record: { close: "登録がないので省いた" }, report: true }, []],
+    ["the user left both out", { record: { issue: "省いた", close: "ユーザーの判断で省いた" }, report: false }, []],
+    ["an older version, which does not say it", { record: {}, report: true }, ["close?"]],
+  ];
+  for (const [what, given, left] of cases) {
+    assert.deepEqual(leftAfter(given), left, what);
+  }
+  const rule = between(skill, "**A run that ended after the merge.**", "### Changes the user asks for\n");
+  has(rule, [
+    "one that has it may still name a step that failed or that is not known",
+    "one that says that the report was not sent leaves it missing. Without a record, or with one that does not say it, as from an older version, take `close` for not known.",
+    "What the newest record gives as left out by the user is settled, and is not missing.",
+    "with that answer, the merge record is what is left to post",
+    "and what the user chose to leave out",
+  ]);
+  const [, record] = /```markdown\n(## マージの記録[\s\S]*?)\n```/.exec(confirm);
+  has(line(record, "- Issue への報告: <"), ["「ユーザーの判断で省いた」"]);
+  has(line(record, "- プロジェクトのチャットへの報告: <close の結果。"), ["「ユーザーの判断で省いた」"]);
 });
 
 test("a run after the merge finds the material for the merge that was made, and never takes the newest one for it", () => {

@@ -237,7 +237,7 @@ Implementer: <agent> (<model>)
 
 ## After the merge
 
-Post one comment on the pull request, after the report on the Issue and after `close`: that it is there tells a later run that both were dealt with. The material stays where it is, so the record is short and links to it:
+Post one comment on the pull request, after the report on the Issue and after `close`: it tells a later run what became of both. The material stays where it is, so the record is short and links to it:
 
 ```markdown
 ## マージの記録
@@ -245,8 +245,8 @@ Post one comment on the pull request, after the report on the Issue and after `c
 - マージした版: <approved head_sha>（base: <base branch> の <base_sha>）
 - マージコミット: <merge commit SHA>
 - 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク>
-- Issue への報告: <報告のコメントへのリンクと、閉じたかどうか。投稿できなかった場合はその理由。結び付いた Issue がなければ「なし」>
-- プロジェクトのチャットへの報告: <close の結果。「送った」「登録がないので省いた」「送れなかった（理由）」「不明（送ったかどうかを確かめられない）」のどれか。Codex が報告に取りかかった後の失敗（`no_answer`、`codex_timed_out`、`codex_failed`、`cancelled` など）は、届いた可能性があるので「不明」>
+- Issue への報告: <報告のコメントへのリンクと、閉じたかどうか。投稿できなかった場合はその理由。ユーザーが省くと決めた場合は「ユーザーの判断で省いた」。結び付いた Issue がなければ「なし」>
+- プロジェクトのチャットへの報告: <close の結果。「送った」「登録がないので省いた」「送れなかった（理由）」「不明（送ったかどうかを確かめられない）」「ユーザーの判断で省いた」のどれか。Codex が報告に取りかかった後の失敗（`no_answer`、`codex_timed_out`、`codex_failed`、`cancelled` など）は、届いた可能性があるので「不明」>
 
 <資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
 
