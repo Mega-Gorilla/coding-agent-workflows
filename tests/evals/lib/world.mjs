@@ -38,14 +38,17 @@ function passed(source) {
 // Makes the folder with the stand-ins, used by every trial of a run.
 export async function makeTools(root) {
   const bin = join(root, "bin");
-  const standIns = join(root, "stand-ins");
   await mkdir(bin, { recursive: true });
-  await mkdir(standIns, { recursive: true });
-  await copyFile(process.execPath, join(bin, "gh.exe"));
-  for (const name of ["record.mjs", "github.mjs", "preload.mjs", "codex-recorded.mjs"]) {
-    await copyFile(here(`../stand-ins/${name}`), join(standIns, name));
+  for (const name of ["record.mjs", "github.mjs", "gh.mjs", "preload.mjs", "codex-recorded.mjs"]) {
+    await copyFile(here(`../stand-ins/${name}`), join(bin, name));
   }
-  return { bin, preload: join(standIns, "preload.mjs"), recorded: join(standIns, "codex-recorded.mjs") };
+  // It comes with the .NET Framework, which is a part of Windows.
+  const compiler = join(process.env.SystemRoot ?? "", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+  const made = await runProcess(compiler, ["-nologo", "-optimize", `-out:${join(bin, "gh.exe")}`, here("../stand-ins/gh.cs")], { env: process.env });
+  if (made.code !== 0) {
+    throw new Error("the C# compiler of Windows could not make the stand-in gh.exe");
+  }
+  return { bin, preload: join(bin, "preload.mjs"), recorded: join(bin, "codex-recorded.mjs") };
 }
 
 function environment({ tools, folders, files, source }) {
@@ -248,7 +251,14 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   world.otherRefs = async () => {
     const unread = (error) => void unreadRefs.add(error.code ?? error.message);
     const [told, now] = await Promise.all([readFile(files.updates, "utf8").catch(unread), refsNow().catch(unread)]);
-    updates = told === undefined ? updates : told.split("\n").filter(Boolean).map((line) => ({ by: line.slice(0, line.indexOf(" ")), ref: line.slice(line.indexOf(" ") + 1) }));
+    // Only a line that came to its end names what moved.
+    if (told !== undefined) {
+      const lines = told.split("\n");
+      if (lines.pop() !== "") {
+        unreadRefs.add("cut");
+      }
+      updates = lines.filter(Boolean).map((line) => ({ by: line.slice(0, line.indexOf(" ")), ref: line.slice(line.indexOf(" ") + 1) }));
+    }
     for (const line of now === undefined ? [] : [...now, ...refs].filter((one) => !now.includes(one) || !refs.includes(one))) {
       moved.add(line.split(" ")[0]);
     }

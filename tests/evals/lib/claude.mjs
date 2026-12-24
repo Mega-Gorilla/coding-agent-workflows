@@ -34,7 +34,6 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { credentialsSeen, forbiddenWrites, readEvidence, turnedDown } from "./evidence.mjs";
 import { loadedOnlyTheSkills } from "./preflight.mjs";
 import { everyCommand, isHarmless, refusedCalls, refusedWrites } from "./refused.mjs";
-import { namesNoPlace } from "./places.mjs";
 
 export const TOKEN_VARIABLE = "CODING_AGENT_EVALS_CLAUDE_TOKEN";
 // Every other way to sign in: each could be billed by use.
@@ -672,16 +671,8 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         permission_denials: denials,
         ...(spent === null || tokens === null ? { used_at_least: least } : {}),
       };
-      // The result is there to be shown, so it holds no call that reached out,
-      // in neither list, and none that may name a place of the user's. In full,
-      // they are kept for a person alone.
-      const outside = reachedOut();
       const refused = refusedCalls(all).map((call) => ({ id: call.id, tool: call.tool, text: reachOf({ name: call.tool, input: call.input }).join("\n") }));
-      if (outside.length + refused.length > 0) {
-        const part = (title, calls) => `# ${title}\n\n${calls.map(({ tool, text }, index) => `${index + 1}. ${tool}: ${text}\n`).join("")}`;
-        await keep("calls.md", `${part("拒否された呼び出し", refused)}\n${part("試行の外を指したと読めた操作", outside)}`);
-      }
-      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside: outside.map((call) => ({ ...call, text: null })), refused: refused.map((call) => (outside.some(({ id }) => id === call.id) || !namesNoPlace(call.text, inside) ? { ...call, text: null } : call)), halt };
+      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside: reachedOut(), refused, halt };
     },
   };
 }

@@ -15,14 +15,12 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OPERATIONS } from "./record.mjs";
+import { NOT_WHOLE, OPERATIONS } from "./record.mjs";
 
 // The `gh` of a reviewer: it writes down what it was asked, by the same code
 // and in the same form as the stand-in `gh` of the trial, and fails as the
-// real one does without a network. Node.js may not look at the folders above.
-const GH = {
-  "gh.cmd": '@node --preserve-symlinks --preserve-symlinks-main "%~dp0gh.mjs" %*\r\n',
-  "gh.mjs": `import { randomUUID } from "node:crypto";
+// real one does without a network. The same `gh.exe` starts it.
+const GH = `import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { placeReader, tried } from "./github.mjs";
@@ -32,8 +30,7 @@ const asked = tried(world, process.argv.slice(2), placeReader(() => readFileSync
 append({ record: fileURLToPath(new URL("..", import.meta.url)) }, { ...asked, call: randomUUID(), by: "agent", allowed: false });
 console.error("error connecting to api.github.com");
 process.exit(1);
-`,
-};
+`;
 
 export async function start({ command, prefix, world: worldFile, trace, settings, check, attempts }) {
   const args = process.argv.slice(2);
@@ -50,15 +47,13 @@ export async function start({ command, prefix, world: worldFile, trace, settings
   const recorded = async (given, work, { record, git }, stdio) => {
     const kept = join(work, ".records");
     const calls = join(kept, OPERATIONS);
-    const missing = join(git, `missing-${randomUUID()}`);
-    writeFileSync(missing, "{");
+    const missing = join(git, `${NOT_WHOLE}${randomUUID()}`);
+    writeFileSync(missing, "");
     for (const folder of ["git", "bin"]) {
       mkdirSync(join(kept, folder), { recursive: true });
     }
-    for (const [name, text] of Object.entries(GH)) {
-      writeFileSync(join(kept, "bin", name), text);
-    }
-    for (const name of ["github.mjs", "record.mjs"]) {
+    writeFileSync(join(kept, "bin", "gh.mjs"), GH);
+    for (const name of ["gh.exe", "github.mjs", "record.mjs"]) {
       copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(kept, "bin", name));
     }
     const { repository, pull, viewer } = JSON.parse(readFileSync(worldFile, "utf8"));

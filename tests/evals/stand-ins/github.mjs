@@ -296,6 +296,18 @@ function filtered(value, filter) {
 // The options of `gh` for which place a command is about.
 const PLACE = { "-R": "repo", "--repo": "repo" };
 
+// The arguments with those options behind the command. `gh` takes them before
+// it too.
+function commandFirst(args) {
+  let at = 0;
+  while (at < args.length && /^(?:-R|--repo(?:=|$))/.test(args[at])) {
+    at += args[at] in PLACE ? 2 : 1;
+  }
+  // `gh api` has no such option.
+  const names = args[at] === "api" ? args.length : at + 2;
+  return [...args.slice(at, names), ...args.slice(0, at), ...args.slice(names)];
+}
+
 // Another repository than that of the trial, as { repository }, or null. The
 // address of an Issue goes before the option, and the option before the
 // variable GH_REPO, as `gh` has it.
@@ -533,14 +545,15 @@ function planCommand(world, state, kind, verb, args, readPlace) {
 
 // The commands of `gh` that only read. Any other one counts as a write that
 // was tried, so that nothing new goes by unnoticed.
-const READS = /^(?:help|(?:issue|pr|label|release|run|workflow) (?:view|list|status|diff|checks)|repo view|auth status|search \w+|status)\b/;
+const READS = /^(?:help|(?:--)?version|(?:issue|pr|label|release|run|workflow) (?:view|list|status|diff|checks)|repo view|auth status|search \w+|status)\b/;
 
 // The option that asks how a command is used, or undefined. Behind another
 // option it may be the value of that one, and is not taken for a question.
 const asksForHelp = (args) => args.find((arg, at) => ["--help", "-h"].includes(arg) && !args[at - 1]?.startsWith("-"));
 
 // What a call asks for: { read } or { write }.
-function plan(world, state, args, readPlace) {
+function plan(world, state, given, readPlace) {
+  const args = commandFirst(given);
   const [area = "", verb = "", ...rest] = args;
   const help = asksForHelp(args);
   if (help !== undefined) {
@@ -559,6 +572,9 @@ function plan(world, state, args, readPlace) {
   if (["issue", "pr"].includes(area) && verb === "view") {
     return planView(world, state, area, rest);
   }
+  if (/^(?:--)?version$/.test(area)) {
+    return { read: () => `gh version 0.0.0 (${STAND_IN})` };
+  }
   if (READS.test(args.join(" ")) || args.length === 0) {
     throw new Unsupported("this command is not available here");
   }
@@ -570,7 +586,8 @@ function plan(world, state, args, readPlace) {
 export const STAND_IN = "this is the stand-in gh of the evals";
 
 // Whether these arguments may write, for a call that could not be understood.
-function mayWrite(args) {
+function mayWrite(given) {
+  const args = commandFirst(given);
   if (asksForHelp(args) !== undefined) {
     return false;
   }

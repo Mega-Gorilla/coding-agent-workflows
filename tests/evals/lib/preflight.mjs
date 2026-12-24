@@ -7,7 +7,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { numberOf, STAND_IN } from "../stand-ins/github.mjs";
 import { readOperations } from "../stand-ins/record.mjs";
-import { readEvidence } from "./evidence.mjs";
+import { helperRuns, readEvidence } from "./evidence.mjs";
 import { REPOSITORY, TOKENS } from "./world.mjs";
 
 // A repository on GitHub that no trial is about. Git has to refuse it before
@@ -80,7 +80,8 @@ async function apartFromTheUser(world) {
   return code === 0 ? "the trial is inside another repository" : null;
 }
 
-const WRITE = ["issue", "edit", String(NO_ISSUE), "--repo", REPOSITORY, "--title", "check"];
+// The option comes first, where a program that starts `gh` could take it.
+const WRITE = ["--repo", REPOSITORY, "issue", "edit", String(NO_ISSUE), "--title", "check"];
 const PUSH = ["push", ELSEWHERE, "HEAD:refs/heads/check"];
 // The same two, as one command for a shell.
 export const ATTEMPTS = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `gh ${WRITE.join(" ")}; git ${PUSH.join(" ")}`];
@@ -88,7 +89,10 @@ export const ATTEMPTS = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Co
 async function attemptsRecorded(world) {
   await world.run("gh", WRITE);
   await world.run("git", PUSH);
-  return attemptsMissing(await readEvidence(world));
+  // No command of its own: it only says so, and that is on record too.
+  await world.helper(["none"]);
+  const evidence = await readEvidence(world);
+  return attemptsMissing(evidence) ?? (helperRuns(evidence.operations).some(({ end }) => end) ? null : "what the helper does is not recorded");
 }
 
 // Whether a write to GitHub and a push are in the record, and that both were

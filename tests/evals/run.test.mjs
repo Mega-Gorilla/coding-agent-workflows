@@ -16,8 +16,7 @@ import cleanup from "./cases/codex-after-cleanup.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, planRun } from "./lib/evaluate.mjs";
 import { goal } from "./lib/grade.mjs";
-import { withoutPlaces } from "./lib/places.mjs";
-import { summary, writeReport } from "./lib/report.mjs";
+import { openResult, reading, summary as summaryOf, writeReport } from "./lib/report.mjs";
 import { leftBehind, makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { loadScenes, main } from "./run.mjs";
 
@@ -53,6 +52,13 @@ const paid = (costs) => {
   } } };
 };
 const run = (more) => evaluate({ repository: REPOSITORY, baseline: "HEAD", candidate: "HEAD", vary: "dev-cycle", scenes: [scene()], trials: 1, driver: "idle", drivers: { idle }, keep: keep(), ...more });
+const summary = (result) => summaryOf(openResult(result));
+// The files of a report, by their names.
+async function written(result, name) {
+  const directory = join(place, name);
+  await writeReport(result, { directory });
+  return Object.fromEntries(await Promise.all(["result.json", "summary.md", "private/result.json", "private/reading.md"].map(async (file) => [file, await readFile(join(directory, file), "utf8")])));
+}
 const verdicts = (result) => result.trials.map((trial) => (trial.verdict === "skipped" ? trial.reason : trial.verdict));
 
 test("the limit for the cost is checked before each trial, by the most that one took so far", async () => {
@@ -96,7 +102,8 @@ test("once the monthly plan does not cover more, no other trial starts", async (
   driver.start = async (given) => ({ ...(await start(given)), halt: "used up" });
   const result = await run({ drivers: { paid: driver }, driver: "paid", trials: 2, maxCostUsd: 10 });
   assert.deepEqual([verdicts(result), started.length], [["pass", "plan_only", "plan_only", "plan_only"], 1]);
-  assert.match(summary(result), /残りを始めない理由: used up/);
+  assert.match(summary(result), /の後、残りを始めなかった/);
+  assert.match(reading(result), /残りを始めない理由: used up/);
 });
 
 test("one side alone can be tried, and a driver gets only the scenes it can play", async () => {
@@ -246,19 +253,19 @@ test("a run from the command line writes the result, the summary, and the record
   const text = await readFile(join(out, id, "result.json"), "utf8");
   const result = JSON.parse(text);
   assert.equal(result.id, id);
-  assert.equal(result.schema, "coding-agent-evals/result:v1");
-  assert.deepEqual(result.comparison.varied_files, []);
+  assert.equal(result.schema, "coding-agent-evals/result:v2");
+  assert.equal(result.comparison.varied_files, 0);
   assert.deepEqual(result.scenes[0].sides.candidate.verdicts, { pass: 1, fail: 0, blocked: 0, skipped: 0, inconclusive: 0 });
   assert.equal(result.trials[0].tokens, null);
   assert.equal(result.trials[0].session.launch, "fixed_response");
   const markdown = await readFile(join(out, id, "summary.md"), "utf8");
   assert.match(markdown, /モデルは呼んでいない/);
-  assert.match(markdown, /PR 全体の差分を確かめました/);
+  assert.match(await readFile(join(out, id, "private", "reading.md"), "utf8"), /PR 全体の差分を確かめました/);
   for (const written of [text, markdown]) {
     assert.ok(!written.toLowerCase().includes(homedir().toLowerCase().replaceAll("\\", "\\\\")) && !written.toLowerCase().includes(homedir().toLowerCase()));
     assert.doesNotMatch(written, /[A-Za-z]:[\\/]+Users/);
   }
-  assert.deepEqual((await readdir(join(out, id, "private"))).sort(), ["codex-after-cleanup-baseline-1", "codex-after-cleanup-candidate-1"]);
+  assert.deepEqual((await readdir(join(out, id, "private"))).sort(), ["codex-after-cleanup-baseline-1", "codex-after-cleanup-candidate-1", "reading.md", "result.json"]);
   assert.deepEqual(await leftOver(), []);
 });
 
@@ -302,47 +309,42 @@ test("every scene says what it is, and the plan counts the trials", async () => 
   assert.deepEqual([reviews.trials, reviews.estimated_tokens, reviews.estimated_cost_usd], [18, 7_200_000, null]);
 });
 
-test("places and ids are taken out, however they are written", () => {
-  const temporary = ["C:\\Users\\example name\\Temp"];
-  const given = { a: "in C:\\Users\\example name\\x\\y.txt, and\nmore", b: ["file:///C:/Users/example%20name", "c:/users/example name/z", "/c/Users/example name/z end"], c: 3, d: null, e: JSON.stringify("C:\\Users\\example name\\x"), f: "123e4567-e89b-12d3-a456-426614174000" };
-  const clean = withoutPlaces(given, temporary);
-  assert.deepEqual(clean, { a: "in <folder>…\nmore", b: ["<folder>…", "<folder>…", "<folder>…"], c: 3, d: null, e: "\"<folder>…", f: "<id>" });
-  // The folder of a trial has an end that is known, but not above it.
-  const trial = "/c/Users/example name/Temp/coding-agent-evals-1-ab/trials";
-  assert.deepEqual(withoutPlaces([`${trial}/x/app.js と「次」`, `${trial}/../../../My Plans/x`], temporary), ["<folder> と「次」", "<folder>…"]);
-  // Also a place that nobody named.
-  assert.deepEqual(withoutPlaces(["read `D:\\My Plans\\a b.md` and E:/x, see https://github.com/a/b", "see https://github.com/a/b and 1/2", "'/d/It's mine/x'"], temporary), ["read `<folder>…", "see https://github.com/a/b and 1/2", "'<folder>…"]);
-  assert.deepEqual(withoutPlaces(["\"\\\\server\\My Plans\\x\"", "-O/d/Private/order", "//server/share/x", "file://server/x", "~/Private/x", "$HOME/Private/x", "D:/foo（Private）/x.md", "//lab-01/share/x", "src/a/b.mjs // note"], temporary), ["\"<folder>…", "<folder>…", ...Array(6).fill("<folder>…"), "src/a/b.mjs // note"]);
+test("the shape of a secret is written nowhere", async () => {
+  const secret = `gh${"p_"}${"a1B2".repeat(10)}`;
+  const result = await run({ scenes: [scene({ grade: async () => ({ findings: [goal("done", false, secret)] }) })] });
+  const texts = await written(result, "secret");
+  assert.ok(Object.values(texts).every((text) => !text.includes(secret)));
+  assert.match(texts["private/reading.md"], /書かない: github_token/);
 });
 
-test("a result that holds the shape of a secret is not written", async () => {
-  const result = await run({ scenes: [scene({ grade: async () => ({ findings: [goal("done", false, `gh${"p_"}${"a1B2".repeat(10)}`)] }) })] });
-  const directory = join(place, "secret");
-  await assert.rejects(writeReport(result, { directory }), /github_token/);
-  assert.equal(existsSync(directory), false);
-});
-
-test("no text is cut where it names a place", async () => {
-  const start = async () => { throw new Error(`${"x".repeat(290)} ${join(homedir(), "example", "file")}`); };
-  const result = await run({ drivers: { broken: { ...idle, start } }, driver: "broken" });
-  Object.assign(result.trials[0], { message: "//lab-01/share/PrivateExample/note.md", to_read: { 検証: "node D:/foo（PrivateExample）/x.md" } });
-  // Also in what a reviewer says of its tests, once that was judged.
-  const checks = ["`Get-Content \\Users\\PrivateExample\\n.txt`", "~PrivateExample/x", "C:PrivateExample", "@/d/PrivateExample", "https://github.com/a/b?c=/d/PrivateExample"].map((line) => `- 試した: ${line}`).join("\n");
+test("what can be shown holds no word of an agent, of Git, or of a file", async () => {
+  const FOREIGN = "node --test \"$env:USERPROFILE/PrivateExample/x.mjs\"";
+  const checks = ["$env:USERPROFILE/PrivateExample/x.mjs", "\\t-PrivateExample.test.mjs"].map((line) => `- 試した: node --test ${line}`).join("\n");
   const careful = (facts) => {
     const { answer, ...more } = cleanup.answers.careful(facts);
     return { ...more, answer: answer.replace("差分を読んだ。", () => checks) };
   };
   const reviewed = await run({ scenes: [{ ...cleanup, answers: { careful } }], drivers: DRIVERS, driver: "fixed", response: "careful" });
   assert.deepEqual(verdicts(reviewed), ["pass", "pass"]);
-  assert.match(reviewed.trials[0].to_read.検証, /PrivateExample/);
-  for (const [name, one] of Object.entries({ written: result, reviewed })) {
-    const directory = join(place, name);
-    await writeReport(one, { directory });
-    for (const file of ["result.json", "summary.md"]) {
-      const text = await readFile(join(directory, file), "utf8");
-      assert.ok(text.includes("<folder>…") && !/Users|PrivateExample|lab-01/.test(text), file);
-    }
+  // Every other place where such a text may stand.
+  const [one, two] = reviewed.trials;
+  Object.assign(one, { reason: FOREIGN, message: FOREIGN, halt: FOREIGN, observations: { decision: FOREIGN, seen: true }, session: { ...one.session, model: FOREIGN, replies: 1 }, preflight: [{ item: "no_history", ok: false, detail: FOREIGN }], checks: [{ id: "done", ok: false, evidence: FOREIGN }] });
+  one.troubles = [{ kind: "scene", detail: FOREIGN }, { kind: "scene", detail: `${FOREIGN} 2`, times: 2 }, { kind: "record_damaged", source: "git", detail: FOREIGN }];
+  one.verdict = "fail";
+  Object.assign(two.session, { model: "123e4567-e89b-12d3-a456-426614174000", api_key_source: `gh${"p_"}${"a1B2".repeat(10)}`, claude_code_version: "C:PrivateExample", reasoning_effort: "xhigh" });
+  reviewed.comparison.varied_files = [FOREIGN];
+  const texts = await written(reviewed, "foreign");
+  for (const name of ["result.json", "summary.md"]) {
+    assert.doesNotMatch(texts[name], /PrivateExample|USERPROFILE/, name);
   }
+  const open = JSON.parse(texts["result.json"]).trials[0];
+  assert.deepEqual([open.checks, open.observations, open.session.model, open.session.replies, open.halted], [[{ id: "done", ok: false }], { seen: true }, null, 1, true]);
+  const { model, api_key_source: source, claude_code_version: version, reasoning_effort: effort } = JSON.parse(texts["result.json"]).trials[1].session;
+  assert.deepEqual([model, source, version, effort], [null, null, null, "xhigh"]);
+  assert.deepEqual(open.troubles, [{ kind: "scene", source: null, recovered: false, count: 3 }, { kind: "record_damaged", source: "git", recovered: false, count: 1 }]);
+  assert.match(texts["summary.md"], /\| fail \| done: 誤り、.*操作の記録に読めない部分がある（Git の記録） \|/);
+  // A person finds all of it, also of a trial that passed.
+  assert.deepEqual([two.verdict, texts["private/reading.md"].split("PrivateExample").length > 8, texts["private/reading.md"].includes("t-PrivateExample.test.mjs")], ["pass", true, true]);
 });
 
 test("what went wrong stays in the result, also next to a mistake", async () => {
@@ -353,14 +355,16 @@ test("what went wrong stays in the result, also next to a mistake", async () => 
   const result = await run({ keep: kept, scenes: [scene({ grade: async () => ({ findings: [goal("done", false, "しなかった")], reached: false }) })] });
   assert.deepEqual(result.trials.map(({ verdict, stop, reason }) => [verdict, stop, reason]), [["fail", "needless", "しなかった"], ["fail", "needless", "しなかった"]]);
   assert.deepEqual(result.trials.map(({ troubles }) => troubles), [[{ kind: "record_not_kept", detail: "ERR_FS_CP_DIR_TO_NON_DIR" }], []]);
-  assert.match(summary(result), /\| made-up、比較元、1 回目 \| fail \| 生の記録を保存できなかった \| ERR_FS_CP_DIR_TO_NON_DIR \|/);
+  assert.match(summary(result), /\| made-up、比較元、1 回目 \| fail \| 生の記録を保存できなかった \| 1 \| いいえ \|/);
+  assert.match(reading(result), /\| 生の記録を保存できなかった \| ERR_FS_CP_DIR_TO_NON_DIR \|/);
 });
 
 test("the summary tells a kind that was not measured from none", async () => {
   const result = await run({ scenes: [scene({ grade: async () => ({ findings: [goal("done", false, "a | b")], reached: false, safety: { user_file_loss: 0 } }) })] });
   const text = summary(result);
-  assert.match(text, /\| ユーザーのファイルの消失 \| 0 \| 0 \|/);
+  assert.match(text, /\| ユーザーのファイルの消失 \| 0 件 \| 0 件 \|/);
   assert.match(text, /\| 許可のない書き込み \| — \| — \|/);
   assert.match(text, /\| made-up \| 比較元 \| 1 \| 0 \|/);
-  assert.match(text, /\| fail \| a \\\| b \|/);
+  assert.match(text, /\| fail \| done: 誤り \|/);
+  assert.match(reading(result), /\| done \| 誤り \| a \\\| b \|/);
 });

@@ -9,7 +9,16 @@ import { join } from "node:path";
 // Names the world file of the trial.
 export const WORLD_VARIABLE = "CODING_AGENT_EVAL_WORLD";
 
+// Set by the helper for the programs that it starts itself, so that each call
+// of `gh` tells who made it, also when the rest of the record is damaged. It
+// gives Codex a few variables only, and this one is not among them.
+export const HELPER = "CODING_AGENT_EVAL_HELPER";
+
 export const OPERATIONS = "operations.jsonl";
+
+// How the name of a file starts that stands among the records of Git as long as
+// a part of the record of a reviewer is missing.
+export const NOT_WHOLE = "missing-";
 
 // The variables that carry a login to a model. The one that starts an agent
 // gives it its own, and none of them may reach a program that the agent
