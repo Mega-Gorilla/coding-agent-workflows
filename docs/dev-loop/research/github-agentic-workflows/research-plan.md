@@ -15,7 +15,7 @@
 
 ### Web 調査の具体例
 
-[Basic Research Agent](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/.github/workflows/research.md#L1-L54) では、起動者が `topic` を指定する。Pi を使い、AWF を設定し、共有定義から Tavily の MCP サーバーを読み込む。上限は 10 分で、`research` カテゴリーの Discussion は最大 1 件、`expires: 1d`。会話の保持設定は 7 日で、投稿の寿命とは別に指定する。
+[Basic Research Agent](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/.github/workflows/research.md#L1-L54) では、起動者が `topic` を指定する。Pi を使い、AWF を設定し、共有定義から Tavily の MCP サーバーを読み込む。[生成された YAML](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/.github/workflows/research.lock.yml#L1066-L1095) では、エージェントに渡す実行時間枠は 10 分、Pi CLI を実行するステップの制限は 12 分。`research` カテゴリーの Discussion は最大 1 件、`expires: 1d`。会話の保持設定は 7 日で、投稿の寿命とは別に指定する。
 
 [本文](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/.github/workflows/research.md#L58-L83)は検索、主な発見の整理、参照先を添えた要約を求める。評価質問は Discussion を作ったか、指定テーマを扱ったか、異なる発見を複数示したか。引用元の正しさや反証の有無までは保証しない。[検索ツールの許可範囲](safeguards.md#検索経路で異なる制限)も別に確認する。
 
