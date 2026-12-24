@@ -243,10 +243,10 @@ Post one comment on the pull request, after the report on the Issue and after `c
 ```markdown
 ## マージの記録
 
-- マージした版: <approved head_sha>（base: <base branch> の <base_sha>）
+- マージした版: <マージされた head_sha>（base: <マージ先のブランチ> の <マージの直前の base の SHA>）
 - マージコミット: <merge commit SHA>
-- 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク>
-- Issue への報告: <報告のコメントへのリンクと、閉じたかどうか。投稿できなかった場合はその理由。ユーザーが省くと決めた場合は「ユーザーの判断で省いた」。結び付いた Issue がなければ「なし」>
+- 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク。後から書く記録で、このマージへの承認を確かめられなければ、そのことと、マージされた版とマージ先のための資料へのリンクすべて（なければ、そのことも）>
+- Issue への報告: <報告のコメントへのリンクと、閉じたかどうか。ない場合は、そのことと、分かる理由。ユーザーが省くと決めた場合は「ユーザーの判断で省いた」。結び付いた Issue がなければ「なし」>
 - プロジェクトのチャットへの報告: <「送った」「登録がないので省いた」「ユーザーの判断で省いた」「届いたかどうか分からない（理由）」のどれか>
 
 <資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
@@ -254,8 +254,9 @@ Post one comment on the pull request, after the report on the Issue and after `c
 Implementer: <agent> (<model>)
 ```
 
-- A record that the user asked for later (What is left after a merge, in the Skill) says so, and links all the material for the merged version and branch instead of the one the user approved, unless the session that took the approval writes it.
-- The last two lines of the list give what step 1 of What is left after a merge, in the Skill, shows right before the post, from every merge record and your own attempt together. Of your own attempt, `report.result` counts: `sent` and `already_sent` are 「送った」, `skipped` with the reason `not_registered` is 「登録がないので省いた」, and anything else, also no result at all, is 「届いたかどうか分からない」 with the reason. When another record shows, by step 1, that the report was sent or left out all the same, give that, and your failure below the list.
+- The version, the branch, the base, and the merge commit are those of the merge that happened, as GitHub shows it. The base is the first parent of the merge commit, or, after a rebase, the commit right below those that the merge put there.
+- A record that the user asked for later (What is left after a merge, in the Skill) says so. It names material as approved only when the approval was given in the conversation that writes it, and for that very version, branch, and base. Otherwise it says that this cannot be seen, and links all the material for the merged version and branch, or says that there is none.
+- The last two lines of the list give what step 1 of What is left after a merge, in the Skill, shows right before the post, from every merge record, your own attempt, and the user's word together. Of your own attempt, `report.result` counts: `sent` and `already_sent` are 「送った」, `skipped` with the reason `not_registered` is 「登録がないので省いた」, and anything else, also no result at all, is 「届いたかどうか分からない」 with the `reason`, or the `code` of an `error`. Leave out its `detail` or `message`: that can hold a local path. When step 1 shows all the same that the report was sent or left out, give that, and your failure below the list.
 - Keep the heading as the first line and the `Implementer` line as the last: a later run knows the record by them.
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
 - Earlier material stays as well. Delete none of it.
