@@ -72,6 +72,10 @@ flowchart TD
 
 実機、実モデル、模擬環境の結果を区別する。採用方式、設置先、費用、保証の変更はユーザー判断とする。この計画への同意だけではプログラムの導入、実サーバーの変更や実 PR のマージを行わない。
 
+## 設計の参考資料
+
+[GitHub Agentic Workflows の実装調査](research/github-agentic-workflows/README.md)では、調査から計画への移り方、外部検索の扱い、会話の再開、権限と投稿の分離を図でたどる。[Dev Loop に取り入れる候補と試験例](research/github-agentic-workflows/application.md)は次の計画を検討するための資料。
+
 ## 分離前の検証資産
 
 [#84](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/84) の担当交代、[#89](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89) の承認失効、[#96 の停止記録](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81#issuecomment-7989346418) の通常操作での誤判定を比較例として残す。#90 は #89 ブランチ上の実装であるため、単独で取り込まない。現行 CAW の [#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69)、[#104](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/104)、[#105](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/105) と開発順を分ける。
