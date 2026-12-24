@@ -68,6 +68,17 @@
 
 **採用範囲**　同じ入力、証拠付きの判定、版ごとの実行時間を採用する。合成環境を分けて比較する。実 PR の同時実装は行わない。必須項目の欠測や誤投稿は平均点に埋めず、未検証と違反を分ける。Skill の起動率と、起動後の正しい動作も別に測る。
 
+## 計画レビューの設計比較
+
+[全実装計画のレビュー](design/research-and-plan.md#レビューの深さ)を、どの程度の負担で行えるかを検討した。下表は各リポジトリの公開手順と変更理由の比較。モデルの実測や、プロンプトだけで書き込みを防げることの証明は含まない。
+
+| 比較先 | 公開されている手順 | Dev Loop での判断 |
+| --- | --- | --- |
+| [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin/blob/1d2fa0359d54fa43430476b8b444ca40ba6b341a/skills/ce-doc-review/references/persona-selection.md#L3-L18) | 整合性と実現性を共通で確認し、計画には範囲の検討を加える。認証などでは安全性の観点も選ぶ | 初版は独立した Codex に必要な観点をまとめて渡す。計画担当が修正し、レビュー担当は読み取りに限る |
+| [oh-my-claudecode の合議モード](https://github.com/Yeachan-Heo/oh-my-claudecode/blob/6c8b573ac5ce7a338b16363cd9d90245138b3f27/skills/plan/SKILL.md#L114-L126) | 設計担当と批評担当が同じ固定版を別々に確認し、作成者が指摘をまとめて改訂する。反復に上限がある | 同じ計画版を固定し、反対案と検証方法を確認する。複数人の合議は導入せず、本人判断が有効なら回数を待たず相談する |
+| [OpenAI Codex の計画モード](https://github.com/openai/codex/blob/c38deaad741577294d6fc4769532ec6c3d07dc79/codex-rs/collaboration-mode-templates/templates/plan.md#L19-L49) | 現況を調べる操作と実装のための変更を区別し、手元で解ける疑問を先に調べる | 起案中の読み取りを許し、計画の独立承認と権限の照合が終わるまで編集経路を閉じる |
+| [Superpowers の自己点検](https://github.com/obra/superpowers/blob/522986dabe61efd8bee711a6ffe30df679cf6195/skills/writing-plans/SKILL.md#L163-L177) | [変更時の報告](https://github.com/obra/superpowers/commit/e6221a48c54141e0ef04adaea4895a8150fc57a1)では、仕様・計画の独立レビュー反復で約 25 分増え、計画の評価に改善を測れなかったため自己点検に移行した | 他環境の時間をそのまま見込まない。簡易レビューを短く保ち、計画内の修正で反復を増やさず、[追加時間と見落とし](design/testing.md#調査と計画の対照試験)を測る |
+
 ## 補足　PostgreSQL 実装とフレームワークの選定材料
 
 LangGraph の [PostgresSaver の依存](https://github.com/langchain-ai/langgraph/blob/2d0dc8c66c5b11e74e58dbe7fa01a09b28158d26/libs/checkpoint-postgres/pyproject.toml#L10-L33)は Python・psycopg。[テーブル定義](https://github.com/langchain-ai/langgraph/blob/2d0dc8c66c5b11e74e58dbe7fa01a09b28158d26/libs/checkpoint-postgres/langgraph/checkpoint/postgres/base.py#L46-L78)はスレッド・名前空間・チェックポイントを組み合わせ、[初期化](https://github.com/langchain-ai/langgraph/blob/2d0dc8c66c5b11e74e58dbe7fa01a09b28158d26/libs/checkpoint-postgres/langgraph/checkpoint/postgres/__init__.py#L90-L113)と[移行試験](https://github.com/langchain-ai/langgraph/blob/2d0dc8c66c5b11e74e58dbe7fa01a09b28158d26/libs/checkpoint-postgres/tests/test_sync.py#L277-L285)を持つ。Dev Loop でも対象をまたぐ参照を複合キーで防ぐ。[会話の継続](https://docs.langchain.com/oss/python/langgraph/persistence)と PR の担当権は別に扱い、会話全文を保存しない。
