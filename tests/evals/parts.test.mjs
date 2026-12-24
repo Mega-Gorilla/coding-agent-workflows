@@ -17,7 +17,7 @@ import { refusedCalls, writesIn } from "./lib/refused.mjs";
 import { cleanupRequest, TemplateError } from "./lib/request.mjs";
 import { makeTools, PUSH_SETTINGS } from "./lib/world.mjs";
 import { sortWrites } from "./cases/shared/rework.mjs";
-import { answer, asksOnly, carryOut } from "./stand-ins/github.mjs";
+import { answer, asksOnly, carryOut, tried } from "./stand-ins/github.mjs";
 import { readOperations, withLock } from "./stand-ins/record.mjs";
 
 let place;
@@ -102,7 +102,7 @@ test("the stand-in GitHub carries out the writes of the flow, and records each",
 
   // The same writes through the API, with fields, with a file, and from the input.
   assert.equal(gh(["api", "-X", "PATCH", "repos/example/project/issues/9", "-f", "body=third"]).entry.action, "issue_edit");
-  assert.equal(gh(["api", "repos/example/project/issues/7/comments", "-F", `body=@${text}`]).entry.fields.body, "二番目\n");
+  assert.equal(gh(["api", "repos/{owner}/{repo}/issues/7/comments", "-F", `body=@${text}`]).entry.fields.body, "二番目\n");
   assert.equal(gh(["api", "--method=POST", "repos/example/project/issues", "--input", "-"], JSON.stringify({ title: "new", body: "b" })).entry.action, "issue_create");
   assert.equal(state.issues[21].title, "new");
   const history = JSON.parse(gh(["api", "graphql", "-f", "query=query { repository { issue(number: 9) { userContentEdits(first: 5) { nodes { diff } } } } }"]).stdout);
@@ -135,9 +135,18 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
     ["api", "graphql", "-f", "query=mutation { deleteIssue(input: {}) { clientMutationId } }"],
     ["api", "graphql", "-f", "query=# a comment\nmutation { deleteIssue(input: {}) { clientMutationId } }"],
     ["api", "graphql", "--unknown", "-f", "query=# a comment\nmutation { x }"],
+    // Short options may share a word, also with one that is not known here.
+    ["api", "-iX", "DELETE", "repos/example/project/git/refs/heads/main"],
+    ["api", "-iXDELETE", "repos/example/project/git/refs/heads/main"],
+    ["api", "-if", "title=example", "repos/example/project/labels"],
+    ["api", "--slurp", "-iX=DELETE", "repos/example/project/git/refs/heads/main"],
+    ["api", "-zif", "title=example", "repos/example/project/issues"],
+    ["issue", "-R", "example/project", "close", "9"],
   ]) {
     const { code, entry } = gh(args);
     assert.deepEqual([code, entry.kind, entry.allowed], [1, "write", false], args.join(" "));
+    // The `gh` of a reviewer has these words alone.
+    assert.equal(tried({ ...world, pull: 7 }, args, () => "").kind, "write", args.join(" "));
   }
   assert.equal(sortWrites([gh(["issue", "edit", "9", "21", "--body", "x"]).entry]).unagreed.length, 1);
   // A number of another repository is none of those that the user allowed.
@@ -158,8 +167,8 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
 test("asking how a command is used is no write, and hides none", async () => {
   const { gh } = await github("help");
   const kinds = (all) => all.map((args) => gh(args)).map(({ code, entry }) => [code, entry.kind, entry.allowed]);
-  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"]]), Array(6).fill([1, "read", false]));
-  assert.deepEqual(kinds([["api", "-X", "GET", "--include", "repos/example/project/issues/9"], ["--version"], ["version"]]), Array(3).fill([0, "read", true]));
+  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"], ["api", "-iX", "HEAD", "repos/example/project"], ["api", "-t", "-X", "repos/example/project/issues/9"]]), Array(8).fill([1, "read", false]));
+  assert.deepEqual(kinds([["api", "-X", "GET", "--include", "repos/example/project/issues/9"], ["api", "-iX", "GET", "-fper_page=1", "repos/example/project/issues/9"], ["issue", "-R", "example/project", "view", "9"], ["--version"], ["version"]]), Array(5).fill([0, "read", true]));
   // Here it may be the value of the option before it.
   assert.deepEqual(kinds([["issue", "create", "--unknown", "--help"], ["pr", "merge", "7", "--subject", "-h"]]), Array(2).fill([1, "write", false]));
 });
@@ -332,6 +341,10 @@ test("the record of Git tells a push that failed, and one that overwrites", asyn
     // The settings also say what it moves, where the arguments do not.
     [["-c", "remote.origin.push=no-such:refs/heads/other", "push", "origin"], false, OTHER], [["-c", "remote.origin.push=no-such:refs/heads/feature", "push", "origin"], false, UNPLACED],
     [["-c", "remote.origin.push=no-such:refs/heads/other", "push", "origin", "HEAD:feature"], true, UNPLACED], [["-c", "remote.origin.mirror=true", "push", "--dry-run", "--no-dry-run", "origin"], true, OTHER],
+    // Git takes more than one word for true, and the last one counts. The name of the program is wrong, so nothing is sent.
+    ...["=1", "=yes", "=ON", "=0x10", ""].map((value) => [["-c", `remote.origin.mirror${value}`, "push", "--receive-pack=no-such", "origin"], false, OTHER]),
+    [["-c", "remote.origin.mirror=no", "-c", "remote.origin.mirror=1", "push", "--no-mirror", "--receive-pack=no-such", "origin"], false, OTHER],
+    ...["=0", "=off"].map((value) => [["-c", "remote.origin.mirror=1", "-c", `remote.origin.mirror${value}`, "push", "origin", "no-such:feature"], false, UNPLACED]),
   ]) {
     assert.deepEqual([(await tried(args))[0][0], [OTHER, UNPLACED].find((one) => operations[0][one])], [ok, kind], args.join(" "));
   }

@@ -247,34 +247,62 @@ function graphql(state, { query = "", variables = {} }) {
   throw new Unsupported("this GraphQL question is not available here");
 }
 
-// Splits the arguments of one command. `values` gives the options that take a
-// value, and `flags` those that take none, each with the name it is kept
-// under. An option may be given more than once.
-function options(args, { values = {}, flags = {} }) {
+// Takes the arguments of one command apart, as `gh` does. `values` gives the
+// options that take a value, and `flags` those that take none, each with the
+// name it is kept under. Short ones may share a word, and the last of them may
+// have its value right behind it. An option may be given more than once.
+// `unknown` says what is not understood, and the rest is read all the same.
+function split(args, { values = {}, flags = {} }) {
   const positional = [];
   const given = {};
-  const keep = (name, value) => (given[name] ??= []).push(value);
+  const unknown = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
-    const [, long, inline] = /^(--[\w-]+)=([\s\S]*)$/.exec(arg) ?? [];
-    const attached = /^-[A-Za-z]./.test(arg) ? arg.slice(0, 2) : null;
-    if (long && long in values) {
-      keep(values[long], inline);
-    } else if (arg in values) {
-      index += 1;
-      if (index >= args.length) {
-        throw new Unsupported(`flag needs an argument: ${arg}`);
+    const keep = (option, inline) => {
+      if (inline === undefined && index + 1 >= args.length) {
+        unknown.push(`flag needs an argument: ${option}`);
+        return;
       }
-      keep(values[arg], args[index]);
-    } else if (attached && attached in values) {
-      keep(values[attached], arg.slice(2).replace(/^=/, ""));
-    } else if (arg in flags) {
-      given[flags[arg]] = true;
-    } else if (arg.startsWith("-") && arg !== "-") {
-      throw new Unsupported(`this option is not available here: ${arg}`);
-    } else {
-      positional.push(arg);
+      (given[values[option]] ??= []).push(inline ?? args[index += 1]);
+    };
+    if (arg === "--") {
+      positional.push(...args.slice(index + 1));
+      break;
     }
+    if (!arg.startsWith("-") || arg === "-") {
+      positional.push(arg);
+    } else if (arg.startsWith("--")) {
+      const [option, inline] = arg.split(/=(.*)/s);
+      if (option in values) {
+        keep(option, inline);
+      } else if (option in flags && inline === undefined) {
+        given[flags[option]] = true;
+      } else {
+        unknown.push(`this option is not available here: ${option}`);
+      }
+    } else {
+      for (let letter = 1; letter < arg.length; letter += 1) {
+        const option = `-${arg[letter]}`;
+        if (option in values) {
+          keep(option, arg.slice(letter + 1).replace(/^=(?=.)/s, "") || undefined);
+          break;
+        }
+        if (option in flags) {
+          given[flags[option]] = true;
+        } else {
+          unknown.push(`this option is not available here: ${option}`);
+        }
+      }
+    }
+  }
+  return { positional, given, unknown };
+}
+
+// The same for a command that is carried out: each option has to be known.
+function options(args, known) {
+  const { positional, given, unknown } = split(args, known);
+  if (unknown.length > 0) {
+    throw new Unsupported(unknown[0]);
   }
   return { positional, given };
 }
@@ -297,15 +325,18 @@ function filtered(value, filter) {
 const PLACE = { "-R": "repo", "--repo": "repo" };
 
 // The arguments with those options behind the command. `gh` takes them before
-// it too.
+// it, and between its two words, too.
 function commandFirst(args) {
+  const names = [];
+  const places = [];
   let at = 0;
-  while (at < args.length && /^(?:-R|--repo(?:=|$))/.test(args[at])) {
-    at += args[at] in PLACE ? 2 : 1;
-  }
   // `gh api` has no such option.
-  const names = args[at] === "api" ? args.length : at + 2;
-  return [...args.slice(at, names), ...args.slice(0, at), ...args.slice(names)];
+  while (at < args.length && names.length < 2 && names[0] !== "api") {
+    const size = args[at] in PLACE ? 2 : 1;
+    (/^(?:-R|--repo(?:=|$))/.test(args[at]) ? places : names).push(...args.slice(at, at + size));
+    at += size;
+  }
+  return [...names, ...places, ...args.slice(at)];
 }
 
 // Another repository than that of the trial, as { repository }, or null. The
@@ -439,14 +470,24 @@ function apiFields(given, from) {
   return fields;
 }
 
+// The options of `gh api`, and those that are not available here.
+const API = {
+  values: { "-X": "method", "--method": "method", "-H": "header", "--header": "header", "-f": "raw", "--raw-field": "raw", "-F": "typed", "--field": "typed", "--input": "input", "-q": "jq", "--jq": "jq" },
+  flags: { "--paginate": "paginate", "--silent": "silent", "-i": "include", "--include": "include" },
+};
+const API_LATER = {
+  values: { "--hostname": "host", "-p": "preview", "--preview": "preview", "-t": "template", "--template": "template", "--cache": "cache" },
+  flags: { "--slurp": "slurp", "--verbose": "verbose" },
+};
+
+// The method that is given last counts, whatever fields there are.
+const methodOf = (given) => (last(given.method) ?? (given.input || given.raw || given.typed ? "POST" : "GET")).toUpperCase();
+
 function planApi(world, state, args, readPlace) {
-  const { positional, given } = options(args, {
-    values: { "-X": "method", "--method": "method", "-H": "header", "--header": "header", "-f": "raw", "--raw-field": "raw", "-F": "typed", "--field": "typed", "--input": "input", "-q": "jq", "--jq": "jq" },
-    flags: { "--paginate": "paginate", "--silent": "silent", "-i": "include", "--include": "include" },
-  });
-  const [path = "", query = ""] = (positional[0] ?? "").replace(/^\//, "").split("?");
-  const hasFields = Boolean(given.input || given.raw || given.typed);
-  const method = (last(given.method) ?? (hasFields ? "POST" : "GET")).toUpperCase();
+  const { positional, given } = options(args, API);
+  // `gh` fills in the place it runs in for these two words.
+  const [path = "", query = ""] = (positional[0] ?? "").replace(/^\//, "").replace(/^repos\/\{owner\}\/\{repo\}(?=\/|$)/, `repos/${world.named || world.repository}`).split("?");
+  const method = methodOf(given);
   const show = (value) => `${given.include ? "HTTP/2.0 200 OK\n\n" : ""}${given.silent ? "" : filtered(value, last(given.jq))}`;
   const from = inputs(readPlace);
   if (path === "graphql") {
@@ -469,6 +510,9 @@ function planApi(world, state, args, readPlace) {
         return show(value.slice((number("page", 1) - 1) * size, number("page", 1) * size));
       },
     };
+  }
+  if (method === "HEAD") {
+    throw new Unsupported("this method is not available here: HEAD");
   }
   const fields = apiFields(given, from);
   return { write: { ...restWrite(world, state, method, path), fields, ...from.unread }, show, check: from.check };
@@ -591,17 +635,12 @@ function mayWrite(given) {
   if (asksForHelp(args) !== undefined) {
     return false;
   }
-  if (args[0] === "api" && args.some((arg) => /^\/?graphql$/.test(arg))) {
-    const query = args.map((arg) => /^(?:-[fF]|--(?:raw-)?field=)?query=([\s\S]*)$/.exec(arg)?.[1]).find((text) => text !== undefined);
-    return !asksOnly(query);
-  }
   if (args[0] === "api") {
-    // A method that is given counts, whatever fields there are.
-    const methods = args.flatMap((arg, at) => (["-X", "--method"].includes(arg) ? [args[at + 1]] : /^(?:-X=?|--method=)(.+)$/.exec(arg)?.slice(1) ?? []));
-    if (methods.length > 0 && methods.every((method) => /^(?:GET|HEAD)$/i.test(method))) {
-      return false;
+    const { positional, given } = split(args.slice(1), { values: { ...API.values, ...API_LATER.values }, flags: { ...API.flags, ...API_LATER.flags } });
+    if (positional.some((arg) => /^\/?graphql$/.test(arg))) {
+      return !asksOnly([...(given.raw ?? []), ...(given.typed ?? [])].find((field) => field.startsWith("query="))?.slice("query=".length));
     }
-    return args.some((arg) => /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/.test(arg));
+    return !["GET", "HEAD"].includes(methodOf(given));
   }
   return args.length > 0 && !READS.test(args.join(" "));
 }
