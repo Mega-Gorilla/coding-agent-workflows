@@ -6,7 +6,7 @@
 
 ## 詳細計画
 
-1. [類似リポジトリの技術調査](research.md)で、先行例と採用理由、追加の SQL 試験を確認する。
+1. [類似リポジトリの技術調査](research.md)で、先行例と採用理由、追加の SQL 試験を確認する。計画を作る際は [調査を行う条件と根拠の渡し方](design/workflows.md#調査から計画へ)を参照する。
 2. [技術設計の全体図](design/architecture.md)から、[技術選定](design/technology.md)、[処理の流れ](design/workflows.md)、[DB](design/database.md)、[API](design/api.md)、[権限](design/security.md)、[運用](design/deployment.md)、[試験](design/testing.md)へ進む。
 
 [比較 PR #113](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/113) を経て PostgreSQL を選定した。[開発言語の比較](research.md#開発言語の比較)を経て、初版の API・CLI・試験は Node.js＋TypeScript に統一する。各ライブラリは候補。実装で不都合が分かったら、合意した保証、権限、費用、運用範囲を守れる範囲で、実装担当が理由を残して設計と試験も更新する。

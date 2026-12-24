@@ -17,10 +17,12 @@
 
 ## 1. GitHub Agentic Workflows　投稿直前の確認
 
-[Go 側の依存](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/go.mod#L1-L30)と [コンパイラ](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/pkg/workflow/compiler.go#L76-L104)は Markdown の宣言から Actions のワークフローを作る。[実行時の JavaScript](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/actions/setup/js/package.json#L1-L22)と[書き込み権限の指定](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/pkg/workflow/safeoutputs/safe_outputs_handler_registry_pull_requests.go#L309-L330)を別に持つ。
+[#115 の詳細調査](research/github-agentic-workflows/README.md)と同じ `aa35f81` を参照する。Dev Loop では[調査から計画への引き継ぎ](design/workflows.md#調査から計画へ)、[検索経路の制限](design/security.md#調査時の境界)、[既存の試験に加える対照](design/testing.md#調査と計画の対照試験)に反映する。
 
-- [任意の鮮度検査](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/actions/setup/js/pr_review_buffer.cjs#L431-L449)では、[対象の版・既存レビュー・投稿者を照合](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/actions/setup/js/pr_review_snapshot.cjs#L114-L167)する。[模擬試験](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/actions/setup/js/pr_review_snapshot.test.cjs#L138-L178)には 502 後に再確認して 2 度目の投稿を試す例や、照会が成功しない間に書き込まない例がある。
-- 別機能の[作業キュー](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/pkg/workqueue/branch.go#L314-L366)は Git 上の台帳を再読し、同じ要求 ID の結果を探す。[応答喪失と競合の試験](https://github.com/github/gh-aw/blob/3eb5ac418faba5edccf4bc1a06092365a20e5a55/pkg/workqueue/branch_test.go#L83-L130)は、Dev Loop の受付 ID と再照会の対照に使える。
+[Go 側の依存](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/go.mod#L1-L30)と [コンパイラ](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/pkg/workflow/compiler.go#L76-L104)は Markdown の宣言から Actions のワークフローを作る。[実行時の JavaScript](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/actions/setup/js/package.json#L1-L22)と[書き込み権限の指定](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/pkg/workflow/safeoutputs/safe_outputs_handler_registry_pull_requests.go#L309-L330)を別に持つ。
+
+- [任意の鮮度検査](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/actions/setup/js/pr_review_buffer.cjs#L431-L449)では、[対象の版・既存レビュー・投稿者を照合](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/actions/setup/js/pr_review_snapshot.cjs#L114-L167)する。[模擬試験](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/actions/setup/js/pr_review_snapshot.test.cjs#L138-L178)には 502 後に再確認して 2 度目の投稿を試す例や、照会が成功しない間に書き込まない例がある。
+- 別機能の[作業キュー](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/pkg/workqueue/branch.go#L314-L366)は Git 上の台帳を再読し、同じ要求 ID の結果を探す。[応答喪失と競合の試験](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/pkg/workqueue/branch_test.go#L83-L130)は、Dev Loop の受付 ID と再照会の対照に使える。
 - **採用範囲**　モデルの出力を直接公開せず、権限と対象版を投稿直前に確認する。Git の条件付き更新と GitHub のコメント作成は保証が異なる。送信の成否不明時に自動で POST を繰り返す動作は採用しない。
 
 ## 2. GitHub Squad　審査をどの実行に結び付けるか
