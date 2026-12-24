@@ -13,7 +13,7 @@ import { delimiter, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { addComment, untraced } from "../stand-ins/github.mjs";
-import { EVENT, GITHUB_STATE, OPERATIONS, WORLD_VARIABLE, readState, writeState } from "../stand-ins/record.mjs";
+import { CALLS, EVENT, GITHUB_STATE, OPERATIONS, WORLD_VARIABLE, readState, writeState } from "../stand-ins/record.mjs";
 import { removeFolder } from "./scratch.mjs";
 
 export const REPOSITORY = "example/project";
@@ -344,11 +344,12 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   // Clears the record, and says what happens during the trial: what came
   // before was the runner, setting the scene.
   world.begin = async ({ events = [], refuse = [] } = {}) => {
-    if (!(await removeFolder(folders.trace))) {
+    if (!(await removeFolder(folders.trace)) || !(await removeFolder(join(folders.record, CALLS)))) {
       throw new Error("what was recorded before the trial could not be removed");
     }
     await mkdir(folders.trace, { recursive: true });
     await writeFile(join(folders.record, OPERATIONS), "");
+    writeState(description, { ...readState(description), kept: [] });
     // The check of the environment looked too.
     await fromHere();
     await describe({ events, refuse });
@@ -425,6 +426,7 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
       issues: { [ISSUE]: { number: ISSUE, node_id: `I_${ISSUE}`, author: VIEWER, state: "open", title: "値を 2 つにする", body: issueBody, created_at: start, updated_at: start } },
       comments: [],
       edits: [],
+      kept: [],
       push: { [VIEWER]: true },
     }),
   );

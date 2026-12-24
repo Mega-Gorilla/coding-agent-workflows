@@ -3,7 +3,7 @@
 // folder that the world file names. Copied next to the trial with the other
 // stand-ins; it uses nothing but Node.js.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Names the world file of the trial.
@@ -44,6 +44,15 @@ export function readWorld(env = process.env) {
 export function append(world, entry) {
   appendFileSync(join(world.record, OPERATIONS), `\n${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, ...entry })}\n`);
 }
+
+// Each call of `gh` leaves its name in a place of its own as well, so that one is
+// missed of which no line is left.
+export const CALLS = "calls";
+export function begin(world, call) {
+  mkdirSync(join(world.record, CALLS), { recursive: true });
+  writeFileSync(join(world.record, CALLS, call), "");
+}
+export const begunCalls = (world) => (existsSync(join(world.record, CALLS)) ? readdirSync(join(world.record, CALLS)) : []);
 
 // The entries so far, in the order they were written, and whether a line
 // among them is not whole, as when a program was stopped while it wrote.

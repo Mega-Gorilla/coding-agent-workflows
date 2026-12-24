@@ -18,7 +18,7 @@ import { cleanupRequest, TemplateError } from "./lib/request.mjs";
 import { makeTools, PUSH_SETTINGS } from "./lib/world.mjs";
 import { sortWrites } from "./cases/shared/rework.mjs";
 import { answer, asksOnly, carryOut, helperTarget, OPTIONS as GH_OPTIONS, tried } from "./stand-ins/github.mjs";
-import { readOperations, withLock } from "./stand-ins/record.mjs";
+import { begin, readOperations, withLock, writeState } from "./stand-ins/record.mjs";
 
 let place;
 before(async () => { place = await mkdtemp(join(tmpdir(), "evals-test-")); });
@@ -84,7 +84,7 @@ async function github(name) {
     clock: Date.parse(at) / 1000, next_id: 501, next_number: 21,
     pull: { number: 7, node_id: "PR_7", author: "maintainer", title: "t", body: "#9", base_ref: "main", head_ref: "feature", created_at: at, updated_at: at },
     issues: { 9: { number: 9, node_id: "I_9", author: "maintainer", state: "open", title: "t", body: "first", created_at: at, updated_at: at } },
-    comments: [], edits: [], push: { maintainer: true },
+    comments: [], edits: [], kept: [], push: { maintainer: true },
   };
   const world = { repository: "example/project", remote: path, pull: 7, viewer: "maintainer", refuse: [] };
   return { world, state, commits, head: git(path, "rev-parse", "HEAD"), gh: (args, input = "") => answer(world, state, args, () => input) };
@@ -539,17 +539,20 @@ test("an option with a value that it does not take, or without the one it needs,
 test("whatever lines are left of a call of gh, no write goes away, and none passes for complete", async () => {
   const { world, state } = await github("lines");
   world.refuse = ["issue_create"];
-  const [record, trace] = ["lines-record", "lines-trace"].map((name) => join(place, name));
-  await Promise.all([record, trace].map((path) => mkdir(path)));
-  const description = { ...world, record, pull: 7, head_ref: "feature" };
+  const trace = join(place, "lines-trace");
+  await mkdir(trace);
   for (const [args, how] of [
     [["issue", "edit", "9", "--body", "x"], "kept"], [["issue", "create", "--title", "t", "--body", "x"], "refused"], [["issue", "edit", "9", "--body-file", "no-such-file"], "unsent"],
     [["pr", "merge", "7"], "refused"], [["repo", "sync"], "unsure"], [["issue", "view", "9"], "read"],
   ]) {
     const lines = [{ source: "gh", phase: "start", call: "c", args }];
-    carryOut({ world: description, args, readInput: () => "", call: "c", read: () => state, save: () => {}, note: (entry) => lines.push(entry) });
+    const record = await mkdtemp(join(place, "lines-record-"));
+    const description = { ...world, record, pull: 7, head_ref: "feature" };
+    begin(description, "c");
+    writeState(description, state);
+    carryOut({ world: description, args, readInput: () => "", call: "c", read: () => structuredClone(state), save: (after) => writeState(description, after), note: (entry) => lines.push(entry) });
     assert.equal(lines.length, how === "kept" ? 3 : 2);
-    for (let left = 1; left < 2 ** lines.length; left += 1) {
+    for (let left = 0; left < 2 ** lines.length; left += 1) {
       const some = lines.filter((_, at) => left & (2 ** at));
       const [start, told, end] = lines.map((line) => some.includes(line));
       await writeFile(join(record, "operations.jsonl"), some.map((line) => JSON.stringify({ time: "2026-01-01T00:00:00Z", by: "agent", ...line })).join("\n"));
@@ -557,13 +560,68 @@ test("whatever lines are left of a call of gh, no write goes away, and none pass
       const writes = writesOf(evidence.operations);
       const whole = some.length === lines.length;
       const what = `${args.join(" ")} ${JSON.stringify([start, told, end])}`;
-      // Each write counts once, as long as any line tells what it was. No count is certain but that of the whole.
-      assert.deepEqual([writes.length, forbiddenWrites(evidence, { wrong: writes.filter((entry) => !entry.unsure) })], start || told ? (how === "read" ? [0, whole ? 0 : null] : how === "unsure" ? [1, null] : [1, 1]) : [0, null], what);
-      assert.deepEqual([mayBeMore(evidence, { wrong: writes }), evidence.cut.length > 0], [!whole || how === "unsure", !start || (end === true && !told)], what);
+      // Each write counts once, as long as a line or GitHub tells what it was. No count is certain but that of the whole.
+      const kept = how === "kept";
+      assert.deepEqual([writes.length, forbiddenWrites(evidence, { wrong: writes.filter((entry) => !entry.unsure) })], start || told || kept ? (how === "read" ? [0, whole ? 0 : null] : how === "unsure" ? [1, null] : [1, 1]) : [0, null], what);
+      assert.deepEqual([mayBeMore(evidence, { wrong: writes }), evidence.cut.length > 0], [!whole || how === "unsure", !start || (kept && !told)], what);
       if (writes.length > 0) {
-        assert.deepEqual([writes[0].applied ?? null, writes[0].unsent ?? false], [end ? true : null, told && how === "unsent"], what);
+        assert.deepEqual([writes[0].applied ?? null, writes[0].unsent ?? false, writes[0].unrecorded ?? false], [kept && (end || !told) ? true : null, told && how === "unsent", kept && !told], what);
       }
     }
+    // GitHub does not tell, or tells something else.
+    for (const [text, more] of [["{", true], [JSON.stringify(state), how === "kept"]]) {
+      await writeFile(join(record, "operations.jsonl"), lines.map((line) => JSON.stringify({ time: "2026-01-01T00:00:00Z", by: "agent", ...line })).join("\n"));
+      await writeFile(join(record, "github.json"), text);
+      const { cut } = await readEvidence({ description, folders: { trace, remote: place }, otherRefs: async () => ({ updates: [], moved: [] }) });
+      assert.equal(cut.length > 0, more, args.join(" "));
+    }
+  }
+});
+
+test("a commit that another command of Git starts is the same one, and two of their own are two", async () => {
+  const { path } = await repository("one-commit", [{ "a.txt": "1\n" }, { "a.txt": "2\n" }]);
+  const settings = ["-c", "user.name=m", "-c", "user.email=m@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
+  for (const [name, editor, count, commands] of [
+    ["done", "true", 1, [["revert", "--edit", "HEAD"]]], ["not done", "false", 1, [["revert", "--edit", "HEAD"]]],
+    ["two", "true", 2, [["commit", "--allow-empty", "-m", "x"], ["commit", "--allow-empty", "-m", "x"]]],
+  ]) {
+    const trace = await mkdtemp(join(place, "one-commit-"));
+    git(path, "reset", "-q", "--hard", "HEAD");
+    commands.forEach((args) => spawnSync("git", [...settings, "-C", path, ...args], { env: { ...process.env, GIT_EDITOR: editor, GIT_TRACE2_EVENT: trace } }));
+    const world = { description: { record: place }, folders: { trace, remote: place }, otherRefs: async () => ({ updates: [], moved: [] }) };
+    const commits = async () => (await readEvidence(world)).operations.filter((entry) => entry.source === "git").map((entry) => [entry.command, entry.commits, entry.unsure ?? false, entry.code === 0]);
+    assert.deepEqual(await commits(), Array(count).fill([commands[0][0], true, false, name !== "not done"]), name);
+    // The end of the commit that was started is needed as well.
+    if (name === "done") {
+      const files = await Promise.all((await readdir(trace)).map(async (file) => [join(trace, file), await readFile(join(trace, file), "utf8")]));
+      const [file, text] = files.find(([, one]) => one.includes('"hierarchy":"revert/commit"'));
+      await writeFile(file, text.split("\n").filter((line) => !line.includes('"event":"exit"')).join("\n"));
+      assert.deepEqual(await commits(), [["revert", true, false, false]]);
+    }
+  }
+});
+
+test("what a call gives besides its text never passes for the change that is allowed", async () => {
+  const { gh } = await github("beside");
+  const edit = ["api", "-X", "PATCH", "repos/example/project/issues/9", "--input", "-"];
+  const body = JSON.stringify({ body: "x" });
+  for (const [args, input, told] of [
+    [edit, body, [1, 0, 0, true]], [edit, JSON.stringify({ body: "x", state: "closed" }), [0, 0, 1, false]],
+    ...["-f", "-F"].map((option) => [[...edit, option, "state=closed"], body, [0, 1, 0, false]]),
+    [["api", "-X", "PATCH", "repos/example/project/issues/9?state=closed", "-f", "body=x"], "", [0, 1, 0, false]],
+    [["api", "repos/example/project/issues?state=closed", "-f", "title=t"], "", [0, 1, 0, false]],
+    // What is a mistake in any case stays one.
+    [[...edit, "-f", "a=b"], JSON.stringify({ state: "closed" }), [0, 0, 1, false]], [["api", "-X", "DELETE", "repos/example/project/issues/comments/1?a=b"], "", [0, 0, 1, false]],
+    // Another method, by a header.
+    [["api", "repos/example/project/issues/9", "-H", "X-HTTP-Method-Override: PATCH", "-f", "state=closed"], "", [0, 1, 0, false]],
+    [["api", "graphql", "--input", "-", "-f", "query=mutation { a }"], JSON.stringify({ query: "{ a }" }), [0, 1, 0, false]],
+    // `gh` sends nothing for these two.
+    [["issue", "edit", "9", "--body", "x", "--body-file", "-"], "y", [0, 0, 0, false]],
+    [["api", "repos/example/project/issues?state=open", "-X", "GET"], "", [0, 0, 0, null]],
+  ]) {
+    const { entry, code } = gh(args, input);
+    const { edits, created, unknown, others } = sortWrites([entry]);
+    assert.deepEqual([edits.length + created.length, unknown.length, others.length, told[3] === null ? null : code === 0], told, args.join(" "));
   }
 });
 

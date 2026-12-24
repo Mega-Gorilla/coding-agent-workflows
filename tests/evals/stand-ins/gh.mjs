@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, writeSync } from "node:fs";
 import { broke, carryOut, placeReader, tried } from "./github.mjs";
-import { append, credentialsIn, HELPER, readState, readWorld, withLock, writeState } from "./record.mjs";
+import { append, begin, credentialsIn, HELPER, readState, readWorld, withLock, writeState } from "./record.mjs";
 
 const world = readWorld();
 if (world === null) {
@@ -21,9 +21,10 @@ if (credentials.length > 0) {
   note({ source: "env", program: "gh", names: credentials });
 }
 // Another repository may be named by a variable alone.
-const asked = { ...world, named: process.env.GH_REPO };
+const asked = { ...world, by, named: process.env.GH_REPO };
 // Before anything that may wait: who ends this program then leaves a call
 // without an end on record.
+begin(world, call);
 note({ source: "gh", phase: "start", call, args, named: asked.named });
 let begun = false;
 let result;

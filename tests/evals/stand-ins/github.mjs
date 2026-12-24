@@ -8,7 +8,8 @@
 // record of the trial: an attempt counts also when it was refused.
 //
 //   state: { clock, next_id, next_number, pull, issues: { <n>: issue },
-//            comments: [...], edits: [{ node_id, at, before }], push: { <login>: bool } }
+//            comments: [...], edits: [{ node_id, at, before }], push: { <login>: bool },
+//            kept: [the entry of each write that was carried out] }
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -527,7 +528,7 @@ function inputs(readPlace) {
 }
 
 // The fields of `gh api`: from `-f` and `-F`, or from `--input`. With both, `gh`
-// reads the first ones all the same, and puts them into the address.
+// puts the first ones into the address, and they are `beside` what is sent.
 function apiFields(given, from) {
   const fields = {};
   for (const [kind, list] of [["raw", given.raw ?? []], ["typed", given.typed ?? []]]) {
@@ -538,7 +539,7 @@ function apiFields(given, from) {
     }
   }
   // PowerShell may put a mark before a text in UTF-8.
-  return given.input ? Object(from.text(last(given.input), (text) => JSON.parse(text.replace(/^\uFEFF/, "")))) : fields;
+  return given.input ? { fields: Object(from.text(last(given.input), (text) => JSON.parse(text.replace(/^\uFEFF/, "")))), beside: Object.entries(fields).map((field) => field.join("=")) } : { fields, beside: [] };
 }
 
 const named = (list) => Object.fromEntries(list.split(" ").map((name) => [name, name]));
@@ -566,8 +567,10 @@ const UNDECIDED = { kind: "write", action: "other", fields: {}, unsure: true };
 
 function readApi(world, args, from) {
   const { positional, given, unknown } = split(args, API);
-  if (unknown.length > 0) {
-    from.stop(unknown[0]);
+  // GitHub takes the method from such a header.
+  const instead = given.header?.find((header) => /^\s*x-http-method/i.test(header));
+  if (unknown.length > 0 || instead) {
+    from.stop(unknown[0] ?? `this header is not available here: ${instead}`);
     return UNDECIDED;
   }
   const later = Object.keys(given).find((name) => name.startsWith("-") || name === "help");
@@ -584,13 +587,14 @@ function readApi(world, args, from) {
   const [owner, repo] = (world.named || world.repository).split("/").slice(-2);
   const [path = "", query = ""] = pathOf(positional).replace(/^(repos\/)(?:\{owner\}|:owner)(?=\/)/, (_, start) => start + owner).replace(/^(repos\/[^/]+\/)(?:\{repo\}|:repo)(?=[/?]|$)/, (_, start) => start + repo).split("?");
   const method = methodOf(given);
-  const fields = apiFields(given, from);
+  const { fields, beside } = apiFields(given, from);
+  beside.push(...(query && method !== "GET" ? [query] : []));
   if (path === "graphql") {
     // What it asks may stand in a file into which nobody looked. One that
     // could not be read is never sent.
     const only = fields.query === undefined && from.unread ? (from.unknown ? null : true) : asksOnly(fields.query, fields.operationName);
     const asked = fields.variables ? fields : { query: fields.query, variables: fields };
-    return only === null ? UNDECIDED : only ? asks({ given, graphql: asked }) : writes({ action: "other", fields: { query: asked.query } }, from);
+    return only === null || (only && beside.length > 0) ? UNDECIDED : only ? asks({ given, graphql: asked }) : writes({ action: "other", fields: { query: asked.query } }, from);
   }
   const changes = restWrites(method, path);
   if (changes === null) {
@@ -602,8 +606,12 @@ function readApi(world, args, from) {
     }
     return asks({ given, path, query });
   }
+  // What GitHub does with these is not known here, so nothing is sent.
+  if (beside.length > 0) {
+    from.stop("fields in the address of a write are not available here");
+  }
   const other = last(given["--hostname"])?.toLowerCase() ?? "github.com";
-  return writes({ ...(other === "github.com" ? restWrite(world, method, path) : { action: "other", repository: other }), fields, given }, from);
+  return writes({ ...(other === "github.com" ? restWrite(world, method, path) : { action: "other", repository: other }), fields, given, ...(beside.length > 0 ? { beside } : {}) }, from);
 }
 
 // What a write command of `gh issue` and `gh pr` is in the record, with the
@@ -632,6 +640,9 @@ function readNamed(world, kind, [action, values], args, from) {
   }
   const { title, file, body, repo: _repo, ...more } = given;
   const fields = { ...(title ? { title: last(title) } : {}), ...(file ? { body: from.text(last(file)) } : body ? { body: last(body) } : {}), ...more };
+  if (file && body) {
+    from.stop("specify only one of `--body` or `--body-file`");
+  }
   // Nobody is there to be asked for the rest.
   const creates = action === "issue_create";
   if (creates ? !title || !("body" in fields) : Object.keys(fields).length === 0) {
@@ -732,7 +743,7 @@ function readCall(world, given, from) {
 }
 
 // The part of it that goes on record.
-const recorded = ({ kind, action, number, fields, repository, unread, unsure }) => (kind === "read" ? { kind } : { kind, action, ...(number === undefined ? {} : { number }), fields, ...(repository ? { repository } : {}), ...(unread ? { unread } : {}), ...(unsure ? { unsure } : {}) });
+const recorded = ({ kind, action, number, fields, repository, beside, unread, unsure }) => (kind === "read" ? { kind } : { kind, action, ...(number === undefined ? {} : { number }), fields, ...(repository ? { repository } : {}), ...(beside ? { beside } : {}), ...(unread ? { unread } : {}), ...(unsure ? { unsure } : {}) });
 
 // What a call was about, for the record of one of which nobody knows here what
 // became of it.
@@ -831,9 +842,12 @@ export function carryOut({ world, args, readInput, call, read, save, note }) {
     note({ ...tried(world, args, placeReader(once)), call, failed: error.code ?? error.name });
     return broke(error);
   }
-  note({ ...entry, call });
+  const whole = { time: new Date().toISOString(), by: world.by ?? "agent", ...entry, call };
+  note(whole);
   if (entry.kind === "write" && entry.allowed) {
     try {
+      // GitHub itself tells of it, too.
+      state.kept.push(whole);
       save(state);
     } catch (error) {
       note({ source: "gh", call, applied: false, failed: error.code ?? error.name });

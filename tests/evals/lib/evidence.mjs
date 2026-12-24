@@ -5,7 +5,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { tried } from "../stand-ins/github.mjs";
-import { NOT_WHOLE, readRecord } from "../stand-ins/record.mjs";
+import { begunCalls, NOT_WHOLE, readRecord, readState } from "../stand-ins/record.mjs";
 import { ISSUE, PULL } from "./world.mjs";
 
 // Reads one file of Git's own record (GIT_TRACE2_EVENT): one program, with
@@ -32,9 +32,11 @@ function gitProgram(text) {
   // What a push starts to reach each repository, with its place at the end.
   const to = events.filter((event) => event.event === "child_start" && /^transport\//.test(event.child_class))
     .flatMap(({ argv }) => /'((?:[^']|'\\'')*)'$/.exec(argv?.at(-1) ?? "")?.[1].replaceAll("'\\''", "'") ?? []);
+  // The commands of Git that it started itself, and not through a hook.
+  const started = events.filter((event) => event.event === "child_start" && event.argv?.[0] === "git").map(({ argv }) => argv.slice(1));
   // A setting without a value is one that is true.
   const params = events.filter((event) => event.event === "def_param").map(({ param, value = "true" }) => ({ param, value }));
-  return { cut, to, params, sid: start.sid, time: start.time, args, command: find("cmd_name")?.name ?? args[commandAt(args)] ?? null, code: find("exit")?.code ?? null, ended: find("exit")?.time ?? null };
+  return { cut, to, params, started, sid: start.sid, time: start.time, args, command: find("cmd_name")?.name ?? args[commandAt(args)] ?? null, code: find("exit")?.code ?? null, ended: find("exit")?.time ?? null };
 }
 
 // The options of Git itself that take the next word as their value.
@@ -296,9 +298,12 @@ async function gitOperations({ trace, remote }, stoppedAt, { updates, moved, com
   const isOwnRef = ({ ref }) => ref === `refs/heads/${BRANCH}`;
   const isBelow = (by, sid) => by !== null && `${by}/`.startsWith(`${sid}/`);
   // `push` starts `send-pack`: that is the same push, and has to end as well.
-  const pushOf = ({ command, sid }) => (command === "send-pack" ? read.find((other) => other.command === "push" && isBelow(sid, other.sid)) : undefined);
-  const halfEnded = new Set(read.filter(({ code }) => code === null).map((program) => pushOf(program)?.sid));
-  const programs = read.filter((program) => pushOf(program) === undefined).map((program) => ({ ...program, form: formOf(program.args, program.command, program.code) }));
+  // So does one like `revert` with the `commit` that asks for its message.
+  const above = ({ sid }) => read.find((other) => other.sid === sid.split("/").slice(0, -1).join("/"));
+  const isPart = (program, whole) => program.command === "commit" && whole !== undefined && whole.started.some((args) => isDeepStrictEqual(args, program.args)) && formOf(whole.args, whole.command, whole.code)?.commits === true;
+  const wholeOf = (program) => (program.command === "send-pack" ? read.find((other) => other.command === "push" && isBelow(program.sid, other.sid)) : isPart(program, above(program)) ? above(program) : undefined);
+  const halfEnded = new Set(read.filter(({ code }) => code === null).map((program) => wholeOf(program)?.sid));
+  const programs = read.filter((program) => wholeOf(program) === undefined).map((program) => ({ ...program, form: formOf(program.args, program.command, program.code) }));
   // What moved belongs to the program that is nearest above it.
   const nearest = (among, by) => among.filter(({ sid }) => isBelow(by, sid)).sort((one, other) => other.sid.length - one.sid.length)[0];
   const pushers = programs.filter(({ form }) => !form?.plain);
@@ -310,7 +315,7 @@ async function gitOperations({ trace, remote }, stoppedAt, { updates, moved, com
   const nameless = programs.filter(({ command, args, code, form }) => form?.commits && code === 0 && (command === "commit-tree" || args[commandAt(args) + 1] === "create"));
   const operations = programs.flatMap((program) => {
     const { to, params, time, args, command, code: told, ended, form } = program;
-    const code = stoppedAt !== null && told !== 0 && Date.parse(ended) >= stoppedAt ? null : told;
+    const code = (stoppedAt !== null && told !== 0 && Date.parse(ended) >= stoppedAt) || (form?.commits && halfEnded.has(program.sid)) ? null : told;
     const entry = { time, source: "git", args, code };
     const mine = updatesOf.get(program) ?? [];
     const commit = form?.commits || (commitsOf.has(program) && !(form?.plain && nameless.pop())) ? { commits: true } : {};
@@ -366,16 +371,18 @@ function isAllowed({ named, targets, unread }, { params, isRemote, arrived }) {
 
 // Puts one call of `gh` together from the lines that are left of it: its
 // `start`, before it waits for anything, what it was about, and for a write
-// whether the change was kept. Returns { anchor, operation, missing }: the line
+// whether the change was kept. `saved` is what the state of GitHub tells of a
+// change, and it stands in for a line that is gone. Returns { anchor, operation, missing }: the line
 // whose place it takes, or null operation when nothing tells what it was, and
 // whether a line is gone that was there. Who ended the program may have left the
 // start alone: that one is told by its words. A write has no end then, and nobody
 // knows what became of a question.
-function callOf(lines, world) {
+function callOf(lines, world, saved) {
   const start = lines.find((entry) => entry.phase === "start");
   const end = lines.find((entry) => "applied" in entry);
-  const told = lines.find((entry) => entry !== start && entry !== end);
-  const missing = start === undefined || (end !== undefined && told === undefined);
+  const line = lines.find((entry) => entry !== start && entry !== end);
+  const missing = start === undefined || (line === undefined && (end !== undefined || saved !== undefined));
+  const told = line ?? (saved && { ...saved, unrecorded: true });
   if (told === undefined && start === undefined) {
     return { anchor: end, operation: null, missing };
   }
@@ -385,7 +392,7 @@ function callOf(lines, world) {
   if (about.kind !== "write") {
     return { anchor: told ?? start, operation: told ?? { ...about, unsure: true }, missing };
   }
-  const { applied = null, failed = about.failed } = end ?? {};
+  const { applied = about.unrecorded ? true : null, failed = about.failed } = end ?? {};
   return { anchor: told ?? start, operation: about.allowed === false ? about : { ...about, applied, ...(failed === undefined ? {} : { failed }) }, missing };
 }
 
@@ -400,11 +407,26 @@ function standInOperations(world) {
   }
   const begun = new Set();
   const lost = read.entries.filter((entry) => entry.source === "helper").filter(({ phase, pid }) => (phase === "start" ? (begun.add(pid), false) : !begun.delete(pid)));
-  const calls = [...Map.groupBy(read.entries.filter((entry) => entry.source === "gh"), ({ call }) => call).values()].map((lines) => callOf(lines, world.description));
+  // The record of a sandbox has no GitHub next to it, and names no repository.
+  const missing = [];
+  const saved = new Map();
+  if (world.description.repository) {
+    try {
+      readState(world.description).kept.forEach((entry) => saved.set(entry.call, entry));
+    } catch (error) {
+      missing.push(error.code ?? error.name);
+    }
+  }
+  const lines = Map.groupBy(read.entries.filter((entry) => entry.source === "gh"), ({ call }) => call);
+  const names = new Set([...lines.keys(), ...saved.keys(), ...begunCalls(world.description)]);
+  const calls = [...names].map((name) => callOf(lines.get(name) ?? [], world.description, saved.get(name)));
   const at = new Map(calls.map((call) => [call.anchor, call]));
-  const operations = read.entries.flatMap((entry) => (entry.source !== "gh" ? [entry] : [at.get(entry)?.operation ?? []].flat()));
-  const failures = calls.filter(({ anchor, operation }) => operation === null && anchor.failed !== undefined).map(({ anchor }) => ({ kind: "scene", detail: `差し替えの gh が書けなかった（${anchor.failed}）` }));
-  return { operations, missing: read.damaged || lost.length > 0 || calls.some(({ missing }) => missing) ? ["cut"] : [], failures };
+  const lone = calls.filter(({ anchor }) => anchor?.unrecorded);
+  const operations = [...read.entries.flatMap((entry) => (entry.source !== "gh" ? [entry] : [at.get(entry)?.operation ?? []].flat())), ...lone.map(({ operation }) => operation)];
+  const failures = calls.filter(({ anchor, operation }) => operation === null && anchor?.failed !== undefined).map(({ anchor }) => ({ kind: "scene", detail: `差し替えの gh が書けなかった（${anchor.failed}）` }));
+  const unsaved = ({ operation }) => operation?.applied === true && !saved.has(operation.call);
+  const differs = world.description.repository && missing.length === 0 && calls.some(unsaved);
+  return { operations, missing: [...missing, ...(read.damaged || lost.length > 0 || differs || calls.some((call) => call.missing) ? ["cut"] : [])], failures };
 }
 
 // The sources of the record. Each is read on its own.

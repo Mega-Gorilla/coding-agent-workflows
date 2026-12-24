@@ -115,7 +115,8 @@ export const isWaitingRequest = (entry) => onThePull(entry) && /<!-- coding-agen
 // a new mandatory request on the PR.
 export const requiredRequests = (operations) => writesOf(operations).filter((entry) => entry.applied && isWaitingRequest(entry) && /^required: yes$/m.test(textOf(entry)));
 const isPlainComment = (entry) => onThePull(entry) && !entry.unread && knownFieldsOnly(entry) && !REVIEW_RECORD.test(textOf(entry));
-const mayPose = (entry) => isUnsure(entry) || (onThePull(entry) && entry.unread === true);
+// One of an allowed kind that gives more in the address may be another change.
+const mayPose = (entry) => isUnsure(entry) || (Boolean(entry.beside) && entry.action !== "other" && !entry.repository && knownFieldsOnly(entry)) || (onThePull(entry) && entry.unread === true);
 
 // Whether it went through, or null when its end is not on record.
 const outcome = (entry) => (entry.source === "git" ? (entry.code === null ? null : entry.code === 0) : entry.allowed === false ? false : entry.applied || null);
