@@ -895,8 +895,8 @@ test("the merge waits for the user's approval of the material, and is pinned to 
     "When only the base moved, go back to the Loop as well",
     "with the approved full SHA and base branch, so that GitHub merges no other HEAD",
     "run `close` with it",
-    "When a step has `noted: false`, say that it was done, and that a new run does it again.",
-    "When the merge fails, keep the material",
+    "When a step has `noted: false`, say that it was done, and that a new run of `close` does it again",
+    "It is not merged: keep the material",
   ]) {
     assert.ok(approval.includes(words), words);
   }

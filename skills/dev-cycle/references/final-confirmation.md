@@ -253,7 +253,7 @@ Post one comment on the pull request, after the report on the Issue and after `c
 Implementer: <agent> (<model>)
 ```
 
-- A record that another run writes later says so, and links the material for the merged version instead of the one the user approved, or each one that it may have been when nobody can tell (A run that ended after the merge, in the Skill).
+- A record that another run writes later, or that follows a merge without a clear answer, says so, and links the material for the merged version instead of the one the user approved, or each one that it may have been when nobody can tell (A run that ended after the merge, in the Skill).
 - Keep the heading as the first line and the `Implementer` line as the last: a later run knows the record by them.
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
 - Earlier material stays as well. Delete none of it.

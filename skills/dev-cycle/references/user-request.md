@@ -161,7 +161,7 @@ Implementer: <agent> (<model>)
 | `answer_kind` | Version 2 only. `verification`: the user checked something. `decision`: the user chose among ways to go. `criteria_change`: the user changed what the Issue asks for. `operation`: the user did a step, such as a login. In a request for a check, always `verification` |
 | `checks` | Version 2 only. Each thing to check with an ID, `V1`, `V2`, and so on, counted anew in each request. In the request, each is `not_checked`. In the result, the same IDs: `passed`, `failed`, or `not_checked` when the answer does not say that the user checked it. `none` in the result of a request that names nothing to check |
 | `verified_sha` | Version 2 only. With `answered` and `verification`, the full SHA of the commit the user checked, pushed or not; `unknown` when it cannot be told, as for a build with changes that were not committed. Otherwise `none` |
-| `state` | `waiting` in the request. In the result: `answered`, the user gave what was asked, or decided, whichever way; `declined`, the user said no to the step; `withdrawn`, the user said that the requirement changed, and the body says what it is now |
+| `state` | `waiting` in the request. In the result: `answered`, the user gave what was asked, or decided, whichever way, as when the user refuses that an Issue is edited; `declined`, the user said no to the step; `withdrawn`, the user said that the requirement changed, and the body says what it is now |
 
 - Write 「なし」 on a line that has nothing, such as 選択肢 and 調べたこと when you ask for an operation.
 - Put in no secrets, and nothing from behind a login beyond the point that matters.

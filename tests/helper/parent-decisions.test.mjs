@@ -303,7 +303,7 @@ test("the edit of an Issue rests on the user's choice in the starting session, a
     "They show it when the newest results of that request and of the requests for its rest, found by following 前の依頼, together record in the user's words both the change and that the Issue may be edited for that same change.",
     "A consent given for another change, or a refusal to edit, is none.",
     "post a request for the consent, unless one waits already, and stop before the edit.",
-    "The same holds for a change that the user asks for at the final confirmation: the starting session takes it, and the record of the change shows both in the user's words (Changes the user asks for). A consent that this record gives as refused is settled: leave that Issue as it is, and do not ask for it again.",
+    "The same holds for a change that the user asks for at the final confirmation: the starting session takes it, and the record of the change shows both in the user's words (Changes the user asks for). A consent that the user refused, in this record or in the newest result of a request for it, is settled: leave that Issue as it is, and do not ask for it again.",
   ]);
   has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["never by a reply in a chat; the starting session tells the user where that is, as far as it knows it"]);
   has(line(dedicated, "- When the app shows that the dedicated session waits for the user although `status` shows nothing to answer"), ["only as far as you know it for the way that session was started", "when you cannot tell, say so, and guess no place", "is never the permission: it is given in the prompt"]);
