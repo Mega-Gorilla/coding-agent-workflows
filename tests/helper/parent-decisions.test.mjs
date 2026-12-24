@@ -77,7 +77,7 @@ test("a dedicated session posts the request and asks nothing; the session that s
     "show the summary at the top of the request as it stands, with the link to the comment",
     "Rewrite none of it, and fill in nothing that the comments do not say.",
     "A request without a summary, from an older version, gets the link and the note that it has no summary, and no summary of yours.",
-    "Right before you post, run `status` again.",
+    "Right before each post and each message, also one that you send again, run `status` again.",
     "post the request for the rest first, with the words of the old one for that part, unchanged, no new choice or recommendation",
     "go on only when `user_requests` names your comment as the `result_event` of that request",
     "post again only when `status` names no result for it that it did not name before",
@@ -85,7 +85,7 @@ test("a dedicated session posts the request and asks nothing; the session that s
     "never post the result twice",
   ]);
   // The steps come in this order.
-  const order = ["\n1. Run `status`", "\n3. Tell the user", "\n5. Right before you post", "\n6. When the user answered only a part", "\n7. Post the result", "\n8. Send the message"].map((start) => answers.indexOf(start));
+  const order = ["\n1. Run `status`", "\n3. Tell the user", "\n5. Right before each post and each message", "\n6. When the user answered only a part", "\n7. Post the result", "\n8. Send the message"].map((start) => answers.indexOf(start));
   assert.ok(!order.includes(-1));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   // The tables agree.
@@ -303,7 +303,7 @@ test("the edit of an Issue rests on the user's choice in the starting session, a
     "They show it when the newest results of that request and of the requests for its rest, found by following 前の依頼, together record in the user's words both the change and that the Issue may be edited for that same change.",
     "A consent given for another change, or a refusal to edit, is none.",
     "post a request for the consent, unless one waits already, and stop before the edit.",
-    "The same holds for a change that the user asks for at the final confirmation: the starting session takes it, and the record of the change shows both in the user's words (Changes the user asks for). A consent that the user refused, in this record or in the newest result of a request for it, is settled: leave that Issue as it is, and do not ask for it again.",
+    "The same holds for a change that the user asks for at the final confirmation: the starting session records it, and the record of the change, with the newest results of the requests that link it and of those for their rest, shows both in the user's words (Changes the user asks for). A consent that the user refused, in this record or in the newest result of a request for it, is settled: leave that Issue as it is, and do not ask for it again.",
   ]);
   has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["never by a reply in a chat; the starting session tells the user where that is, as far as it knows it"]);
   has(line(dedicated, "- When the app shows that the dedicated session waits for the user although `status` shows nothing to answer"), ["only as far as you know it for the way that session was started", "when you cannot tell, say so, and guess no place", "is never the permission: it is given in the prompt"]);
