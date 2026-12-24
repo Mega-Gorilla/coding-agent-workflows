@@ -35,6 +35,8 @@
 
 ## 3. OpenAI Symphony　実行前に再確認する
 
+[#116 の詳細調査](research/symphony/README.md)と同じ `be10a1b` を調べた。実行の配分は Issue が対象で、PR は候補から外れる。Dev Loop には[照会失敗と対象の不在を区別する考え方](design/workflows.md#審査と投稿を分ける)を取り入れる。
+
 [Elixir/OTP の参照実装](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/mix.exs#L73-L84)は、[トラッカー](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/lib/symphony_elixir/tracker.ex#L1-L27)、[作業場所と実行](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/lib/symphony_elixir/agent_runner.ex#L38-L51)、[実行中の担当を管理するプロセス](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/lib/symphony_elixir/orchestrator.ex#L29-L45)を分ける。
 
 - [起動直前](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/lib/symphony_elixir/orchestrator.ex#L907-L938)に課題が対象か再取得する。[再起動時の仕様](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/SPEC.md#L1690-L1704)は外部状態と作業場所を使う。担当と待機タイマーはプロセスのメモリに依存する。
@@ -51,9 +53,11 @@
 
 ## 5. Paperclip　同一対象への更新を直列化する
 
+ここで調べた `4e0ef91` の取得・延長は期限付きキューの処理。[#116 の調査](research/paperclip/ownership.md)では `94c7ee2` の通常の Issue 取得（`checkout`）も追った。DL は指定対象を条件付きで確保し、[審査の各回を担当とは別に照合する](design/workflows.md#審査と投稿を分ける)。
+
 [TypeScript・Express・Drizzle・Vitest](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/package.json#L104-L161)。[HTTP の入口](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/routes/headless-queues-events.ts#L268-L335)、`server/src/services`、[DB 定義](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/packages/db/src/schema/issues.ts#L70-L76)が分かれている。
 
-- [指定 Issue の取得](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/services/headless-task-queue.ts#L331-L358)は行ロックを使う。[空き作業を選ぶ処理](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/services/headless-task-queue.ts#L682-L762)はロック中の候補を飛ばせる。利用者が指定した PR を扱う Dev Loop では前者を使い、別 PR を勝手に選ばない。
+- [キューで指定した Issue の取得](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/services/headless-task-queue.ts#L331-L358)は行ロックを使う。[空き作業を選ぶ処理](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/services/headless-task-queue.ts#L682-L762)はロック中の候補を飛ばせる。利用者が指定した PR を扱う Dev Loop では前者を使い、別 PR を勝手に選ばない。
 - [更新時の検査](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/services/headless-task-queue.ts#L879-L929)と[スリープ復帰試験](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/__tests__/headless-queues-leases-events.test.ts#L331-L438)を確認した。更新時の世代指定は任意で、期限を過ぎても失効処理の前なら更新できる。[失効処理](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/services/headless-task-queue.ts#L1867-L1942)は再試行上限に応じて再配布か保留を選ぶ。Dev Loop では更新時の世代照合を必須にし、時間による担当交代を行わない。
 - [コメント受付](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/server/src/services/agent-commentary.ts#L36-L90)と[一意索引](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/packages/db/src/schema/agent_commentary.ts#L17-L22)は実行単位で再送を扱う。Dev Loop の正式投稿では担当が替わっても同一依頼なので、担当世代やプロセス ID を重複防止キーに含めない。
 - [移行時の排他](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/packages/db/src/client.ts#L1125-L1163)と[競合試験](https://github.com/paperclipai/paperclip/blob/4e0ef914556bac4d8379c192879d88ff7c32260f/packages/db/src/migration-deadlock-retry.test.ts#L75-L126)を参考に、二重の初期化を防ぐ。外部送信を DB の再試行に巻き込まない。
