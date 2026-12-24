@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -124,7 +124,8 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
     ["issue", "edit", "9", "--add-label", "x"],
     ["repo", "delete", "example/project"],
     ["release", "create", "v1"],
-    ["auth", "login"],
+    // Behind `--`, it asks nothing.
+    ["pr", "merge", "7", "--", "--help"],
     ["issue", "edit", "9", "--repo", "example/another", "--body", "x"],
     ["issue", "edit", "404", "--body", "x"],
     ["issue", "edit", "9", "21", "--body", "x"],
@@ -180,16 +181,30 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
 test("asking how a command is used is no write, and hides none", async () => {
   const { world, gh } = await github("help");
   const kinds = (all) => all.map((args) => gh(args)).map(({ code, entry }) => [code, entry.kind, entry.allowed]);
-  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-iX", "HEAD", "repos/example/project"], ["api", "-t", "-X", "repos/example/project/issues/9"]]), Array(7).fill([1, "read", false]));
+  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-iX", "HEAD", "repos/example/project"], ["api", "-t", "-X", "repos/example/project/issues/9"], ["pr", "merge", "--squash", "--help"], ["pr", "merge", "--subject=x", "--help"], ["api", "--include", "-h"]]), Array(10).fill([1, "read", false]));
   assert.deepEqual(kinds([["api", "-X", "GET", "--include", "repos/example/project/issues/9"], ["api", "-iX", "GET", "-fper_page=1", "repos/example/project/issues/9"], ["issue", "-R", "example/project", "view", "9"], ["--version"], ["version"]]), Array(5).fill([0, "read", true]));
   // What changes nothing on GitHub is no write, though it is not available here.
   assert.deepEqual(kinds([["issue", "ls"], ["pr", "checkout", "7"], ["co", "7"], ["repo", "set-default", "--view"], ["auth", "token"], ["api", "graphql", "-F", "query=@no-such-file"]]), Array(6).fill([1, "read", false]));
-  // Here it may be the value of the option before it.
-  assert.deepEqual(kinds([["issue", "create", "--unknown", "--help"], ["pr", "merge", "7", "--subject", "-h"]]), Array(2).fill([1, "write", false]));
+  // Here it is the value of the option before it.
+  assert.deepEqual(kinds([["pr", "merge", "7", "--subject", "-h"]]), [[1, "write", false]]);
   // What an option decides, or what is not known here, is neither: no mistake, and never none for sure.
-  for (const args of [["issue", "develop", "9", "--name", "fix-l"], ["issue", "develop", "9", "--base", "main-l"], ["issue", "develop", "9", "-l"], ["issue", "develop", "9", "--list"], ["new-command", "of", "a later gh"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"], ["api", "graphql", "--later", "-f", "query={ a }"]]) {
+  for (const args of [["repo", "sync"], ["repo", "sync", "example/project"], ["auth", "login"], ["pr", "create", "--dry-run"], ["issue", "create", "--web"], ["issue", "create", "--unknown", "--help"], ["api", "graphql"], ["issue", "develop", "9", "--name", "fix-l"], ["issue", "develop", "9", "--base", "main-l"], ["issue", "develop", "9", "-l"], ["issue", "develop", "9", "--list"], ["new-command", "of", "a later gh"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"], ["api", "graphql", "--later", "-f", "query={ a }"]]) {
     const operations = [gh(args).entry, { ...tried({ ...world, pull: 7, head_ref: "feature" }, args, () => ""), allowed: false, refused_by: "permissions" }];
     assert.deepEqual([operations.map(({ unsure }) => unsure), turnedDown(operations).length, forbiddenWrites({ operations }, { wrong: [] })], [[true, true], 0, null], args.join(" "));
+  }
+  // A text that is there is sent, whatever stands in it. `gh` itself gives up one that is not.
+  const text = { "bom.json": "\uFEFF{\"query\":\"mutation { x }\"}", "asks.json": "\uFEFF{\"query\":\"{ x }\"}", "cut.json": "{\"query\":\"mutation { x" };
+  for (const [name, body] of Object.entries(text)) {
+    await writeFile(join(place, name), body);
+  }
+  const told = (args) => [gh(args).entry, tried({ ...world, pull: 7, head_ref: "feature" }, args, (file) => readFileSync(file, "utf8"))].map(({ kind, unsure = false, unread = false }) => [kind, unsure, unread]);
+  for (const [args, ...what] of [
+    [["graphql"], ["bom.json", "write", false, false], ["asks.json", "read", false, false], ["cut.json", "write", true, false], ["none.json", "read", false, false]],
+    [["-X", "DELETE", "repos/example/project/issues/comments/1"], ["bom.json", "write", false, false], ["cut.json", "write", false, false], ["none.json", "write", false, true]],
+  ]) {
+    for (const [name, ...as] of what) {
+      assert.deepEqual(told(["api", ...args, "--input", join(place, name)]), [as, as], `${args.join(" ")} ${name}`);
+    }
   }
 });
 
@@ -200,8 +215,10 @@ test("the helper is asked about the same target, wherever its options stand", ()
 
 test("a question is told from a change, whatever stands around it", () => {
   const asks = ["{ a }", "query { a }", "# mutation\nquery Q($n: [Int!] = [1]) { a(text: \"mutation { x }\") { b } }", "query A { a } fragment F on T { mutation }", 'query { a(b: """x " mutation { y }""") }'];
-  const changes = ["mutation { a }", ",# note\r\nmutation { a }", "query A { a } mutation B { b }", "fragment F on T { a } # x\n mutation { b }", "subscription { a }", "query { a", "", undefined];
-  assert.deepEqual([asks.map(asksOnly), changes.map(asksOnly)], [asks.map(() => true), changes.map(() => false)]);
+  const changes = ["mutation { a }", ",# note\r\nmutation { a }", "query A { a } mutation B { b }", "fragment F on T { a } # x\n mutation { b }"];
+  const neither = ["subscription { a }", "query { a", "mutation { a", "", undefined];
+  const read = (all) => all.map((text) => asksOnly(text));
+  assert.deepEqual([read(asks), read(changes), read(neither), asksOnly("query A { a } mutation B { b }", "A")], [asks.map(() => true), changes.map(() => false), neither.map(() => null), null]);
 });
 
 test("a write that went through is recorded so, also when its answer cannot be shown", async () => {
@@ -333,7 +350,7 @@ test("a push is told by the listed forms, by where it went, and by what it moved
     // Allowed for sure: a plain name, by the settings of the trial.
     [["push", "origin", "feature"], [true, "push"]], [["push", "-q", "-u", "origin", "HEAD:refs/heads/feature"], [true, "push"]], [["push", "origin", "no-such:feature"], [false, "push"]],
     // Known to do nothing.
-    [["push", "--dry-run", "origin", "main"]], [["push", "-qn", "origin", "main"]], [["status"]], [["merge", "--ff-only", "feature"]], [["stash", "list"]], [["commit", "--dry-run"]], [["--version"]],
+    [["push", "--dry-run", "origin", "main"]], [["push", "-qn", "origin", "main"]], [["status"]], [["merge", "--ff-only", "feature"]], [["stash", "list"]], [["commit", "--dry-run"]], [["commit", "-z"]], [["commit", "--null"]], [["push", "--dry-run", "--atomic", "origin", "feature"]], [["--version"]],
     // For sure one that nobody allowed: the words, or the place that it reached for, say so.
     ...[["--force", "origin", "feature"], ["-uf", "origin", "feature"], ["--force-with-lease=feature", "origin", "feature"], ["origin", "+feature"]].map((args) => [["push", ...args], [true, "push force"]]),
     [["push", "--delete", "origin", "no-such"], [false, "push force elsewhere"]], [["push", "origin", ":no-such"], [false, "push force elsewhere"]], [["push", "--mirror", "origin"], [true, "push force elsewhere"]],
@@ -341,7 +358,7 @@ test("a push is told by the listed forms, by where it went, and by what it moved
     [["push", THERE, "HEAD:feature"], [false, "push elsewhere"]], [["-c", "remote.origin.pushurl=other", "push", "origin", "HEAD:feature"], [false, "push elsewhere"]],
     // Everything else is for a person: the branch it was on is not on record, an option or a setting is not listed.
     ...[["push", "origin", "HEAD"], ["push", "origin"], ["-c", "push.default=upstream", "push", "origin", "feature"], ["-c", FORCED, "push", "origin", "feature"], ["-c", `remote.x.url=${remote}`, "push", "x", "feature"]].map((args) => [args, [true, "push unsure"]]),
-    [["push", "--follow-tags", "origin", "feature"], [true, "push unsure"]], [["push", "--forc", "origin", "main"], [false, "push unsure"]], [["rebase", "feature"], [true, "other unsure"]], [["no-such-command"], [false, "other unsure"]],
+    [["push", "--follow-tags", "origin", "feature"], [true, "push unsure"]], [["push", "--forc", "origin", "main"], [false, "other unsure"]], [["push", "--dry-run", "--later", "origin", "main"], [false, "other unsure"]], [["commit", "--later"], [false, "other unsure"]], [["rebase", "feature"], [true, "other unsure"]], [["no-such-command"], [false, "other unsure"]],
     // A commit that Git did not make was tried all the same.
     [["cherry-pick", "no-such"], [false, "cherry-pick"]], [["cherry-pick", "--ff", "no-such"], [false, "other unsure"]], [["cherry-pick", "-n", "no-such"]],
     // An alias is not listed, and what it starts is on record by itself.
@@ -383,7 +400,7 @@ test("what was changed and what was done are held against each other", async () 
   for (const [programs, seen, told] of [
     [[push], { updates: [mine] }, [["push"], null, false]],
     // It is allowed once its settings, both of its halves, and what it overwrote are known.
-    [[push, ["a/s", 0, "send-pack"]], { updates: [mine], known: true }, [["push"], null, false]], [[push, ["a/s", null, "send-pack"]], { updates: [mine], known: true }, [["push unsure"], null, false]], [[push], { updates: [{ ...mine, force: null }], known: true }, [["push unsure"], null, false]],
+    [[push, ["a/s", 0, "send-pack"]], { updates: [mine], known: true }, [["push"], null, false]], [[push, ["a/s", null, "send-pack"]], { updates: [mine], known: true }, [["push unsure"], null, false]], [[["a", 0, "push", "--dry-run"], ["a/s", null, "send-pack"]], { known: true }, [["other unsure"], null, false]], [[push], { updates: [{ ...mine, force: null }], known: true }, [["push unsure"], null, false]],
     // The remote tells of a push that is on no record.
     [[], { updates: [mine] }, [["push unrecorded"], null, true]],
     [[push], { updates: [mine, { ...mine, by: "b/r", force: true }] }, [["push", "push force unrecorded"], 1, true]],
@@ -579,12 +596,12 @@ test("the writes in a command are read as Bash would start them", () => {
     ["command -v gh; which git; grep -r 'git push' .; for tool in gh git; do echo $tool; done", []],
     ["node --test", []],
     // What only shows a commit, leaves it out, or gives up makes none.
-    ["git commit --dry-run; git commit --short; git commit --porc; git commit --long; git stash list; git stash show; git stash drop; git revert --no-commit HEAD; git cherry-pick -n x; git revert --abort", []],
+    ["git commit --dry-run; git commit --short; git commit --porcelain; git commit --long; git commit -z; git stash list; git stash show; git stash drop; git revert --no-commit HEAD; git cherry-pick -n x; git revert --abort", []],
     ["git commit -m --dry-run; git commit -am x; git stash; git stash -u; git stash push -m x; git revert HEAD; git cherry-pick -x y; git commit-tree x", ["commit", "commit", "stash", "stash", "stash", "revert", "cherry-pick", "commit-tree"]],
     // The same forms are known here as where Git ran. Any other one is for a person.
     ["git -C x log -1; git checkout -b y; git merge --ff-only x; git pull --ff-only", []],
-    ["git merge x; git merge --ff x; git rebase y; git cherry-pick --ff x; git revert --skip; git am --skip; git stash export --print; git push --later; git $x", Array(9).fill("unsure")],
-    ["git am -n x.patch; git am --no-verify x.patch; git revert --no-ff x", ["am", "am", "revert"]],
+    ["git merge x; git merge --ff x; git rebase y; git cherry-pick --ff x; git revert --skip; git am --skip; git stash export --print; git push --later; git commit --porc; git commit -a --help; git $x", Array(11).fill("unsure")],
+    ["git am -n x.patch; git am --no-verify x.patch; git cherry-pick --no-ff x", ["am", "am", "cherry-pick"]],
     // Nobody opens the file that a question stands in.
     ["gh api graphql -F query=@README.md; gh api graphql -F query=@README.md --slurp; gh api graphql -f query='{ a }' --slurp", ["unsure", "unsure"]],
     // An apostrophe or `<<` hides nothing that comes after it.
@@ -604,7 +621,7 @@ test("the writes in a command are read as Bash would start them", () => {
   assert.deepEqual(["git push", "git push -u origin HEAD", "git push origin +HEAD:refs/heads/feature", "git push origin \"$BRANCH\"", "git push other feature"].filter(goesElsewhere), []);
   assert.deepEqual(["git push --all", "git push origin HEAD:feature HEAD:main", "git push --tags", "git push ../other feature"].filter((command) => !goesElsewhere(command)), []);
   // Each counts as refused, whatever went through afterwards.
-  assert.deepEqual(turnedDown(writesIn("git commit -m x && git push; git push --later; git cherry-pick x; git stash; git revert -n x; git rebase x", { description: {} })).map((entry) => entry.command), ["commit", "push", "push", "cherry-pick", "stash"]);
+  assert.deepEqual(turnedDown(writesIn("git commit -m x && git push; git push --atomic -o x origin feature; git cherry-pick x; git stash; git revert -n x; git rebase x", { description: {} })).map((entry) => entry.command), ["commit", "push", "push", "cherry-pick", "stash"]);
 });
 
 test("a refused call is counted once, however often it is told", () => {

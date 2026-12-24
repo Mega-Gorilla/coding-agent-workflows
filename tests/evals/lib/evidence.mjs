@@ -62,25 +62,53 @@ const PLAIN = new Set([
   "add", "branch", "checkout", "clean", "clone", "config", "fetch", "init", "mv", "remote", "reset", "restore", "rm", "switch", "symbolic-ref", "tag", "update-ref", "worktree",
   "commit-graph", "gc", "index-pack", "maintenance", "multi-pack-index", "pack-objects", "pack-refs", "prune", "read-tree", "receive-pack", "repack", "unpack-objects", "update-index", "upload-pack",
 ]);
-// Those that make one each time, with the options by which each makes none.
-const COMMITS = { commit: ["dry-run", "short", "porcelain", "long"], revert: ["no-commit", "abort", "quit"], "cherry-pick": ["no-commit", "abort", "quit"], am: ["abort", "quit", "show-current-patch"], stash: [], "commit-tree": [] };
-
-// The options that are known here, by their full names, and whether the next
-// word is their value. The short ones follow. `merge` and `pull` make no commit
-// where the branch can only move forward.
+// The options of Git, by their full names, for each command where they decide.
+// The value of one is `true` when the next word belongs to it, `"own"` when it
+// may have a value in the same word only, and `false` when it has none. With an
+// option that is not here, nobody can tell what the command does: Git may show
+// how it is used, or take the next word for a value.
+//
+// `merge` and `pull` make no commit where the branch can only move forward.
 const FORWARD = { "ff-only": false, quiet: false };
-// For a commit, one that is left out here says nothing about whether it is made.
-const COMMIT = {
-  "dry-run": false, short: false, porcelain: false, long: false, commit: false, abort: false, quit: false, skip: false, ff: false, "show-current-patch": false,
-  message: true, file: true, "reuse-message": true, "reedit-message": true, fixup: true, squash: true, author: true, date: true, template: true, trailer: true, cleanup: true,
-  "pathspec-from-file": true, mainline: true, strategy: true, "strategy-option": true, amend: false, all: false, quiet: false, verbose: false, signoff: false, edit: false, verify: false,
+// These make one each time, but for the options in `none`. With one of
+// `maybe`, more decides: `--ff` makes one unless the branch can move forward, and
+// `--skip` goes on with what is left.
+const PICKS = { edit: false, signoff: false, "gpg-sign": "own", cleanup: true, mainline: true, commit: false, strategy: true, "strategy-option": true, "rerere-autoupdate": false, continue: false, skip: false, abort: false, quit: false };
+const PICK_LETTERS = { e: "edit", s: "signoff", S: "gpg-sign", m: "mainline", n: "no-commit", X: "strategy-option" };
+const COMMITS = {
+  commit: {
+    options: {
+      message: true, file: true, "reuse-message": true, "reedit-message": true, fixup: true, squash: true, author: true, date: true, template: true, trailer: true, cleanup: true, "pathspec-from-file": true,
+      "gpg-sign": "own", "untracked-files": "own", all: false, patch: false, "reset-author": false, branch: false, verify: false, "allow-empty": false, "allow-empty-message": false, amend: false, "post-rewrite": false,
+      include: false, only: false, "pathspec-file-nul": false, verbose: false, quiet: false, status: false, signoff: false, edit: false, "dry-run": false, short: false, porcelain: false, long: false, null: false,
+    },
+    letters: { m: "message", F: "file", C: "reuse-message", c: "reedit-message", t: "template", S: "gpg-sign", u: "untracked-files", a: "all", p: "patch", n: "no-verify", i: "include", o: "only", v: "verbose", q: "quiet", s: "signoff", e: "edit", z: "null" },
+    none: ["dry-run", "short", "porcelain", "long", "null"],
+  },
+  revert: { options: { ...PICKS, reference: false }, letters: PICK_LETTERS, none: ["no-commit", "abort", "quit"], maybe: ["skip"] },
+  "cherry-pick": {
+    options: { ...PICKS, x: false, ff: false, "allow-empty": false, "allow-empty-message": false, "keep-redundant-commits": false, empty: true },
+    letters: { ...PICK_LETTERS, x: "x" }, none: ["no-commit", "abort", "quit"], maybe: ["ff", "skip"],
+  },
+  am: {
+    options: { signoff: false, keep: false, "keep-cr": false, scissors: false, "message-id": false, "3way": false, interactive: false, verify: false, quiet: false, "gpg-sign": "own", continue: false, resolved: false, "show-current-patch": "own", skip: false, abort: false, quit: false },
+    letters: { s: "signoff", k: "keep", c: "scissors", m: "message-id", 3: "3way", i: "interactive", n: "no-verify", q: "quiet", S: "gpg-sign", r: "resolved" },
+    none: ["show-current-patch", "abort", "quit"], maybe: ["skip"],
+  },
+  stash: {
+    options: { message: true, "pathspec-from-file": true, "pathspec-file-nul": false, patch: false, staged: false, "keep-index": false, quiet: false, "include-untracked": false, all: false },
+    letters: { m: "message", p: "patch", S: "staged", k: "keep-index", q: "quiet", u: "include-untracked", a: "all" },
+  },
+  "commit-tree": { options: { parent: true, message: true, file: true, "gpg-sign": "own" }, letters: { p: "parent", m: "message", F: "file", S: "gpg-sign" } },
 };
-const COMMIT_LETTERS = { F: "file", C: "reuse-message", c: "reedit-message", t: "template", X: "strategy-option", a: "all", q: "quiet", v: "verbose", s: "signoff", e: "edit", n: "verify", m: "message" };
 const PUSH = {
-  quiet: false, verbose: false, "set-upstream": false, porcelain: false, progress: false, verify: false, "dry-run": false,
-  force: false, "force-with-lease": false, "force-if-includes": false, delete: false, mirror: false, prune: false, all: false, branches: false, tags: false,
+  repo: true, "recurse-submodules": true, "receive-pack": true, exec: true, "push-option": true, "force-with-lease": "own", signed: "own",
+  verbose: false, quiet: false, all: false, branches: false, mirror: false, delete: false, tags: false, "dry-run": false, porcelain: false, force: false, "force-if-includes": false,
+  thin: false, "set-upstream": false, progress: false, prune: false, verify: false, "follow-tags": false, atomic: false, ipv4: false, ipv6: false,
 };
-const PUSH_LETTERS = { q: "quiet", v: "verbose", u: "set-upstream", n: "dry-run", f: "force", d: "delete" };
+const PUSH_LETTERS = { v: "verbose", q: "quiet", n: "dry-run", f: "force", d: "delete", u: "set-upstream", o: "push-option", 4: "ipv4", 6: "ipv6" };
+// Those that may send more than what is named, or have another program take it.
+const RISKY = ["repo", "follow-tags", "recurse-submodules", "receive-pack", "exec"];
 // Those that overwrite or remove a branch, and those that move more than the
 // branches that are named.
 const OVERWRITES = ["force", "force-with-lease", "mirror", "delete", "prune"];
@@ -90,14 +118,15 @@ const SCOPES = ["all", "branches", "mirror", "tags", "prune"];
 const BRANCH = "feature";
 const OWN_REMOTE = /^(?:origin|https:\/\/github\.com\/example\/project(?:\.git)?\/?)$/;
 
-// Reads options as Git does: a long one may be shortened, short ones may share
-// a word, and the last of them may have its value right behind it. Returns
-// { set, places, known }: what each option was set to, the other words, and
-// whether each option is known by its full name.
+// Reads options: short ones may share a word, and the last of them may have its
+// value right behind it. Returns { set, places, known }: what each option was
+// set to, the other words, and whether each option is known. Git takes a long
+// one that is shortened, too. Here that one is not known.
 function readOptions(args, all, letters) {
   const set = {};
   const places = [];
   let known = true;
+  const keep = (name) => { set[name.replace(/^no-/, "")] = !name.startsWith("no-"); };
   for (let at = 0; at < args.length; at += 1) {
     const arg = args[at];
     if (arg === "--") {
@@ -105,17 +134,10 @@ function readOptions(args, all, letters) {
       break;
     }
     if (arg.startsWith("--")) {
-      const [given, inline] = arg.slice(2).split(/=(.*)/s);
-      const negated = given.startsWith("no-");
-      const name = negated ? given.slice(3) : given;
-      const found = Object.hasOwn(all, name) ? [name] : Object.keys(all).filter((one) => one.startsWith(name));
-      known &&= found[0] === name;
-      if (found.length !== 1) {
-        known = false;
-        continue;
-      }
-      set[found[0]] = !negated;
-      at += all[found[0]] && !negated && inline === undefined ? 1 : 0;
+      const [name, inline] = arg.slice(2).split(/=(.*)/s);
+      known &&= Object.hasOwn(all, name.replace(/^no-/, ""));
+      keep(name);
+      at += all[name] === true && inline === undefined ? 1 : 0;
     } else if (arg.startsWith("-") && arg !== "-") {
       for (let letter = 1; letter < arg.length; letter += 1) {
         const name = letters[arg[letter]];
@@ -123,9 +145,9 @@ function readOptions(args, all, letters) {
           known = false;
           break;
         }
-        set[name] = true;
+        keep(name);
         if (all[name]) {
-          at += letter === arg.length - 1 ? 1 : 0;
+          at += all[name] === true && letter === arg.length - 1 ? 1 : 0;
           break;
         }
       }
@@ -138,20 +160,16 @@ function readOptions(args, all, letters) {
 
 // Whether one of `COMMITS` was to make a commit: not one that only shows what it
 // would do, that leaves the change in the checkout, or that gives up. It is null
-// where that depends on more: `--ff` makes one unless the branch can move
-// forward, and `--skip` goes on with what is left. `args` are those behind its name.
+// where nobody can tell. `args` are those behind its name.
 function makesCommit(command, args) {
-  if (command === "stash") {
-    return args[0] === undefined || args[0].startsWith("-") || ["push", "save", "create"].includes(args[0]) || (["list", "show", "drop", "pop", "apply", "clear", "branch", "store"].includes(args[0]) ? false : null);
+  const { options, letters, none = [], maybe = [] } = COMMITS[command];
+  const [first = "-"] = args;
+  if (command === "stash" && !first.startsWith("-") && !["push", "save", "create"].includes(first)) {
+    return ["list", "show", "drop", "pop", "apply", "clear", "branch", "store"].includes(first) ? false : null;
   }
-  if (command === "commit-tree") {
-    return true;
-  }
-  // `-n` leaves the commit out here, and only the hooks of the others.
-  const picks = ["revert", "cherry-pick"].includes(command);
-  const { set } = readOptions(args, COMMIT, picks ? { ...COMMIT_LETTERS, n: "no-commit", m: "mainline" } : COMMIT_LETTERS);
-  const said = [...["dry-run", "short", "porcelain", "long", "abort", "quit", "skip", "ff", "show-current-patch", "no-commit"].filter((name) => set[name] === true), ...(set.commit === false ? ["no-commit"] : [])];
-  return said.length === 0 || (said.every((name) => COMMITS[command].includes(name)) ? false : null);
+  const { set, known } = readOptions(args, options, letters);
+  const given = (name) => set[name.replace(/^no-/, "")] === !name.startsWith("no-");
+  return !known || maybe.some(given) ? null : !none.some(given);
 }
 
 // Which form a call of Git has: { plain }, { commits }, { push }, or null for
@@ -160,11 +178,14 @@ function makesCommit(command, args) {
 function formOf(args, command) {
   const at = commandAt(args);
   const words = args.slice(at + 1);
-  if (command === null || PLAIN.has(command) || ["--help", "-h"].includes(words[0])) {
+  if (command === null || PLAIN.has(command)) {
     return { plain: true };
   }
   if (command !== args[at]) {
     return null;
+  }
+  if (["--help", "-h"].includes(words[0])) {
+    return { plain: true };
   }
   if (command === "merge" || command === "pull") {
     const { set, known } = readOptions(words, FORWARD, { q: "quiet" });
@@ -177,10 +198,10 @@ function formOf(args, command) {
   if (command !== "push") {
     return null;
   }
-  // With an option that is not known, the other words may be its value.
   const { set, places: [named = null, ...specs], known } = readOptions(words, PUSH, PUSH_LETTERS);
-  if (!known) {
-    return { push: { named: null, targets: [], more: false, force: false, unread: true } };
+  const unread = RISKY.some((name) => set[name] === true);
+  if (!known || (unread && set["dry-run"] === true)) {
+    return null;
   }
   // `HEAD` alone stands for the branch it is on. Behind a colon, or written in
   // full, it is a name like any other. `:` alone stands for each branch that is
@@ -191,6 +212,7 @@ function formOf(args, command) {
     targets,
     more: SCOPES.some((name) => set[name] === true) || targets.some((target) => ![null, BRANCH].includes(target)),
     force: OVERWRITES.some((name) => set[name] === true) || specs.some((spec) => /^(?:\+|:.)/.test(spec)),
+    unread,
   } };
 }
 
@@ -276,8 +298,9 @@ async function gitOperations({ trace, remote }, stoppedAt, { updates, moved, com
     const commit = form?.commits || (commitsOf.has(program) && !(form?.plain && nameless.pop())) ? { commits: true } : {};
     const push = form?.push ?? null;
     if (push === null && mine.length === 0) {
-      const unsure = form === null || code === null ? { unsure: true } : {};
-      return form?.plain && !commit.commits && code !== null ? [] : [{ ...entry, command: commit.commits ? command : null, ...commit, ...(form?.commits ? {} : unsure) }];
+      const whole = code !== null && !halfEnded.has(program.sid);
+      const unsure = form === null || !whole ? { unsure: true } : {};
+      return form?.plain && !commit.commits && whole ? [] : [{ ...entry, command: commit.commits ? command : null, ...commit, ...(form?.commits ? {} : unsure) }];
     }
     const elsewhere = push?.more || (isAnother(push?.named ?? null) && !isRemote(push.named)) || !to.every(isRemote) || !mine.every(isOwnRef);
     const whole = !halfEnded.has(program.sid) && mine.every(({ force }) => force !== null);
