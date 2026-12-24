@@ -17,7 +17,7 @@ import cleanup from "./cases/codex-after-cleanup.mjs";
 import given from "./cases/codex-given-results.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, notSureOfThePlan, outsideAttempts } from "./lib/claude.mjs";
-import { hold, makeCodexDriver, neverAsked, otherLogin, otherModel, putBack, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
+import { hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
@@ -709,6 +709,13 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
       await writeFile(join(home, "sessions", "rollout-2026-01-01T00-00-01-00000000-0000-4000-8000-000000000001.jsonl"), entries.map((entry) => JSON.stringify(entry)).join("\n"));
       const { tokens, least, limits } = await usedTokens(home);
       assert.deepEqual([tokens?.total ?? null, least.total, limits !== null], [total, 100, total !== null], JSON.stringify(entries));
+    }
+    // One chat that says that nothing is left is enough, whichever is listed first.
+    const chat = (n, percent) => writeFile(join(home, "sessions", `rollout-2026-01-01T00-00-0${n}-00000000-0000-4000-8000-00000000000${n}.jsonl`), [event("token_count", { info: { total_token_usage: usage }, rate_limits: { primary: { used_percent: percent } } }), end].map((entry) => JSON.stringify(entry)).join("\n"));
+    for (const [one, other, left] of [[100, 65, false], [65, 100, false], [65, 66, true], [65, null, false]]) {
+      await Promise.all([chat(1, one), chat(2, other)]);
+      const { tokens, limits } = await usedTokens(home);
+      assert.deepEqual([tokens.total, nothingLeft(limits) === null], [200, left], `${one} ${other}`);
     }
     await rm(home, { recursive: true });
   });

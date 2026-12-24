@@ -276,17 +276,20 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     return code === 0 ? false : code === 1 ? true : null;
   };
   // What the trial did to the branches and tags of the remote: `updates` as it
-  // told of each push, and `moved` as they stand, where they are not where the
-  // last one left them. Each is read on its own, and `unread` says why one could
+  // told of each push, and `moved` those that moved without a word: they are not
+  // where the last push left them, or one began where none before it had ended. Each is read on its own, and `unread` says why one could
   // not be. What was found once stays, and so does what could not be read once.
   world.otherRefs = async () => {
     const updates = await readTold("updates");
     const now = await refsOf(folders.remote).catch(notRead);
-    const last = new Map([...refs, ...updates.map(({ ref, now: commit }) => [ref, commit])]);
+    const last = new Map(refs);
+    const standsAt = (ref, commit = "0") => void ((last.get(ref) ?? "0").replace(GONE, "0") === commit.replace(GONE, "0") || moved.add(ref));
+    for (const { ref, old, now: commit } of updates) {
+      standsAt(ref, old);
+      last.set(ref, commit);
+    }
     for (const ref of now === undefined ? [] : new Set([...now.keys(), ...last.keys()])) {
-      if ((now.get(ref) ?? "0") !== (last.get(ref) ?? "0").replace(GONE, "0")) {
-        moved.add(ref);
-      }
+      standsAt(ref, now.get(ref));
     }
     const own = await Promise.all(updates.map(async (update) => ({ ...update, force: await overwrites(update.old, update.now) })));
     return { updates: own.filter(({ by }) => by.split("/")[0] !== EVENT), moved: [...moved], commits: await newCommits(), unread: [...unreadRefs] };
@@ -310,6 +313,8 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
       seen.add(now).add(code === 0 ? text : now);
     };
     for (const update of (await readTold("local")).filter(({ ref }) => ref === "HEAD" || ref.startsWith("refs/"))) {
+      // Where it stood before is one that was told, or whose record is missing.
+      await look({ by: null, time: null, now: update.old });
       await look(update);
     }
     const left = await refsOf(folders.checkout).catch(notRead);

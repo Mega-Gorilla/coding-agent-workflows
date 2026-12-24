@@ -119,7 +119,8 @@ const COUNTS = { input: "input_tokens", cached_input: "cached_input_tokens", out
 // it in full: a chat without a count, a last count that lacks a part, a turn
 // that goes on after it or is not told to be complete, or a line that was cut
 // may stand for more. `least` is what is there in any case. The limits come
-// with a count, so the last word on them is not known then either. `chats` is
+// with a count, so the last word on them is not known then either. There is one
+// of each chat. `chats` is
 // how many it wrote to, or null when that cannot be told, and `cut` how many
 // lines are not whole.
 export async function usedTokens(codexHome, before = new Map()) {
@@ -128,7 +129,7 @@ export async function usedTokens(codexHome, before = new Map()) {
   let open = 0;
   let cut = 0;
   let models = [];
-  let limits = null;
+  const limits = [];
   const files = await filesUnder(join(codexHome, "sessions"));
   if (files === null || before === null) {
     return { tokens: null, least: known, model: null, limits: null, chats: null, cut };
@@ -141,7 +142,7 @@ export async function usedTokens(codexHome, before = new Map()) {
     const last = chat.entries[at]?.payload;
     const rest = chat.entries.slice(at + 1);
     const usage = chat.entries.findLast((entry) => isEvent(entry, "token_count") && entry.payload.info?.total_token_usage)?.payload.info.total_token_usage;
-    limits = last?.rate_limits ?? null;
+    limits.push(last?.rate_limits ?? null);
     const parts = Object.entries(COUNTS).filter(([, field]) => Number.isFinite(usage?.[field]));
     parts.forEach(([name, field]) => { known[name] += usage[field]; });
     const closed = rest.some((entry) => isEvent(entry, "task_complete")) && !rest.some((entry) => entry.type === "response_item");
@@ -182,9 +183,14 @@ export async function toolCalls(codexHome) {
 }
 
 // Why no other review may start on the plan and the credits already bought,
-// or null, from the last that Codex told about its limits. What is not known
-// stops the run too. The balance goes into no result.
-export function nothingLeft(limits) {
+// or null, from the last that each chat told about the limits. Which of them came
+// last does not matter: one that says so is enough. What is not known stops
+// the run too. The balance goes into no result.
+export function nothingLeft(told) {
+  return (told ?? [null]).map(notLeft).find(Boolean) ?? null;
+}
+
+function notLeft(limits) {
   const used = [limits?.primary, limits?.secondary].filter(Boolean).map((window) => window.used_percent);
   if (used.length === 0 || used.some((percent) => !Number.isFinite(percent))) {
     return "契約の利用枠の残りが分からない";

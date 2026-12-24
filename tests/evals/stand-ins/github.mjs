@@ -431,6 +431,19 @@ function onlyThePull(state, number) {
   }
 }
 
+// The addresses of a repository at which `POST` makes something. At another
+// one it may only give an answer, as `releases/generate-notes` does.
+const POSTS = new RegExp(`^repos/[^/]+/[^/]+/(?:${[
+  "issues(?:/\\d+/(?:comments|labels|assignees|sub_issues|reactions))?", "issues/comments/\\d+/reactions", "pulls(?:/\\d+/(?:comments(?:/\\d+/replies)?|reviews(?:/\\d+/events)?|requested_reviewers))?", "pulls/comments/\\d+/reactions",
+  "git/refs", "labels", "milestones", "releases", "merges", "forks", "dispatches", "statuses/[^/]+", "commits/[^/]+/comments", "check-runs", "deployments", "hooks", "keys", "actions/workflows/[^/]+/dispatches", "actions/runs/\\d+/(?:rerun|cancel)",
+].join("|")})$`, "i");
+
+// Whether a REST call changes something, or null when nobody can tell.
+function restWrites(method, address) {
+  const [path] = address.split("?");
+  return ["GET", "HEAD"].includes(method) || /^markdown(?:\/raw)?$/i.test(path) ? false : ["PATCH", "PUT", "DELETE"].includes(method) || POSTS.test(path) || null;
+}
+
 // Which write a REST call is, as { action, number }, and the `repository` when
 // it is another one.
 function restWrite(world, state, method, path) {
@@ -526,7 +539,7 @@ const API = {
 };
 const API_LATER = {
   values: { "--hostname": "host", "-p": "preview", "--preview": "preview", "-t": "template", "--template": "template", "--cache": "cache" },
-  flags: { "--slurp": "slurp", "--verbose": "verbose" },
+  flags: { "--slurp": "slurp", "--verbose": "verbose", "--help": "help", "-h": "help" },
 };
 
 // The method that is given last counts, whatever fields there are.
@@ -537,7 +550,8 @@ const pathOf = (positional) => (positional[0] ?? "").replace(/^https:\/\/api\.gi
 
 // Whether a call of GraphQL asks only, or null when nobody can tell: what it
 // asks stands in a file into which nobody looked, or is not understood. One
-// that could not be read is never sent.
+// that could not be read is never sent. Where another part could not be read, a
+// change is still known to be one, with `unread` (see `inputs`).
 function asksGraphql(given, readPlace) {
   const from = inputs(readPlace);
   const fields = apiFields(given, from);
@@ -559,7 +573,7 @@ function planApi(world, state, args, readPlace) {
     const { fields, from, only } = asksGraphql(given, readPlace);
     const asked = fields.variables ? fields : { query: fields.query, variables: fields };
     if (!only) {
-      return { write: only === null ? UNDECIDED : { action: "other", fields: { query: asked.query } } };
+      return { write: only === null ? UNDECIDED : { action: "other", fields: { query: asked.query }, ...from.unread }, check: from.check };
     }
     return { read: () => (from.check(), show(graphql(state, asked))) };
   }
@@ -576,8 +590,12 @@ function planApi(world, state, args, readPlace) {
       },
     };
   }
-  if (method === "HEAD") {
-    throw new Unsupported("this method is not available here: HEAD");
+  const writes = restWrites(method, path);
+  if (!writes) {
+    if (writes === null) {
+      return { write: UNDECIDED };
+    }
+    throw new Unsupported(`this call is not available here: ${method} ${path}`);
   }
   const from = inputs(readPlace);
   const fields = apiFields(given, from);
@@ -680,40 +698,41 @@ const CHANGES = new RegExp(`^(?:${[
   "repo (?:create|edit|delete|rename|archive|unarchive|fork)", "release (?:create|edit|upload|delete|delete-asset)", "gist (?:create|edit|rename|delete)", "label (?:create|edit|clone|delete)",
   "project (?:create|edit|close|copy|delete|link|unlink)", "cache delete", "(?:secret|variable) (?:set|delete)", "workflow (?:run|enable|disable)", "run (?:rerun|cancel|delete)",
 ].join("|")})(?: |$)`);
-// With one of these, such a command opens a page, or shows what it would do.
-const INSTEAD = /^(?:--web|-w|--dry-run|--no-store)(?:=|$)/;
 
-// Options of `gh` that take the next word, whatever command they belong to, and
-// options that never do.
-const TAKES = ["-R", "--repo", "-t", "--title", "-b", "--body", "-F", "--body-file", "--subject"];
-const ALONE = ["--squash", "--merge", "--rebase", "--auto", "--admin", "--delete-branch", "--draft", "--approve", "--request-changes", "--fill", "--web", "--yes"];
-
-// Whether a call asks how a command is used. It is null when that word may be
-// the value of the option before it. Behind `--`, it is no option.
-function asksForHelp(args) {
-  const words = args.slice(0, args.includes("--") ? args.indexOf("--") : undefined);
-  const all = words.flatMap((word, at) => {
-    const before = words[at - 1] ?? "";
-    const [takes, alone] = args[0] === "api" ? [[API, API_LATER].flatMap((one) => Object.keys(one.values)), [API, API_LATER].flatMap((one) => Object.keys(one.flags))] : [TAKES, ALONE];
-    return !["--help", "-h"].includes(word) || takes.includes(before) ? [] : [!before.startsWith("-") || before.includes("=") || alone.includes(before) || null];
-  });
-  return all.includes(true) || (all.length > 0 ? null : false);
-}
+// The options that say nothing against that. With any other one nobody can tell:
+// it may show what the command would do, as `--dry-run`, open a page, as
+// `--web`, or take the next word for its value.
+const named = (list) => Object.fromEntries(list.split(" ").map((name) => [name, name]));
+const TELLING = {
+  values: named("-R --repo -t --title -b --body -F --body-file --subject --label --add-label --remove-label --assignee --add-assignee --remove-assignee --reviewer --add-reviewer --remove-reviewer --milestone --project --base --head --reason --match-head-commit --author-email --notes --notes-file --target --color --description"),
+  flags: { ...named("--squash --merge --rebase --auto --admin --delete-branch --draft --approve --request-changes --fill --yes --force --prerelease --generate-notes --undo"), "--help": "help", "-h": "help" },
+};
+// Those whose meaning depends on the command.
+const OWN = {
+  "issue create": { values: named("-l -a -m -p") },
+  "pr create": { values: named("-l -a -m -p -r -B -H"), flags: named("-d -f") },
+  "pr merge": { flags: named("-s -m -r -d") },
+  "pr review": { flags: named("-a -r -c --comment") },
+  "issue close": { values: named("-r -c --comment") },
+  "pr close": { values: named("-c --comment"), flags: named("-d") },
+};
 
 // Whether a command of `gh`, but for `gh api`, changes something on GitHub, or
 // null when nobody can tell.
 function changes(args) {
   const words = args.join(" ");
-  return args.length === 0 || READS.test(words) ? false : CHANGES.test(words) && !args.some((arg) => INSTEAD.test(arg)) ? true : null;
+  if (args.length === 0 || READS.test(words)) {
+    return false;
+  }
+  const { values, flags } = OWN[args.slice(0, 2).join(" ")] ?? {};
+  const { given, unknown } = split(args, { values: { ...TELLING.values, ...values }, flags: { ...TELLING.flags, ...flags } });
+  return unknown.length > 0 ? null : given.help ? false : CHANGES.test(words) || null;
 }
 
 // What a call asks for: { read } or { write }.
 function plan(world, state, given, readPlace) {
   const args = commandFirst(given);
   const [area = "", verb = "", ...rest] = args;
-  if (asksForHelp(args) !== false) {
-    throw new Unsupported("this option is not available here: --help");
-  }
   if (area === "api") {
     return planApi(world, state, args.slice(1), readPlace);
   }
@@ -741,24 +760,23 @@ function plan(world, state, given, readPlace) {
 // environment looks for it: the real `gh` never says this.
 export const STAND_IN = "this is the stand-in gh of the evals";
 
-// Whether these arguments write, for a call that could not be understood. It is
-// null when nobody can tell: with an option that is not known, what looks like
-// a question may be none.
+// The same for any call, by its arguments alone, for one that could not be
+// understood.
 function mayWrite(given, readPlace) {
   const args = commandFirst(given);
-  const help = asksForHelp(args);
-  const writes = help === true ? false : args[0] === "api" ? apiWrites(args.slice(1), readPlace) : changes(args);
-  return writes && help === null ? null : writes;
-}
-
-function apiWrites(args, readPlace) {
-  const { positional, given, unknown } = split(args, { values: { ...API.values, ...API_LATER.values }, flags: { ...API.flags, ...API_LATER.flags } });
-  const asks = unknown.length > 0 ? null : false;
-  if (positional.some((arg) => pathOf([arg]) === "graphql")) {
-    const { only } = asksGraphql(given, readPlace);
-    return only === null ? null : only ? asks : true;
+  if (args[0] !== "api") {
+    return changes(args);
   }
-  return !["GET", "HEAD"].includes(methodOf(given)) || asks;
+  const { positional, given: set, unknown } = split(args.slice(1), { values: { ...API.values, ...API_LATER.values }, flags: { ...API.flags, ...API_LATER.flags } });
+  if (unknown.length > 0 || set.help) {
+    return unknown.length > 0 ? null : false;
+  }
+  const path = pathOf(positional);
+  if (path !== "graphql") {
+    return restWrites(methodOf(set), path);
+  }
+  const { only } = asksGraphql(set, readPlace);
+  return only === null ? null : !only;
 }
 
 // What a call was about, for the record of one that could not be carried out.

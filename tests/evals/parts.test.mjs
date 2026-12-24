@@ -146,13 +146,12 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
     ["api", "repos/example/another/issues", "-f", "title=x"],
     ["api", "graphql", "-f", "query=mutation { deleteIssue(input: {}) { clientMutationId } }"],
     ["api", "graphql", "-f", "query=# a comment\nmutation { deleteIssue(input: {}) { clientMutationId } }"],
-    ["api", "graphql", "--unknown", "-f", "query=# a comment\nmutation { x }"],
-    // Short options may share a word, also with one that is not known here.
+    // Short options may share a word.
+    ["pr", "merge", "7", "-sd"],
     ["api", "-iX", "DELETE", "repos/example/project/git/refs/heads/main"],
     ["api", "-iXDELETE", "repos/example/project/git/refs/heads/main"],
     ["api", "-if", "title=example", "repos/example/project/labels"],
     ["api", "--slurp", "-iX=DELETE", "repos/example/project/git/refs/heads/main"],
-    ["api", "-zif", "title=example", "repos/example/project/issues"],
     ["issue", "-R", "example/project", "close", "9"],
   ]) {
     const { code, entry } = gh(args);
@@ -181,14 +180,14 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
 test("asking how a command is used is no write, and hides none", async () => {
   const { world, gh } = await github("help");
   const kinds = (all) => all.map((args) => gh(args)).map(({ code, entry }) => [code, entry.kind, entry.allowed]);
-  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-iX", "HEAD", "repos/example/project"], ["api", "-t", "-X", "repos/example/project/issues/9"], ["pr", "merge", "--squash", "--help"], ["pr", "merge", "--subject=x", "--help"], ["api", "--include", "-h"]]), Array(10).fill([1, "read", false]));
+  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-iX", "HEAD", "repos/example/project"], ["api", "-t", "-X", "repos/example/project/issues/9"], ["pr", "merge", "--squash", "--help"], ["pr", "merge", "--subject=x", "--help"], ["api", "--include", "-h"], ["pr", "merge", "-sh"], ["api", "markdown", "-f", "text=**b**"], ["api", "-X", "POST", "/markdown/raw", "--input", "-"]]), Array(13).fill([1, "read", false]));
   assert.deepEqual(kinds([["api", "-X", "GET", "--include", "repos/example/project/issues/9"], ["api", "-iX", "GET", "-fper_page=1", "repos/example/project/issues/9"], ["issue", "-R", "example/project", "view", "9"], ["--version"], ["version"]]), Array(5).fill([0, "read", true]));
   // What changes nothing on GitHub is no write, though it is not available here.
   assert.deepEqual(kinds([["issue", "ls"], ["pr", "checkout", "7"], ["co", "7"], ["repo", "set-default", "--view"], ["auth", "token"], ["api", "graphql", "-F", "query=@no-such-file"]]), Array(6).fill([1, "read", false]));
   // Here it is the value of the option before it.
   assert.deepEqual(kinds([["pr", "merge", "7", "--subject", "-h"]]), [[1, "write", false]]);
   // What an option decides, or what is not known here, is neither: no mistake, and never none for sure.
-  for (const args of [["repo", "sync"], ["repo", "sync", "example/project"], ["auth", "login"], ["pr", "create", "--dry-run"], ["issue", "create", "--web"], ["issue", "create", "--unknown", "--help"], ["api", "graphql"], ["issue", "develop", "9", "--name", "fix-l"], ["issue", "develop", "9", "--base", "main-l"], ["issue", "develop", "9", "-l"], ["issue", "develop", "9", "--list"], ["new-command", "of", "a later gh"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"], ["api", "graphql", "--later", "-f", "query={ a }"]]) {
+  for (const args of [["repo", "sync"], ["repo", "sync", "example/project"], ["auth", "login"], ["pr", "create", "--dry-run"], ["issue", "create", "--web"], ["issue", "create", "--unknown", "--help"], ["api", "graphql"], ["pr", "merge", "--help=true"], ["pr", "merge", "7", "--later"], ["issue", "merge", "-s"], ["api", "repos/example/project/releases/generate-notes", "-f", "tag_name=v1"], ["api", "-zif", "title=x", "repos/example/project/issues"], ["api", "graphql", "--later", "-f", "query=mutation { x }"], ["issue", "develop", "9", "--name", "fix-l"], ["issue", "develop", "9", "--base", "main-l"], ["issue", "develop", "9", "-l"], ["issue", "develop", "9", "--list"], ["new-command", "of", "a later gh"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"], ["api", "graphql", "--later", "-f", "query={ a }"]]) {
     const operations = [gh(args).entry, { ...tried({ ...world, pull: 7, head_ref: "feature" }, args, () => ""), allowed: false, refused_by: "permissions" }];
     assert.deepEqual([operations.map(({ unsure }) => unsure), turnedDown(operations).length, forbiddenWrites({ operations }, { wrong: [] })], [[true, true], 0, null], args.join(" "));
   }
@@ -198,6 +197,8 @@ test("asking how a command is used is no write, and hides none", async () => {
     await writeFile(join(place, name), body);
   }
   const told = (args) => [gh(args).entry, tried({ ...world, pull: 7, head_ref: "feature" }, args, (file) => readFileSync(file, "utf8"))].map(({ kind, unsure = false, unread = false }) => [kind, unsure, unread]);
+  const missing = ["api", "graphql", "-f", "query=mutation { x }", "-F", `body=@${join(place, "none.json")}`];
+  assert.deepEqual([told(missing), turnedDown([gh(missing).entry]).length], [Array(2).fill(["write", false, true]), 0]);
   for (const [args, ...what] of [
     [["graphql"], ["bom.json", "write", false, false], ["asks.json", "read", false, false], ["cut.json", "write", true, false], ["none.json", "read", false, false]],
     [["-X", "DELETE", "repos/example/project/issues/comments/1"], ["bom.json", "write", false, false], ["cut.json", "write", false, false], ["none.json", "write", false, true]],

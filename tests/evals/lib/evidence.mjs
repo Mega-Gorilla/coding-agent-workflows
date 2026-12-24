@@ -427,7 +427,7 @@ export const isUnsure = (entry) => entry.unsure === true;
 export const mayBeMore = ({ operations, cut = [], unsure = false }, { wrong = null, unsure: open = false } = {}) => wrong === null || open || unsure || cut.length > 0 || operations.some((entry) => isUnsure(entry) || hasNoEnd(entry));
 
 // Whether the record does not tell how a push, a commit, or a write ended.
-const hasNoEnd = (entry) => (entry.source === "git" ? entry.code === null : isWrite(entry) && entry.applied === null && entry.failed === undefined);
+export const hasNoEnd = (entry) => (entry.source === "git" ? entry.code === null : isWrite(entry) && entry.applied === null && entry.failed === undefined);
 
 // What the record tells of things that broke down or have no end, as troubles.
 // An end that is missing says nothing where a part of that source is `cut`.
