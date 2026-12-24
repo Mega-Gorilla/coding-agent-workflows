@@ -135,7 +135,7 @@ node skills/dev-cycle/scripts/bridge.mjs status <対象> [--repo owner/name]
 
 ### ユーザーの修正の依頼の記録
 
-ユーザーが最終確認で修正を依頼したときに、`dev-cycle` が PR に残す記録（`coding-agent-revision-request:v1`）です。項目は、ユーザーが見た資料の対象の版（`head_sha`）だけです。依頼の内容は、記録の上の本文に書きます。書き方は、Skill の [`references/final-confirmation.md`](../skills/dev-cycle/references/final-confirmation.md) にあります。承認は記録しません。マージそのものが、承認の記録になります。
+ユーザーが最終確認で修正を依頼したときに、`dev-cycle` が PR に残す記録（`coding-agent-revision-request:v1`）です。項目は、ユーザーが見た資料の対象の版（`head_sha`）だけです。対応の前に記録し直した場合は、そのときの`HEAD`になり、ユーザーが見た版は本文に書きます。依頼の内容は、記録の上の本文に書きます。書き方は、Skill の [`references/final-confirmation.md`](../skills/dev-cycle/references/final-confirmation.md) にあります。承認は記録しません。マージそのものが、承認の記録になります。
 
 - 依頼の記録は、整理と整合性の確認の周の区切りになります。それより前の整理の記録と整合性の確認は数えないので、次の承認の後に、もう一度整理と整合性の確認を求めます（上の「整理」と「整合性の確認」）。push する変更がない場合も同じです。
 - 依頼の記録が現在の `HEAD` を対象にしていて、その後にレビュー記録がない間は、`waiting_fix`（`user_revision_requested`）を返します（上の「ユーザーの修正の依頼」）。

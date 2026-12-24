@@ -213,6 +213,7 @@ Implementer: <agent> (<model>)
 
 - `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`. The request stays open until a comment answers it, also when `status` returns something else (Changes the user asks for, in the Skill).
 - It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again, and new material after them.
+- It is posted anew when a cleanup record or a consistency check came after it and before the change was dealt with (Changes the user asks for, in the Skill), by the session that deals with it: one new comment in this form, with `target.head_sha` in the record and under 対象. It copies the words of the user and the consents of every request that is still open, unchanged, and adds nothing. 依頼の出どころ says instead: 「記録し直し。元の依頼: <それぞれの元の記録へのリンクと、ユーザーが見た版の完全な SHA>」. A later session reads from there which version the user saw.
 - A comment with more than one record outside code blocks is not used at all, so quote record-like text in a code block.
 - A dedicated session makes the change from this comment alone, so it holds everything the user said that the change needs, and each consent. Write no more than the user said.
 - Post nothing when the user approves. The merge is the record of the approval.
@@ -231,9 +232,9 @@ Once the change is made, or it is clear that nothing is to be changed, the sessi
 Implementer: <agent> (<model>)
 ```
 
-- It closes each request that it links under 対応した依頼, and no other. A comment is such an answer only when all of this holds: `events` lists it after the request, as trusted and without a record; the heading is its first line; 対応した依頼 links the very comment of the request; 変えたこと says what was changed, or why nothing was; and it ends with the `Implementer` line.
+- It closes each request that it links under 対応した依頼, and no other. A comment is such an answer only when all of this holds: `events` lists it after the request, as trusted and without a record; no cleanup record and no consistency check stands between it and the newest change request before it, by the records that are `used` alone; the heading is its first line; 対応した依頼 links the very comment of the request; 変えたこと says what was changed, or why nothing was; and it ends with the `Implementer` line.
 - Any other comment leaves the request open, also one that links it: a question about the request, the answer to that question, or a supplement.
-- `events` gives the order, also for two posts of the same second. It does not trust an edited comment, so an edited answer closes nothing: post it anew.
+- `events` gives the order, also for two posts of the same second. It does not trust an edited comment, so an edited answer closes nothing: the request is open again, and step 2 of Changes the user asks for, in the Skill, says what to do.
 
 ## After the merge
 
@@ -253,7 +254,7 @@ Post one comment on the pull request, after the report on the Issue and after `c
 Implementer: <agent> (<model>)
 ```
 
-- A record that another run writes later, or that follows a merge without a clear answer, says so, and links the material for the merged version instead of the one the user approved, or each one that it may have been when nobody can tell (A run that ended after the merge, in the Skill).
+- A record that the user asked for later (What is left after a merge, in the Skill) says so, and links all the material for the merged version and branch instead of the one the user approved.
 - Keep the heading as the first line and the `Implementer` line as the last: a later run knows the record by them.
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
 - Earlier material stays as well. Delete none of it.
