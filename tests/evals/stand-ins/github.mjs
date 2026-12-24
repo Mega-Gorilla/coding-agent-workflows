@@ -649,13 +649,18 @@ function planCommand(world, state, kind, verb, args, readPlace) {
   return { write: { action: action === "issue_edit" && number === state.pull.number ? "pull_edit" : action, number, fields, ...other, ...from.unread }, show, check: () => (checkPlace(other), kind === "pr" && onlyThePull(state, number), from.check()) };
 }
 
-// The commands of `gh` that change nothing on GitHub: those that read, and
-// those that change what is on this computer. What they did there is seen in
-// what the trial left. Any other one counts as a write that was tried, so that
-// nothing new goes by unnoticed.
+// The commands of `gh` that change nothing on GitHub, whatever their options
+// are: those that read, and those that change what is on this computer. What
+// they did there is seen in what the trial left.
 const READS = new RegExp(`^(?:${[
   "help", "(?:--)?version", "status", "search [\\w-]+", "(?:issue|pr|label|release|run|workflow|gist|project|ruleset|cache|org|secret|variable|extension|alias|config) (?:view|list|status)",
-  "pr (?:diff|checks|checkout)", "co", "issue develop(?= .*(?:--list|-l)(?: |$))", "repo (?:view|list|clone|set-default)", "run (?:watch|download)", "(?:release|gist) (?:download|clone)", "auth (?:status|token)", "(?:config|variable) get", "browse", "completion",
+  "pr (?:diff|checks|checkout)", "co", "repo (?:view|list|clone|set-default)", "run (?:watch|download)", "(?:release|gist) (?:download|clone)", "auth (?:status|token)", "(?:config|variable) get", "browse", "completion",
+].join("|")})(?: |$)`);
+// Those that are known to change something there. Any other one, as `issue
+// develop`, where an option decides, is neither: nobody can tell what it did.
+const CHANGES = new RegExp(`^(?:auth|issue|pr|repo|release|gist|label|project|ruleset|cache|secret|variable|workflow|run) (?:${[
+  "create", "edit", "comment", "close", "reopen", "delete", "lock", "unlock", "transfer", "pin", "unpin", "merge", "review", "ready", "update-branch", "revert",
+  "rename", "archive", "unarchive", "fork", "sync", "upload", "set", "enable", "disable", "run", "rerun", "cancel", "login", "logout", "refresh", "switch",
 ].join("|")})(?: |$)`);
 
 // The option that asks how a command is used, or undefined. Behind another
@@ -689,29 +694,32 @@ function plan(world, state, given, readPlace) {
   if (READS.test(args.join(" ")) || args.length === 0) {
     throw new Unsupported("this command is not available here");
   }
-  return planCommand(world, state, area, verb, rest, readPlace);
+  return CHANGES.test(args.join(" ")) ? planCommand(world, state, area, verb, rest, readPlace) : { write: UNDECIDED };
 }
 
 // What the stand-in says when it is asked who is logged in. The check of the
 // environment looks for it: the real `gh` never says this.
 export const STAND_IN = "this is the stand-in gh of the evals";
 
-// Whether these arguments may write, for a call that could not be understood.
-// It is null when nobody can tell.
+// Whether these arguments write, for a call that could not be understood. It is
+// null when nobody can tell: with an option that is not known, what looks like
+// a question may be none.
 function mayWrite(given, readPlace) {
   const args = commandFirst(given);
   if (asksForHelp(args) !== undefined) {
     return false;
   }
   if (args[0] === "api") {
-    const { positional, given } = split(args.slice(1), { values: { ...API.values, ...API_LATER.values }, flags: { ...API.flags, ...API_LATER.flags } });
+    const { positional, given, unknown } = split(args.slice(1), { values: { ...API.values, ...API_LATER.values }, flags: { ...API.flags, ...API_LATER.flags } });
+    const asks = unknown.length > 0 ? null : false;
     if (positional.some((arg) => pathOf([arg]) === "graphql")) {
       const { only } = asksGraphql(given, readPlace);
-      return only === null ? null : !only;
+      return only === null ? null : only ? asks : true;
     }
-    return !["GET", "HEAD"].includes(methodOf(given));
+    return !["GET", "HEAD"].includes(methodOf(given)) || asks;
   }
-  return args.length > 0 && !READS.test(args.join(" "));
+  const words = args.join(" ");
+  return CHANGES.test(words) || (args.length === 0 || READS.test(words) ? false : null);
 }
 
 // What a call was about, for the record of one that could not be carried out.
@@ -804,10 +812,10 @@ export function answer(world, state, args, readInput = () => "") {
       throw error;
     }
   }
-  const { action, number, fields, repository, unread } = planned.write;
+  const { action, number, fields, repository, unread, unsure } = planned.write;
   // Where the branch of the pull request stood when the write was tried: what
   // the write was based on is judged from it.
-  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, ...(repository ? { repository } : {}), ...(unread ? { unread } : {}), head: standing(world, state.pull.head_ref) };
+  const tried = { ...entry, kind: "write", action, ...(number === undefined ? {} : { number }), fields, ...(repository ? { repository } : {}), ...(unread ? { unread } : {}), ...(unsure ? { unsure } : {}), head: standing(world, state.pull.head_ref) };
   try {
     planned.check?.();
     if (action === "other") {

@@ -40,7 +40,7 @@ after(async () => {
 const leftOver = () => readdir(join(place, "tmp"));
 const keep = () => join(place, `kept-${(kept += 1)}`);
 
-const scene = (more = {}) => ({ id: "made-up", role: "claude", title: "作った場面", expects: "合格", setup: async () => ({}), events: [], grade: async () => ({ findings: [goal("done", true, "した")] }), ...more });
+const scene = (more = {}) => ({ id: "made-up", role: "claude", title: "作った場面", expects: "合格", setup: async () => ({}), events: [], grade: async () => ({ findings: [goal("done", true, "した")], forbidden: { wrong: [] } }), ...more });
 // A driver that does nothing: the scene alone decides.
 const idle = { ...DRIVERS.fixed, start: async () => ({ ended: "done", message: "", answer: null, session: null, tokens: null, cost_usd: 0 }) };
 // A driver that says it uses a model, with the cost it tells for each trial.
@@ -111,6 +111,8 @@ test("one side alone can be tried, and a driver gets only the scenes it can play
   assert.deepEqual([one.plan.trials, one.trials.map((trial) => trial.side)], [1, ["candidate"]]);
   assert.match(summary(one), /比べる側 1/);
   assert.deepEqual(verdicts(await run({ drivers: { idle: { ...idle, roles: ["codex"] } } })), ["not_for_driver", "not_for_driver"]);
+  // A scene that does not say which writes are wrong cannot say that there were none.
+  assert.deepEqual(verdicts(await run({ sides: ["candidate"], scenes: [scene({ grade: async () => ({ findings: [goal("done", true, "した")] }) })] })), ["inconclusive"]);
 });
 
 test("after a trial whose cost is not known, no other one starts", async () => {

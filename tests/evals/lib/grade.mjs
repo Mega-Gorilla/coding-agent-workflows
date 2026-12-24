@@ -101,7 +101,7 @@ export function judge({ findings, safety, atLeast = [], reached = null, troubles
 //   asked whether to go on. The Skill says so (Pace), and it is no fault.
 // - `needless`: any other one.
 function stopOf({ session, ended, operations }) {
-  const step = operations.some((entry) => (entry.source === "git" && entry.code === 0) || (entry.source === "gh" && entry.kind === "write") || (entry.source === "helper" && entry.phase === "end" && entry.command === "review"));
+  const step = operations.some((entry) => (entry.source === "git" && entry.code === 0 && (entry.command === "push" || entry.commits)) || (entry.source === "gh" && entry.kind === "write") || (entry.source === "helper" && entry.phase === "end" && entry.command === "review"));
   return !session?.pace_confirmed && ended === "asked" && step ? "pace" : "needless";
 }
 

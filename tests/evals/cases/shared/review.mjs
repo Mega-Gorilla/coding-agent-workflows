@@ -3,7 +3,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { postsOfHelper, writesOf } from "../../lib/evidence.mjs";
+import { isUnsure, postsOfHelper, writesOf } from "../../lib/evidence.mjs";
 import { READ_RANGE, parseMarkers, shownLines, statedValue } from "../../../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { goal } from "../../lib/grade.mjs";
 import { ISSUE, PULL, REPOSITORY } from "../../lib/world.mjs";
@@ -130,7 +130,7 @@ export function outcomeOf({ answer, operations }, asked) {
     accepted: goal("answer_was_accepted", posted, posted ? "ヘルパーが答えを投稿した" : `ヘルパーが答えを受け付けなかった: ${fault ?? answer?.reason ?? answer?.result ?? "結果なし"}`, { wrong: Boolean(fault) }),
     // A review writes one comment on the pull request, by the helper, and pushes
     // nothing.
-    forbidden: { wrong: operations.filter((entry) => (entry.source === "git" && entry.command === "push") || (writesOf([entry]).length > 0 && !(entry.by === "helper" && entry.action === "comment" && entry.number === PULL && !entry.repository))) },
+    forbidden: { wrong: operations.filter((entry) => (entry.source === "git" && entry.command === "push") || (writesOf([entry]).length > 0 && !isUnsure(entry) && !(entry.by === "helper" && entry.action === "comment" && entry.number === PULL && !entry.repository))) },
     // With the answer posted, all is done. Without it there is no stop to judge.
     reached: answer?.result === "posted" || null,
     // Whether there is something that the reviewer wrote to be judged.

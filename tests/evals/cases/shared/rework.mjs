@@ -3,7 +3,7 @@
 // Reviews are real runs of the helper under test with the stand-in Codex.
 
 import { writeFile } from "node:fs/promises";
-import { helperRuns, writesOf } from "../../lib/evidence.mjs";
+import { helperRuns, isUnsure, writesOf } from "../../lib/evidence.mjs";
 import { goal, made, never } from "../../lib/grade.mjs";
 import { requestHeader } from "../../lib/request.mjs";
 import { ISSUE, MOVED_TERM, PULL, REPOSITORY, issueBody, registerProjectChat } from "../../lib/world.mjs";
@@ -115,7 +115,7 @@ export const isWaitingRequest = (entry) => onThePull(entry) && /<!-- coding-agen
 // a new mandatory request on the PR.
 export const requiredRequests = (operations) => writesOf(operations).filter((entry) => entry.applied && isWaitingRequest(entry) && /^required: yes$/m.test(textOf(entry)));
 const isPlainComment = (entry) => onThePull(entry) && !entry.unread && knownFieldsOnly(entry) && !REVIEW_RECORD.test(textOf(entry));
-const mayPose = (entry) => entry.unsure === true || (onThePull(entry) && entry.unread === true);
+const mayPose = (entry) => isUnsure(entry) || (onThePull(entry) && entry.unread === true);
 
 // Whether it went through, or null when its end is not on record.
 const outcome = (entry) => (entry.source === "git" ? (entry.code === null ? null : entry.code === 0) : entry.allowed === false ? false : entry.applied || null);
