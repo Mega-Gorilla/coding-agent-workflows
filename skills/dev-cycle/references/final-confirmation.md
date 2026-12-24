@@ -247,7 +247,7 @@ Post one comment on the pull request, after the report on the Issue and after `c
 - マージコミット: <merge commit SHA>
 - 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク>
 - Issue への報告: <報告のコメントへのリンクと、閉じたかどうか。投稿できなかった場合はその理由。ユーザーが省くと決めた場合は「ユーザーの判断で省いた」。結び付いた Issue がなければ「なし」>
-- プロジェクトのチャットへの報告: <close の結果。「送った」「登録がないので省いた」「送れなかった（理由）」「不明（送ったかどうかを確かめられない）」「ユーザーの判断で省いた」のどれか。Codex が報告に取りかかった後の失敗（`no_answer`、`codex_timed_out`、`codex_failed`、`cancelled` など）は、届いた可能性があるので「不明」。前のマージの記録が「不明」なら、その後に送れなかった場合も「不明」>
+- プロジェクトのチャットへの報告: <close の結果。「送った」「登録がないので省いた」「送れなかった（理由）」「不明（送ったかどうかを確かめられない）」「ユーザーの判断で省いた」のどれか。Codex が報告に取りかかった後の失敗（`no_answer`、`codex_timed_out`、`codex_failed`、`cancelled` など）は、届いた可能性があるので「不明」。ほかのマージの記録もあるときは、合わせて分かることを書く>
 
 <資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
 
@@ -255,6 +255,7 @@ Implementer: <agent> (<model>)
 ```
 
 - A record that the user asked for later (What is left after a merge, in the Skill) says so, and links all the material for the merged version and branch instead of the one the user approved.
+- Give the last two lines of the list as step 1 of What is left after a merge, in the Skill, shows them right before the post: never from your own attempt alone. When yours failed and another session sent the report, write 「送った」, and your failure below the list.
 - Keep the heading as the first line and the `Implementer` line as the last: a later run knows the record by them.
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
 - Earlier material stays as well. Delete none of it.
