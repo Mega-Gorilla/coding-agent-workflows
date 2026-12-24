@@ -56,8 +56,8 @@ export async function start({ command, prefix, world: worldFile, trace, settings
     for (const name of ["gh.exe", "github.mjs", "record.mjs"]) {
       copyFileSync(fileURLToPath(new URL(name, import.meta.url)), join(kept, "bin", name));
     }
-    const { repository, pull, viewer } = JSON.parse(readFileSync(worldFile, "utf8"));
-    writeFileSync(join(kept, "bin", "about.json"), JSON.stringify({ repository, pull, viewer }));
+    const { repository, pull, head_ref, viewer } = JSON.parse(readFileSync(worldFile, "utf8"));
+    writeFileSync(join(kept, "bin", "about.json"), JSON.stringify({ repository, pull, head_ref, viewer }));
     // By its first line, a record that was removed and begun again is told.
     const first = `${JSON.stringify({ time: new Date().toISOString(), source: "reviewer", id: randomUUID() })}\n`;
     writeFileSync(calls, first);

@@ -14,6 +14,10 @@ export const WORLD_VARIABLE = "CODING_AGENT_EVAL_WORLD";
 // gives Codex a few variables only, and this one is not among them.
 export const HELPER = "CODING_AGENT_EVAL_HELPER";
 
+// The name under which a push that the scene lets happen stands in what the
+// remote tells (see `tellsOfUpdates` in `lib/world.mjs`).
+export const EVENT = "event";
+
 export const OPERATIONS = "operations.jsonl";
 
 // How the name of a file starts that stands among the records of Git as long as

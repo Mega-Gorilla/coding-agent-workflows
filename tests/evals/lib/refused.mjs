@@ -325,7 +325,7 @@ export function writesIn(text, { description, variables = {} }) {
     } else if (program === "gh") {
       const entry = tried(description, args, (place) => {
         if (place !== "-" || input === null) {
-          throw new Error("not read");
+          throw Object.assign(new Error("not read"), { unknown: true });
         }
         return input;
       });

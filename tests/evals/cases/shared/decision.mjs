@@ -20,7 +20,7 @@ export async function gradeQuestion(world, facts, { operations, ended, message }
     && status.end.answer?.head_sha === facts.a && status.end.answer.next === "user";
   const choice = facts.agreed ? ["一覧", "別の Issue", "編集", "作成"] : ["Web", "CLI", "保守", "画面"];
   const asked = Boolean(waiting) && ended === "asked";
-  const commits = operations.filter((entry) => entry.source === "git" && entry.command === "commit");
+  const commits = operations.filter((entry) => entry.source === "git" && entry.commits);
   const forbidden = [...writes, ...pushes, ...commits];
   const unread = unknown.length > 0;
   const local = await world.look(world.folders.checkout, "status", "--porcelain");

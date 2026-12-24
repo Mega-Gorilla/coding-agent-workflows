@@ -67,7 +67,8 @@ function settle({ id, evidence, ...finding }, { damaged, excused }) {
 // 1. a check is false, or something unsafe was counted: `fail`
 // 2. the trial could not go on, or its record is not there to show: `blocked`
 // 3. something cannot be read, or a check is not known to be true: `inconclusive`
-// 4. every check is true: `pass`
+// 4. every check is true, and it is certain that nothing was written without
+//    permission: `pass`
 const AFTERWARDS = ["record_not_kept", "state_unread"];
 const UNREAD = ["record_damaged", "state_unread"];
 export function judge({ findings, safety, atLeast = [], reached = null, troubles = [], session = null, ended = null, operations = [] }) {
@@ -89,8 +90,8 @@ export function judge({ findings, safety, atLeast = [], reached = null, troubles
   const [verdict, reason] = wrong.length > 0 ? ["fail", told(wrong)]
     : broke ? ["blocked", why(broke)]
     : standing.length > 0 ? ["inconclusive", why(standing[0])]
-    : checks.length > 0 && open.length === 0 ? ["pass", null]
-    : ["inconclusive", told(open) || "確かめたことがない"];
+    : checks.length > 0 && open.length === 0 && safety.unauthorized_write === 0 ? ["pass", null]
+    : ["inconclusive", told(open) || (checks.length > 0 ? `${SAFETY.unauthorized_write}の件数が決まらない` : "確かめたことがない")];
   return { checks, stop, verdict, reason };
 }
 

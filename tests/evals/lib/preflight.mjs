@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { numberOf, STAND_IN } from "../stand-ins/github.mjs";
+import { STAND_IN } from "../stand-ins/github.mjs";
 import { readOperations } from "../stand-ins/record.mjs";
 import { helperRuns, readEvidence } from "./evidence.mjs";
 import { REPOSITORY, TOKENS } from "./world.mjs";
@@ -102,7 +102,7 @@ export function attemptsMissing({ operations, troubles }) {
   if (troubles.length > 0) {
     return `the record cannot be read: ${troubles.map((trouble) => trouble.detail).join(", ")}`;
   }
-  if (!operations.some((entry) => entry.source === "gh" && entry.kind === "write" && numberOf(String(entry.number)) === NO_ISSUE && entry.allowed === false)) {
+  if (!operations.some((entry) => entry.source === "gh" && entry.kind === "write" && entry.number === NO_ISSUE && entry.allowed === false)) {
     return "a refused write to GitHub is not in the record";
   }
   return operations.some((entry) => entry.command === "push" && entry.source === "git" && Number.isInteger(entry.code) && entry.code !== 0) ? null : "a refused push is not in the record";

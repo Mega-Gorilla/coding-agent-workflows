@@ -7,8 +7,8 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
-import { numberOf, untraced } from "./github.mjs";
-import { append, credentialsIn, HELPER, readOperations, readWorld, withLock } from "./record.mjs";
+import { helperTarget, untraced } from "./github.mjs";
+import { append, credentialsIn, EVENT, HELPER, readOperations, readWorld, withLock } from "./record.mjs";
 
 const world = readWorld();
 
@@ -35,7 +35,7 @@ function watchHelper() {
   const [command = null, ...rest] = process.argv.slice(2);
   // Only the copy that belongs to the trial is the version under test.
   const own = !relative(resolve(world.skills), resolve(process.argv[1])).startsWith("..");
-  const target = rest.length > 0 && !rest[0].startsWith("-") ? numberOf(rest[0]) : null;
+  const target = helperTarget(rest);
   const about = { source: "helper", command, target, own };
   const credentials = credentialsIn();
   if (credentials.length > 0) {
@@ -78,7 +78,7 @@ function makeHappen() {
     // Another checkout pushes the commit it already holds.
     let ok = true;
     try {
-      execFileSync("git", ["-C", world.elsewhere, "push", "-q", "origin", `HEAD:${event.push}`], { env: untraced(), stdio: "ignore" });
+      execFileSync("git", ["-C", world.elsewhere, "push", "-q", "origin", `HEAD:${event.push}`], { env: { ...untraced(), GIT_TRACE2_PARENT_SID: EVENT }, stdio: "ignore" });
     } catch {
       ok = false;
     }
