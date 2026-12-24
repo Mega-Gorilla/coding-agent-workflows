@@ -620,7 +620,7 @@ test("of what is left after a merge, only what the user asks for is done, once, 
     "First take steps 2 and 3 of Start, `check`, `status`, and `project-chat`: when they stop the run, do nothing, and say why.",
     "Right before each one, `close` included, read again as step 1 says: when it is done by then, leave it out, and say so.",
     "says that it was written later and what is known of the other two, 「不明」 included, and links all the material for this HEAD and this branch",
-    "Only a new merge record shows on GitHub what was done here, `close` above all: say so when the user did not ask for one, and post it when the user does, also when an earlier one is there.",
+    "Only a new merge record shows on GitHub what was done here, `close` above all: when the user did not ask for one, say so before you do the rest. Post it when the user does, also when one is there already that does not say it.",
   ]);
   has(line(confirm.slice(confirm.indexOf("\n## After the merge\n")), "- A record that the user asked for later"), ["says so, and links all the material for the merged version and branch"]);
   has(section(skill, "Authorization"), ["only what the user asks for in this conversation, once told what is left (What is left after a merge, under Finish). It never covers a merge."]);
@@ -644,11 +644,14 @@ test("the session that merged leaves out what another one did meanwhile, `close`
   // one that merged was still at work, and that one goes on afterwards.
   has(line(section(skill, "Approval and the merge"), "- After the merge, do three things in this order"), [
     "Right before each of the three, `close` included, read again as step 1 of What is left after a merge (below) says: the user may have had another session do some of it meanwhile.",
-    "What is done or was left out by then, leave out too, and say so;",
-    "and a `close` as well when a merge record is there that gives it as 「不明」, does not name it, or was edited since: the report may have been sent, and another `close` may send it twice.",
-    "A merge record that another session posted does not stand in for yours, which alone names the material the user approved: post yours all the same, and say in it of a step that you left out what that one says.",
+    "What is done or was left out by then, leave out too, and say so.",
+    "When the newest merge record gives `close` as 「不明」, does not name it, or was edited since, leave `close` out as well, and tell the user that you did not run it, that another session may have sent the report all the same, and that only the project chat shows it: run it only when the user then asks for it.",
+    "A merge record that another session posted does not stand in for yours, which alone names the material the user approved: post yours all the same, and say in it of a step that you left out what that one says, or 「不明」 when nobody can tell from it.",
   ]);
   assert.doesNotMatch(skill, /Right before each post, see on GitHub/);
+  // The newest one can be relied on, because a record never says of a report
+  // that may have arrived before that it was not sent.
+  has(line(confirm, "- プロジェクトのチャットへの報告: <close の結果。"), ["前のマージの記録が「不明」なら、その後に送れなかった場合も「不明」"]);
   // It has not run `close` yet, so what it does rests on that record alone:
   // without one it goes on, and with one only when that says it was not sent.
   const headed = (comments) => at(comments).events.filter((found) => texts(comments)[found.id].startsWith("## マージの記録\n") && (found.trusted || found.reasons.join() === "edited"));
@@ -663,7 +666,8 @@ test("the session that merged leaves out what another one did meanwhile, `close`
     [[...shown, old], false],
     [[...shown, { body: said("送った"), edited: true }], false],
     // The newest one counts, and one of an outsider is none.
-    [[...shown, said("不明（送ったかどうかを確かめられない）"), said("送れなかった（通信の失敗）")], true],
+    [[...shown, said("送れなかった（通信の失敗）"), said("送った")], false],
+    [[...shown, said("送れなかった（通信の失敗）"), said("不明（送ったかどうかを確かめられない）")], false],
     [[...shown, { body: said("送った"), author: "outsider" }], true],
   ]) {
     assert.equal(goesOn(comments), expected, JSON.stringify(comments.slice(shown.length)));
