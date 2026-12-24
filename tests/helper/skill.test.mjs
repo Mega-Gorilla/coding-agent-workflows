@@ -1118,7 +1118,7 @@ test("the material is posted once for a pair and its records, read back, and nev
   has("2. If `final_reports.current` names a comment,", "is posted already, by an earlier run or by a post whose result never reached you", "Read the newest one it names, and compare it with what you made.");
   // The helper cannot see what the material says: the agent compares, and
   // posts nothing only while nothing the decision rests on has changed.
-  has("2. If `final_reports.current` names a comment,", "When everything the decision rests on is the same in both, such as the state of the checks, what is unverified, and what stands under 確認点, post nothing, and go on from step 4 with that comment.", "as with a check that has failed meanwhile, or when that comment says something wrong, yours replaces it", "name that comment in the line 「前の資料」, with what changed or what was wrong, next to the material that was posted last, when that is another comment");
+  has("2. If `final_reports.current` names a comment,", "When everything the decision rests on is the same in both, such as the linked Issues, the state of the checks, what is unverified, and what stands under 確認点, post nothing, and go on from step 4 with that comment.", "as with a check that has failed meanwhile, or a linked Issue that differs (above), or when that comment says something wrong, yours replaces it", "name that comment in the line 「前の資料」, with what changed or what was wrong, next to the material that was posted last, when that is another comment");
   // A post whose result is not known is decided from the start again, so
   // that material for a pair that moved meanwhile is not posted twice.
   has("3. Post it once, with its record as its first lines.", "When the post fails, or you cannot tell whether it went through, post nothing yet: begin again at step 1, with the same material.", "If `final_reports.basis` no longer names what the material names, never post that material again, wherever the first post went, and go back to the Loop.", "Otherwise post again only if `final_reports.current` names no comment that it did not name before the post.");
@@ -1202,7 +1202,7 @@ test("the material is posted once for a pair and its records, read back, and nev
     "and neither is a reply or a reaction to the material",
     "and that `final_reports.current` still names the material the user approved, and no other",
     "the records it was written from changed, it was edited, or other material was posted next to it: do not merge, go back to the Loop, and ask again with the material that Finish then leaves in use",
-    "When a fact that the material gives no longer holds, such as a check that has failed since, do not merge either: replace the material as step 2 of the posting order says, and ask again.",
+    "When a fact that the material gives no longer holds, such as a check that has failed since, or a linked Issue that differs, do not merge either: replace the material as step 2 of the posting order says, and ask again.",
     "post the merge record on the pull request, with a link to the material the user approved",
     "Then, if you made a private page, delete it, with the user's confirmation",
   ]) {

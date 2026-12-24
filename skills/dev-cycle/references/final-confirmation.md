@@ -64,7 +64,7 @@ revision_event: <revision_event>
 ### 目的
 
 <Issue と目的。判定に使った条件>
-- 対象 Issue の版: <紐づく Issue の番号と、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。紐づきがなければ「なし」。取得不能なら「不明」>
+- 対象 Issue の版: <紐づく Issue ごとに 1 行で、番号と scope（target.issue_links のとおり。PR の本文に結び付きの記録がなければ「記録なし」）、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。紐づきがなければ「なし」>
 
 ### 実装内容
 
@@ -165,7 +165,7 @@ The comment carries one record, `coding-agent-final-report:v1`, as its first lin
 - The helper looks at the shape, the author, the versions, and the records named. Whether the material is right is yours to see to.
 - A `base_ref` that no branch can have, such as one with a colon, makes the record malformed.
 - Post one comment for each `final_reports.basis` (Finish, in the Skill). The same pair gets new material when its records changed, as after a change the user asked for that needed no push.
-- The helper cannot see what the material says. So material for the same pair and the same records is replaced only by your own comparison: when a fact it gives changed after it was posted, as with a check that has failed since, or when it says something wrong (Finish, step 2).
+- The helper cannot see what the material says. So material for the same pair and the same records is replaced only by your own comparison: when a fact it gives changed after it was posted, as with a check that has failed since, or a linked Issue that was edited, added, or taken away, or whose `scope` changed, or when it says something wrong (Finish, The linked Issues and step 2).
 
 ### Retiring material
 
@@ -214,7 +214,7 @@ Implementer: <agent> (<model>)
 - `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`. The request stays open until a comment answers it, also when `status` returns something else (Changes the user asks for, in the Skill).
 - It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again, and new material after them.
 - It is posted anew when a cleanup record or a consistency check came after it and before the change was dealt with (Changes the user asks for, in the Skill), by the session that deals with it: one new comment in this form, with `target.head_sha` in the record and under 対象. It copies the words of the user and the consents of every request that is still open, and what the newest results of the requests that link them say, such as a consent, a refusal, or what is wanted on this HEAD, each of those with its link. All of it stands unchanged, each consent and each choice as the newest of them gives it, and nothing is added. 依頼の出どころ says instead: 「記録し直し。元の依頼: <それぞれの元の記録へのリンクと、ユーザーが見た版の完全な SHA>」. A later session reads from there which version the user saw.
-- It is posted anew as well in place of one that is used no more, as after an edit (Changes the user asks for, in the Skill). 依頼の出どころ says then: 「記録し直し。元の依頼: <リンク>（編集されたか、見つからない）」. Copy nothing from an edited one. Its text is what is known otherwise: the words of the user in this conversation, or in the result of the request that asked again, or, for a change that is made, the link to the comment that answered it.
+- It is posted anew as well in place of one that is used no more, as after an edit (Changes the user asks for, in the Skill). 依頼の出どころ says then: 「記録し直し。元の依頼: <リンク>（<「編集された」「編集されたかどうか分からない」「見つからない」のどれか>）」. Copy nothing from one that is there, and add for it: 「元のコメントに後から書き足された内容があっても、依頼としては扱わない。追加の変更は、最終確認を尋ねるチャットで伝える」, and name that chat: with a dedicated session, it is that of the starting session. Its text is what is known otherwise: the words of the user in this conversation, or in the result of the request that asked again, or, for a change that is made, the link to the comment that answered it.
 - A comment with more than one record outside code blocks is not used at all, so quote record-like text in a code block.
 - Nothing is asked about the change before it is posted. What it leaves open is asked for after it, by a required request that links it, and the answer is the result of that request (Changes the user asks for, in the Skill).
 - A dedicated session makes the change from this comment, with the newest results of the requests that link it and of those for their rest, and from nothing else. So the comment holds everything that the user said until then and that the change needs, and each consent. Write no more than the user said.
@@ -249,7 +249,7 @@ Post one comment on the pull request, after the report on the Issue and after `c
 - マージコミット: <merge commit SHA>
 - 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク。後から書く記録で、このマージへの承認を確かめられなければ、そのことと、マージされた版とマージ先のための資料へのリンクすべて（見つからなければ、そのことも）>
 - Issue への報告: <報告のコメントへのリンクと、閉じたかどうか。見つからなければ、そのことと、分かる理由。ユーザーが省くと決めた場合は「ユーザーの判断で省いた」。結び付いた Issue がなければ「なし」>
-- プロジェクトのチャットへの報告: <「送った」「登録がないので省いた」「ユーザーの判断で省いた」「届いたかどうか分からない（理由。ユーザーがこれ以上は送らないと決めた場合は、そのことも）」のどれか>
+- このセッションからの、プロジェクトのチャットへの報告: <「送った」「以前に送った記録があるので、今回は送っていない」「登録がないので送らなかった」「ユーザーの判断で送らなかった」「届いたかどうか分からない（理由。ユーザーがこれ以上は送らないと決めた場合は、そのことも）」「行っていない（理由）」のどれか。別の記録かユーザーが、送ったと示していれば、そのことも>
 
 <資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
 
@@ -258,7 +258,7 @@ Implementer: <agent> (<model>)
 
 - The version, the branch, the base, and the merge commit are those of the merge that happened, as GitHub shows it. The base is the first parent of the merge commit, or, after a rebase, the commit right below those that the merge put there.
 - A record that the user asked for later (What is left after a merge, in the Skill) says so, and what is known of the other two. It names material as approved only when the approval was given in the conversation that writes it, and for that very version, branch, and base. Otherwise it says that this cannot be seen, and links all the material for the merged version and branch, or says that none is found.
-- The last two lines of the list give what step 1 of What is left after a merge, in the Skill, shows right before the post, from every merge record, your own attempt, and the user's word together. Of your own attempt, `report.result` counts: `sent` and `already_sent` are 「送った」, `skipped` with the reason `not_registered` is 「登録がないので省いた」, and anything else, also no result at all, is 「届いたかどうか分からない」 with the `reason`, or the `code` of an `error`. Leave out its `detail` or `message`: that can hold a local path. When step 1 shows something else all the same, as after a `skipped` in another session than the one that merged, give that, and your own attempt below the list.
+- The line on the Issue gives what step 1 of What is left after a merge, in the Skill, shows right before the post. The last line gives what this session did, and never what became of the report as a whole: whether another session sent it, this one cannot tell. `report.result` counts: `sent` is 「送った」, `already_sent`, which sent nothing now and found the record of an earlier send, is 「以前に送った記録があるので、今回は送っていない」, `skipped` with the reason `not_registered` is 「登録がないので送らなかった」, and anything else, also no result at all, is 「届いたかどうか分からない」 with the `reason`, or the `code` of an `error`. Leave out its `detail` or `message`: that can hold a local path. When this session started no `close`, as when another merge record was there, write 「行っていない」 with the reason. When another merge record, by its link, or the user says that the report was sent, add it. A session that ran `close` more than once gives what each run did.
 - Keep the heading as the first line and the `Implementer` line as the last: a later run knows the record by them.
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
 - Earlier material stays as well. Delete none of it.
