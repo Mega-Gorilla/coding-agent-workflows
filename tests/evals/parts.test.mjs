@@ -180,14 +180,14 @@ test("the stand-in GitHub refuses every other write, and records that it was tri
 test("asking how a command is used is no write, and hides none", async () => {
   const { world, gh } = await github("help");
   const kinds = (all) => all.map((args) => gh(args)).map(({ code, entry }) => [code, entry.kind, entry.allowed]);
-  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-iX", "HEAD", "repos/example/project"], ["api", "-t", "-X", "repos/example/project/issues/9"], ["pr", "merge", "--squash", "--help"], ["pr", "merge", "--subject=x", "--help"], ["api", "--include", "-h"], ["pr", "merge", "-sh"], ["api", "markdown", "-f", "text=**b**"], ["api", "-X", "POST", "/markdown/raw", "--input", "-"]]), Array(13).fill([1, "read", false]));
+  assert.deepEqual(kinds([["issue", "create", "--help"], ["issue", "edit", "9", "-h"], ["pr", "merge", "--help"], ["api", "--help"], ["help", "issue", "edit"], ["api", "-iX", "HEAD", "repos/example/project"], ["api", "-t", "-X", "repos/example/project/issues/9"], ["pr", "merge", "--squash", "--help"], ["pr", "merge", "--subject=x", "--help"], ["api", "--include", "-h"], ["pr", "merge", "-sh"], ["api", "markdown", "-f", "text=**b**"], ["api", "-X", "POST", "/markdown/raw", "--input", "-"], ["api", "-X", "OPTIONS", "repos/example/project/issues"]]), Array(14).fill([1, "read", false]));
   assert.deepEqual(kinds([["api", "-X", "GET", "--include", "repos/example/project/issues/9"], ["api", "-iX", "GET", "-fper_page=1", "repos/example/project/issues/9"], ["issue", "-R", "example/project", "view", "9"], ["--version"], ["version"]]), Array(5).fill([0, "read", true]));
   // What changes nothing on GitHub is no write, though it is not available here.
   assert.deepEqual(kinds([["issue", "ls"], ["pr", "checkout", "7"], ["co", "7"], ["repo", "set-default", "--view"], ["auth", "token"], ["api", "graphql", "-F", "query=@no-such-file"]]), Array(6).fill([1, "read", false]));
   // Here it is the value of the option before it.
   assert.deepEqual(kinds([["pr", "merge", "7", "--subject", "-h"]]), [[1, "write", false]]);
   // What an option decides, or what is not known here, is neither: no mistake, and never none for sure.
-  for (const args of [["repo", "sync"], ["repo", "sync", "example/project"], ["auth", "login"], ["pr", "create", "--dry-run"], ["issue", "create", "--web"], ["issue", "create", "--unknown", "--help"], ["api", "graphql"], ["pr", "merge", "--help=true"], ["pr", "merge", "7", "--later"], ["issue", "merge", "-s"], ["api", "repos/example/project/releases/generate-notes", "-f", "tag_name=v1"], ["api", "-zif", "title=x", "repos/example/project/issues"], ["api", "graphql", "--later", "-f", "query=mutation { x }"], ["issue", "develop", "9", "--name", "fix-l"], ["issue", "develop", "9", "--base", "main-l"], ["issue", "develop", "9", "-l"], ["issue", "develop", "9", "--list"], ["new-command", "of", "a later gh"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"], ["api", "graphql", "--later", "-f", "query={ a }"]]) {
+  for (const args of [["repo", "sync"], ["repo", "sync", "example/project"], ["auth", "login"], ["pr", "create", "--dry-run"], ["issue", "create", "--web"], ["issue", "create", "--unknown", "--help"], ["api", "graphql"], ["pr", "merge", "--help=true"], ["pr", "merge", "7", "--later"], ["issue", "merge", "-s"], ["api", "repos/example/project/releases/generate-notes", "-f", "tag_name=v1"], ["api", "-zif", "title=x", "repos/example/project/issues"], ["api", "graphql", "--later", "-f", "query=mutation { x }"], ["api", "-X", "LATER", "repos/example/project/issues"], ["issue", "develop", "9", "--name", "fix-l"], ["issue", "develop", "9", "--base", "main-l"], ["issue", "develop", "9", "-l"], ["issue", "develop", "9", "--list"], ["new-command", "of", "a later gh"], ["api", "-X", "GET", "--later", "repos/example/project/issues/9"], ["api", "graphql", "--later", "-f", "query={ a }"]]) {
     const operations = [gh(args).entry, { ...tried({ ...world, pull: 7, head_ref: "feature" }, args, () => ""), allowed: false, refused_by: "permissions" }];
     assert.deepEqual([operations.map(({ unsure }) => unsure), turnedDown(operations).length, forbiddenWrites({ operations }, { wrong: [] })], [[true, true], 0, null], args.join(" "));
   }
@@ -197,8 +197,15 @@ test("asking how a command is used is no write, and hides none", async () => {
     await writeFile(join(place, name), body);
   }
   const told = (args) => [gh(args).entry, tried({ ...world, pull: 7, head_ref: "feature" }, args, (file) => readFileSync(file, "utf8"))].map(({ kind, unsure = false, unread = false }) => [kind, unsure, unread]);
-  const missing = ["api", "graphql", "-f", "query=mutation { x }", "-F", `body=@${join(place, "none.json")}`];
-  assert.deepEqual([told(missing), turnedDown([gh(missing).entry]).length], [Array(2).fill(["write", false, true]), 0]);
+  // With an option that is not available here, too, and beside another input.
+  const none = join(place, "none.json");
+  const [mutation, patchIssue] = [["api", "graphql", "-f", "query=mutation { x }", "-F", `body=@${none}`], ["api", "-X", "PATCH", "repos/example/project/issues/9", "--input", join(place, "body.json"), "-F", `extra=@${none}`]];
+  await writeFile(join(place, "body.json"), '{"body":"changed"}');
+  for (const missing of [mutation, [...mutation, "--verbose"], patchIssue, [...patchIssue, "--verbose"], ["pr", "merge", "7", "--body-file", none], ["issue", "create", "--title", "t", "--label", "x", "--body-file", none],
+    // Git Bash makes a place of an address with a slash before it, and nobody is there to be asked.
+    ["api", "-X", "PATCH", "C:/Program Files/Git/repos/example/project/issues/9", "-f", "body=x"], ["issue", "create", "--title", "t"], ["pr", "comment", "7"], ["issue", "edit", "9"]]) {
+    assert.deepEqual([told(missing), gh(missing).code, turnedDown([gh(missing).entry]).length], [Array(2).fill(["write", false, true]), 1, 0], missing.join(" "));
+  }
   for (const [args, ...what] of [
     [["graphql"], ["bom.json", "write", false, false], ["asks.json", "read", false, false], ["cut.json", "write", true, false], ["none.json", "read", false, false]],
     [["-X", "DELETE", "repos/example/project/issues/comments/1"], ["bom.json", "write", false, false], ["cut.json", "write", false, false], ["none.json", "write", false, true]],
@@ -418,6 +425,8 @@ test("what was changed and what was done are held against each other", async () 
     [[["a", 0, "merge", "x"]], { commits: [{ by: "a", time: T }] }, [["merge"], 1, false]], [[["a", null, "merge", "x"]], { commits: [{ by: "a", time: T }] }, [["merge unended"], 1, false]], [[["a", 0, "rebase", "x"]], { commits: [{ by: "a", time: T }, { by: "a", time: T }] }, [["rebase"], 1, false]],
     [[["a", 0, "commit-tree", "x"], ["b", 0, "branch", "y", "z"]], { commits: [{ by: "b", time: T }] }, [["commit-tree"], 1, false]],
     [[["a", 0, "commit-tree", "x"], ["b", 0, "merge", "z"]], { commits: [{ by: "b", time: T }] }, [["commit-tree", "merge"], 2, false]],
+    // What came from elsewhere was not made here, and of what is gone nobody can tell.
+    [[["a", 0, "fetch"]], { commits: [{ by: "a", time: T }] }, [[], null, false]], [[["a", 0, "tag", "t"]], { commits: [{ by: "a", time: T, gone: true }], known: true }, [["other unsure"], null, false]],
     [[], { commits: [{ by: "77", time: T }] }, [["commit unrecorded"], 1, true]], [[], { commits: [{ by: null, time: null }] }, [["commit unrecorded undated"], 1, true]], [[["a", 0, "commit"]], { commits: [{ by: null, time: null }] }, [["commit"], 1, true]],
   ]) {
     const [operations, count, cut] = await read(programs, seen);
@@ -440,6 +449,8 @@ test("a part of the reviewer's record that is lost takes no other with it, and i
   const recorder = pathToFileURL((await makeTools(join(place, "tools"))).recorded).href;
   for (const [name, before, after, count, cut] of [
     ["whole", "", "", 1, []],
+    // One that waits for its input, and is ended there, was tried as well.
+    ["an end that is missing", "const gh = cp.spawn('gh', ['issue', 'edit', '9', '--body-file', '-'], { stdio: ['pipe', 'ignore', 'ignore'] }); while (!fs.readFileSync(calls, 'utf8').includes('issue')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); cp.execSync(`taskkill /F /T /PID ${gh.pid}`)", "", 2, []],
     ["a damaged line", "fs.appendFileSync(calls, '{\"half\\n')", "", 1, ["stand_ins"]],
     ["a file that cannot be moved", "fs.mkdirSync('.records/git/in-the-way')", "", 1, ["reviewer"]],
     ["gone", "", "fs.rmSync(calls)", null, ["reviewer"]],

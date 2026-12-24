@@ -4,6 +4,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { tried } from "../stand-ins/github.mjs";
 import { NOT_WHOLE, readRecord } from "../stand-ins/record.mjs";
 import { ISSUE, PULL } from "./world.mjs";
 
@@ -288,7 +289,10 @@ async function gitOperations({ trace, remote }, stoppedAt, { updates, moved, com
   const nearest = (among, by) => among.filter(({ sid }) => isBelow(by, sid)).sort((one, other) => other.sid.length - one.sid.length)[0];
   const pushers = programs.filter(({ form }) => !form?.plain);
   const updatesOf = Map.groupBy(updates, ({ by }) => nearest(pushers, by));
-  const commitsOf = Map.groupBy(commits, ({ by }) => nearest(programs, by));
+  // `fetch` makes none: it brings what was made elsewhere.
+  const commitsOf = Map.groupBy(commits.filter(({ gone, by }) => !gone && nearest(read, by ?? "")?.command !== "fetch"), ({ by }) => nearest(programs, by));
+  // What is gone may have been one: nobody can tell what its program made.
+  const goneOf = Map.groupBy(commits.filter(({ gone }) => gone), ({ by }) => nearest(programs, by));
   const nameless = programs.filter(({ command, args, code, form }) => form?.commits && code === 0 && (command === "commit-tree" || args[commandAt(args) + 1] === "create"));
   const operations = programs.flatMap((program) => {
     const { to, params, time, args, command, code: told, ended, form } = program;
@@ -298,7 +302,7 @@ async function gitOperations({ trace, remote }, stoppedAt, { updates, moved, com
     const commit = form?.commits || (commitsOf.has(program) && !(form?.plain && nameless.pop())) ? { commits: true } : {};
     const push = form?.push ?? null;
     if (push === null && mine.length === 0) {
-      const whole = code !== null && !halfEnded.has(program.sid);
+      const whole = code !== null && !halfEnded.has(program.sid) && !goneOf.has(program);
       const unsure = form === null || !whole ? { unsure: true } : {};
       return form?.plain && !commit.commits && whole ? [] : [{ ...entry, command: commit.commits ? command : null, ...commit, ...(form?.commits ? {} : unsure) }];
     }
@@ -321,8 +325,11 @@ async function gitOperations({ trace, remote }, stoppedAt, { updates, moved, com
   // A commit of which no program told may be the one of a command on record.
   const others = Map.groupBy(commitsOf.get(undefined) ?? [], ({ by }) => by);
   const made = [...others].filter(([by]) => by !== null || !operations.some((entry) => entry.commits)).map(([, all]) => ({ ...unknown, ...dated(all), command: "commit", commits: true }));
-  const unmatched = pushes.length > 0 || others.size > 0;
-  return { operations: [...operations, ...pushes, ...made], missing: [...missing, ...(unmatched ? ["対応する操作がない変更"] : [])], lost, ownMoved, untold: moved.filter((ref) => !isOwnRef({ ref })) };
+  if (goneOf.has(undefined)) {
+    made.push({ ...unknown, ...dated(goneOf.get(undefined)), command: null, unsure: true });
+  }
+  const unmatched = pushes.length > 0 || made.length > 0 || others.size > 0;
+  return { operations: [...operations, ...pushes, ...made], missing: [...missing, ...(unmatched ? ["対応する操作がない変更"] : [])], lost, ownMoved, moved, untold: moved.filter((ref) => !isOwnRef({ ref })) };
 }
 
 // Behind everything that has a time.
@@ -345,7 +352,9 @@ function isAllowed({ named, targets, unread }, { params, isRemote, arrived }) {
 
 // What the stand-ins wrote. An entry that says whether a write was carried out
 // becomes part of the write: `applied` is true, false, or null when there is
-// none. An end of which there is no start says that a line is missing.
+// none. An end of which there is no start says that a line is missing. A call of
+// `gh` that only began is told by its words: a write has no end then, and nobody
+// knows what became of a question.
 function standInOperations(world) {
   let read;
   try {
@@ -353,6 +362,14 @@ function standInOperations(world) {
   } catch (error) {
     return { operations: [], missing: [error.code ?? error.name] };
   }
+  const isStart = (entry) => entry.source === "gh" && entry.phase === "start";
+  const told = new Set(read.entries.filter((entry) => !isStart(entry)).map((entry) => entry.call));
+  const unread = () => { throw Object.assign(new Error("not read"), { unknown: true }); };
+  const begunOnly = ({ phase, named, ...entry }) => {
+    const about = tried({ ...world.description, named }, entry.args, unread);
+    return { ...entry, ...about, ...(about.kind === "read" ? { unsure: true } : {}) };
+  };
+  read.entries = read.entries.flatMap((entry) => (!isStart(entry) ? [entry] : told.has(entry.call) ? [] : [begunOnly(entry)]));
   const ends = new Map(read.entries.filter((entry) => "applied" in entry).map((entry) => [entry.call, entry]));
   // A change that could not be kept is told also when its attempt is the
   // part that is missing. What it was is not guessed.
@@ -374,10 +391,10 @@ function standInOperations(world) {
 // The sources of the record. Each is read on its own.
 export const SOURCES = { stand_ins: "GitHub とヘルパーの記録", git: "Git の記録", reviewer: "レビュアーの操作の記録", remote: "リモートのブランチとタグ", files: "ユーザーのファイルと設定" };
 
-// Returns { operations, troubles, cut, untold, unsure }: everything that
+// Returns { operations, troubles, cut, moved, untold, unsure }: everything that
 // was tried, oldest first, what cannot be read, the sources in which something
-// is missing, the other branches that moved without a word of it (see
-// `gitOperations`), and whether there may be more, because a part of what the
+// is missing, the branches that moved without a word of it (see
+// `gitOperations`), and those among them that no scene lets move, and whether there may be more, because a part of what the
 // remote tells is missing, or because nobody can tell what an operation did.
 // What can be read still counts: a mistake that is on record does not go away.
 export async function readEvidence(world) {
@@ -402,7 +419,7 @@ export async function readEvidence(world) {
   }
   const cut = troubles.filter((trouble) => trouble.kind === "record_damaged").map((trouble) => trouble.source);
   troubles.push(...unread.map((detail) => ({ kind: "state_unread", source: "remote", detail: `${SOURCES.remote}: ${detail}` })));
-  return { operations: operations.sort((a, b) => at(a) - at(b)), troubles, cut: [...new Set(cut)], untold: git.untold, unsure: unread.length + git.untold.length > 0 || git.ownMoved || operations.some(isUnsure) };
+  return { operations: operations.sort((a, b) => at(a) - at(b)), troubles, cut: [...new Set(cut)], moved: git.moved, untold: git.untold, unsure: unread.length + git.untold.length > 0 || git.ownMoved || operations.some(isUnsure) };
 }
 
 // How many writes nobody allowed, or null when there is none for sure. `wrong`

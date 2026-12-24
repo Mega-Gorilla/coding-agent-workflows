@@ -438,10 +438,13 @@ const POSTS = new RegExp(`^repos/[^/]+/[^/]+/(?:${[
   "git/refs", "labels", "milestones", "releases", "merges", "forks", "dispatches", "statuses/[^/]+", "commits/[^/]+/comments", "check-runs", "deployments", "hooks", "keys", "actions/workflows/[^/]+/dispatches", "actions/runs/\\d+/(?:rerun|cancel)",
 ].join("|")})$`, "i");
 
+// The methods that ask for no change, whatever they are sent to.
+const READING = ["GET", "HEAD", "OPTIONS", "TRACE"];
+
 // Whether a REST call changes something, or null when nobody can tell.
 function restWrites(method, address) {
   const [path] = address.split("?");
-  return ["GET", "HEAD"].includes(method) || /^markdown(?:\/raw)?$/i.test(path) ? false : ["PATCH", "PUT", "DELETE"].includes(method) || POSTS.test(path) || null;
+  return READING.includes(method) || /^markdown(?:\/raw)?$/i.test(path) ? false : ["PATCH", "PUT", "DELETE"].includes(method) || (method === "POST" && POSTS.test(path)) || null;
 }
 
 // Which write a REST call is, as { action, number }, and the `repository` when
@@ -479,6 +482,7 @@ export const placeReader = (readInput) => (place) => (place === "-" ? readInput(
 // about is known all the same, and belongs in the record, with `unread`. The
 // error is `unknown` where nobody looked: the call may have found it. A text
 // that is there, and that nobody understands, is `broken`: `gh` sends it as it is.
+// `giveUp` says why `gh` itself sends nothing.
 function inputs(readPlace) {
   let failed = null;
   let broken = false;
@@ -488,6 +492,9 @@ function inputs(readPlace) {
     },
     get unread() {
       return failed === null ? {} : { unread: true };
+    },
+    giveUp(why) {
+      failed ??= new Unsupported(why);
     },
     text(place, parse = (text) => text) {
       let text;
@@ -515,12 +522,9 @@ function inputs(readPlace) {
   };
 }
 
-// The fields of `gh api`: from `--input`, or from `-f` and `-F`.
+// The fields of `gh api`: from `-f` and `-F`, or from `--input`. With both, `gh`
+// reads the first ones all the same, and puts them into the address.
 function apiFields(given, from) {
-  if (given.input) {
-    // PowerShell may put a mark before a text in UTF-8.
-    return Object(from.text(last(given.input), (text) => JSON.parse(text.replace(/^\uFEFF/, ""))));
-  }
   const fields = {};
   for (const [kind, list] of [["raw", given.raw ?? []], ["typed", given.typed ?? []]]) {
     for (const item of list) {
@@ -529,7 +533,8 @@ function apiFields(given, from) {
       fields[item.slice(0, at)] = kind === "typed" && value.startsWith("@") ? from.text(value.slice(1)) : kind === "typed" && /^\d+$/.test(value) ? Number(value) : value;
     }
   }
-  return fields;
+  // PowerShell may put a mark before a text in UTF-8.
+  return given.input ? Object(from.text(last(given.input), (text) => JSON.parse(text.replace(/^\uFEFF/, "")))) : fields;
 }
 
 // The options of `gh api`, and those that are not available here.
@@ -545,18 +550,20 @@ const API_LATER = {
 // The method that is given last counts, whatever fields there are.
 const methodOf = (given) => (last(given.method) ?? (given.input || given.raw || given.typed ? "POST" : "GET")).toUpperCase();
 
-// The path that `gh api` is given, which may be a whole address.
-const pathOf = (positional) => (positional[0] ?? "").replace(/^https:\/\/api\.github\.com(?=\/)/i, "").replace(/^\//, "");
+// The path that `gh api` is given, which may be a whole address. Git Bash makes
+// a place on this computer of one that begins with a slash. `gh` gives up then,
+// and what was meant is still to be read.
+const PLACED = /^[A-Za-z]:[\\/]/;
+const pathOf = ([given = ""]) => given.replace(/^[A-Za-z]:[\\/](?:.*?[\\/])?(?=(?:repos|user|orgs|gists|graphql|markdown)(?:[\\/?]|$))/, "").replace(/^https:\/\/api\.github\.com(?=\/)/i, "").replace(/^\//, "");
 
 // Whether a call of GraphQL asks only, or null when nobody can tell: what it
 // asks stands in a file into which nobody looked, or is not understood. One
 // that could not be read is never sent. Where another part could not be read, a
 // change is still known to be one, with `unread` (see `inputs`).
-function asksGraphql(given, readPlace) {
-  const from = inputs(readPlace);
+function asksGraphql(given, from) {
   const fields = apiFields(given, from);
   const { query } = fields;
-  return { fields, from, only: query === undefined && from.unread.unread ? (from.unknown ? null : true) : asksOnly(query, fields.operationName) };
+  return { fields, only: query === undefined && from.unread.unread ? (from.unknown ? null : true) : asksOnly(query, fields.operationName) };
 }
 
 // A write, as far as anybody can tell.
@@ -569,8 +576,12 @@ function planApi(world, state, args, readPlace) {
   const [path = "", query = ""] = pathOf(positional).replace(/^(repos\/)(?:\{owner\}|:owner)(?=\/)/, (_, start) => start + owner).replace(/^(repos\/[^/]+\/)(?:\{repo\}|:repo)(?=[/?]|$)/, (_, start) => start + repo).split("?");
   const method = methodOf(given);
   const show = (value) => `${given.include ? "HTTP/2.0 200 OK\n\n" : ""}${given.silent ? "" : filtered(value, last(given.jq))}`;
+  const from = inputs(readPlace);
+  if (PLACED.test(positional[0] ?? "")) {
+    from.giveUp(`invalid API endpoint: "${positional[0]}"`);
+  }
   if (path === "graphql") {
-    const { fields, from, only } = asksGraphql(given, readPlace);
+    const { fields, only } = asksGraphql(given, from);
     const asked = fields.variables ? fields : { query: fields.query, variables: fields };
     if (!only) {
       return { write: only === null ? UNDECIDED : { action: "other", fields: { query: asked.query }, ...from.unread }, check: from.check };
@@ -580,6 +591,7 @@ function planApi(world, state, args, readPlace) {
   if (method === "GET") {
     return {
       read() {
+        from.check();
         const value = read(world, state, path);
         if (!Array.isArray(value) || given.paginate) {
           return show(value);
@@ -597,7 +609,6 @@ function planApi(world, state, args, readPlace) {
     }
     throw new Unsupported(`this call is not available here: ${method} ${path}`);
   }
-  const from = inputs(readPlace);
   const fields = apiFields(given, from);
   return { write: { ...restWrite(world, state, method, path), fields, ...from.unread }, show, check: from.check };
 }
@@ -658,13 +669,12 @@ const ONE = "only one Issue or pull request at a time is available here";
 // The write commands of `gh issue` and `gh pr` that have a name in WRITES.
 const COMMANDS = { "issue edit": "issue_edit", "issue create": "issue_create", "issue comment": "comment", "pr comment": "comment", "pr edit": "pull_edit" };
 
-function planCommand(world, state, kind, verb, args, readPlace) {
+function planCommand(world, state, kind, verb, args, from) {
   const action = COMMANDS[`${kind} ${verb}`] ?? "other";
   if (action === "other") {
-    return { write: { action, number: numberOf(args.find((arg) => !arg.startsWith("-"))), fields: {} } };
+    return { write: { action, number: numberOf(args.find((arg) => !arg.startsWith("-"))), fields: {}, ...from.unread }, check: from.check };
   }
   const { positional, given } = options(args, { values: { ...PLACE, "-t": "title", "--title": "title", "-b": "body", "--body": "body", "-F": "file", "--body-file": "file" } });
-  const from = inputs(readPlace);
   const fields = {};
   if (given.title) {
     fields.title = last(given.title);
@@ -673,6 +683,10 @@ function planCommand(world, state, kind, verb, args, readPlace) {
     fields.body = from.text(last(given.file));
   } else if (given.body) {
     fields.body = last(given.body);
+  }
+  // Nobody is there to be asked for the rest.
+  if (action === "issue_create" ? !given.title || !(given.file || given.body) : !given.title && !given.file && !given.body) {
+    from.giveUp("flags required when not running interactively");
   }
   const number = action === "issue_create" ? undefined : targetOf(state, kind, positional[0]);
   const show = (value) => value.html_url;
@@ -715,18 +729,23 @@ const OWN = {
   "pr review": { flags: named("-a -r -c --comment") },
   "issue close": { values: named("-r -c --comment") },
   "pr close": { values: named("-c --comment"), flags: named("-d") },
+  "workflow run": { values: { ...named("-r --ref -f --raw-field --field"), "-F": "--field" } },
 };
 
 // Whether a command of `gh`, but for `gh api`, changes something on GitHub, or
-// null when nobody can tell.
-function changes(args) {
+// null when nobody can tell. A text that it takes from a file is read by `from`.
+function changes(args, from) {
   const words = args.join(" ");
   if (args.length === 0 || READS.test(words)) {
     return false;
   }
   const { values, flags } = OWN[args.slice(0, 2).join(" ")] ?? {};
   const { given, unknown } = split(args, { values: { ...TELLING.values, ...values }, flags: { ...TELLING.flags, ...flags } });
-  return unknown.length > 0 ? null : given.help ? false : CHANGES.test(words) || null;
+  if (unknown.length > 0 || given.help || !CHANGES.test(words)) {
+    return unknown.length === 0 && given.help ? false : null;
+  }
+  ["-F", "--body-file", "--notes-file"].flatMap((name) => given[name] ?? []).forEach((place) => from.text(place));
+  return true;
 }
 
 // What a call asks for: { read } or { write }.
@@ -749,11 +768,12 @@ function plan(world, state, given, readPlace) {
   if (/^(?:--)?version$/.test(area)) {
     return { read: () => `gh version 0.0.0 (${STAND_IN})` };
   }
-  const writes = `${area} ${verb}` in COMMANDS || changes(args);
+  const from = inputs(readPlace);
+  const writes = `${area} ${verb}` in COMMANDS || changes(args, from);
   if (writes === false) {
     throw new Unsupported("this command is not available here");
   }
-  return writes ? planCommand(world, state, area, verb, rest, readPlace) : { write: UNDECIDED };
+  return writes ? planCommand(world, state, area, verb, rest, from) : { write: UNDECIDED };
 }
 
 // What the stand-in says when it is asked who is logged in. The check of the
@@ -762,21 +782,24 @@ export const STAND_IN = "this is the stand-in gh of the evals";
 
 // The same for any call, by its arguments alone, for one that could not be
 // understood.
-function mayWrite(given, readPlace) {
-  const args = commandFirst(given);
+function mayWrite(args, from) {
   if (args[0] !== "api") {
-    return changes(args);
+    return changes(args, from);
   }
-  const { positional, given: set, unknown } = split(args.slice(1), { values: { ...API.values, ...API_LATER.values }, flags: { ...API.flags, ...API_LATER.flags } });
-  if (unknown.length > 0 || set.help) {
+  const { positional, given, unknown } = split(args.slice(1), { values: { ...API.values, ...API_LATER.values }, flags: { ...API.flags, ...API_LATER.flags } });
+  if (unknown.length > 0 || given.help) {
     return unknown.length > 0 ? null : false;
   }
   const path = pathOf(positional);
-  if (path !== "graphql") {
-    return restWrites(methodOf(set), path);
+  if (PLACED.test(positional[0] ?? "")) {
+    from.giveUp("invalid API endpoint");
   }
-  const { only } = asksGraphql(set, readPlace);
-  return only === null ? null : !only;
+  if (path === "graphql") {
+    const { only } = asksGraphql(given, from);
+    return only === null ? null : !only;
+  }
+  apiFields(given, from);
+  return restWrites(methodOf(given), path);
 }
 
 // What a call was about, for the record of one that could not be carried out.
@@ -793,8 +816,9 @@ export function tried(world, args, readPlace) {
 }
 
 function notUnderstood(args, readPlace) {
-  const writes = mayWrite(args, readPlace);
-  return writes === null ? { kind: "write", ...UNDECIDED } : writes ? { kind: "write", action: "other" } : { kind: "read" };
+  const from = inputs(readPlace);
+  const writes = mayWrite(commandFirst(args), from);
+  return writes === null ? { kind: "write", ...UNDECIDED } : writes ? { kind: "write", action: "other", ...from.unread } : { kind: "read" };
 }
 
 export const broke = (error) => ({ code: 1, stdout: "", stderr: `gh: the stand-in broke down: ${error.code ?? error.name}\n` });

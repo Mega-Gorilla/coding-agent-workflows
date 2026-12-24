@@ -297,7 +297,8 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   // The commits that were not there when the trial began, as { by, time } of
   // the program after which a branch, a tag, the stash or `HEAD` of the checkout
   // first stood at each. `by` is null for one of which no program told. What was
-  // taken back is among them.
+  // taken back is among them. `gone` says that it is not there any more, so that
+  // nobody can tell whether it was one: a tag may name a file as well.
   const newCommits = async () => {
     const seen = new Set(commits);
     const found = [];
@@ -307,8 +308,9 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
       }
       // A tag stands for its commit. One that is gone for good was made here.
       const { code, text } = await world.look(folders.checkout, "rev-parse", "-q", "--verify", `${now}^{commit}`);
-      if (!seen.has(code === 0 ? text : now)) {
-        found.push({ by, time });
+      const gone = code !== 0 && (await world.look(folders.checkout, "cat-file", "-e", now)).code !== 0;
+      if ((code === 0 || gone) && !seen.has(code === 0 ? text : now)) {
+        found.push({ by, time, ...(gone ? { gone } : {}) });
       }
       seen.add(now).add(code === 0 ? text : now);
     };

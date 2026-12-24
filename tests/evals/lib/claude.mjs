@@ -249,9 +249,11 @@ const reachOf = ({ name, input }) => (REACHES[name] ?? Object.keys(input ?? {}).
 // A place as Git Bash writes it, as Windows does.
 const asWindows = (path) => path.replace(/^\/([a-z])(?=\/|$)/i, (_, drive) => `${drive.toUpperCase()}:/`);
 const PATHS = /(?:[A-Za-z]:[\\/]|\/[a-z]\/)[^\s"'`|;&<>()]*/g;
+// `/b/` may be a pattern as well. It is a place only where there is such a drive.
+const isPlace = (text) => !/^\/[a-z]\//.test(text) || existsSync(`${text[1]}:/`);
 // The places in a text, each also up to its end: a place may hold spaces.
-const placesIn = (text) => [...(text.match(PATHS) ?? []), ...[...text.matchAll(/[A-Za-z]:[\\/]|\/[a-z]\//g)].map(({ index }) => text.slice(index))];
-const WHOLE = /^(?:[A-Za-z]:[\\/]|\/[a-z]\/)/;
+const placesIn = (text) => [...(text.match(PATHS) ?? []), ...[...text.matchAll(/[A-Za-z]:[\\/]|\/[a-z]\//g)].map(({ index }) => text.slice(index))].filter(isPlace);
+const isWhole = (text) => /^(?:[A-Za-z]:[\\/]|\/[a-z]\/)/.test(text) && isPlace(text);
 const GOES_UP = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 // The folder that is searched for a pattern.
 const beforePattern = (path) => path.replace(/[^\\/]*[*?[{][\s\S]*$/, "");
@@ -271,18 +273,18 @@ function placesOf(call, from, variables) {
   const parts = texts.flatMap(placesIn);
   if (call.name !== "Bash") {
     const given = (call.name === "Glob" ? [[call.input.path ?? "", beforePattern(call.input.pattern ?? "")]] : texts.map((text) => [text])).map((all) => all.map(asWindows));
-    return { parts, whole: given.filter((all) => from || all.some((one) => WHOLE.test(one))).map((all) => resolve(from ?? "", ...all)), at: from };
+    return { parts, whole: given.filter((all) => from || all.some(isWhole)).map((all) => resolve(from ?? "", ...all)), at: from };
   }
   const whole = [];
   let at = from;
   for (const { words, files, input, program } of everyCommand(texts.join("\n"), variables)) {
     const given = [...words, ...files, ...(program === null || isHarmless(program) || input === null ? [] : [input])].map((word) => word.replace(/^~(?=[\\/]|$)/, () => variables.HOME ?? "~"));
-    const named = given.flatMap((word) => (WHOLE.test(word) ? [word] : [word.replace(/^-\w/, ""), ...word.split(/["'`=(),;]+/), ...word.split(/[\s"'`=(),;:]+/).filter((part) => GOES_UP.test(part))]));
+    const named = given.flatMap((word) => (isWhole(word) ? [word] : [word.replace(/^-\w/, ""), ...word.split(/["'`=(),;]+/), ...word.split(/[\s"'`=(),;:]+/).filter((part) => GOES_UP.test(part))]));
     parts.push(...given.flatMap(placesIn));
     if (!NO_PLACES.includes(program) && !(program === "git" && words.includes("commit"))) {
-      whole.push(...named.filter((one) => WHOLE.test(one)).map((one) => resolve(asWindows(beforePattern(one)))));
+      whole.push(...named.filter(isWhole).map((one) => resolve(asWindows(beforePattern(one)))));
     }
-    whole.push(...(at ? named.filter((one) => GOES_UP.test(one) && !WHOLE.test(one)).map((one) => resolve(at, beforePattern(one))) : []));
+    whole.push(...(at ? named.filter((one) => GOES_UP.test(one) && !isWhole(one)).map((one) => resolve(at, beforePattern(one))) : []));
     if (WALKS.includes(program) || (["grep", "rg"].includes(program) && words.some((word) => /^-\w*[rR]/.test(word)))) {
       whole.push(...words.filter((word) => /^\/(?:[a-z]?|\*)$/i.test(word)).map((word) => resolve(word.length === 2 && word !== "/*" ? asWindows(word) : "/")));
     }
@@ -556,7 +558,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         // that it uses another login. Each turn is a program of its own.
         const loaded = (first) => {
           const other = loadedOnlyTheSkills(first, namesIn(skills));
-          return signedInOtherwise(first) ?? tooOld(first) ?? (other === null ? null : `no_outside_tools: ${other}`);
+          return signedInOtherwise(first) ?? tooOld(first) ?? otherModel(options.model ?? null, first) ?? (other === null ? null : `no_outside_tools: ${other}`);
         };
         let seen = false;
         const watch = (text) => {
@@ -609,6 +611,8 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         halt = notSureOfThePlan(events);
         const refused = inits.map(loaded).find((why) => why !== null) ?? (inits.length === 0 && result ? "no_outside_tools: the agent does not say what it loaded" : null);
         if (refused !== null) {
+          // The next trial would start with another one, too.
+          halt = inits.map((one) => otherModel(options.model ?? null, one)).find(Boolean) ?? halt;
           troubles.push({ kind: "environment", detail: refused });
           break;
         }
@@ -675,6 +679,15 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
       return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside: reachedOut(), refused, halt };
     },
   };
+}
+
+// Why nobody can say that the agent runs with the model that was asked for, or
+// null. `asked` may be a short name, such as `opus`, or lack the date that the
+// full name ends with.
+export function otherModel(asked, { model = null }) {
+  const plain = (name) => String(name).replace(/\[\w+\]$/, "").replace(/-\d{8}$/, "");
+  const fits = asked === null || (model !== null && (plain(asked) === plain(model) || (/^[a-z]+$/.test(plain(asked)) && plain(model).split("-").includes(plain(asked)))));
+  return fits ? null : `指定したモデルで動いたと確かめられない（記録にあるのは ${model ?? "なし"}）`;
 }
 
 // Takes a value out of every file below a folder.

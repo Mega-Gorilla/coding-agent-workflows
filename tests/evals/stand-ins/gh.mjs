@@ -22,6 +22,9 @@ if (credentials.length > 0) {
 }
 // Another repository may be named by a variable alone.
 const asked = { ...world, named: process.env.GH_REPO };
+// Before anything that may wait: who ends this program then leaves a call
+// without an end on record.
+note({ source: "gh", phase: "start", call, args, named: asked.named });
 let begun = false;
 let result;
 try {

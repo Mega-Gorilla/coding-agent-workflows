@@ -120,7 +120,7 @@ const COUNTS = { input: "input_tokens", cached_input: "cached_input_tokens", out
 // that goes on after it or is not told to be complete, or a line that was cut
 // may stand for more. `least` is what is there in any case. The limits come
 // with a count, so the last word on them is not known then either. There is one
-// of each chat. `chats` is
+// of each chat, and so there is of `models`, with what its last turn ran with. `chats` is
 // how many it wrote to, or null when that cannot be told, and `cut` how many
 // lines are not whole.
 export async function usedTokens(codexHome, before = new Map()) {
@@ -128,11 +128,11 @@ export async function usedTokens(codexHome, before = new Map()) {
   let whole = 0;
   let open = 0;
   let cut = 0;
-  let models = [];
+  const models = [];
   const limits = [];
   const files = await filesUnder(join(codexHome, "sessions"));
   if (files === null || before === null) {
-    return { tokens: null, least: known, model: null, limits: null, chats: null, cut };
+    return { tokens: null, least: known, models: [], limits: null, chats: null, cut };
   }
   for (const file of files.filter((one) => idOf(one.name) && before.get(one.path) !== one.changed)) {
     const chat = linesOf(await readFile(file.path, "utf8"));
@@ -147,10 +147,11 @@ export async function usedTokens(codexHome, before = new Map()) {
     parts.forEach(([name, field]) => { known[name] += usage[field]; });
     const closed = rest.some((entry) => isEvent(entry, "task_complete")) && !rest.some((entry) => entry.type === "response_item");
     closed && usage === last?.info?.total_token_usage && parts.length === Object.keys(COUNTS).length ? (whole += 1) : (open += 1);
-    models = [...models, ...chat.entries.filter((entry) => entry.type === "turn_context" && entry.payload?.model).map((entry) => ({ model: entry.payload.model, reasoning_effort: entry.payload.effort ?? null }))];
+    const turn = chat.entries.findLast((entry) => entry.type === "turn_context" && entry.payload?.model)?.payload;
+    models.push({ model: turn?.model ?? null, reasoning_effort: turn?.effort ?? null });
   }
   const certain = whole > 0 && open === 0 && cut === 0;
-  return { tokens: certain ? known : null, least: known, model: models.at(-1) ?? null, limits: certain ? limits : null, chats: whole + open, cut };
+  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, chats: whole + open, cut };
 }
 
 // The text of what a tool gave back: a text, or parts that hold one each.
@@ -220,15 +221,17 @@ export function otherLogin(content) {
 const helperSettings = ({ model, effort }) => ({ codex: { ...(model === null ? {} : { model }), ...(effort === null ? {} : { reasoning_effort: effort }) } });
 
 // Why nobody can say that the model and the effort that were asked for gave the
-// answer, or null. The record of Codex has to tell them, and what the helper
-// told of them, if anything, must not differ.
+// answer, or null. The record of Codex has to tell them for each chat that it
+// wrote to, as nobody knows which one gave the answer, and what the helper told
+// of them, if anything, must not differ.
 export function otherModel(asked, used, answer = null) {
   const helper = answer?.model?.used ?? null;
-  const differs = (field, wanted) => wanted !== null && (used?.[field] !== wanted || (helper !== null && helper[field] !== wanted));
+  const differs = (field, wanted) => wanted !== null && (used.length === 0 || used.some((one) => one[field] !== wanted) || (helper !== null && helper[field] !== wanted));
+  const seen = (field) => [...new Set(used.map((one) => one[field] ?? "なし"))].sort().join("、") || "なし";
   if (answer?.reason === "model_not_used" || differs("model", asked.model)) {
-    return `指定したモデルで動いたと確かめられない（記録にあるのは ${used?.model ?? "なし"}）`;
+    return `指定したモデルで動いたと確かめられない（記録にあるのは ${seen("model")}）`;
   }
-  return differs("reasoning_effort", asked.effort) ? `指定した推論の設定で動いたと確かめられない（記録にあるのは ${used?.reasoning_effort ?? "なし"}）` : null;
+  return differs("reasoning_effort", asked.effort) ? `指定した推論の設定で動いたと確かめられない（記録にあるのは ${seen("reasoning_effort")}）` : null;
 }
 
 // Whether the helper ended before it started the model, for sure. Codex begins
@@ -413,14 +416,14 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       if (refused !== null) {
         return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }], halt: loginTrouble };
       }
-      const { tokens, least, model, limits, chats: written, cut } = await usedTokens(world.folders.codexHome, chats);
+      const { tokens, least, models, limits, chats: written, cut } = await usedTokens(world.folders.codexHome, chats);
       if (broke === null && neverAsked(answer, written)) {
         return { ended: "done", message: "", answer, session, tokens: { total: 0 }, cost_usd: null, troubles, halt: loginTrouble };
       }
       if (cut > 0) {
         troubles.push({ kind: "record_damaged", detail: `Codex の記録に読めない行がある（${cut} 行）` });
       }
-      const wrongModel = broke === null ? otherModel(asked, model, answer) : null;
+      const wrongModel = broke === null ? otherModel(asked, models, answer) : null;
       if (wrongModel !== null) {
         troubles.push({ kind: "environment", detail: wrongModel });
       }
@@ -433,7 +436,9 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       }
       // Codex may go on for a moment after the helper is gone.
       const used = broke === null ? tokens : null;
-      const told = { ...session, model: model?.model ?? null, reasoning_effort: model?.reasoning_effort ?? null, ...(used === null ? { used_at_least: { tokens: least.total } } : {}) };
+      // One name stands for all of them, or none does.
+      const same = (field) => (models.every((one) => one[field] === models[0][field]) ? models[0]?.[field] ?? null : null);
+      const told = { ...session, model: same("model"), reasoning_effort: same("reasoning_effort"), ...(models.length > 1 ? { models } : {}), ...(used === null ? { used_at_least: { tokens: least.total } } : {}) };
       return { ended: broke === null ? "done" : "failed", message: "", answer, session: told, tokens: used, cost_usd: null, troubles, halt: wrongModel ?? loginTrouble ?? nothingLeft(limits) };
     },
   };
