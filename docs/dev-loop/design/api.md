@@ -36,10 +36,11 @@
 | 2 | `/measurements/start`、`/measurements/{id}/result` | 対象項目・手順 → 開始時の版を固定。結果・証拠 → 出典として参照可能な受付 ID |
 | 2 | `/answers` | 依頼・項目・回答種別・出典・訂正元 → 当該項目だけを再判定 |
 | 2 | `/reviews/start`、`/reviews/{id}/result` | 種別・対象版・参照受付を固定 → 審査 ID。割り当てた審査の結果・根拠 → 投稿照合待ち |
+| 2 | `/reviews/{id}/launch`、`/reviews/{id}/interrupt` | 起動前に CLI の起動処理だけが一度限りの許可を取得。未取得の取消し、または起動失敗・終了の証拠 → [判定を伴わない中断](workflows.md#審査と投稿を分ける) |
 | 2B | `/reports` | 資料 ID と参照する審査・試験・判断 → 対象版と有効性。実証前は合成データだけで確認 |
 | 2 | `GET /receipts/{id}`、`GET /receipts?command_id=…` | 読み取り権限と対象を確認 → 受付時の結果。現在も有効かは status と区別 |
 | 3 | `/assignments/claim`、`/assignments/release` | 観測した世代と現況・引き継ぎ確認 → 新しい世代。失敗時は現担当を維持 |
-| 3 | `/posts/reserve`、`/posts/{id}/send`、`/posts/{id}/reconcile`、`/posts/{id}/cancel` | 論理依頼・版・公開内容 → 予約。送信開始記録 → 外部送信。読み戻し → 確定か保留。取消しは未送信を証明できた予約のみ |
+| 3 | `/posts/reserve`、`/posts/{id}/send`、`/posts/{id}/reconcile`、`/posts/{id}/cancel` | 論理依頼・版・許可済みの公開本文を固定して予約。保存した本文の照合・送信開始の確定 → 外部送信。読み戻し → 確定か保留。取消しは未送信を証明できた予約のみ |
 
 ## 依頼 B に A の実測を使う例
 
