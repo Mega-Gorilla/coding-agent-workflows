@@ -12,6 +12,7 @@
 | --- | --- | --- |
 | 通信契約 | Fastify、TypeBox、[型プロバイダー](https://fastify.dev/docs/latest/Reference/Type-Providers/)、[OpenAPI 生成](https://github.com/fastify/fastify-swagger) | 入出力のスキーマから型と公開仕様を得る。更新 JSON は厳密に検査し、権限と業務規則は API が別に確認する |
 | DB 操作 | PostgreSQL 17 系、`pg` のプール、明示 SQL | 受付・履歴・現在値を[同一接続で更新](https://node-postgres.com/features/transactions)し、競合・確定不明を試す |
+| 詳細ログ | Node.js 標準の `node:zlib` とストリーム | 実行ごとの [JSONL を gzip 圧縮](../storage.md#どの情報をどこで確かめるか)し、全体を一度にメモリに載せずに保存・展開・照合できることを確認する |
 | 移行 | [node-pg-migrate](https://salsita.github.io/node-pg-migrate/)、SQL | 初期化と変更順序を管理する。実行者の権限を分け、中断と再実行を Windows で確認する |
 | CLI | `util.parseArgs`、`fetch`、非同期の [child_process](https://nodejs.org/api/child_process.html) | 照会・1 操作・JSON 出力を先に通す。DB 接続を配らず、判定を複製しない |
 | 試験 | `node:test`、Fastify の `inject`、隔離した実 PostgreSQL | 同じ例を入力検査、並行更新、実プロセスの確認で使い分ける |
