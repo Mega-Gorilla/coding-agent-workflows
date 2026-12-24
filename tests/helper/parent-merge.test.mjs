@@ -583,19 +583,19 @@ test("when what follows a merge was cut short, a later session tells what is lef
   has(follows, ["post it also when one of them failed, and say so in it", "Right before each of the three, `close` included, read again as step 1 of What is left after a merge (below) says"]);
   const [, record] = /```markdown\n(## マージの記録[\s\S]*?)\n```/.exec(confirm);
   has(line(record, "- Issue への報告: <"), ["投稿できなかった場合はその理由", "「ユーザーの判断で省いた」"]);
-  has(line(record, "- プロジェクトのチャットへの報告: <close の結果。"), ["「送った」", "「登録がないので省いた」", "「送れなかった（理由）」", "「不明（送ったかどうかを確かめられない）」", "「ユーザーの判断で省いた」", "Codex が報告に取りかかった後の失敗", "届いた可能性があるので「不明」"]);
+  has(line(record, "- プロジェクトのチャットへの報告: <"), ["「送った」「登録がないので省いた」「ユーザーの判断で省いた」「送ったことを確かめられない（理由）」のどれか"]);
   const rule = left();
   inOrder(rule, ["**What is left after a merge.**", "1. **Read** on GitHub, and write nothing", "2. **Tell the user,**", "3. **Stop.**"]);
   has(rule, [
     "Go on with none of the rest by yourself. Find out what is left, tell the user, and stop:",
     "the merge records, trusted comments that start with the heading 「マージの記録」;",
-    "What `close` did stands only in the merge records.",
-    "the report on the Issue with the closing of one that the merge completed, `close`, and the merge record, is done, was left out, is left, or is not known",
+    "the report on the Issue with the closing of one that the merge completed, `close`, and the merge record, is done, was left out, or is left.",
+    "and on each Issue that the report goes to (After the merge, above) the report for this pull request",
     "One of these that does not count for the only reason that it was edited since is there all the same; of the material, `diagnostics` names such a one.",
     "when no material, an edited one included, names both `target.head_sha` and `target.base_ref`:",
     "that a private page, if one was made for the material, cannot be found from here;",
     "that the session that merged may still be at work on the rest, which cannot be seen here;",
-    "that the report to the project chat may have been sent, that only that chat shows it, and that another `close` may send it twice;",
+    "when nobody can tell whether the report to the project chat was sent: this, and never that it was not sent; why a `close` failed, as far as it is known; that only that chat shows it; and that another `close` may send it twice;",
     "that this flow did not bring the pull request to that merge;",
     "what could not be read.",
   ]);
@@ -606,30 +606,19 @@ test("when what follows a merge was cut short, a later session tells what is lef
 
 // The merge records, and what they say of `close`: every comment with that
 // heading that is trusted, or that is not for the only reason that it was
-// edited, as step 1 of What is left after a merge reads them.
+// edited. `null` is one that was edited, or that does not name `close`.
 const said = (close, issue = "なし") => `## マージの記録\n\n- Issue への報告: ${issue}\n- プロジェクトのチャットへの報告: ${close}\n\nImplementer: Claude (model unknown)`;
 const at = (comments) => state(comments, { ...pr({ state: "merged" }), base_sha: BASE2 });
 const records = (comments) => at(comments).events
   .filter((found) => found.records.length === 0 && texts(comments)[found.id].startsWith("## マージの記録\n") && (found.trusted || found.reasons.join() === "edited"))
   .map((found) => (found.trusted ? line(texts(comments)[found.id], "- プロジェクトのチャットへの報告: ")?.replace(/^.*?: /, "") ?? null : null));
-const noMore = ["送った", "登録がないので省いた", "ユーザーの判断で省いた"];
-const failed = "送れなかった（通信の失敗）";
-const unknown = "不明（送ったかどうかを確かめられない）";
-// The four cases of that step, in their order. `null` is a record that does
-// not name `close`, or that was edited. `own` is what a `close` of the session
-// that reads returned, and how many records were there before it.
-function closeDid(found, { merged = false, own = null } = {}) {
-  const all = own === null ? found : found.toSpliced(own.before, 0, own.result);
-  if (all.some((one) => one?.startsWith("送った"))) {
-    return "送った";
-  }
-  if (all.at(-1)?.startsWith("ユーザーの判断で省いた")) {
-    return "ユーザーの判断で省いた";
-  }
-  if (all.some((one) => one === null || one.startsWith("不明")) || (!merged && (own?.before ?? found.length) === 0)) {
-    return unknown;
-  }
-  return all.at(-1) ?? null;
+const leftOut = ["登録がないので省いた", "ユーザーの判断で省いた"];
+const noMore = ["送った", ...leftOut];
+const unsure = "送ったことを確かめられない（chat_in_use）";
+// The three cases of step 1 of What is left after a merge, in their order.
+function closeDid(found) {
+  const all = found.filter((one) => one !== null);
+  return all.includes("送った") ? "送った" : leftOut.includes(all.at(-1)) ? all.at(-1) : unsure;
 }
 
 test("of what is left after a merge, only what the user asks for is done, once, and not when it was done meanwhile", () => {
@@ -639,7 +628,7 @@ test("of what is left after a merge, only what the user asks for is done, once, 
     "An approval of the merge asks for none of it.",
     "First take steps 2 and 3 of Start, `check`, `status`, and `project-chat`: when they stop the run, do nothing, and say why.",
     "Right before each one, `close` included, read again as step 1 says: when it is done by then, leave it out, and say so.",
-    "says that it was written later and what is known of the other two, 「不明」 included, and links all the material for this HEAD and this branch",
+    "says that it was written later and what is known of the other two, and links all the material for this HEAD and this branch: which one was approved cannot be seen here, unless the approval was given in this conversation.",
     "Only a new merge record shows on GitHub what was done here, `close` above all: when the user did not ask for one, say so before you do the rest. Post it when the user does, also when one is there already that does not say it.",
   ]);
   has(line(confirm.slice(confirm.indexOf("\n## After the merge\n")), "- A record that the user asked for later"), ["says so, and links all the material for the merged version and branch"]);
@@ -652,9 +641,9 @@ test("of what is left after a merge, only what the user asks for is done, once, 
     const meanwhile = [...shown, said(done)];
     assert.deepEqual([records(meanwhile), sends(meanwhile, ["close"])], [[done], false], done);
   }
-  assert.equal(sends([...shown, said(failed)], ["close"]), true);
+  assert.equal(sends([...shown, said(unsure)], ["close"]), true);
   // What was left out on the Issue says nothing of the report to the chat.
-  assert.equal(sends([...shown, said(failed, "ユーザーの判断で省いた")], ["close"]), true);
+  assert.equal(sends([...shown, said(unsure, "ユーザーの判断で省いた")], ["close"]), true);
   // What `status` returns does not show it: only the text of that comment does.
   assert.deepEqual([at(shown).next, at([...shown, said("送った")]).next], ["none", "none"]);
 });
@@ -665,73 +654,79 @@ test("the session that merged leaves out what another one did meanwhile, `close`
   has(line(section(skill, "Approval and the merge"), "- After the merge, do three things in this order"), [
     "Right before each of the three, `close` included, read again as step 1 of What is left after a merge (below) says: the user may have had another session do some of it meanwhile.",
     "What is done or was left out by then, leave out too, and say so.",
-    "When there are merge records by then, but it is not known from them what `close` did, leave `close` out as well, and tell the user that you did not run it, that another session may have sent the report all the same, and that only the project chat shows it: run it only when the user then asks for it.",
-    "A merge record that another session posted does not stand in for yours, which alone names the material the user approved: post yours all the same. It gives the other two as step 1 shows them right before the post, whoever did them: a report that was sent stays 「送った」, also when your own attempt failed.",
+    "Leave `close` out as well when a merge record is there by then that shows neither, or when you started `close` before and did not see its end, as after a restart: nobody can tell then whether the report was sent, so tell the user what step 2 says of that, and run it only when the user then asks for it.",
+    "A merge record that another session posted does not stand in for yours, which alone names the material the user approved: post yours all the same, and give in it what step 1 shows right before the post.",
+    // A `close` that failed is not run again by itself either.
+    "When its `result` is `partial`, tell the user what step 2 says of a report that nobody can tell to be sent: another `close`, with a new merge record after it, is the user's to ask for (step 3).",
   ]);
   assert.doesNotMatch(skill, /Right before each post, see on GitHub/);
-  // It has not run `close` yet, so what it does rests on that record alone:
-  // without one it goes on, and with one only when that says it was not sent.
-  const goesOn = (comments) => records(comments).length === 0 || closeDid(records(comments), { merged: true }) === failed;
+  // It has not run `close` yet: with any record there, it is done, was left
+  // out, or nobody can tell.
+  const goesOn = (comments) => records(comments).length === 0;
   const old = "## マージの記録\n\n- マージコミット: 1\n\nImplementer: Claude (model unknown)";
   for (const [comments, expected] of [
     [shown, true],
     ...noMore.map((done) => [[...shown, said(done)], false]),
-    [[...shown, said(failed)], true],
-    [[...shown, said(failed, "ユーザーの判断で省いた")], true],
-    [[...shown, said(unknown)], false],
+    [[...shown, said(unsure)], false],
     [[...shown, old], false],
     [[...shown, { body: said("送った"), edited: true }], false],
-    // All of them count, in either order, and one of an outsider is none.
-    [[...shown, said(failed), said("送った")], false],
-    [[...shown, said("送った"), said(failed)], false],
-    [[...shown, said(failed), said(unknown)], false],
-    [[...shown, said(unknown), said(failed)], false],
+    // One of an outsider is none.
     [[...shown, { body: said("送った"), author: "outsider" }], true],
   ]) {
     assert.equal(goesOn(comments), expected, JSON.stringify(comments.slice(shown.length)));
   }
 });
 
-test("a report that arrived is never taken for one that was not sent, in whatever order two sessions work", () => {
-  has(line(left(), "1. **Read** on GitHub"), ["Go by all of them, and by what a `close` of your own in this conversation returned, at its place among them. The first of these that fits counts:"]);
+test("a report that was sent stays sent, and one that nobody can tell of is never told as not sent, in whatever order two sessions work", () => {
+  has(line(left(), "1. **Read** on GitHub"), ["What `close` did stands only in the merge records that were not edited, and in what a `close` of your own returned:"]);
   inOrder(left(), [
-    "   - one of them says that the report was sent: it was sent, whatever a later one says;",
-    "   - the newest says that the user left it out: it was left out;",
-    "   - one of them says 「不明」, does not name it, or was edited since: it is not known, also when a later one says that it was not sent. The same holds when another session merged, and no record was there before your own `close`: that session may have sent it;",
-    "   - otherwise the newest counts.",
+    "   - when any of them says that the report was sent, it was sent, whatever a later one says;",
+    "   - otherwise, when the newest says that it was left out, it was left out;",
+    "   - otherwise nobody can tell whether it was sent, also when a `close` failed: that says nothing of what another session did.",
     "2. **Tell the user,**",
   ]);
-  has(line(confirm, "- プロジェクトのチャットへの報告: <close の結果。"), ["ほかのマージの記録もあるときは、合わせて分かることを書く"]);
-  has(line(confirm.slice(confirm.indexOf("\n## After the merge\n")), "- Give the last two lines of the list as step 1"), ["shows them right before the post: never from your own attempt alone", "When yours failed and another session sent the report, write 「送った」, and your failure below the list."]);
-  // The user left it out after it was not known: nothing is left to tell.
-  assert.equal(closeDid([unknown, "ユーザーの判断で省いた"]), "ユーザーの判断で省いた");
-  assert.equal(closeDid([unknown, "登録がないので省いた"]), unknown);
-  // The session that merged tried in vain, and another one sent the report
-  // before the first one wrote its record.
-  assert.equal(closeDid(["送った"], { merged: true, own: { before: 0, result: failed } }), "送った");
-  // Without a record, nobody but the session that merged knows that it was
-  // not sent.
-  assert.deepEqual([true, false].map((merged) => closeDid([], { merged, own: { before: 0, result: failed } })), [failed, unknown]);
+  has(line(confirm.slice(confirm.indexOf("\n## After the merge\n")), "- The last two lines of the list give what step 1"), [
+    "from every merge record and your own attempt together",
+    "`sent` and `already_sent` are 「送った」, and `skipped` is 「登録がないので省いた」.",
+    "A `close` that failed is 「送ったことを確かめられない」 with its `reason`, unless another session sent the report: then it is 「送った」, and your failure stands below the list.",
+  ]);
+  // No text gives a failure as a report that was not sent.
+  assert.doesNotMatch(skill + dedicated + confirm, /送れなかった/);
+  assert.equal(closeDid([]), unsure);
+  for (const [found, did] of [
+    [[unsure], unsure],
+    [[null], unsure],
+    [["送った", unsure], "送った"],
+    [[unsure, "送った"], "送った"],
+    [["送った", leftOut[1]], "送った"],
+    [[unsure, leftOut[1]], leftOut[1]],
+    [[leftOut[0], unsure], unsure],
+    [[leftOut[1], null], leftOut[1]],
+  ]) {
+    assert.equal(closeDid(found), did, found.join());
+  }
 
   // Both run `close`, read once more, and post their record, each with every
   // result, mixed in every order; the one that merged may end at any point.
-  const steps = ["close", "read", "post"];
-  const results = [["送った", true], [unknown, true], [unknown, false], [failed, false]];
+  const results = [["送った", true], [unsure, true], [unsure, false], [leftOut[0], false]];
   const orders = (a, b) => (a.length === 0 || b.length === 0 ? [[...a, ...b]] : [...orders(a.slice(1), b).map((rest) => [a[0], ...rest]), ...orders(a, b.slice(1)).map((rest) => [b[0], ...rest])]);
-  const seen = new Map();
+  const steps = (who) => ["close", "read", "post"].map((step) => [who, step]);
+  let overtaken = 0;
   for (const ends of [0, 1, 2, 3]) {
-    for (const order of orders(steps.slice(0, ends).map((step) => ["first", step]), steps.map((step) => ["later", step]))) {
-      for (const first of results) {
+    for (const order of orders(steps("merged").slice(0, ends), steps("later"))) {
+      for (const merged of results) {
         for (const later of results) {
           const posted = [];
-          const sessions = { first: { merged: true, result: first }, later: { merged: false, result: later } };
+          const sessions = { merged: { returns: merged }, later: { returns: later } };
           let arrived = false;
           for (const [who, step] of order) {
             const session = sessions[who];
-            const known = closeDid(posted, session);
-            if (step === "close" && !noMore.includes(known) && (who === "later" || posted.length === 0 || known === failed)) {
-              session.own = { before: posted.length, result: session.result[0] };
-              arrived ||= session.result[1];
+            // What the session reads: the records, with its own attempt at its
+            // place among them.
+            const known = closeDid(session.own === undefined ? posted : posted.toSpliced(session.own, 0, session.returns[0]));
+            if (step === "close" && (who === "merged" ? posted.length === 0 : !noMore.includes(known))) {
+              session.own = posted.length;
+              arrived ||= session.returns[1];
             } else if (step === "read") {
               session.line = known;
             } else if (step === "post") {
@@ -739,15 +734,18 @@ test("a report that arrived is never taken for one that was not sent, in whateve
             }
           }
           const told = closeDid(posted);
-          assert.ok(!arrived || ["送った", unknown].includes(told), JSON.stringify({ order, first, later, posted, told }));
-          assert.ok(told !== "送った" || arrived);
-          seen.set(told, (seen.get(told) ?? 0) + 1);
+          const what = JSON.stringify({ order, merged, later, posted, told });
+          // Whoever sent it and wrote a record is believed by every later run.
+          const wrote = Object.entries(sessions).some(([who, session]) => session.own !== undefined && session.returns[0] === "送った" && (who === "later" || ends === 3));
+          assert.equal(told === "送った", wrote, what);
+          assert.ok(!wrote || arrived, what);
+          overtaken += wrote && posted.at(-1) !== "送った" ? 1 : 0;
         }
       }
     }
   }
-  // Each of the three can come out.
-  assert.deepEqual([...seen.keys()].sort(), [failed, "送った", unknown].sort());
+  // Also where the newest record alone would not show it.
+  assert.ok(overtaken > 0);
 });
 
 test("only a run of Claude Code stops at what is left after a merge, and the hand-over of Issue 81 does not", () => {
