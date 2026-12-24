@@ -583,7 +583,7 @@ test("when what follows a merge was cut short, a later session tells what is lef
   has(follows, ["post it also when one of them failed, and say so in it", "Right before each of the three, `close` included, read again as step 1 of What is left after a merge (below) says"]);
   const [, record] = /```markdown\n(## マージの記録[\s\S]*?)\n```/.exec(confirm);
   has(line(record, "- Issue への報告: <"), ["投稿できなかった場合はその理由", "「ユーザーの判断で省いた」"]);
-  has(line(record, "- プロジェクトのチャットへの報告: <"), ["「送った」「登録がないので省いた」「ユーザーの判断で省いた」「送ったことを確かめられない（理由）」のどれか"]);
+  has(line(record, "- プロジェクトのチャットへの報告: <"), ["「送った」「登録がないので省いた」「ユーザーの判断で省いた」「届いたかどうか分からない（理由）」のどれか"]);
   const rule = left();
   inOrder(rule, ["**What is left after a merge.**", "1. **Read** on GitHub, and write nothing", "2. **Tell the user,**", "3. **Stop.**"]);
   has(rule, [
@@ -614,7 +614,7 @@ const records = (comments) => at(comments).events
   .map((found) => (found.trusted ? line(texts(comments)[found.id], "- プロジェクトのチャットへの報告: ")?.replace(/^.*?: /, "") ?? null : null));
 const leftOut = ["登録がないので省いた", "ユーザーの判断で省いた"];
 const noMore = ["送った", ...leftOut];
-const unsure = "送ったことを確かめられない（chat_in_use）";
+const unsure = "届いたかどうか分からない（chat_in_use）";
 // The three cases of step 1 of What is left after a merge, in their order.
 function closeDid(found) {
   const all = found.filter((one) => one !== null);
@@ -627,7 +627,7 @@ test("of what is left after a merge, only what the user asks for is done, once, 
     "do only what the user then asks for in this conversation, all of it or a part, each once and in the order above",
     "An approval of the merge asks for none of it.",
     "First take steps 2 and 3 of Start, `check`, `status`, and `project-chat`: when they stop the run, do nothing, and say why.",
-    "Right before each one, `close` included, read again as step 1 says: when it is done by then, leave it out, and say so.",
+    "Right before each one, `close` included, read again as step 1 says: when it is done by then, leave it out, and say so. A `close` that failed, or whose result you did not see, is not run again before you told the user so, and the user asks anew.",
     "says that it was written later and what is known of the other two, and links all the material for this HEAD and this branch: which one was approved cannot be seen here, unless the approval was given in this conversation.",
     "Only a new merge record shows on GitHub what was done here, `close` above all: when the user did not ask for one, say so before you do the rest. Post it when the user does, also when one is there already that does not say it.",
   ]);
@@ -654,11 +654,12 @@ test("the session that merged leaves out what another one did meanwhile, `close`
   has(line(section(skill, "Approval and the merge"), "- After the merge, do three things in this order"), [
     "Right before each of the three, `close` included, read again as step 1 of What is left after a merge (below) says: the user may have had another session do some of it meanwhile.",
     "What is done or was left out by then, leave out too, and say so.",
-    "Leave `close` out as well when a merge record is there by then that shows neither, or when you started `close` before and did not see its end, as after a restart: nobody can tell then whether the report was sent, so tell the user what step 2 says of that, and run it only when the user then asks for it.",
+    "Leave `close` out as well when a merge record is there by then that shows neither, or when you started `close` before and did not see its result, as after a restart: nobody can tell then whether the report was sent, so tell the user what step 2 says of that, and run it only when the user then asks for it.",
     "A merge record that another session posted does not stand in for yours, which alone names the material the user approved: post yours all the same, and give in it what step 1 shows right before the post.",
     // A `close` that failed is not run again by itself either.
-    "When its `result` is `partial`, tell the user what step 2 says of a report that nobody can tell to be sent: another `close`, with a new merge record after it, is the user's to ask for (step 3).",
+    "When its `result` is `partial`, and step 1 does not show that the report was sent or left out all the same, tell the user what step 2 says of that: another `close`, with a new merge record after it, is the user's to ask for (step 3).",
   ]);
+  has(line(section(skill, "The helper"), "- It prints one JSON object."), ["A `close` that ended without an `error` in its JSON is not tried again (Approval and the merge)."]);
   assert.doesNotMatch(skill, /Right before each post, see on GitHub/);
   // It has not run `close` yet: with any record there, it is done, was left
   // out, or nobody can tell.
@@ -687,8 +688,8 @@ test("a report that was sent stays sent, and one that nobody can tell of is neve
   ]);
   has(line(confirm.slice(confirm.indexOf("\n## After the merge\n")), "- The last two lines of the list give what step 1"), [
     "from every merge record and your own attempt together",
-    "`sent` and `already_sent` are 「送った」, and `skipped` is 「登録がないので省いた」.",
-    "A `close` that failed is 「送ったことを確かめられない」 with its `reason`, unless another session sent the report: then it is 「送った」, and your failure stands below the list.",
+    "`sent` and `already_sent` are 「送った」, `skipped` with the reason `not_registered` is 「登録がないので省いた」, and anything else, also no result at all, is 「届いたかどうか分からない」 with the reason.",
+    "When another record shows, by step 1, that the report was sent or left out all the same, give that, and your failure below the list.",
   ]);
   // No text gives a failure as a report that was not sent.
   assert.doesNotMatch(skill + dedicated + confirm, /送れなかった/);
