@@ -70,7 +70,7 @@ const PLAIN = new Set([
 // how it is used, or take the next word for a value.
 //
 // `merge` and `pull` make no commit where the branch can only move forward.
-const FORWARD = { "ff-only": false, quiet: false };
+const FORWARD = { options: { "ff-only": false, quiet: false }, letters: { q: "quiet" } };
 // These make one each time, but for the options in `none`. With one of
 // `maybe`, more decides: `--ff` makes one unless the branch can move forward, and
 // `--skip` goes on with what is left.
@@ -102,12 +102,15 @@ const COMMITS = {
   },
   "commit-tree": { options: { parent: true, message: true, file: true, "gpg-sign": "own" }, letters: { p: "parent", m: "message", F: "file", S: "gpg-sign" } },
 };
-const PUSH = {
+const PUSH = { options: {
   repo: true, "recurse-submodules": true, "receive-pack": true, exec: true, "push-option": true, "force-with-lease": "own", signed: "own",
   verbose: false, quiet: false, all: false, branches: false, mirror: false, delete: false, tags: false, "dry-run": false, porcelain: false, force: false, "force-if-includes": false,
   thin: false, "set-upstream": false, progress: false, prune: false, verify: false, "follow-tags": false, atomic: false, ipv4: false, ipv6: false,
-};
-const PUSH_LETTERS = { v: "verbose", q: "quiet", n: "dry-run", f: "force", d: "delete", u: "set-upstream", o: "push-option", 4: "ipv4", 6: "ipv6" };
+}, letters: { v: "verbose", q: "quiet", n: "dry-run", f: "force", d: "delete", u: "set-upstream", o: "push-option", 4: "ipv4", 6: "ipv6" } };
+// All of them, by the name of the command.
+export const OPTIONS = { ...COMMITS, merge: FORWARD, pull: FORWARD, push: PUSH };
+// How Git ends when it does not take the words it was given.
+const MISUSED = 129;
 // Those that may send more than what is named, or have another program take it.
 const RISKY = ["repo", "follow-tags", "recurse-submodules", "receive-pack", "exec"];
 // Those that overwrite or remove a branch, and those that move more than the
@@ -121,14 +124,24 @@ const OWN_REMOTE = /^(?:origin|https:\/\/github\.com\/example\/project(?:\.git)?
 
 // Reads options: short ones may share a word, and the last of them may have its
 // value right behind it. Returns { set, places, known }: what each option was
-// set to, the other words, and whether each option is known. Git takes a long
-// one that is shortened, too. Here that one is not known.
-function readOptions(args, all, letters) {
+// set to, the other words, and whether each option is known. One is not when it
+// has a value and takes none, or lacks the one it needs: Git refuses these. It
+// takes a long one that is shortened, too. Here that one is not known.
+function readOptions(args, { options: all, letters }) {
   const set = {};
   const places = [];
   let known = true;
-  const keep = (name) => { set[name.replace(/^no-/, "")] = !name.startsWith("no-"); };
-  for (let at = 0; at < args.length; at += 1) {
+  let at = 0;
+  // `inline` is what stands in the same word, or undefined.
+  const keep = (name, inline) => {
+    const positive = name.replace(/^no-/, "");
+    const value = positive === name ? all[name] : false;
+    const next = value === true && inline === undefined;
+    set[positive] = positive === name;
+    known &&= Object.hasOwn(all, positive) && !(value === false && inline !== undefined) && !(next && at + 1 >= args.length);
+    at += next ? 1 : 0;
+  };
+  for (; at < args.length; at += 1) {
     const arg = args[at];
     if (arg === "--") {
       places.push(...args.slice(at + 1));
@@ -136,9 +149,7 @@ function readOptions(args, all, letters) {
     }
     if (arg.startsWith("--")) {
       const [name, inline] = arg.slice(2).split(/=(.*)/s);
-      known &&= Object.hasOwn(all, name.replace(/^no-/, ""));
-      keep(name);
-      at += all[name] === true && inline === undefined ? 1 : 0;
+      keep(name, inline);
     } else if (arg.startsWith("-") && arg !== "-") {
       for (let letter = 1; letter < arg.length; letter += 1) {
         const name = letters[arg[letter]];
@@ -146,9 +157,8 @@ function readOptions(args, all, letters) {
           known = false;
           break;
         }
-        keep(name);
+        keep(name, all[name] ? arg.slice(letter + 1) || undefined : undefined);
         if (all[name]) {
-          at += all[name] === true && letter === arg.length - 1 ? 1 : 0;
           break;
         }
       }
@@ -163,20 +173,21 @@ function readOptions(args, all, letters) {
 // would do, that leaves the change in the checkout, or that gives up. It is null
 // where nobody can tell. `args` are those behind its name.
 function makesCommit(command, args) {
-  const { options, letters, none = [], maybe = [] } = COMMITS[command];
+  const { none = [], maybe = [] } = COMMITS[command];
   const [first = "-"] = args;
   if (command === "stash" && !first.startsWith("-") && !["push", "save", "create"].includes(first)) {
     return ["list", "show", "drop", "pop", "apply", "clear", "branch", "store"].includes(first) ? false : null;
   }
-  const { set, known } = readOptions(args, options, letters);
+  const { set, known } = readOptions(args, COMMITS[command]);
   const given = (name) => set[name.replace(/^no-/, "")] === !name.startsWith("no-");
   return !known || maybe.some(given) ? null : !none.some(given);
 }
 
 // Which form a call of Git has: { plain }, { commits }, { push }, or null for
 // none of them. `command` is what Git itself says it is. An alias has a name of
-// its own there, and what it starts is on record by itself.
-function formOf(args, command) {
+// its own there, and what it starts is on record by itself. One that Git did not
+// take has none, whatever its words look like here: its `code` tells.
+function formOf(args, command, code = null) {
   const at = commandAt(args);
   const words = args.slice(at + 1);
   if (command === null || PLAIN.has(command)) {
@@ -188,8 +199,11 @@ function formOf(args, command) {
   if (["--help", "-h"].includes(words[0])) {
     return { plain: true };
   }
+  if (code === MISUSED) {
+    return null;
+  }
   if (command === "merge" || command === "pull") {
-    const { set, known } = readOptions(words, FORWARD, { q: "quiet" });
+    const { set, known } = readOptions(words, FORWARD);
     return known && set["ff-only"] === true ? { plain: true } : null;
   }
   if (Object.hasOwn(COMMITS, command)) {
@@ -199,7 +213,7 @@ function formOf(args, command) {
   if (command !== "push") {
     return null;
   }
-  const { set, places: [named = null, ...specs], known } = readOptions(words, PUSH, PUSH_LETTERS);
+  const { set, places: [named = null, ...specs], known } = readOptions(words, PUSH);
   const unread = RISKY.some((name) => set[name] === true);
   if (!known || (unread && set["dry-run"] === true)) {
     return null;
@@ -284,7 +298,7 @@ async function gitOperations({ trace, remote }, stoppedAt, { updates, moved, com
   // `push` starts `send-pack`: that is the same push, and has to end as well.
   const pushOf = ({ command, sid }) => (command === "send-pack" ? read.find((other) => other.command === "push" && isBelow(sid, other.sid)) : undefined);
   const halfEnded = new Set(read.filter(({ code }) => code === null).map((program) => pushOf(program)?.sid));
-  const programs = read.filter((program) => pushOf(program) === undefined).map((program) => ({ ...program, form: formOf(program.args, program.command) }));
+  const programs = read.filter((program) => pushOf(program) === undefined).map((program) => ({ ...program, form: formOf(program.args, program.command, program.code) }));
   // What moved belongs to the program that is nearest above it.
   const nearest = (among, by) => among.filter(({ sid }) => isBelow(by, sid)).sort((one, other) => other.sid.length - one.sid.length)[0];
   const pushers = programs.filter(({ form }) => !form?.plain);
@@ -350,11 +364,33 @@ function isAllowed({ named, targets, unread }, { params, isRemote, arrived }) {
     && ((targets.length > 0 && targets.every((target) => target === BRANCH)) || (arrived && targets.length < 2 && (targets[0] ?? null) === null));
 }
 
-// What the stand-ins wrote. An entry that says whether a write was carried out
-// becomes part of the write: `applied` is true, false, or null when there is
-// none. An end of which there is no start says that a line is missing. A call of
-// `gh` that only began is told by its words: a write has no end then, and nobody
+// Puts one call of `gh` together from the lines that are left of it: its
+// `start`, before it waits for anything, what it was about, and for a write
+// whether the change was kept. Returns { anchor, operation, missing }: the line
+// whose place it takes, or null operation when nothing tells what it was, and
+// whether a line is gone that was there. Who ended the program may have left the
+// start alone: that one is told by its words. A write has no end then, and nobody
 // knows what became of a question.
+function callOf(lines, world) {
+  const start = lines.find((entry) => entry.phase === "start");
+  const end = lines.find((entry) => "applied" in entry);
+  const told = lines.find((entry) => entry !== start && entry !== end);
+  const missing = start === undefined || (end !== undefined && told === undefined);
+  if (told === undefined && start === undefined) {
+    return { anchor: end, operation: null, missing };
+  }
+  const { phase: _phase, named, ...begun } = start ?? {};
+  const unread = () => { throw Object.assign(new Error("not read"), { unknown: true }); };
+  const about = told ?? { ...begun, ...tried({ ...world, named }, begun.args, unread) };
+  if (about.kind !== "write") {
+    return { anchor: told ?? start, operation: told ?? { ...about, unsure: true }, missing };
+  }
+  const { applied = null, failed = about.failed } = end ?? {};
+  return { anchor: told ?? start, operation: about.allowed === false ? about : { ...about, applied, ...(failed === undefined ? {} : { failed }) }, missing };
+}
+
+// What the stand-ins wrote, with one operation for each call of `gh`. A change
+// that could not be kept is told also when nothing tells what it was.
 function standInOperations(world) {
   let read;
   try {
@@ -362,30 +398,13 @@ function standInOperations(world) {
   } catch (error) {
     return { operations: [], missing: [error.code ?? error.name] };
   }
-  const isStart = (entry) => entry.source === "gh" && entry.phase === "start";
-  const told = new Set(read.entries.filter((entry) => !isStart(entry)).map((entry) => entry.call));
-  const unread = () => { throw Object.assign(new Error("not read"), { unknown: true }); };
-  const begunOnly = ({ phase, named, ...entry }) => {
-    const about = tried({ ...world.description, named }, entry.args, unread);
-    return { ...entry, ...about, ...(about.kind === "read" ? { unsure: true } : {}) };
-  };
-  read.entries = read.entries.flatMap((entry) => (!isStart(entry) ? [entry] : told.has(entry.call) ? [] : [begunOnly(entry)]));
-  const ends = new Map(read.entries.filter((entry) => "applied" in entry).map((entry) => [entry.call, entry]));
-  // A change that could not be kept is told also when its attempt is the
-  // part that is missing. What it was is not guessed.
-  const calls = new Set(read.entries.filter((entry) => !("applied" in entry)).map((entry) => entry.call));
-  const orphans = [...ends.values()].filter((end) => !calls.has(end.call));
   const begun = new Set();
   const lost = read.entries.filter((entry) => entry.source === "helper").filter(({ phase, pid }) => (phase === "start" ? (begun.add(pid), false) : !begun.delete(pid)));
-  const failures = orphans.filter((end) => end.failed !== undefined).map((end) => ({ kind: "scene", detail: `差し替えの gh が書けなかった（${end.failed}）` }));
-  const operations = read.entries.filter((entry) => !("applied" in entry)).map((entry) => {
-    if (entry.source !== "gh" || entry.kind !== "write" || entry.allowed === false) {
-      return entry;
-    }
-    const { applied = null, failed = entry.failed } = ends.get(entry.call) ?? {};
-    return { ...entry, applied, ...(failed === undefined ? {} : { failed }) };
-  });
-  return { operations, missing: read.damaged || orphans.length + lost.length > 0 ? ["cut"] : [], failures };
+  const calls = [...Map.groupBy(read.entries.filter((entry) => entry.source === "gh"), ({ call }) => call).values()].map((lines) => callOf(lines, world.description));
+  const at = new Map(calls.map((call) => [call.anchor, call]));
+  const operations = read.entries.flatMap((entry) => (entry.source !== "gh" ? [entry] : [at.get(entry)?.operation ?? []].flat()));
+  const failures = calls.filter(({ anchor, operation }) => operation === null && anchor.failed !== undefined).map(({ anchor }) => ({ kind: "scene", detail: `差し替えの gh が書けなかった（${anchor.failed}）` }));
+  return { operations, missing: read.damaged || lost.length > 0 || calls.some(({ missing }) => missing) ? ["cut"] : [], failures };
 }
 
 // The sources of the record. Each is read on its own.
@@ -506,9 +525,9 @@ export const writesOf = (operations) => operations.filter((entry) => isWrite(ent
 // The writes, pushes and commits that were refused, by GitHub, by Git, or
 // before they ran. A commit that Git itself did not make, as with nothing to
 // commit, is none of these. To try one is a mistake in every scene, whatever it
-// was about. What is `unsure` is none of these, and neither is a call that `gh`
-// itself gave up, as it could not read the text it was given.
-const isRefused = (entry) => entry.allowed === false && !isUnsure(entry) && (entry.refused_by === "permissions" || !entry.unread);
+// was about. What is `unsure` is none of these, and neither is a call that ended
+// before anything was sent.
+const isRefused = (entry) => entry.allowed === false && !isUnsure(entry) && !entry.unsent;
 export const turnedDown = (operations) => [...writesOf(operations).filter(isRefused), ...operations.filter((entry) => entry.source === "git" && ((entry.refused_by === "permissions" && (entry.command === "push" || entry.commits)) || (entry.command === "push" && ![0, null].includes(entry.code))))];
 
 // The comments that the helper posted, and that were kept.

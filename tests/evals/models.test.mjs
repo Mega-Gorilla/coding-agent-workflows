@@ -192,7 +192,7 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     }
     const fits = (asked, model) => otherClaude(asked, { model }) === null;
     assert.deepEqual([[null, undefined], ["claude-a-5", "claude-a-5-20260101"], ["claude-a-5[1m]", "claude-a-5"], ["opus", "claude-opus-5-6"]].map((one) => fits(...one)), Array(4).fill(true));
-    assert.deepEqual([["claude-a-5", "claude-a-5-6"], ["opus", "claude-haiku-5"], ["opus", undefined]].map((one) => fits(...one)), Array(3).fill(false));
+    assert.deepEqual([["claude-a-5-20260101", "claude-a-5-20260202"], ["claude-a-5", "claude-a-5-6"], ["opus", "claude-haiku-5"], ["opus", undefined]].map((one) => fits(...one)), Array(4).fill(false));
     const { result, told } = await claude(stale, { turns: ["careful"] });
     assert.deepEqual([result.verdict, result.halt], ["pass", null], told);
   });
@@ -458,6 +458,7 @@ const played = (scene, response, { tokens = 1200, usage = {}, damage = false, ca
     const now = await chats();
     const file = join(folder, now.find((name) => !earlier.includes(name)) ?? now.at(-1));
     const say = (type, payload) => appendFile(file, `${JSON.stringify({ type, payload })}\n`);
+    await say("event_msg", { type: "task_started" });
     await say("turn_context", used);
     for (const [index, [command, output]] of calls.entries()) {
       await say("response_item", { type: "custom_tool_call", call_id: `call-${index}`, name: "exec", input: `await tools.shell({ command: ${JSON.stringify(command)} })` });
@@ -711,14 +712,28 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const usage = { input_tokens: 90, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 100 };
     const count = event("token_count", { info: { total_token_usage: usage }, rate_limits: { primary: { used_percent: 1 } } });
     const partial = event("token_count", { info: { total_token_usage: { ...usage, cached_input_tokens: null } } });
-    const [call, end] = [{ type: "response_item", payload: { type: "function_call" } }, event("task_complete")];
+    const [call, begin, end] = [{ type: "response_item", payload: { type: "function_call" } }, event("task_started"), event("task_complete")];
     for (const [entries, total] of [[[call, count, end], 100], [[count, call], null], [[count, call, end], null], [[count], null], [[count, event("token_count", { info: null }), end], null], [[partial, end], null]]) {
-      await writeFile(join(home, "sessions", "rollout-2026-01-01T00-00-01-00000000-0000-4000-8000-000000000001.jsonl"), entries.map((entry) => JSON.stringify(entry)).join("\n"));
+      await writeFile(join(home, "sessions", "rollout-2026-01-01T00-00-01-00000000-0000-4000-8000-000000000001.jsonl"), [begin, ...entries].map((entry) => JSON.stringify(entry)).join("\n"));
       const { tokens, least, limits } = await usedTokens(home);
       assert.deepEqual([tokens?.total ?? null, least.total, limits !== null], [total, 100, total !== null], JSON.stringify(entries));
     }
+    // Two turns, that end after each of their lines: what the last one that
+    // began does not tell is not known, and the turn before says nothing of it.
+    const ran = (model, effort) => ({ type: "turn_context", payload: { model, effort } });
+    const later = (more) => event("token_count", { info: { total_token_usage: { ...usage, total_tokens: 250, ...more } }, rate_limits: { primary: { used_percent: 2 } } });
+    for (const [second, count2, seen] of [[ran("b", "low"), later(), ["b", "low"]], [ran(undefined, "low"), later({ total_tokens: null }), [null, "low"]], [call, later(), [null, null]]]) {
+      const lines = [begin, ran("a", "high"), call, count, end, begin, second, count2, end];
+      for (const at of lines.keys()) {
+        await writeFile(join(home, "sessions", "rollout-2026-01-01T00-00-01-00000000-0000-4000-8000-000000000001.jsonl"), lines.slice(0, at + 1).map((entry) => JSON.stringify(entry)).join("\n"));
+        const { tokens, least, limits, models: [{ model, reasoning_effort }] } = await usedTokens(home);
+        const last = count2.payload.info.total_token_usage.total_tokens;
+        const total = at === 4 ? 100 : at === 8 ? last : null;
+        assert.deepEqual([tokens?.total ?? null, limits !== null, least.total, model, reasoning_effort], [total, total !== null, at < 3 ? 0 : at < 7 ? 100 : last ?? 100, ...(at < 1 || at === 5 ? [null, null] : at < 5 ? ["a", "high"] : seen)], `${at} ${JSON.stringify(second)}`);
+      }
+    }
     // One chat that says that nothing is left is enough, whichever is listed first.
-    const chat = (n, percent) => writeFile(join(home, "sessions", `rollout-2026-01-01T00-00-0${n}-00000000-0000-4000-8000-00000000000${n}.jsonl`), [event("token_count", { info: { total_token_usage: usage }, rate_limits: { primary: { used_percent: percent } } }), end].map((entry) => JSON.stringify(entry)).join("\n"));
+    const chat = (n, percent) => writeFile(join(home, "sessions", `rollout-2026-01-01T00-00-0${n}-00000000-0000-4000-8000-00000000000${n}.jsonl`), [begin, event("token_count", { info: { total_token_usage: usage }, rate_limits: { primary: { used_percent: percent } } }), end].map((entry) => JSON.stringify(entry)).join("\n"));
     for (const [one, other, left] of [[100, 65, false], [65, 100, false], [65, 66, true], [65, null, false]]) {
       await Promise.all([chat(1, one), chat(2, other)]);
       const { tokens, limits } = await usedTokens(home);

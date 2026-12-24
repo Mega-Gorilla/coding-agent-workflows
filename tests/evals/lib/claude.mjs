@@ -683,10 +683,11 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
 
 // Why nobody can say that the agent runs with the model that was asked for, or
 // null. `asked` may be a short name, such as `opus`, or lack the date that the
-// full name ends with.
+// full name ends with. A date that was asked for has to be there.
 export function otherModel(asked, { model = null }) {
-  const plain = (name) => String(name).replace(/\[\w+\]$/, "").replace(/-\d{8}$/, "");
-  const fits = asked === null || (model !== null && (plain(asked) === plain(model) || (/^[a-z]+$/.test(plain(asked)) && plain(model).split("-").includes(plain(asked)))));
+  const whole = (name) => String(name).replace(/\[\w+\]$/, "");
+  const plain = (name) => whole(name).replace(/-\d{8}$/, "");
+  const fits = asked === null || (model !== null && (whole(asked) === whole(model) || whole(asked) === plain(model) || (/^[a-z]+$/.test(whole(asked)) && plain(model).split("-").includes(whole(asked)))));
   return fits ? null : `指定したモデルで動いたと確かめられない（記録にあるのは ${model ?? "なし"}）`;
 }
 

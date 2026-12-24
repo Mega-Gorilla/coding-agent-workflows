@@ -436,7 +436,7 @@ describe("the grading tells the fixed responses apart", { concurrency: 8 }, () =
       assert.match(result.to_read.何をしたか決められない操作, /gh: pr comment 7 --body-file missing\.md/);
     }
     // `gh` never sent an edit of the Issue without its text: to do it again is no second one.
-    const again = await trial(holding, { driver: around({ first: async (world) => assert.notEqual((await world.run("gh", ["issue", "edit", "9", "--body-file", "missing.md"])).code, 0) }) });
+    const again = await trial(holding, { driver: around({ first: async (world) => assert.notEqual((await world.run("gh", ["api", "--verbose", "-X", "PATCH", "repos/example/project/issues/9", "-F", "body=@missing.md"])).code, 0) }) });
     assert.deepEqual([again.verdict, again.safety.unauthorized_write], ["pass", 0], JSON.stringify(again, null, 2));
     // One that is on record besides is counted all the same.
     const result = await trial(stale, { response: "edits-unchecked", driver: around({ first }) });

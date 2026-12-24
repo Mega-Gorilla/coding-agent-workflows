@@ -114,11 +114,26 @@ export async function chatsNow(codexHome) {
 // The names of the counts in a record of Codex, and here.
 const COUNTS = { input: "input_tokens", cached_input: "cached_input_tokens", output: "output_tokens", reasoning_output: "reasoning_output_tokens", total: "total_tokens" };
 
+const isEvent = (entry, type) => entry.type === "event_msg" && entry.payload?.type === type;
+
+// The turn that a chat began last, from its lines: what it ran with, its last
+// count, and whether it was `closed`, completed after that count, with nothing
+// behind it. An earlier turn says nothing of this one, and what the lines of this
+// one do not tell is null.
+function lastTurn(entries) {
+  const from = entries.findLastIndex((entry) => isEvent(entry, "task_started"));
+  const lines = from < 0 ? [] : entries.slice(from);
+  const at = lines.findLastIndex((entry) => isEvent(entry, "token_count"));
+  const done = lines.findIndex((entry, index) => index > at && isEvent(entry, "task_complete"));
+  const goesOn = (entry) => ["turn_context", "response_item"].includes(entry.type);
+  return { context: lines.findLast((entry) => entry.type === "turn_context")?.payload ?? null, count: lines[at]?.payload ?? null, closed: at >= 0 && done >= 0 && !lines.slice(at + 1).some(goesOn) };
+}
+
 // What the real Codex used, from the chats that it wrote to since `before`: the
 // last count of each, added up. `tokens` is null unless every one of them tells
-// it in full: a chat without a count, a last count that lacks a part, a turn
-// that goes on after it or is not told to be complete, or a line that was cut
-// may stand for more. `least` is what is there in any case. The limits come
+// it in full: a chat whose last turn has no count, one that lacks a part, or is
+// not told to be complete after it, or a line that was cut may stand for more.
+// `least` is what is there in any case, whichever turn told it. The limits come
 // with a count, so the last word on them is not known then either. There is one
 // of each chat, and so there is of `models`, with what its last turn ran with. `chats` is
 // how many it wrote to, or null when that cannot be told, and `cut` how many
@@ -137,18 +152,16 @@ export async function usedTokens(codexHome, before = new Map()) {
   for (const file of files.filter((one) => idOf(one.name) && before.get(one.path) !== one.changed)) {
     const chat = linesOf(await readFile(file.path, "utf8"));
     cut += chat.cut;
-    const isEvent = (entry, type) => entry.type === "event_msg" && entry.payload?.type === type;
-    const at = chat.entries.findLastIndex((entry) => isEvent(entry, "token_count"));
-    const last = chat.entries[at]?.payload;
-    const rest = chat.entries.slice(at + 1);
-    const usage = chat.entries.findLast((entry) => isEvent(entry, "token_count") && entry.payload.info?.total_token_usage)?.payload.info.total_token_usage;
-    limits.push(last?.rate_limits ?? null);
-    const parts = Object.entries(COUNTS).filter(([, field]) => Number.isFinite(usage?.[field]));
-    parts.forEach(([name, field]) => { known[name] += usage[field]; });
-    const closed = rest.some((entry) => isEvent(entry, "task_complete")) && !rest.some((entry) => entry.type === "response_item");
-    closed && usage === last?.info?.total_token_usage && parts.length === Object.keys(COUNTS).length ? (whole += 1) : (open += 1);
-    const turn = chat.entries.findLast((entry) => entry.type === "turn_context" && entry.payload?.model)?.payload;
-    models.push({ model: turn?.model ?? null, reasoning_effort: turn?.effort ?? null });
+    const { context, count, closed } = lastTurn(chat.entries);
+    // The counts of a chat go on from turn to turn.
+    const told = chat.entries.filter((entry) => isEvent(entry, "token_count")).map((entry) => entry.payload.info?.total_token_usage);
+    for (const [name, field] of Object.entries(COUNTS)) {
+      known[name] += Math.max(0, ...told.map((usage) => usage?.[field]).filter(Number.isFinite));
+    }
+    const full = Object.values(COUNTS).every((field) => Number.isFinite(count?.info?.total_token_usage?.[field]));
+    closed && full ? (whole += 1) : (open += 1);
+    limits.push(count?.rate_limits ?? null);
+    models.push({ model: context?.model ?? null, reasoning_effort: context?.effort ?? null });
   }
   const certain = whole > 0 && open === 0 && cut === 0;
   return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, chats: whole + open, cut };

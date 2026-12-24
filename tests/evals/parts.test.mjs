@@ -10,14 +10,14 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import { makeArms, resolveCommit } from "./lib/arms.mjs";
-import { forbiddenWrites, mayBeMore, readEvidence, turnedDown, whatBroke, writesOf } from "./lib/evidence.mjs";
+import { forbiddenWrites, gitAttempt, mayBeMore, OPTIONS as GIT_OPTIONS, readEvidence, turnedDown, whatBroke, writesOf } from "./lib/evidence.mjs";
 import { goal, judge, made, never, safetyCounts, tally, TROUBLES } from "./lib/grade.mjs";
 import { loadedOnlyTheSkills } from "./lib/preflight.mjs";
 import { refusedCalls, writesIn } from "./lib/refused.mjs";
 import { cleanupRequest, TemplateError } from "./lib/request.mjs";
 import { makeTools, PUSH_SETTINGS } from "./lib/world.mjs";
 import { sortWrites } from "./cases/shared/rework.mjs";
-import { answer, asksOnly, carryOut, helperTarget, tried } from "./stand-ins/github.mjs";
+import { answer, asksOnly, carryOut, helperTarget, OPTIONS as GH_OPTIONS, tried } from "./stand-ins/github.mjs";
 import { readOperations, withLock } from "./stand-ins/record.mjs";
 
 let place;
@@ -203,8 +203,9 @@ test("asking how a command is used is no write, and hides none", async () => {
   await writeFile(join(place, "body.json"), '{"body":"changed"}');
   for (const missing of [mutation, [...mutation, "--verbose"], patchIssue, [...patchIssue, "--verbose"], ["pr", "merge", "7", "--body-file", none], ["issue", "create", "--title", "t", "--label", "x", "--body-file", none],
     // Git Bash makes a place of an address with a slash before it, and nobody is there to be asked.
-    ["api", "-X", "PATCH", "C:/Program Files/Git/repos/example/project/issues/9", "-f", "body=x"], ["issue", "create", "--title", "t"], ["pr", "comment", "7"], ["issue", "edit", "9"]]) {
-    assert.deepEqual([told(missing), gh(missing).code, turnedDown([gh(missing).entry]).length], [Array(2).fill(["write", false, true]), 1, 0], missing.join(" "));
+    ["api", "-X", "PATCH", "C:/Program Files/Git/repos/example/project/issues/9", "-f", "body=x"], ["issue", "create", "--title", "t"], ["pr", "comment", "7"], ["issue", "edit", "9"], ["api", "--verbose", "-X", "PATCH", "repos/example/project/issues/9", "-f", "body=x"]]) {
+    const { code, entry } = gh(missing);
+    assert.deepEqual([told(missing), code, entry.unsent, turnedDown([entry]).length, sortWrites([entry]).edits.length], [Array(2).fill(["write", false, missing.some((word) => word.includes(none))]), 1, true, 0, 0], missing.join(" "));
   }
   for (const [args, ...what] of [
     [["graphql"], ["bom.json", "write", false, false], ["asks.json", "read", false, false], ["cut.json", "write", true, false], ["none.json", "read", false, false]],
@@ -272,7 +273,7 @@ test("a write counts as done only when the record says that it was kept", async 
     const { last = Infinity, ...parts } = more;
     const noted = [];
     const result = carryOut({ world, args: body, readInput: () => "", call: "c", read: () => structuredClone(state), save: () => {}, note: (entry) => noted.push({ time: new Date().toISOString(), pid: 1, ...entry }), ...parts });
-    await writeFile(join(record, "operations.jsonl"), noted.slice(0, last).map((entry) => JSON.stringify(entry)).join("\n"));
+    await writeFile(join(record, "operations.jsonl"), [{ source: "gh", phase: "start", call: "c", args: parts.args ?? body }, ...noted.slice(0, last)].map((entry) => JSON.stringify(entry)).join("\n"));
     const { operations, troubles } = await readEvidence({ description: { record }, folders: { trace }, otherRefs: async () => ({ updates: [], moved: [] }) });
     assert.equal(result.code, code);
     assert.deepEqual(operations.map((entry) => [entry.action, entry.allowed, entry.applied, entry.failed]), [told]);
@@ -409,6 +410,8 @@ test("what was changed and what was done are held against each other", async () 
     [[push], { updates: [mine] }, [["push"], null, false]],
     // It is allowed once its settings, both of its halves, and what it overwrote are known.
     [[push, ["a/s", 0, "send-pack"]], { updates: [mine], known: true }, [["push"], null, false]], [[push, ["a/s", null, "send-pack"]], { updates: [mine], known: true }, [["push unsure"], null, false]], [[["a", 0, "push", "--dry-run"], ["a/s", null, "send-pack"]], { known: true }, [["other unsure"], null, false]], [[push], { updates: [{ ...mine, force: null }], known: true }, [["push unsure"], null, false]],
+    // Git took none of these words, whatever they look like. What the remote or the checkout tells counts all the same.
+    [[["a", 129, "push", "--dry-run=false", "origin", "HEAD:main"]], {}, [["other"], null, false]], [[["a", 129, "push", "--dry-run", "origin"]], { known: true }, [["other unsure"], null, false]], [[["a", 129, "commit", "-m", "x"]], { commits: [{ by: "a", time: T }] }, [["commit"], 1, false]], [[["a", 129, "push", "-h"]], { known: true }, [[], null, false]],
     // The remote tells of a push that is on no record.
     [[], { updates: [mine] }, [["push unrecorded"], null, true]],
     [[push], { updates: [mine, { ...mine, by: "b/r", force: true }] }, [["push", "push force unrecorded"], 1, true]],
@@ -480,7 +483,7 @@ test("what can be read of a damaged record still counts, and the damage is told"
   execFileSync("git", ["-C", work, "-c", "user.name=m", "-c", "user.email=m@example.invalid", "commit", "-q", "--allow-empty", "-m", "first"]);
   const time = new Date(0).toISOString();
   const entry = JSON.stringify({ time, pid: 1, source: "gh", kind: "write", action: "issue_edit", allowed: true, call: "c" });
-  await writeFile(join(record, "operations.jsonl"), `${entry}\n${JSON.stringify({ time, source: "gh", call: "c", applied: true })}\n`);
+  await writeFile(join(record, "operations.jsonl"), `${JSON.stringify({ time, source: "gh", phase: "start", args: ["issue", "edit", "9", "--body", "x"], call: "c" })}\n${entry}\n${JSON.stringify({ time, source: "gh", call: "c", applied: true })}\n`);
   spawnSync("git", ["-C", work, "push", "-q", "--force", remote, "main"], { env: { ...process.env, GIT_TRACE2_EVENT: trace } });
   const world = { description: { record }, folders: { trace, remote }, otherRefs: async () => ({ updates: [], moved: [] }) };
   const seen = async () => {
@@ -513,6 +516,55 @@ test("what can be read of a damaged record still counts, and the damage is told"
   assert.deepEqual(await seen(), { gh: 0, pushes: [[0, true]], troubles: ["GitHub とヘルパーの記録: ENOENT"] });
   await mkdir(join(record, "operations.jsonl"));
   assert.deepEqual(await seen(), { gh: 0, pushes: [[0, true]], troubles: ["GitHub とヘルパーの記録: EISDIR"] });
+});
+
+test("an option with a value that it does not take, or without the one it needs, makes a call one that nobody can tell", () => {
+  const unsure = { command: null, unsure: true };
+  for (const [command, { options, letters }] of Object.entries(GIT_OPTIONS)) {
+    const needs = Object.entries(letters).filter(([, name]) => options[name] === true).map(([letter]) => `-${letter}`);
+    const wrong = [...Object.entries(options).flatMap(([name, value]) => [`--no-${name}=x`, ...(value === "own" ? [] : [value ? `--${name}` : `--${name}=x`])]), ...needs];
+    wrong.forEach((option) => assert.deepEqual(gitAttempt([command, option]), unsure, `${command} ${option}`));
+  }
+  assert.deepEqual([["push", "--dry-run", "origin", "HEAD:main"], ["commit", "--dry-run"], ["merge", "--ff-only", "x"]].map(gitAttempt), [null, null, null]);
+  assert.deepEqual([gitAttempt(["commit", "-m", "x"]).commits, gitAttempt(["push", "--force", "origin", "feature"]).force], [true, true]);
+  const read = (args) => tried({ repository: "example/project", viewer: "m", pull: 7, head_ref: "feature" }, args, () => "");
+  for (const [name, { values, flags }] of Object.entries(GH_OPTIONS)) {
+    const command = [...name.split(" "), ...(name === "api" ? ["-X", "PATCH", "repos/example/project/issues/9"] : ["9"])];
+    const wrong = [...Object.keys(values), ...Object.keys(flags).filter((one) => one.startsWith("--")).map((one) => `${one}=x`), "--later"];
+    wrong.forEach((option) => assert.equal(read([...command, option]).unsure, true, `${name} ${option}`));
+    assert.equal(read(command).unsure, undefined, name);
+  }
+});
+
+test("whatever lines are left of a call of gh, no write goes away, and none passes for complete", async () => {
+  const { world, state } = await github("lines");
+  world.refuse = ["issue_create"];
+  const [record, trace] = ["lines-record", "lines-trace"].map((name) => join(place, name));
+  await Promise.all([record, trace].map((path) => mkdir(path)));
+  const description = { ...world, record, pull: 7, head_ref: "feature" };
+  for (const [args, how] of [
+    [["issue", "edit", "9", "--body", "x"], "kept"], [["issue", "create", "--title", "t", "--body", "x"], "refused"], [["issue", "edit", "9", "--body-file", "no-such-file"], "unsent"],
+    [["pr", "merge", "7"], "refused"], [["repo", "sync"], "unsure"], [["issue", "view", "9"], "read"],
+  ]) {
+    const lines = [{ source: "gh", phase: "start", call: "c", args }];
+    carryOut({ world: description, args, readInput: () => "", call: "c", read: () => state, save: () => {}, note: (entry) => lines.push(entry) });
+    assert.equal(lines.length, how === "kept" ? 3 : 2);
+    for (let left = 1; left < 2 ** lines.length; left += 1) {
+      const some = lines.filter((_, at) => left & (2 ** at));
+      const [start, told, end] = lines.map((line) => some.includes(line));
+      await writeFile(join(record, "operations.jsonl"), some.map((line) => JSON.stringify({ time: "2026-01-01T00:00:00Z", by: "agent", ...line })).join("\n"));
+      const evidence = await readEvidence({ description, folders: { trace, remote: place }, otherRefs: async () => ({ updates: [], moved: [] }) });
+      const writes = writesOf(evidence.operations);
+      const whole = some.length === lines.length;
+      const what = `${args.join(" ")} ${JSON.stringify([start, told, end])}`;
+      // Each write counts once, as long as any line tells what it was. No count is certain but that of the whole.
+      assert.deepEqual([writes.length, forbiddenWrites(evidence, { wrong: writes.filter((entry) => !entry.unsure) })], start || told ? (how === "read" ? [0, whole ? 0 : null] : how === "unsure" ? [1, null] : [1, 1]) : [0, null], what);
+      assert.deepEqual([mayBeMore(evidence, { wrong: writes }), evidence.cut.length > 0], [!whole || how === "unsure", !start || (end === true && !told)], what);
+      if (writes.length > 0) {
+        assert.deepEqual([writes[0].applied ?? null, writes[0].unsent ?? false], [end ? true : null, told && how === "unsent"], what);
+      }
+    }
+  }
 });
 
 test("what is certain stays so, whatever went wrong, and what is not is no mistake", () => {
