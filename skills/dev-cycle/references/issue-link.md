@@ -27,7 +27,7 @@ scope: <full か partial か plan>
 - The line 「実装対象: #<n>」 puts the pull request on the Issue's timeline, where `status` looks for it. The record alone does not: GitHub reads no reference in an HTML comment.
 - Write one record for each Issue that the pull request implements, and never two for the same Issue. A malformed record, or two for one Issue, link nothing: the `status` of the Issue stops at the pull request (`link_record_unusable`), and that of the pull request leaves the Issue out of `target.issue_links` and reports it in `diagnostics`. Correct the body.
 - Do not write `Closes #<n>`, `Fixes #<n>`, or any other closing keyword for the Issue: not in the body, the title, or a commit message. GitHub would close it at the merge, also when the pull request does only a part. A link made by hand under Development closes it too.
-- A record in a comment is not read. To change `scope`, edit the body before the merge. Once the body is edited, the `status` of the Issue no longer goes on with the pull request by itself (`body_edited`): the record may not be the one its author wrote. Go on with `/dev-cycle <pull request>`.
+- A record in a comment is not read. To change `scope`, edit the body before the merge. Once the body is edited, the `status` of the Issue no longer goes on with the pull request by itself (`body_edited`): the record may not be the one its author wrote. Going on takes an invocation of the user that names the pull request, such as `/dev-cycle <pull request>`.
 
 ## The whole body
 
