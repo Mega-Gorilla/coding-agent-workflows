@@ -98,7 +98,7 @@ test("the starting session checks, shows, and asks in this order, and changes no
   has(line(steps, "   - **The work stands still.**"), ["it is idle", "No review of the pull request runs", "its worktree holds no work left behind", "merge nothing, show it to the user, and ask how to go on, once for the same work. When the user leaves it to the dedicated session, send it the message of step 7"]);
   has(line(steps, "3. "), ["check everything that step 3 of Finish checks, and compare the material with what GitHub shows now, the linked Issues first, as Finish does with material that is there already", "When it is a version of a linked Issue that cannot be read, stop as Finish says, and send nothing.", "`final_reports.current` names one comment and no other", "ask for no approval: go to step 7"]);
   // What would send the work back again and again for nothing.
-  has(steps, ["Two things alone are no reason to send the work back:", "A post in `later_feedback` that asks for nothing, such as thanks, or that is settled (Loop, in the Skill)", "Read each one, also one that is older than the material", "One that asks for something and is not settled takes you to step 7, and so does one that you cannot judge, unless the dedicated session named it as one that asks for nothing.", "When you show the material, give the links of such a post, of one that was settled after the material, and of the comment that settled it,", "A check that is still running: ask, and say so. Wait for the end of a required one before the merge, and for that of any other as well, unless the user, told that it still runs, says to merge without it. When the material gives it as running, that is a fact that changed then, also when the check passed: go to step 7."]);
+  has(steps, ["Two things alone are no reason to send the work back:", "A post in `later_feedback` that asks for nothing, such as thanks, or that is settled (Loop, in the Skill)", "Read each one, also one that is older than the material", "One that asks for something and is not settled, or that you cannot judge, takes you to step 7, unless the dedicated session named it as one that asks for nothing.", "When you show the material, give the links of such a post, of one that was settled after the material, and of the comment that settled it,", "A check that is still running: ask, and say so. Wait for the end of a required one before the merge, and for that of any other as well, unless the user, told that it still runs, says to merge without it. When the material gives it as running, that is a fact that changed then, also when the check passed: go to step 7."]);
   has(line(steps, "4. "), ["what stands under 概要 and under 確認点 as it stands there", "the full `head_sha` and `base_sha`", "Rewrite none of it, shorten none of it, and fill in nothing.", "a change of what that Issue asks for needs the user's word on whether the Issue may be edited, which can be given at once"]);
   has(steps, ["Ask about one pull request at a time, and name it in the question.", "An answer that does not tell which question it means, while more than one is open, approves nothing: ask which one. That holds for the merge of another pull request, and for a request that waits next to this question"]);
   has(line(steps, "5. "), ["from the records on GitHub", "Delete a private page only with the user's confirmation.", "Run a test only in a checkout of this repository where `HEAD` is the approved SHA and nothing is uncommitted."]);
@@ -1136,9 +1136,9 @@ const pulled = (body) => state(shown, { ...pr({ body, title: "t" }), closing: { 
 const listed = (body) => pulled(body).target.issue_links.map(({ issue, scope }) => [issue, scope]);
 // The lines that the material, a request, and its answer give the list in.
 const given = (list, read) => (list.length === 0 ? "- 対象 Issue の版: なし" : list.map(([number, scope]) => `- 対象 Issue の版: #${number}（${scope}、${read(number).map((version) => version ?? "不明").join("、")}）`).join("\n"));
+// A text without these lines counts as an empty list.
 function parsed(text) {
   const lines = text.split("\n").filter((found) => found.startsWith("- 対象 Issue の版: "));
-  if (lines.length === 0) return null;
   return lines.filter((found) => !found.endsWith(" なし")).map((found) => /#(\d+)（([^、]+)、([^、]+)、([^）]+)）$/.exec(found)).map(([, number, scope, ...versions]) => ({ number: Number(number), scope, versions }));
 }
 const names = (list) => JSON.stringify(list.map(({ number, scope }) => [number, scope]).sort());
@@ -1200,7 +1200,7 @@ test("material holds only for the linked Issues and the terms that it gives, tho
     "- **Which Issues.**",
     "Those in `target.issue_links`, each with its `scope`, read anew each time, also for a request to Codex.",
     "Both lists have to hold the same Issues, each with the same `scope`, also when one of the two is empty.",
-    "A pull request without a link record has none to compare, whatever its text names, then or later. New material says so under 確認点, with each Issue that the text names and both its versions, in case the user changes its terms. That line is never a reason for new material.",
+    "A pull request without a link record has an empty list, whatever its text names. New material says so under 確認点, with the Issues that the text names, and both versions of one that it gives as what it implements, in case the user changes its terms. That line is never a reason for new material.",
   ].join(" "));
   assert.equal(line(finish, "- **Which terms.**"), [
     "- **Which terms.**",
@@ -1217,7 +1217,7 @@ test("material holds only for the linked Issues and the terms that it gives, tho
   has(template, ["番号と scope、", "同じ status が返した issue_version、issue_version_without_body。1 つもなければ「なし」"]);
   assert.ok(!template.includes("不明"));
   has(line(confirm, "- The helper cannot see what the material says."), ["or a linked Issue that was edited, added, or taken away, or whose `scope` changed,"]);
-  has(line(confirm, "| 7 | 確認点 |"), ["for a pull request without a link record, that changes of an Issue are not compared, with each Issue its text names and both its versions"]);
+  has(line(confirm, "| 7 | 確認点 |"), ["for a pull request without a link record, that changes of an Issue are not compared, with the Issues its text names"]);
   has(line(confirm, "| 6 | 経過 |"), ["A review that went by another version of an Issue and stands all the same, with the reason"]);
   // Nobody reads an Issue out of the text for it any more.
   for (const text of [finish, confirm, read("skills/dev-cycle/references/request.md")]) assert.ok(!text.includes("記録なし"));
@@ -1246,15 +1246,16 @@ test("a review counts for the material only when it went by the terms there are 
     "a term": (world) => ({ ...world, body: `${world.body}\n- [ ] one more criterion`, moved: true }),
     wording: (world) => ({ ...world, body: `${world.body} ` }),
     scope: (world) => ({ ...world, scope: "full" }),
-    "an Issue": (world) => ({ ...world, added: true }),
+    "one more Issue": (world) => ({ ...world, added: true }),
+    "no Issue": (world) => ({ ...world, linked: false }),
   };
   const last = 8;
   const seen = { hidden: 0, stands: 0, both: 0, "left out once": 0, stopped: 0, "while the material was made": 0, "sent back": 0, "sent back after a line was left out": 0 };
   // None of the lines, or one that gives another `scope`.
   const copies = [() => "### 確認した範囲", (list) => `### 確認した範囲\n\n${list.replace(/（(partial|full)、/, "（plan、")}`];
-  const run = ([[first, when], [second, then]], lost, left, wrong, shows) => {
-    const about = () => JSON.stringify({ first, when, second, then, lost, left, wrong: wrong === copies[1], shows });
-    let world = { scope: "partial", body: "b", added: false, moved: false };
+  const run = ([[first, when], [second, then]], lost, linked, left, wrong, shows) => {
+    const about = () => JSON.stringify({ first, when, second, then, lost, linked, left, wrong: wrong === copies[1], shows });
+    let world = { linked, scope: "partial", body: "b", added: false, moved: false };
     let [clock, asked, stops] = [0, 0, 0];
     let again = {};
     const tick = () => {
@@ -1264,8 +1265,8 @@ test("a review counts for the material only when it went by the terms there are 
       if (clock === lost) again = {};
     };
     // The list now, and the terms themselves, which only the test sees.
-    const now = () => given([[45, world.scope], ...(world.added ? [[46, "partial"]] : [])], (number) => versionsOf(number === 45 ? world.body : "b"));
-    const terms = () => JSON.stringify([world.scope, world.body.replace(/ +$/gm, ""), world.added]);
+    const now = () => given([...(world.linked ? [[45, world.scope]] : []), ...(world.added ? [[46, "partial"]] : [])], (number) => versionsOf(number === 45 ? world.body : "b"));
+    const terms = () => JSON.stringify([world.linked && [world.scope, world.body.replace(/ +$/gm, "")], world.added]);
     const [made, answers] = [{}, { code: 0, consistency: 0 }];
     const ask = (kind) => {
       asked += 1;
@@ -1279,7 +1280,6 @@ test("a review counts for the material only when it went by the terms there are 
     // material is to give, from what GitHub has alone.
     const holds = (kind, material) => {
       const was = parsed(made[kind].answer);
-      if (was === null) return "no list";
       const is = parsed(material);
       if (names(was) !== names(is)) return "another list";
       if (was.every(({ number, versions: old }) => old.join() === is.find((found) => found.number === number).versions.join())) return "stands";
@@ -1327,14 +1327,17 @@ test("a review counts for the material only when it went by the terms there are 
       }
     }
     if (settledAt === null) assert.fail(`no end: ${about()}`);
-    for (const { terms: was } of [made.code, made.consistency]) if (was !== terms()) assert.fail(`other terms: ${about()}`);
-    // Nothing is made again for nothing, and a line left out costs one review.
+    // An answer without the lines, to a review from before the last record was
+    // taken away, stands with an empty list: it went by more terms, not fewer.
+    for (const { terms: was, answer } of [made.code, made.consistency]) if (was !== terms() && !(now().endsWith(" なし") && answer === copies[0]())) assert.fail(`other terms: ${about()}`);
+    // Nothing is made again for nothing. A line left out costs one review, and
+    // none without a link record.
     const only = [first, second].every((what) => ["nothing", "wording"].includes(what));
-    if (only && shows && asked !== 2 + left.code + left.consistency) assert.fail(`${asked} asked: ${about()}`);
+    if (only && shows && asked !== 2 + (linked ? left.code + left.consistency : 0)) assert.fail(`${asked} asked: ${about()}`);
     if (asked > 8 + left.code + left.consistency) assert.fail(`${asked} asked: ${about()}`);
     // Only two answers in a row without the right lines stop it.
     if (left.code < 2 && left.consistency < 2 && stops > 0) assert.fail(`stopped: ${about()}`);
-    if (first === "nothing" && second === "nothing" && lost === 0 && stops !== (Math.max(left.code, left.consistency) === 2 ? 1 : 0)) assert.fail(`${stops} stops: ${about()}`);
+    if (first === "nothing" && second === "nothing" && lost === 0 && stops !== (linked && Math.max(left.code, left.consistency) === 2 ? 1 : 0)) assert.fail(`${stops} stops: ${about()}`);
     seen.stopped += stops;
     seen["left out once"] += only && left.code + left.consistency === 1 ? 1 : 0;
     seen.both += first === "a term" && second === "wording" && when < then && left.code + left.consistency === 0 && shows && asked > 2 ? 1 : 0;
@@ -1343,9 +1346,10 @@ test("a review counts for the material only when it went by the terms there are 
     for (const second of Object.keys(changes)) {
       for (let when = 1; when <= (first === "nothing" ? 1 : last); when += 1) {
         for (let then = 1; then <= (second === "nothing" ? 1 : last); then += 1) {
-          for (let lost = 0; lost <= last; lost += 1) {
-            for (const [code, consistency, wrong] of [[0, 0, copies[0]], [1, 0, copies[0]], [0, 1, copies[0]], [1, 1, copies[0]], [2, 0, copies[0]], [0, 1, copies[1]], [0, 2, copies[1]]]) {
-              for (const shows of [true, false]) run([[first, when], [second, then]], lost, { code, consistency }, wrong, shows);
+          // Before a review is made again, there is nothing to lose.
+          for (const lost of [0, 5, 6, 7, 8]) {
+            for (const [linked, code, consistency, wrong] of [[true, 0, 0, 0], [true, 1, 0, 0], [true, 0, 1, 0], [true, 1, 1, 0], [true, 2, 0, 0], [true, 0, 1, 1], [true, 0, 2, 1], [false, 0, 0, 0], [false, 2, 1, 0]]) {
+              for (const shows of [true, false]) run([[first, when], [second, then]], lost, linked, { code, consistency }, copies[wrong], shows);
             }
           }
         }
@@ -1356,10 +1360,9 @@ test("a review counts for the material only when it went by the terms there are 
 
   assert.equal(line(section(skill, "Finish"), "- **Which terms the reviews went by.**"), [
     "- **Which terms the reviews went by.**",
-    "Settle this when you make material: whoever goes on with posted material goes by the first two points alone.",
+    "Settle this only when you make material.",
     "Each request for a code review or a consistency check gives this list, and the answer repeats it ([references/request.md](references/request.md)).",
-    "Take the list for the material first, and compare it with the one in the newest answer of each kind, never with a request that you still have: every session has to come to the same result.",
-    "When the list is another one, take what changed up as Decisions says. Then, and also when the answer gives none, have that review made again before the material, whatever `next` is, the code review first. When the new answer does not give this list either, though nothing changed meanwhile, stop and report it.",
+    "Take the list for the material first, and compare it with the one in the newest answer of each kind, never with a request that you still have. An answer without these lines counts as an empty list. When the two differ, take what changed up as Decisions says, and have that review made again before the material, whatever `next` is, the code review first. When the answer made again in this invocation still differs, though nothing changed meanwhile, stop and report it.",
     "A review stands all the same when only versions differ, GitHub shows every change of those Issues since the commit of the HEAD, and none of them changed a term: the material says so.",
   ].join(" "));
   // The starting session compares the material, and no review.
@@ -1369,7 +1372,7 @@ test("a review counts for the material only when it went by the terms there are 
   // them, in the form that a later session looks for.
   const request = read("skills/dev-cycle/references/request.md");
   const row = line(request, "| the Issues and their versions |");
-  has(row, ["`<Issue の番号と目的。検証の方法>`", "`<Issue の番号、目的、範囲、ユーザーの決定>` of a consistency check", "with one line for each Issue in `target.issue_links`: `- 対象 Issue の版: #<番号>（<scope>、<issue_version>、<issue_version_without_body>）`, or `- 対象 Issue の版: なし` when there is none.", "For every request, take the versions from one new `status` of that Issue, and only then read its terms again and write them from that: so a change in between is seen later.", "Write 「不明」 for a version that it does not give.", "from them alone every session tells which terms the review went by"]);
+  has(row, ["`<Issue の番号と目的。検証の方法>`", "`<Issue の番号、目的、範囲、ユーザーの決定>` of a consistency check", "with one line for each Issue in `target.issue_links`: `- 対象 Issue の版: #<番号>（<scope>、<issue_version>、<issue_version_without_body>）`, or `- 対象 Issue の版: なし` when there is none.", "For every request, take the versions from one new `status` of that Issue, and only then read its terms again and write them from that: so a change in between is seen later.", "Write 「不明」 for a version that it does not give.", "The answer repeats these lines, and nothing else tells later which terms the review went by"]);
   const blocks = [...request.matchAll(/^````markdown\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   assert.equal(blocks.length, 2);
   const asks = "依頼文に「- 対象 Issue の版:」で始まる行があれば、すべてそのまま";
@@ -1381,7 +1384,7 @@ test("a review counts for the material only when it went by the terms there are 
   // The form in the reference is the one that is read back here.
   assert.deepEqual(parsed(given([[45, "partial"], [46, "plan"]], () => versions({}))).map(({ number, scope }) => [number, scope]), [[45, "partial"], [46, "plan"]]);
   assert.deepEqual(parsed(given([], () => [])), []);
-  assert.equal(parsed("### 確認した範囲"), null);
+  assert.deepEqual(parsed("### 確認した範囲"), []);
 });
 
 test("every Issue that a text named is checked, and no stop of it is passed over", () => {
