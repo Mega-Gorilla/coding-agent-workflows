@@ -95,13 +95,13 @@ test("the starting session checks, shows, and asks in this order, and changes no
   const steps = section(dedicated, "The final confirmation in the starting session");
   inOrder(steps, ["1. **Read the rules from disk.**", "2. **See that nothing stands in the way.**", "   - **The work stands still.**", "   - **The pull request is open.**", "   - **No Issue stops it.**", "3. **Check the material.**", "4. **Show it, and ask.**", "5. **The user approves.**", "6. **The user asks for a change,** or for a check that was left out.", "7. **Something moved, or the material cannot be used.**"]);
   has(line(steps, "1. "), ["as they are installed now, and the project's instruction files as they are on the base branch", "when `skill.version` changed or this conversation was summarized since"]);
-  has(line(steps, "   - **The work stands still.**"), ["it is idle", "No review of the pull request runs", "its worktree holds no work left behind", "merge nothing, show it to the user, and ask how to go on, once for the same work. When the user leaves it to the dedicated session, send it the message of step 7"]);
+  has(line(steps, "   - **The work stands still.**"), ["it is idle", "No review of the pull request runs", "its worktree holds no work left behind", "merge nothing, show it to the user, and ask how to go on, once for the same work. When the user leaves it to the dedicated session, send it the message of step 7: it sees to its own work (When the session goes on, above). When the user says that it can stay, it holds nothing back here any more while it is the same: the merge takes the approved SHA from GitHub, and nothing of that work."]);
   has(line(steps, "3. "), ["check everything that step 3 of Finish checks, and compare the material with what GitHub shows now, the linked Issues first, as Finish does with material that is there already", "When it is a version of a linked Issue that cannot be read, stop as Finish says, and send nothing.", "`final_reports.current` names one comment and no other", "ask for no approval: go to step 7"]);
   // What would send the work back again and again for nothing.
   has(steps, ["Two things alone are no reason to send the work back:", "A post in `later_feedback` that asks for nothing, such as thanks, or that is settled (Loop, in the Skill)", "Read each one, also one that is older than the material", "One that asks for something and is not settled takes you to step 7, also when the dedicated session named it as one that asks for nothing. One that you cannot judge does too, unless that session named it so. When you show the material, give the links of a post that you could not judge, of one that was settled after the material, and of the comment that settled it,", "A check that is still running: ask, and say so. Wait for the end of a required one before the merge, and for that of any other as well, unless the user, told that it still runs, says to merge without it. When the material gives it as running, that is a fact that changed then, also when the check passed: go to step 7."]);
   has(line(steps, "4. "), ["what stands under 概要 and under 確認点 as it stands there", "the full `head_sha` and `base_sha`", "Rewrite none of it, shorten none of it, and fill in nothing.", "a change of what that Issue asks for needs the user's word on whether the Issue may be edited, which can be given at once"]);
   has(steps, ["Ask about one pull request at a time, and name it in the question.", "An answer that does not tell which question it means, while more than one is open, approves nothing: ask which one. That holds for the merge of another pull request, and for a request that waits next to this question"]);
-  has(line(steps, "5. "), ["from the records on GitHub", "Delete a private page only with the user's confirmation.", "Run a test only in a checkout of this repository where `HEAD` is the approved SHA and nothing is uncommitted."]);
+  has(line(steps, "5. "), ["5. **The user approves.** An answer that asks for a change of this pull request as well is no approval, but step 6: say so, and that you ask again with the next material. First do everything", "from the records on GitHub", "Delete a private page only with the user's confirmation.", "Run a test only in a checkout of this repository where `HEAD` is the approved SHA and nothing is uncommitted."]);
   // Whatever takes time comes first, so that nothing is waited for between
   // the last look and the merge.
   const last = ["First do everything that `pr-merge` asks before the merge, the wait for a check included.", "When all of that is done, do steps 2 and 3 again, and merge right after them: the last thing before the merge is the `status` that Approval and the merge in the Skill asks for."].map((part) => line(steps, "5. ").indexOf(part));
@@ -128,6 +128,8 @@ test("the message that the final confirmation comes back names the target and th
   assert.deepEqual(message.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "issue", "revision_event"]);
   has(message, ["何も始めず、そのことだけを答えてください", "「The final confirmation comes back」のとおりに", "この合図は、依頼の中身を含みません。依頼への答えでも、マージの承認でもありません。"]);
   assert.ok(!message.includes("invocation"));
+  has(section(dedicated, "The message that the final confirmation comes back"), ["when the user asked for a change at the final confirmation, when the material cannot be used for an approval any more, or when the user left to it the work found in its worktree (The final confirmation in the starting session), and for no other reason."]);
+  has(section(skill, "Changes the user asks for"), ["When the user asks for changes, instead of approving or together with an approval, which then approves nothing yet, the session that asked does step 1."]);
   const steps = back();
   has(steps, [
     "The message counts as no word of the user, and as no approval.",
@@ -757,7 +759,7 @@ test("the work goes back for the same reason twice at most, and the record is ne
     "as for a head that someone else moved, a project chat, or the next row at the step-by-step pace, send nothing: say for what, and link that chat. When it waits for the message of a result that is recorded, send that message again (Answers in the starting session), and not this one. Otherwise begin with step 1 again.",
     "Send the work back for the same reason at most twice",
     "as when that session ended before it read the message, or found nothing to do",
-    "or you cannot tell how often you did, stop, and show the user what is there: for a post that the two sessions read differently, its link and both readings. Go by what the user then says of it: a change that the user wants is step 6.",
+    "or you cannot tell how often you did, stop, and show the user what is there: for a post that the two sessions read differently, its link and both readings, with the question what the user wants of it. A change is step 6, and its record links the post. When nothing is wanted, that word settles the post in this conversation, also where step 3 of Finish looks at it: begin with step 1 again, and say so in the merge record. For anything else, say what does not hold, and send the work back once more each time the user says so.",
   ]);
 });
 
@@ -788,25 +790,32 @@ test("a post that the starting session takes for a request is never passed over 
     assert.deepEqual([mergeable(found, material), found.later_feedback.length], [true, 1]);
   }
   // How each session reads the post, and where that ends. The dedicated one
-  // settles what it reads as a request, and names what asks for nothing.
-  const end = (starting, own) => {
-    let [named, settledNow, back] = [false, false, 0];
+  // settles what it reads as a request, and names what asks for nothing. What
+  // the user says of the post, once asked, settles it or is a change.
+  const end = (starting, own, word) => {
+    let [named, settledNow, back, asked] = [false, false, 0, []];
     for (;;) {
-      if (settledNow || starting === "nothing" || (starting === "cannot tell" && named)) return ["shown", back];
-      if (back === 2) return ["the user", back];
+      if (settledNow || starting === "nothing" || (starting === "cannot tell" && named)) return [...asked, "shown", back];
+      if (back === 2) {
+        asked = ["the user"];
+        if (word === "a change") return [...asked, "recorded", back];
+        settledNow = true;
+        continue;
+      }
       back += 1;
       [named, settledNow] = [own === "nothing", own === "a request"];
     }
   };
-  const ends = Object.fromEntries(["nothing", "a request", "cannot tell"].flatMap((starting) => ["nothing", "a request"].map((own) => [`${starting} / ${own}`, end(starting, own)])));
-  assert.deepEqual(ends, {
+  const ends = (word) => Object.fromEntries(["nothing", "a request", "cannot tell"].flatMap((starting) => ["nothing", "a request"].map((own) => [`${starting} / ${own}`, end(starting, own, word)])));
+  const others = {
     "nothing / nothing": ["shown", 0],
     "nothing / a request": ["shown", 0],
-    "a request / nothing": ["the user", 2],
     "a request / a request": ["shown", 1],
     "cannot tell / nothing": ["shown", 1],
     "cannot tell / a request": ["shown", 1],
-  });
+  };
+  assert.deepEqual(ends("a change"), { ...others, "a request / nothing": ["the user", "recorded", 2] });
+  assert.deepEqual(ends("nothing"), { ...others, "a request / nothing": ["the user", "shown", 2] });
   // The only exception is for a post that the starting session cannot judge,
   // so that Finish, which it goes by as well, holds in both sessions.
   const rule = line(section(dedicated, "The final confirmation in the starting session"), "   - A post in `later_feedback` that asks for nothing,");
@@ -816,6 +825,46 @@ test("a post that the starting session takes for a request is never passed over 
   ]);
   assert.equal(rule.split("unless").length, 2);
   has(back(), ["name the posts that you settled, and those that ask for nothing"]);
+});
+
+test("a change that the user asks for before the material was shown is recorded for the version that the question named", () => {
+  // The post is older than the material, so the two sessions can read it
+  // differently before the user saw anything of this pull request.
+  const post = "旧設定でも使えるようにしてほしいです。";
+  const comments = [...settled, post, finalReport()];
+  const asked = state(comments);
+  // What the question names, from the very `status` it is asked from.
+  const named = { head_sha: asked.target.head_sha, material: asked.final_reports.current };
+  assert.deepEqual([named, asked.later_feedback], [{ head_sha: HEAD, material: ["issue_comment:104"] }, ["issue_comment:103"]]);
+  const RECORD = "issue_comment:105";
+  const request = `最終確認での修正の依頼\n\n対象: ${named.head_sha}\n\n次の投稿のとおりに変える: ${LINK}103\n\n`;
+  const recorded = [...comments, request + revisionRequest({ head_sha: named.head_sha })];
+  // The dedicated session goes on from the record and the message together,
+  // also when the head moved while the question waited, and sees that it did.
+  const sawAnother = (record, result) => parseMarkers(record)[0].data.head_sha !== result.target.head_sha;
+  for (const head of [HEAD, NEWER]) {
+    const result = state(recorded, pr({ head_sha: head }));
+    assert.equal(result.final_reports.basis.revision_event, RECORD);
+    assert.deepEqual([[], [RECORD]].map((told) => whereTo(result, texts(recorded), told)), ["wait", "change"]);
+    assert.equal(sawAnother(recorded.at(-1), result), head === NEWER);
+    // Its comment closes the request, so that the review comes next.
+    const answered = [...recorded, reply(105)];
+    assert.equal(whereTo(state(answered, pr({ head_sha: head })), texts(answered), [RECORD]), "review");
+  }
+  // A record for the head there is when the answer comes would hide that the
+  // user was asked about another one, and one without a version is none.
+  const late = revisionRequest({ head_sha: NEWER });
+  const hidden = state([...comments, late], pr({ head_sha: NEWER }));
+  assert.deepEqual([hidden.final_reports.basis.revision_event, sawAnother(late, hidden)], [RECORD, false]);
+  assert.equal(state([...comments, revisionRequest({ head_sha: "不明" })]).final_reports.basis.revision_event, "none");
+  const steps = section(dedicated, "The final confirmation in the starting session");
+  has(line(steps, "- Whatever you ask the user here before you show the material (step 4),"), [
+    "as about such a post or about work left behind, name the version that the question is about: the full `target.head_sha` of the `status` you ask from, and the link of the material in `final_reports.current`, when there is any. Say that the answer approves no merge.",
+  ]);
+  has(line(steps, "6. "), [
+    "also when the HEAD moved since; tell the user that it did. That is the one you last asked about here: in the material you showed, or in a question before that (below). When you asked about none yet, as when the user speaks first, it is that of the `status` you run right before the record: tell the user which one it is. The versions of the Issues are those in the material for that `head_sha`, when there is any.",
+  ]);
+  has(confirm, ["head_sha: <the full head_sha that the user saw>"]);
 });
 
 test("material that is gone is made again, and material in use is not", () => {

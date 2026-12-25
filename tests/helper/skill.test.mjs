@@ -940,12 +940,12 @@ test("the material has the seven headings of the plan, and the records it needs"
   assert.ok(section(skill, "Required instructions").includes("[references/final-confirmation.md](references/final-confirmation.md)"));
   // The record of a change request is one that status reads.
   const [, example] = /```markdown\n(## 最終確認での修正の依頼[\s\S]*?)\n```/.exec(reference);
-  const markers = parseMarkers(example.replace("<the full head_sha in the material the user saw>", HEAD));
+  const markers = parseMarkers(example.replace("<the full head_sha that the user saw>", HEAD));
   assert.equal(markers.length, 1);
   assert.equal(markers[0].type, "revision-request");
   assert.deepEqual(markers[0].errors, []);
   assert.equal(markers[0].valid, true);
-  const fixed = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("approved"), { body: example.replace("<the full head_sha in the material the user saw>", HEAD) }]));
+  const fixed = computeStatus(snapshot([review("approved"), cleanup("clean"), consistency("approved"), { body: example.replace("<the full head_sha that the user saw>", HEAD) }]));
   assert.deepEqual([fixed.state, ...fixed.state_reasons], ["waiting_fix", "user_revision_requested"]);
   assert.ok(section(skill, "Findings").includes("- `user_revision_requested` is no finding: the user asked for changes at the final confirmation"));
   const changes = section(skill, "Changes the user asks for");

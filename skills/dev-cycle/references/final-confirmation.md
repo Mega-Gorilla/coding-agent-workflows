@@ -205,7 +205,7 @@ When the user asks for changes at the final confirmation, the session that asked
 <ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない。記録の形の文（`<!-- coding-agent-…` で始まる文）を含む場合は、コードブロックに入れる>
 
 <!-- coding-agent-revision-request:v1
-head_sha: <the full head_sha in the material the user saw>
+head_sha: <the full head_sha that the user saw>
 -->
 
 Implementer: <agent> (<model>)
