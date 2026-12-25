@@ -34,7 +34,7 @@ const MODEL_FIELDS = {
 
 const hasForm = (field, value) => typeof value === "string" && MODEL_FIELDS[field].test(value);
 
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+export const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 // A JSON text with all that is written in it: an object is { pairs }, a list of
 // [name, value], in which a name given twice is there twice. `JSON.parse` keeps
@@ -68,7 +68,7 @@ const repeatsWithin = (value) => (Array.isArray(value) ? value.some(repeatsWithi
 // Returns { settings, written } or { settings: null, problem }. Without a
 // file, the settings are empty. `written` is the same with nothing lost
 // (`asWritten`).
-export async function readSettings({ home = bridgeHome() } = {}) {
+async function readSettings({ home = bridgeHome() } = {}) {
   let text;
   try {
     text = await readFile(join(home, SETTINGS), "utf8");

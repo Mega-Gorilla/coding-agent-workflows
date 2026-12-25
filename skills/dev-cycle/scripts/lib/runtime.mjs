@@ -21,14 +21,12 @@ import { firstLine, item } from "./outside.mjs";
 import { codexHome } from "./record.mjs";
 import { bridgeHome } from "./registry.mjs";
 import { makeScratch } from "./scratch.mjs";
-import { readRepositoryEntries } from "./settings.mjs";
+import { isObject, readRepositoryEntries } from "./settings.mjs";
 
 // What may stand in the settings of one repository. Any other name is a
 // mistake in writing, and might have been meant for the runtime.
 const REPOSITORY_SETTINGS = ["review_web_search", "review_runtime"];
 const TYPES = ["python"];
-
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 // The runtime the user set for a repository: { choice }, null when none is
 // set, or { choice: null, problem, detail }.
@@ -237,8 +235,9 @@ export async function findRuntime({ type, path }, { home = bridgeHome(), source:
 // operation it is about: a file is opened, a folder is listed, and what is
 // neither is not tried ("KIND"), since Windows refuses to open a folder as a
 // file also where it may be read. A connection that could not be prepared was
-// not tried either ("SETUP"), whatever kept it from that. The connection is given up by the system after three
-// seconds (TCP_MAXRT), not after its usual twenty.
+// not tried either ("SETUP"), whatever kept it from that. The connection is
+// given up by the system after three seconds (TCP_MAXRT), not after its usual
+// twenty.
 const PROBE = `
 import json, os, platform, socket, sys
 ask = json.loads(sys.argv[1])

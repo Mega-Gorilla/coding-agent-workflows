@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -77,44 +77,43 @@ function withProbe(answer = (held) => held) {
 
 const permissions = (args) => args.find((value) => value.startsWith("permissions.review="));
 
+// A user with a Python in the own folder, and `find` as a review of that user
+// looks at a folder. TEMP names the folder of the user another way (`short`),
+// as Windows can.
+async function userAt(directory) {
+  const user = join(directory, "user");
+  const home = join(user, ".coding-agent-bridge");
+  const short = join(directory, "YAMADA~1");
+  const source = { ...process.env, TEMP: join(short, "temp"), TMP: join(directory, "temp"), USERPROFILE: user, APPDATA: join(user, "roaming"), LOCALAPPDATA: join(user, "local"), CODEX_HOME: join(user, "codex") };
+  const python = await pythonAt(join(user, "apps", "py 3"));
+  return { user, home, short, python, find: (path) => findRuntime({ type: "python", path }, { home, source }) };
+}
+
+async function assertRefused(find, cases) {
+  for (const [path, why] of cases) {
+    const found = await find(path);
+    assert.equal(found.problem, "runtime_refused", path);
+    assert.match(found.detail, why, path);
+  }
+}
+
+// This test makes no link, so that it also runs where none can be made, as in
+// the sandbox of a reviewer.
 test("only the folder of a Python that may be shown is accepted, and only what it needs to start", async () => {
   await inFolder(async (directory) => {
-    const user = join(directory, "user");
-    const home = join(user, ".coding-agent-bridge");
-    const cwd = join(directory, "own");
-    await Promise.all([home, cwd, join(user, ".ssh"), join(directory, "empty"), join(directory, "venv", "Scripts")].map((path) => mkdir(path, { recursive: true })));
-    const python = await pythonAt(join(user, "apps", "py 3"));
-    // Windows can name the folder of the user another way there. A link stands
-    // in for the short name.
-    const short = join(directory, "YAMADA~1");
-    await symlink(user, short, "junction");
-    const source = { ...process.env, TEMP: join(short, "temp"), TMP: join(directory, "temp"), USERPROFILE: user, APPDATA: join(user, "roaming"), LOCALAPPDATA: join(user, "local"), CODEX_HOME: join(user, "codex") };
-    await Promise.all([pythonAt(join(home, "py")), pythonAt(join(user, ".ssh", "py")), pythonAt(join(user, "codex", "py")), pythonAt(join(cwd, "py")), pythonAt(join(directory, "linked", "apps", "py"))]);
-    const copy = async (name) => {
-      await cp(python, join(directory, name), { recursive: true });
-      return join(directory, name);
-    };
-    const [withIni, venv, noLibrary, linkedPart, falseLibrary] = await Promise.all(["with-ini", "with-cfg", "no-library", "linked-part", "false-library"].map(copy));
-    await mkdir(join(falseLibrary, "vcruntime999.dll"));
-    await writeFile(join(withIni, "pip.ini"), "synthetic");
-    await writeFile(join(venv, "pyvenv.cfg"), "");
-    await writeFile(join(directory, "venv", "pyvenv.cfg"), "");
+    const { user, home, python, find } = await userAt(directory);
+    const at = (...names) => pythonAt(join(directory, ...names));
+    const [withIni, venv, noLibrary, falseLibrary, elsewhere] = await Promise.all(["with-ini", "with-cfg", "no-library", "false-library", "elsewhere"].map((name) => at(name)));
+    await Promise.all([at("user", ".coding-agent-bridge", "py"), at("user", ".ssh", "py"), at("user", "codex", "py"), ...[["empty"], ["venv", "Scripts"], ["false-library", "vcruntime999.dll"]].map((names) => mkdir(join(directory, ...names), { recursive: true }))]);
+    await Promise.all([[withIni, "pip.ini"], [venv, "pyvenv.cfg"], [directory, "venv", "pyvenv.cfg"]].map((names) => writeFile(join(...names), "synthetic")));
     await rm(join(noLibrary, "Lib", "os.py"));
-    await rm(join(linkedPart, "Lib"), { recursive: true });
-    await symlink(join(python, "Lib"), join(linkedPart, "Lib"), "junction");
-    await symlink(python, join(directory, "link"), "junction");
-    await symlink(join(user, ".ssh", "py"), join(directory, "link-to-keys"), "junction");
     // Git working trees around the folder and in it: ".git" is a folder, or a
-    // file in a linked tree. Nothing says whose they are. A link in the folder
-    // leads the reviewer nowhere.
-    const [shownTree, hiddenTree, linkToTree] = await Promise.all(["shown-tree", "hidden-tree", "link-to-tree"].map(copy));
-    await Promise.all([join(cwd, ".git"), join(shownTree, "Lib", "site-packages", "work", ".git")].map((path) => mkdir(path, { recursive: true })));
-    await mkdir(join(hiddenTree, "Scripts", "work"));
+    // file in a linked tree. Nothing says whose they are.
+    const [inTree, inLinkedTree, shownTree, hiddenTree] = await Promise.all([at("own", "py"), at("linked", "apps", "py"), at("shown-tree"), at("hidden-tree")]);
+    await Promise.all([join(directory, "own", ".git"), join(shownTree, "Lib", "site-packages", "work", ".git"), join(hiddenTree, "Scripts", "work")].map((path) => mkdir(path, { recursive: true })));
     await Promise.all([join(directory, "linked", ".git"), join(hiddenTree, "Scripts", "work", ".git")].map((path) => writeFile(path, "gitdir: synthetic")));
-    await symlink(cwd, join(linkToTree, "Lib", "work"), "junction");
-    const find = (path) => findRuntime({ type: "python", path }, { home, source });
 
-    for (const [path, why] of [
+    await assertRefused(find, [
       ["apps\\py 3", /not an absolute path/],
       ["\\\\server\\share\\py", /not an absolute path/],
       [`\\\\?\\${python}`, /not an absolute path/],
@@ -125,7 +124,6 @@ test("only the folder of a Python that may be shown is accepted, and only what i
       [directory, /above it/],
       [join(user, ".ssh", "py"), /credentials/],
       [join(user, "codex", "py"), /credentials/],
-      [join(directory, "link-to-keys"), /credentials/],
       [join(home, "py"), /notes of this helper/],
       [venv, /virtual environment/],
       [join(directory, "venv", "Scripts"), /virtual environment/],
@@ -133,40 +131,61 @@ test("only the folder of a Python that may be shown is accepted, and only what i
       [noLibrary, /not that of a Python/],
       [falseLibrary, /name of a DLL and is not a file/],
       [withIni, /pip\.ini/],
-      [linkedPart, /link to another place/],
-      [join(cwd, "py"), /Git working tree/],
-      [join(directory, "linked", "apps", "py"), /Git working tree/],
+      [inTree, /Git working tree/],
+      [inLinkedTree, /Git working tree/],
       [shownTree, /Git working tree/],
       [hiddenTree, /Git working tree/],
-    ]) {
-      const found = await find(path);
-      assert.equal(found.problem, "runtime_refused", path);
-      assert.match(found.detail, why, path);
-    }
+    ]);
 
-    // A link is followed, and only the place it leads to is used from then on.
-    for (const path of [python, join(directory, "link")]) {
-      const { runtime } = await find(path);
-      assert.equal(runtime.executable.toLowerCase(), join(runtime.folder, "python.exe").toLowerCase());
-      assert.ok(runtime.folder.endsWith("\\user\\apps\\py 3"));
-      const names = (paths) => paths.map((part) => part.slice(runtime.folder.length + 1)).sort();
-      assert.deepEqual([names(runtime.read), names(runtime.rest.map((place) => place.path))], [[...SHOWN].sort(), [...HIDDEN].sort()]);
-      // A folder is tried as a folder, and a file as a file.
-      assert.deepEqual(names(runtime.rest.filter((place) => place.kind === "folder").map((place) => place.path)), ["Scripts", "etc"]);
-    }
+    const { runtime } = await find(python);
+    assert.equal(runtime.executable.toLowerCase(), join(runtime.folder, "python.exe").toLowerCase());
+    assert.ok(runtime.folder.endsWith("\\user\\apps\\py 3"));
+    const names = (paths) => paths.map((part) => part.slice(runtime.folder.length + 1)).sort();
+    assert.deepEqual([names(runtime.read), names(runtime.rest.map((place) => place.path))], [[...SHOWN].sort(), [...HIDDEN].sort()]);
+    // A folder is tried as a folder, and a file as a file.
+    assert.deepEqual(names(runtime.rest.filter((place) => place.kind === "folder").map((place) => place.path)), ["Scripts", "etc"]);
     // An answer may not name the folder of the user either, when the Python
     // lies there: what stands between the two can be left out.
-    const [ours, elsewhere] = await Promise.all([python, linkToTree].map(async (path) => (await find(path)).runtime));
-    for (const [text, runtime, named] of [
-      [`${user}\\…\\python.exe`, ours, true],
-      [`${user}2\\python.exe`, ours, false],
-      [join(short, "temp", "x.py"), ours, true],
-      [join(short, "temp", "x.py"), elsewhere, false],
-      [`${user}\\…\\python.exe`, elsewhere, false],
-      [linkToTree, elsewhere, true],
+    const other = (await find(elsewhere)).runtime;
+    for (const [text, found, named] of [
+      [`${user}\\…\\python.exe`, runtime, true],
+      [`${user}2\\python.exe`, runtime, false],
+      [`${user}\\…\\python.exe`, other, false],
+      [elsewhere, other, true],
     ]) {
-      assert.equal(namesRuntime(text, runtime), named, text);
+      assert.equal(namesRuntime(text, found), named, text);
     }
+  });
+});
+
+test("a link is followed, and only the place it leads to counts", async () => {
+  await inFolder(async (directory) => {
+    const { user, short, python, find } = await userAt(directory);
+    const [keys, linkedPart, linkToTree] = await Promise.all([join(user, ".ssh", "py"), join(directory, "linked-part"), join(directory, "link-to-tree")].map(pythonAt));
+    await rm(join(linkedPart, "Lib"), { recursive: true });
+    await mkdir(join(directory, "own", ".git"), { recursive: true });
+    for (const [target, link] of [
+      [user, short],
+      [python, join(directory, "link")],
+      [keys, join(directory, "link-to-keys")],
+      [join(python, "Lib"), join(linkedPart, "Lib")],
+      [join(directory, "own"), join(linkToTree, "Lib", "work")],
+    ]) {
+      await symlink(target, link, "junction");
+    }
+    await assertRefused(find, [
+      [join(directory, "link-to-keys"), /credentials/],
+      [linkedPart, /link to another place/],
+    ]);
+
+    const [direct, linked] = await Promise.all([python, join(directory, "link")].map(async (path) => (await find(path)).runtime));
+    assert.deepEqual({ ...linked, unsaid: null }, { ...direct, unsaid: null });
+    assert.ok(namesRuntime(join(directory, "link", "python.exe"), linked));
+    // A link in the folder leads the reviewer nowhere, so the tree behind it is
+    // no reason to refuse.
+    const elsewhere = (await find(linkToTree)).runtime;
+    // The other name of the folder of the user counts where that folder does.
+    assert.deepEqual([direct, elsewhere].map((runtime) => namesRuntime(join(short, "temp", "x.py"), runtime)), [true, false]);
   });
 });
 
@@ -433,7 +452,6 @@ test("a Python that does not start, or a limit that cannot be confirmed, is name
     const left = await Promise.all([input, work, python, join(python, "Lib"), join(python, "DLLs")].map((path) => runProcess("cmd.exe", ["/d", "/c", "dir", "/b", path], { env: process.env })));
     assert.ok(left.every(({ stdout }) => !stdout.includes("bridge-check-")));
   });
-
 });
 
 test("a review ends where the Python cannot be used, with nothing asked of a model and nothing posted", async () => {
