@@ -12,7 +12,7 @@
 | [Vibe Kanban の移行 SQL](https://github.com/BloopAI/vibe-kanban/blob/09576b3e6589abe3ee11d090fc1abd506bc39272/crates/remote/migrations/20260316000000_pull_request_issues.sql#L1-L28) | PR と Issue の対応を中間テーブルに移す | 一方を複数に分けても元の調査を残す。初版の正式な対応は同じリポジトリ内に限る |
 | [GitLab の MR と Issue の関係](https://github.com/gitlabhq/gitlabhq/blob/d7b9a6176ab4e279465ba3ee09922cde2b74de47/app/models/merge_request_issue.rb#L3-L23) | 閉じる対象・言及・関連を区別する | 関係に役割を持たせる。要件と参考を分け、クローズの可否は別に確認する |
 | [Paperclip の実行イベント](https://github.com/paperclipai/paperclip/blob/9b62b0f7d05e899803211d02efa45175b66363d5/packages/db/src/schema/heartbeat_run_events.ts#L27-L54) | 実行 ID と実行内の順序を組にする | 実行中の出力順と、PR に対する判断の受付順を区別する |
-| [roborev の CI 履歴](https://github.com/kenn-io/roborev/blob/afdb9fb67e0dbf7a9709e23007b9bfc5b3451fa6/internal/storage/ci_panel_history.go#L49-L53) | 対象リポジトリ・PR 番号・HEAD SHA で処理中の重複を制限する | 審査には版を含める。担当の排他は push 後も維持するため SHA を含めない |
+| [roborev の CI 履歴](https://github.com/kenn-io/roborev/blob/afdb9fb67e0dbf7a9709e23007b9bfc5b3451fa6/internal/storage/ci_panel_history.go#L49-L53) | `retired_at IS NULL` の行だけ、対象リポジトリ・PR 番号・HEAD SHA の組を一意にする | 審査には版を含める。担当の排他は push 後も維持するため SHA を含めない |
 
 ## PostgreSQL での予備試験
 
