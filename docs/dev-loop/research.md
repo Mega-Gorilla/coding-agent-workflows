@@ -2,7 +2,7 @@
 
 [開発計画](README.md) · [調査を反映した技術設計](design/architecture.md) · [段階 1 の比較結果](verification.md#保存方式の選定結果) · [Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98)
 
-2026-12-24 調査。対象は Windows での単一 PC 実証と、その前に作る記録・担当・投稿の処理。主な 6 件と補足の LangGraph はリンク先のコミットに固定し、実装・依存定義・試験コードを読んだ。外部製品の稼働試験は行っていない。手元では [Dev Loop 用の試作を比較](#開発言語の比較)し、末尾の SQL を実行した。
+2026-12-24 調査。対象は Windows での単一 PC 実証と、その前に作る記録・担当・投稿の処理。主な 6 件と補足の LangGraph はリンク先のコミットに固定し、実装・依存定義・試験コードを読んだ。外部製品の稼働試験は行っていない。手元では [Dev Loop 用の試作を比較](#開発言語の比較)し、[条件の変更と投稿を確かめる SQL](research/prototypes.md#追加検証) を実行した。
 
 **結論**　初版の API・CLI と試験は Node.js＋TypeScript に統一する。同じ PR の操作を PostgreSQL で順序付け、GitHub で実際に起きたことを照合する。コード審査の結論は独立したエージェントが返す。人の判断が必要なときは、API が対象・根拠・止める操作を示し、実装担当が選択肢を説明する。
 
@@ -19,7 +19,7 @@
 
 ## 1. GitHub Agentic Workflows　投稿直前の確認
 
-[#115 の詳細調査](research/github-agentic-workflows/README.md)と同じ `aa35f81` を参照する。Dev Loop では[調査から計画への引き継ぎ](design/workflows.md#調査から計画へ)、[検索経路の制限](design/security.md#調査時の境界)、[既存の試験に加える対照](design/testing.md#調査と計画の対照試験)に反映する。
+[#115 の詳細調査](research/github-agentic-workflows/README.md)と同じ `aa35f81` を参照する。Dev Loop では[調査から計画への引き継ぎ](design/workflows.md#調査から計画へ)、[検索経路の制限](design/security.md#調査時の境界)、[既存の試験に加える対照](design/testing/agents.md#調査と計画の対照試験)に反映する。
 
 [Go 側の依存](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/go.mod#L1-L30)と [コンパイラ](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/pkg/workflow/compiler.go#L76-L104)は Markdown の宣言から Actions のワークフローを作る。[実行時の JavaScript](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/actions/setup/js/package.json#L1-L22)と[書き込み権限の指定](https://github.com/github/gh-aw/blob/aa35f8185b62b24035df3bd19f99546fa47b65d0/pkg/workflow/safeoutputs/safe_outputs_handler_registry_pull_requests.go#L309-L330)を別に持つ。
 
@@ -79,7 +79,7 @@
 | [Compound Engineering](https://github.com/EveryInc/compound-engineering-plugin/blob/1d2fa0359d54fa43430476b8b444ca40ba6b341a/skills/ce-doc-review/references/persona-selection.md#L3-L18) | 整合性と実現性を共通で確認し、計画には範囲の検討を加える。認証などでは安全性の観点も選ぶ | 初版は独立した Codex に必要な観点をまとめて渡す。計画担当が修正し、レビュー担当は読み取りに限る |
 | [oh-my-claudecode の合議モード](https://github.com/Yeachan-Heo/oh-my-claudecode/blob/6c8b573ac5ce7a338b16363cd9d90245138b3f27/skills/plan/SKILL.md#L114-L126) | 設計担当と批評担当が同じ固定版を別々に確認し、作成者が指摘をまとめて改訂する。反復に上限がある | 同じ計画版を固定し、反対案と検証方法を確認する。複数人の合議は導入せず、本人判断が有効なら回数を待たず相談する |
 | [OpenAI Codex の計画モード](https://github.com/openai/codex/blob/c38deaad741577294d6fc4769532ec6c3d07dc79/codex-rs/collaboration-mode-templates/templates/plan.md#L19-L49) | 現況を調べる操作と実装のための変更を区別し、手元で解ける疑問を先に調べる | 起案中の読み取りを許し、計画の独立承認と権限の照合が終わるまで編集経路を閉じる |
-| [Superpowers の自己点検](https://github.com/obra/superpowers/blob/522986dabe61efd8bee711a6ffe30df679cf6195/skills/writing-plans/SKILL.md#L163-L177) | [変更時の報告](https://github.com/obra/superpowers/commit/e6221a48c54141e0ef04adaea4895a8150fc57a1)では、仕様・計画の独立レビュー反復で約 25 分増え、計画の評価に改善を測れなかったため自己点検に移行した | 他環境の時間をそのまま見込まない。簡易レビューを短く保ち、計画内の修正で反復を増やさず、[追加時間と見落とし](design/testing.md#調査と計画の対照試験)を測る |
+| [Superpowers の自己点検](https://github.com/obra/superpowers/blob/522986dabe61efd8bee711a6ffe30df679cf6195/skills/writing-plans/SKILL.md#L163-L177) | [変更時の報告](https://github.com/obra/superpowers/commit/e6221a48c54141e0ef04adaea4895a8150fc57a1)では、仕様・計画の独立レビュー反復で約 25 分増え、計画の評価に改善を測れなかったため自己点検に移行した | 他環境の時間をそのまま見込まない。簡易レビューを短く保ち、計画内の修正で反復を増やさず、[追加時間と見落とし](design/testing/agents.md#調査と計画の対照試験)を測る |
 
 ## 補足　PostgreSQL 実装とフレームワークの選定材料
 
@@ -98,81 +98,23 @@ LangGraph の [PostgresSaver の依存](https://github.com/langchain-ai/langgrap
 
 ### 同じ SQL を HTTP で呼ぶ試験
 
-Windows x64 の同一 PC に PostgreSQL 17.12 と各 API を 1 つずつ起動した。Python 3.13.5（FastAPI 0.168.4、psycopg 3.3.11）、Node.js 22.17.0（TypeScript 5.9.3 を事前コンパイル、Fastify 5.12.10、pg 8.23.1）、Go 1.27.5（Huma 2.41.0、pgx 5.13.0）を比較した。DB ドライバーの既定動作も含む値で、[#113 の Python 直接呼び出し](verification.md#保存方式の選定結果)とは別の試験。
-
-- 1,000 PR に各 1 件または 1,000 件の受付を準備。担当取得では PR 行をロックし、PR と操作 ID をキーに受付を検索。新規なら担当・世代の更新と受付の追加を同時に確定する。現在値の照会は履歴を走査しない。
-- 接続プール上限 4、HTTP/1.1 接続を再利用し、同じクライアントから 16 並列で要求。実行順を入れ替えて 3 回測定。計 60,480 件で HTTP エラーと確認対象の応答不一致は 0 件。各欄は **毎秒の処理件数 / 応答時間 p95（ミリ秒）** の各回の中央値。
-
-| 受付件数 | 操作 | 1 回の件数 | Python | Node.js＋TS | Go |
-| --- | --- | ---: | ---: | ---: | ---: |
-| 1,000 | 複数 PR へ再送 | 1,280 | 686 / 28.7 | 1,555 / 14.5 | 4,263 / 5.2 |
-| 100 万 | 複数 PR へ再送 | 1,280 | 713 / 26.9 | 1,254 / 17.8 | 4,117 / 5.3 |
-| 100 万 | 現在の担当・世代を照会 | 1,920 | 979 / 20.1 | 2,811 / 8.1 | 5,805 / 3.6 |
-| 100 万 | 1 PR の同一操作に再送を集中 | 640 | 651 / 27.2 | 1,068 / 18.3 | 2,075 / 9.1 |
-| 100 万 | 照会 80% ＋ 新規取得 20% | 1,600 | 805 / 26.8 | 2,597 / 10.6 | 5,250 / 4.5 |
-
-| 100 万件での観測 | Python | Node.js＋TS | Go |
-| --- | ---: | ---: | ---: |
-| 最初の照会後 → 混合試験終了 0.7 秒後の USS（MiB） | 46.50 → 51.32 | 36.75 → 56.62 | 3.95 → 13.34 |
-| 別試験の 20 秒連続再送（件/秒） | 766 | 2,340 | 4,517 |
-| 同じ連続再送の p95 / p99（ミリ秒） | 25.2 / 28.3 | 8.5 / 9.7 | 4.6 / 5.4 |
-
-[USS](https://psutil.readthedocs.io/stable/#psutil.Process.memory_full_info) は API とその子プロセスに固有の物理メモリの合計の 3 回中央値。DB、負荷生成側、エディター、モデルは含めない。連続再送は別に各 1 回、16 並列で既存の受付を広く照合し、全件が再送扱いになった。新規書き込みはない。
-
-Go はすべての負荷で速く、固有メモリが最小だった。Node.js の負荷後の USS は Python も上回った。いずれも短時間の合成負荷であり、長期常駐、複数 PC、全文検索、実際の審査の処理時間は分からない。API の応答やメモリが運用の制約になったら、[再比較の条件](design/technology.md#最初に設計を確かめる経路)に従う。
+[3 言語の比較表](research/prototypes.md#同じ-sql-を-http-で呼ぶ試験)に、処理速度、待ち時間、メモリ使用量を示す。
 
 ### Node.js だけで API と CLI を動かす試験
 
-Windows 1 台で Node.js 26.15.1、Fastify 5.12.10、TypeBox 0.34.52、pg 8.23.1 と一時 PostgreSQL 17.12 を使用。試作は ESM JavaScript で、API と CLI に `tsc --allowJs --checkJs --strict --noEmit` を適用した。上の TypeScript 版と実行環境が違うため、速度は比較しない。
-
-| `node:test` の 5 組 | 観測結果 |
-| --- | --- |
-| 同じ PR の取得を独立した API 2 プロセスで競合 | 20 組すべてで成功 1・競合 1。受付計 20 件。各 PR の担当は成功側と一致 |
-| CLI から A が取得、解放、B が取得 | 世代 1 → 2 → 3。A の担当中は B を拒否。B の取得後は A の古い解放を拒否 |
-| API を再起動して再送 | 同じ要求は受付を再利用。同じ操作 ID で内容を変えると競合 |
-| 受付の挿入時に DB 制約違反 | 担当・世代の更新も取り消し。次の正常な取得は成功 |
-| 更新 JSON に真偽値・文字列・余分なキー・null・負数 | 型変換と余分なキーの除去を無効化し、5 例を拒否。状態は未取得のまま |
-
-競合を防いだのは PostgreSQL の行ロック、世代照合、同一トランザクション内の受付である。本人・端末の認証は模擬。実機間の引き継ぎ、DB の復元、実 GitHub・実モデルは未検証。ここでは手元の試作結果を要約した。製品コードと計測用スクリプトはこの文書に含めず、段階 2・3 で製品の TypeScript 版を改めて試す。
+[Node.js の試作](research/prototypes.md#nodejs-だけで-api-と-cli-を動かす試験)で、同時取得、再送、入力の拒否を確認した。
 
 ## 追加検証
 
-**条件が元に戻る場合と未送信の予約**
+[条件を元に戻す例と未送信の投稿予約](research/prototypes.md#追加検証)に、再現用 SQL と確認できた範囲をまとめた。
 
-[PR #113 の再レビュー](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/113#issuecomment-8003367996)と[前回の停止例](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/113#issuecomment-8003166018)を受け、Windows の使い捨て PostgreSQL 17.12 で下記 SQL を実行した。製品 API の合格件数には含めない。
+## テストを増やし続けないための比較
 
-| 確認したいこと | 観測した結果 | 設計への提案 |
+[指摘への対応と受け入れ条件](design/testing/review.md)に次の考え方を採用する。上流の指示と、プログラムによる制限を区別する。上流の試験や CI はここでは実行していない。
+
+| 判断 | 参考にした実装 | Dev Loop での使い方 |
 | --- | --- | --- |
-| 同じ SHA で条件 A→B→A。最初の A を最後の A に使えるか | 時系列に沿う 6 組のうち 1→3 だけで、内容一致と版番号一致の判定が分かれた | 変更のたびに新しい版番号を採番し、元に戻っても新規依頼への流用を避ける。保証の扱いは本人に提示する |
-| 予約状態と送信開始済みが各 1 件。条件が変わった | 取消しは p1 のみ。次の送信開始は 0 件。p2 は送信開始済みのまま | 送信開始前の確証がある予約だけ取り消す。開始済みは読み戻す |
-
-```sql
-BEGIN;
-CREATE TEMP TABLE versions (
-  epoch int PRIMARY KEY, conditions text NOT NULL
-);
-INSERT INTO versions VALUES (1,'A'),(2,'B'),(3,'A');
--- 同じ PR・同じ SHA・同一項目。実測時点と回答時点だけを変える。
-WITH cases AS (
-  SELECT m.epoch AS measured, r.epoch AS answered,
-         m.conditions = r.conditions AS same_content,
-         m.epoch = r.epoch AS same_epoch
-  FROM versions m CROSS JOIN versions r
-  WHERE m.epoch <= r.epoch
-)
-SELECT * FROM cases ORDER BY measured, answered;
-
-CREATE TEMP TABLE posts (
-  request_id text PRIMARY KEY, phase text NOT NULL
-);
-INSERT INTO posts VALUES ('p1','reserved'),('p2','sending');
--- 条件変更時は送信開始を記録する前のものだけ取り消す。
-UPDATE posts SET phase='cancelled'
-WHERE phase='reserved' RETURNING request_id;
-UPDATE posts SET phase='sending'
-WHERE phase='reserved' RETURNING request_id;
-SELECT * FROM posts ORDER BY request_id;
-ROLLBACK;
-```
-
-これは SQL の順序を固定した対照。競合する接続、実際の HTTP 送信、クラッシュ復帰はこの SQL では検証していない。予約取消しと送信開始の同時実行は段階 3 の課題。
+| 何を残すか | Compound Engineering の[実装手順](https://github.com/EveryInc/compound-engineering-plugin/blob/58772c33a194cf357392147c3718b82d54e2f812/skills/ce-work/references/implementation-loop.md#L41-L53)と[指摘の集約](https://github.com/EveryInc/compound-engineering-plugin/blob/58772c33a194cf357392147c3718b82d54e2f812/skills/ce-code-review/references/finish-merge.md#L40-L43)、Symphony の[一時検証](https://github.com/openai/symphony/blob/be10a1b79df723d6d7612b5651c8522704dafb2e/elixir/WORKFLOW.md#L212-L217) | 同じ保証は既存試験を優先し、一時的な再現結果と将来も残す試験を分ける |
+| 何を審査するか | gh-aw の[テスト品質の評価指示](https://github.com/github/gh-aw/blob/2cf67782e4a2e279549856f6e7d3df7dba813d42/.github/workflows/test-quality-sentinel.md#L339-L360)と[生成した試験の検証](https://github.com/github/gh-aw/blob/2cf67782e4a2e279549856f6e7d3df7dba813d42/scripts/aider_go_test_coverage.py#L166-L190) | 行数比は警告にとどめ、実際に捕捉できる失敗を重視する。専用の試験生成エージェントは設けない |
+| いつ相談するか | roborev の[指摘の採否](https://github.com/kenn-io/roborev/blob/4ddcadddc8c5b90df7a41913dc71727836de479d/internal/skills/codex/roborev-fix/SKILL.md#L215-L275)と[反復時の警告処理](https://github.com/kenn-io/roborev/blob/4ddcadddc8c5b90df7a41913dc71727836de479d/cmd/roborev/refine.go#L499-L529) | 修正で生じた退行と、同じ対応を膨らませる提案を分ける。本人判断が必要なら回数を待たない |
+| 何を毎回走らせるか | Compound Engineering の[無関係な PR への影響](https://github.com/EveryInc/compound-engineering-plugin/issues/2152)と[試験の選択処理](https://github.com/EveryInc/compound-engineering-plugin/blob/58772c33a194cf357392147c3718b82d54e2f812/scripts/test-scope.ts#L80-L102)、gh-aw の[取り込み先の規則を使う CI](https://github.com/github/gh-aw/blob/2cf67782e4a2e279549856f6e7d3df7dba813d42/.github/workflows/cgo.yml#L180-L231) | 重い試験の対象を明示し、影響が分からないときは全件に戻す |

@@ -1,6 +1,6 @@
 # 正式な作業履歴と詳細ログをどこに保存するか
 
-[保存の設計](../storage.md) · [試験 04・09・10](../design/testing.md#作業履歴と詳細ログの試験) · [実装と比較 #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98)
+[保存の設計](../storage.md) · [試験 04・09・10](../design/testing/records.md#作業履歴と詳細ログの試験) · [実装と比較 #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98)
 
 **採用方針**　PostgreSQL に現在の状態、判断とその根拠を残す。診断に使う詳細ログや成果物は、必要なものだけを実行ごとに別のファイルで管理する。保存先の分離は、保持期間を分け、正式記録の退避・復元を軽くするために行う。容量削減には圧縮が効いた。初版では Windows 1 台の専用領域を使い、機密を除いた詳細ログに実行ごとの gzip 圧縮を採用する。
 

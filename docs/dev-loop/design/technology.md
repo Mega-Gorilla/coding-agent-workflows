@@ -2,7 +2,7 @@
 
 [技術設計](architecture.md) · [比較した実装と根拠](../research.md) · [段階ごとの試験](testing.md)
 
-**Dev Loop の初版は Node.js（LTS）と TypeScript に統一する。作業履歴には PostgreSQL を使う。** [比較試験](../research.md#開発言語の比較)では Go が処理速度と固有メモリで優位だった。最初に重視するのは、Windows 1 台で API・CLI・試験を同じ手順で構築し、入力から判定までを追えること。新たに Go のサービスや Python の実行環境は配布しない。
+**Dev Loop の初版は Node.js（LTS）と TypeScript に統一する。作業履歴には PostgreSQL を使う。** [比較試験](../research/prototypes.md#同じ-sql-を-http-で呼ぶ試験)では Go が処理速度と固有メモリで優位だった。最初に重視するのは、Windows 1 台で API・CLI・試験を同じ手順で構築し、入力から判定までを追えること。新たに Go のサービスや Python の実行環境は配布しない。
 
 ## 採用範囲とライブラリ候補
 

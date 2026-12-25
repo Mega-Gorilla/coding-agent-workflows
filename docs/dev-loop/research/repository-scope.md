@@ -1,6 +1,6 @@
 # リポジトリ、Issue、PR、実行をどう関連付けるか
 
-[DB 設計の 5 原則](../storage.md#db-設計の-5-原則) · [関係図と制約](../design/database.md#関係図) · [段階別の試験](../design/testing.md#関連付けと開発知識の試験)
+[DB 設計の 5 原則](../storage.md#db-設計の-5-原則) · [関係図と制約](../design/database.md#関係図) · [段階別の試験](../design/testing/records.md#関連付けと開発知識の試験)
 
 **一つの Issue を二つの PR に分けるとき、設計の理由は共有できる。承認は両方の PR で個別に必要になる。** この区別を、共通の PostgreSQL でどこまで表現できるかを調べた。DB を分割した場合の速度や費用は測っていない。
 
