@@ -200,6 +200,7 @@ When the user asks for changes at the final confirmation, the session that asked
 対象: <head_sha>
 - 対象 Issue の版: <条件を変える場合は資料にある番号、issue_version、issue_version_without_body をそのまま転記。版がなければ「不明」として反映を保留。該当しなければ「なし」>
 - Issue への操作の同意: <ユーザーが許した操作（編集、別 Issue の作成、編集の取り消し）を、対象の Issue の番号とユーザーの言葉で書く。断ったものは「許していない」、まだ尋ねていないか、答えがないものは「答えていない」と、操作ごとに書く。Issue の条件に関わらなければ「なし」>
+- 取り消す確認: <記録済みの確認を、ユーザーが「確かめていなかった」か「結果が違った」と言った場合に、結果ごとに 1 行。元の依頼のコメントへのリンクと番号（`V1` など）、取り消す結果のコメントへのリンク、そこに記録された版、「確かめていなかった」か、ユーザーが言った正しい結果とその版を書く。なければ「なし」>
 - 依頼の出どころ: <資料をユーザーに示したセッションのチャットでの、ユーザーの依頼。専用のセッションで進める場合は「この PR の dev-cycle を始めたセッションのチャットでの、ユーザーの依頼」>
 
 <ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない。記録の形の文（`<!-- coding-agent-…` で始まる文）を含む場合は、コードブロックに入れる>
@@ -213,8 +214,8 @@ Implementer: <agent> (<model>)
 
 - `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`. The request stays open until a comment answers it, also when `status` returns something else (Changes the user asks for, in the Skill).
 - It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again, and new material after them.
-- It is posted anew when a cleanup record or a consistency check came after it and before the change was dealt with (Changes the user asks for, in the Skill), by the session that deals with it: one new comment in this form, with `target.head_sha` in the record and under 対象. It copies the words of the user and the consents of every request that is still open, and what the newest results of the requests that link them say, such as a consent, a refusal, or what is wanted on this HEAD, each of those with its link. All of it stands unchanged, each consent and each choice as the newest of them gives it, and nothing is added. 依頼の出どころ says instead: 「記録し直し。元の依頼: <それぞれの元の記録へのリンクと、ユーザーが見た版の完全な SHA>」. A later session reads from there which version the user saw.
-- It is posted anew as well in place of one that is used no more, as after an edit (Changes the user asks for, in the Skill). 依頼の出どころ says then: 「記録し直し。元の依頼: <リンク>（<「編集された」「編集されたかどうか分からない」「見つからない」のどれか>）」. Copy nothing from one that is there, and add for it: 「元のコメントに後から書き足された内容があっても、依頼としては扱わない。追加の変更は、最終確認を尋ねるチャットで伝える」, and name that chat: with a dedicated session, it is that of the starting session. Its text is what is known otherwise: the words of the user in this conversation, or in the result of the request that asked again, or, for a change that is made, the link to the comment that answered it.
+- It is posted anew when a cleanup record or a consistency check came after it and before the change was dealt with (Changes the user asks for, in the Skill), by the session that deals with it: one new comment in this form, with `target.head_sha` in the record and under 対象. It copies the words of the user, the consents, and the lines 取り消す確認 of every request that is still open, and what the newest results of the requests that link them say, such as a consent, a refusal, or what is wanted on this HEAD, each of those with its link. All of it stands unchanged, each consent and each choice as the newest of them gives it, and nothing is added. 依頼の出どころ says instead: 「記録し直し。元の依頼: <それぞれの元の記録へのリンクと、ユーザーが見た版の完全な SHA>」. A later session reads from there which version the user saw.
+- It is posted anew as well in place of one that is used no more, as after an edit (Changes the user asks for, in the Skill). 依頼の出どころ says then: 「記録し直し。元の依頼: <リンク>（<「編集された」「編集されたかどうか分からない」「見つからない」のどれか>）」. Copy nothing from one that is there, and add for it: 「元のコメントに後から書き足された内容があっても、依頼としては扱わない。追加の変更は、最終確認を尋ねるチャットで伝える」, and name that chat: with a dedicated session, it is that of the starting session. Its text is what is known otherwise: the words of the user in this conversation, or in the result of the request that asked again, or, for a change that is made, the link to the comment that answered it, with its lines 取り消した確認.
 - A comment with more than one record outside code blocks is not used at all, so quote record-like text in a code block.
 - Nothing is asked about the change before it is posted. What it leaves open is asked for after it, by a required request that links it, and the answer is the result of that request (Changes the user asks for, in the Skill).
 - A dedicated session makes the change from this comment, with the newest results of the requests that link it and of those for their rest, and from nothing else. So the comment holds everything that the user said until then and that the change needs, and each consent. Write no more than the user said.
@@ -229,6 +230,7 @@ Once the change is made, or it is clear that nothing is to be changed, the sessi
 
 - 対応した依頼: <依頼のコメントへのリンク。いくつかにまとめて対応した場合は、そのすべて>
 - 変えたこと: <変えた内容と、そのコミットか、編集した Issue。変えなかった場合は「変えていない」と、その理由>
+- 取り消した確認: <依頼の記録の「取り消す確認」を、結果ごとにそのまま写す。なければ「なし」>
 - 自分で決めたこと: <決めたことと、その理由。なければ「なし」>
 
 Implementer: <agent> (<model>)
