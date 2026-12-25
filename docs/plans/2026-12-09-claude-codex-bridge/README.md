@@ -104,7 +104,7 @@ xychart-beta
 | openai/codex-plugin-cc | 約 9,400 行 | 保守が止まり、Windows の不具合が未解決のまま残る |
 | obra/superpowers | スキル本文 約 3,400 行 | 実行プログラムをほぼ持たず、約 15 種類のツールで同じスキルを使える |
 
-**小さく作ることを優先するが、規模に条件は設けない。** 行数やコマンドの数に上限を置かず、必要な機能を規模を理由に削らない。大きくなりすぎないようにする手段は、[2.3](#23-やらないこと) の「やらないこと」と、3 層の分け方を守ることである。
+**小さく作ることを優先するが、規模に条件は設けない。** 行数やコマンドの数に上限を置かず、必要な機能を規模を理由に削らない。これは、`dev-cycle` のプログラム全体の大きさの話である。1 つの PR の大きさには、分けることを先に考える目安を置く（[5.1](flow.md#51-進め方の選び方) の「PR の大きさの目安」）。この目安も上限ではなく、機能を削る理由にしない。大きくなりすぎないようにする手段は、[2.3](#23-やらないこと) の「やらないこと」と、3 層の分け方を守ることである。
 
 ### 2.3 やらないこと
 
@@ -274,6 +274,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 7d2 | 既存 PR 1 件を Codex で引き継ぐ。役割と文面の共通化（0.17.2）、毎回新規・全差分のレビュー（0.18.0）まで完了。[10.6 の段階 A](chats-and-sessions.md#106-codex-による実装) で審査結果の有効性と[停止・再開条件](stop-and-resume.md)を検証する。#69 の完了は待たない | [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) |
 | 7d2a | [計画 PR #92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) に続き、[実装 PR #94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) を main にマージし、審査の投稿と参照元の記録を実装した（0.18.1）。#84・#89 の停止を維持する | [#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93) |
 | 7d3a（仮） | `dev-cycle` を、チャットでの言葉でも始められるようにし、親で受けた作業の指示を子に渡せるようにする（2026-12-25 にユーザーが決定。[10.5](chats-and-sessions.md#pr-1-件を専用のセッションで進める)）。7d の PR 3 の後に入れる | [#120](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/120) |
+| 7f | PR の追加行が約 4,000 行以上になりそうなときに、分けることを先に考える目安を加える（[5.1](flow.md#51-進め方の選び方)）。Skill と計画だけを変える。8 の前に行い、8 でも同じ目安を使う | [#105](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/105) |
 | 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 10 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |

@@ -1379,6 +1379,26 @@ test("a choice on the way is looked into first, and the user decides only what i
   assert.ok(line(request, "- 実装側の見解:").includes("勧める案と理由"));
 });
 
+// Issue #105: a large pull request is a reason to think of dividing it, and
+// never one to stop, to test less, or to change what was agreed.
+test("the number of lines stops no run, drops no test, and changes no terms", async () => {
+  const [skill, flow] = await Promise.all(["skills/dev-cycle/SKILL.md", "docs/plans/2026-12-09-claude-codex-bridge/flow.md"].map(read));
+  const rules = section(skill, "A large pull request");
+  for (const part of ["The number alone is never a reason to stop, to hold back a review, or to drop a feature", "never leave out a test or an explanation that is needed", "It changes no terms", "Decisions and Rework hold as they are", "both take the user's decision"]) {
+    assert.ok(rules.includes(part), part);
+  }
+  // Below the guide nothing is added; above it, with a place to divide or
+  // without one, the run goes on.
+  const start = line(rules, "| At the start of a run, with the size |");
+  for (const part of ["At the guide or above, tell the user the number", "every part can be merged alone", "Otherwise say in one line why it stays whole", "Then go on without waiting for an answer"]) {
+    assert.ok(start.includes(part), part);
+  }
+  // The Skill and the plan give the same number, and the plan its grounds.
+  assert.ok(rules.includes("about 4,000 added lines"));
+  assert.ok(flow.includes("追加行が約 4,000 行以上になりそうなときは、PR を分けることを先に考える。"));
+  assert.ok(line(flow, "| 限界 |").includes("目安を守っても、必ず避けられるわけではない"));
+});
+
 // Issue #69, the first of four pull requests: a run begins in a session that
 // holds nothing but its own pull request.
 test("a session that is not given to the pull request proposes a dedicated one, and starts none without the user", async () => {

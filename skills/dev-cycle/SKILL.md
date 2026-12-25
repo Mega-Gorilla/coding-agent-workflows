@@ -149,6 +149,23 @@ Any other session takes two steps, in this order:
 
 Treat it as 中 or above when it touches a public API or data compatibility, has no clear acceptance criteria, is hard to undo, or has many unknowns. These are guides, not rules.
 
+### A large pull request
+
+Every code review reads the whole diff in a new chat. When the diff is large, the context of Codex fills up on the way, and what it read first is summarized before the review ends. So from about 4,000 added lines on, think first of dividing the work into several pull requests. That is a guide, not a limit. The number alone is never a reason to stop, to hold back a review, or to drop a feature, and never leave out a test or an explanation that is needed to stay below it.
+
+Count the added lines from the merge base to the HEAD, tests and documents included, because they fill the context as well: `git diff --numstat <target.merge_base_sha> <target.head_sha>`. You may leave out files whose lines say nothing about the reading, such as generated ones: name them, and say why.
+
+| When | Do |
+| --- | --- |
+| Before the work that opens a pull request, as with the permission given ahead (How a run begins) | Write into the plan how the work is divided into pull requests, and about how many lines each one adds |
+| At the start of a run, with the size | Count. At the guide or above, tell the user the number. When there is a place to divide at which every part can be merged alone, show it, with what dividing costs now, and what you recommend. Otherwise say in one line why it stays whole. Then go on without waiting for an answer: it stays whole unless the user decides to divide it |
+| Before a fix that would take it to the guide or above | Before you add anything, look for a smaller fix, and for a part that can go into another pull request |
+
+- Do not divide where `main` would not work with one part alone, or would lack a condition for safety.
+- What was reviewed already is reviewed again after dividing. Name that cost when reviews were made.
+- To divide is to choose which pull request brings what. It changes no terms. When something would leave the agreed scope, or a criterion would be dropped or moved to another Issue, that is a change of the terms, however large the diff: Decisions and Rework hold as they are.
+- This run opens no other pull request and moves nothing out of this one by itself: both take the user's decision.
+
 ### An Issue as the target
 
 For an Issue, run `check` as in step 2, then `status`. It returns whether the Issue is open, its version (`target.issue_version`), the pull requests linked to it, and the requests to the user on it. Only a link record in a pull request's body links it to the Issue ([references/issue-link.md](references/issue-link.md)). `pull_requests.mentioned` lists those that only mention the Issue, such as one that names it as its parent Epic; never take one of them for the Issue's pull request.
