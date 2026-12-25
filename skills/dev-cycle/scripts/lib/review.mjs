@@ -76,6 +76,12 @@ export function showCommand(path) {
   return `[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Content -Encoding utf8 -LiteralPath "${path}"`;
 }
 
+// The command that starts a program, for PowerShell. It takes five signs for a
+// single quote, and each of them, given twice, for that sign.
+export function startCommand(path, rest) {
+  return `& '${path.replace(/['\u2018-\u201b]/g, "$&$&")}' ${rest}`;
+}
+
 // What the helper adds below the request: where the things to read are. The
 // request itself is passed on as it was written.
 function locationNote({ kind, prepared, headSha, scope = null, runtime = null }) {
@@ -91,7 +97,7 @@ function locationNote({ kind, prepared, headSha, scope = null, runtime = null })
   }
   if (runtime !== null) {
     lines.push(
-      `- Python のテストには、次の場所の Python ${runtime.version} だけを使ってください（例: & '${runtime.executable.replaceAll("'", "''")}' -m unittest）。この権限で起動することは、ヘルパーが確かめました。\`py\`、\`python\`、\`pytest\` などの名前では、別の版が起動することがあります。読めるのは、起動に要る部分と、その中に入っているライブラリだけです。`,
+      `- Python のテストには、次の場所の Python ${runtime.version} だけを使ってください（例: ${startCommand(runtime.executable, "-m unittest")}）。この権限で起動することは、ヘルパーが確かめました。\`py\`、\`python\`、\`pytest\` などの名前では、別の版が起動することがあります。読めるのは、起動に要る部分と、その中に入っているライブラリだけです。`,
       `- 答えには、この Python の場所も、利用者のフォルダーの場所も書かないでください。コマンドの中の場所は \`python\` に置き換えます。場所を含む答えは、投稿されません。`,
       `- 「検証」の、テストの件数の行の次に、\`- ${PYTHON_VERSION}: ${runtime.version}\` の行を、このまま 1 回だけ書いてください。Python のテストを動かさなかった場合も書きます。この行がない答えは、投稿されません。`,
     );

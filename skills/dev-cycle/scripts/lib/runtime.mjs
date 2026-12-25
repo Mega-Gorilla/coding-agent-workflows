@@ -43,7 +43,7 @@ export async function readRuntimeChoice(repository, { home = bridgeHome() } = {}
   }
   // Whose settings those are cannot be told, so they may be the ones meant for
   // this repository. What only sets the web search is no matter of this.
-  const lost = misnamed.filter(([, entry]) => !isObject(entry) || Object.keys(entry).some((name) => name !== "review_web_search"));
+  const lost = misnamed.filter(([, names]) => names === null || names.some((name) => name !== "review_web_search"));
   if (lost.length > 0) {
     return wrong(`a name in "repositories" is not that of a repository, written as owner/name: ${lost.map(([name]) => JSON.stringify(name)).join(", ")}`);
   }
@@ -379,11 +379,16 @@ const SLASH = `(?:${byNumber("5c", "bsol")}|${byNumber("2f", "sol")}|[\\\\/])`;
 const SIGN = "(?:[^a-z0-9](?:(?<=\\\\)(?:x|u00)[2-7][\\da-f]|(?<=%)(?:25)*[2-7][\\da-f]|(?<=&)(?:amp;)*#?[\\da-z]+;)?)";
 const LETTER = "(?:\\\\{1,8}(?:x[89a-f][\\da-f]|u(?:[\\da-f]{4}){1,2}|u\\{[\\da-f]+\\}|[23][0-7]{2})|%(?:25)*[89a-f][\\da-f]|&(?:amp;)*#?[\\da-z]+;)";
 
+// PowerShell takes the curved quotes for quotes too. In a command, one that is
+// part of a path is given twice, or has a sign before it.
+const QUOTE = "['\"\\u2018-\\u201e]";
+const QUOTING = `(?:[!-/:-@[-\`{-~]|${QUOTE}){0,2}`;
+
 // A pattern for one place. Between two names, signs of ASCII are any signs;
 // with other letters among them it is anything, up to the longest way to
 // write that many. Other letters at the end of the path are looked for as
-// they are, or as any letter by number, since anything would be too much
-// there.
+// they are, but for the quoting, or as any letter by number, since anything
+// would be too much there.
 function placePattern(path) {
   const parts = path.normalize("NFC").slice(2).match(/[a-z0-9]+|[^a-z0-9]+/gi) ?? [];
   const pattern = parts.map((part, at) => {
@@ -392,7 +397,7 @@ function placePattern(path) {
       return part;
     }
     if (at === parts.length - 1) {
-      return letters ? `${SIGN}*?(?:${letters}|${LETTER})` : "";
+      return letters ? `${SIGN}*?(?:${[...letters].map((letter) => letter.replace(/[\u2018-\u201e]/, QUOTE)).join(QUOTING)}|${LETTER})` : "";
     }
     return letters ? `[^]{0,${24 * part.length}}` : `${SIGN}${at === 0 ? "*" : "+"}`;
   });

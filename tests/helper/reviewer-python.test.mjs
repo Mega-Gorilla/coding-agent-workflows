@@ -4,6 +4,7 @@
 // Python is in the verification log of the plan.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { CHECKED_HEADING, PYTHON_VERSION, statedTests, statedValue } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
+import { startCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
 import { checkRuntime, findRuntime, namesRuntime, probeRuntime, readRuntimeChoice } from "../../skills/dev-cycle/scripts/lib/runtime.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { lab, REPOSITORY } from "./review-lab.mjs";
@@ -205,17 +207,94 @@ test("a setting that is not understood stops, and no setting changes nothing", a
   });
 });
 
-test("a name given twice for another repository is none of this one's", async () => {
+test("nothing that is written for a repository is passed over, whatever stands before or after it", async () => {
   await inFolder(async (home) => {
     const right = { type: "python", path: "C:\\py" };
-    await keep(home, `{"repositories":{"example/other":{},"example/other":{"a":["b",{"a":":"}]},"${REPOSITORY}":${JSON.stringify({ review_runtime: right })}}}`);
-    assert.deepEqual(await readRuntimeChoice(REPOSITORY, { home }), { choice: right });
+    const names = { own: REPOSITORY, other: "example/other", address: `${REPOSITORY}.git`, remote: `git@github.com:${REPOSITORY}.git` };
+    const values = { runtime: { review_runtime: right }, search: { review_web_search: "enabled" }, unknown: { a: ["b", { a: ":\"}" }] }, text: "python", empty: {} };
+    const entries = Object.entries(names).flatMap(([whose, name]) => Object.entries(values).map(([what, value]) => ({ whose, what, text: `${JSON.stringify(name)}: ${JSON.stringify(value)}` })));
+    // What nobody can tell the meaning of, for this repository or for a name
+    // that is no repository's.
+    const stops = ({ whose, what }) => ["unknown", "text"].includes(what) ? whose !== "other" : what === "runtime" && ["address", "remote"].includes(whose);
+    for (const first of entries) {
+      for (const second of entries) {
+        const pair = [first, second];
+        const own = pair.filter(({ whose }) => whose === "own");
+        await keep(home, `{"repositories": {${first.text}, ${second.text}}}`);
+        const { choice, problem } = await readRuntimeChoice(REPOSITORY, { home });
+        const expected = pair.some(stops) || own.length === 2 ? [null, "settings_unreadable"] : [own[0]?.what === "runtime" ? right : null, undefined];
+        assert.deepEqual([choice, problem], expected, pair.map(({ whose, what }) => `${whose}: ${what}`).join(", "));
+      }
+    }
+  });
+});
+
+test("a place is found in a text, however the signs and the letters outside ASCII are written", () => {
+  const python = "C:\\Users\\someone\\it's 山田 py";
+  const slashes = python.replaceAll("\\", "/");
+  const inBash = `/${slashes[0].toLowerCase()}${slashes.slice(2)}`;
+  const quoted = (value, quote) => value.replaceAll("'", quote);
+  const url = pathToFileURL(python).href;
+  const byNumber = JSON.stringify(python).slice(1, -1).replace(/[^ -~]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  assert.ok(url.includes("%20") && byNumber.includes("\\u5c71"));
+  const inBytes = python.replace(/[^ -~]/g, (sign) => [...Buffer.from(sign)].map((byte) => `\\x${byte.toString(16)}`).join(""));
+  for (const place of [url, encodeURIComponent(url), byNumber, inBytes, inBytes.replaceAll("\\x", "="), python.replaceAll("山田", "??"), python.normalize("NFD"), slashes.replace("'", "&#39;"), python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash, quoted(python, "''"), quoted(inBash, "'\\''"), inBash.replace(/['\s]/g, "\\$&"), python.replace(" ", "` ")]) {
+    for (const text of [`\`& '${place}\\python.exe'\``, `${place}で実行しました。`, `場所は「${place}」です。`, `__${place}__`, `_${place}_ です。`]) {
+      assert.ok(namesRuntime(text, { unsaid: [python] }), text);
+    }
+  }
+  for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`, `${url}12/python.exe`, `__${python}_old__`, `${python}-12`, "100% &#x110000; \\u5c71"]) {
+    assert.ok(!namesRuntime(text, { unsaid: [python] }), text);
+  }
+  // Letters outside ASCII within a name, and at the end of the path.
+  for (const [place, texts, others] of [
+    ["C:\\Users\\Andr\u00e9\\py", ["'C:\\\\Users\\\\Andr\\xe9\\\\py\\\\python.exe'", "C:/Users/Andr%C3%A9/py", "C:\\Users\\Andr&eacute;\\py", "C:\\Users\\Andr\\303\\251\\py", "C:\\Users\\Andre\u0301\\py"], ["C:\\Users\\Andr\u00e9\\python", "C:\\Users\\Andrew\\src"]],
+    ["C:\\Users\\山田", ["C:\\Users\\山田\\…\\python.exe", "'C:\\\\Users\\\\\\u5c71\\u7530\\\\x'", "file:///C:/Users/%E5%B1%B1%E7%94%B0/x"], ["C:\\Users\\someone\\x", "C:\\Users\\…\\x", "C:\\Users の下"]],
+    ["C:\\Users\\山田\u3000太郎", ["'C:\\\\Users\\\\山田\\u3000太郎\\\\py'", "C:\\Users\\山田\u3000太郎"], ["C:\\Users\\山田\u3000花子", "C:\\Users\\山田"]],
+    ["D:\\Python313", ["D:\\Python313", "/d/Python313/python.exe"], ["選択肢 D: Python313 です。", "D:\\Python3131\\python.exe", "D:\\tools\\Python313"]],
+  ]) {
+    for (const text of [...texts, ...others]) {
+      assert.equal(namesRuntime(text, { unsaid: [place] }), texts.includes(text), text);
+    }
+  }
+});
+
+test("the command for the reviewer starts the Python that was tried, and is found in an answer", { skip: process.platform !== "win32" }, async () => {
+  await inFolder(async (directory) => {
+    // Each sign that PowerShell takes for a single quote, and those it takes
+    // for a double one. It only reads the commands, and starts none.
+    const paths = [..."'‘’‚‛“”„"].flatMap((sign) => [`C:\\Users\\O${sign}Brien\\py`, `C:\\道具\\Python（${sign}２６）`, `C:\\道具\\環${sign}${sign}境${sign}`]);
+    const commands = paths.map((path) => startCommand(`${path}\\python.exe`, "-m unittest"));
+    const [asked, script] = ["commands.json", "read.ps1"].map((name) => join(directory, name));
+    await writeFile(asked, JSON.stringify(commands));
+    await writeFile(script, `param($asked)
+$read = foreach ($command in (Get-Content -Raw -Encoding utf8 -LiteralPath $asked | ConvertFrom-Json)) {
+  $errors = $null
+  $tree = [System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$null, [ref]$errors)
+  $words = $tree.Find({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true).CommandElements
+  "$($errors.Count) $($words.Count) $(-join ($words[0].Value.ToCharArray() | ForEach-Object { '{0:x4}' -f [int]$_ }))"
+}
+$read
+`);
+    const expected = paths.map((path) => `0 3 ${Buffer.from(`${path}\\python.exe`, "utf16le").swap16().toString("hex")}`);
+    for (const shell of ["powershell.exe", "pwsh.exe"]) {
+      const read = spawnSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, asked], { encoding: "utf8" });
+      if (read.error?.code !== "ENOENT") {
+        assert.deepEqual(read.stdout.trim().split(/\r?\n/), expected, `${shell}: ${read.stderr}`);
+      }
+    }
+    for (const [at, path] of paths.entries()) {
+      const twice = path.replace(/["“-„]/g, "$&$&");
+      for (const text of [commands[at], `& "${twice}\\python.exe"`, `& ${path.replace(/['"（）‘-„]/g, "`$&")}\\python.exe`, path.replaceAll("’", "&rsquo;"), path.replace(/[‘-‛]/g, "'")]) {
+        assert.ok(namesRuntime(text, { unsaid: [path] }), text);
+      }
+    }
   });
 });
 
 test("a code review gets the Python under the permissions it was tried with; the consistency check does not", async () => {
   await lab(async (context) => {
-    const python = await pythonAt(join(context.directory, "it's 山田 py"));
+    const python = await pythonAt(join(context.directory, "it’s 山田（’２６）"));
     const { run, probes } = withProbe();
     const started = async () => (await context.calls()).filter(({ args }) => args[0] === "exec");
 
@@ -231,40 +310,17 @@ test("a code review gets the Python under the permissions it was tried with; the
     await keep(context.home, settingsWith({ type: "python", path: python }));
     context.world.head = await context.origin.commit("feature", "app.js", "export const one = 3;\n");
 
-    // An answer that says where Python is never reaches GitHub, however it
-    // writes the signs and the letters outside ASCII.
+    // An answer that says where Python is never reaches GitHub, also as the
+    // command that the reviewer was given.
     const workflow_id = "22222222-2222-4222-8222-222222222222";
-    const slashes = python.replaceAll("\\", "/");
-    const inBash = `/${slashes[0].toLowerCase()}${slashes.slice(2)}`;
-    const quoted = (value, quote) => value.replaceAll("'", quote);
-    const url = pathToFileURL(python).href;
-    const byNumber = JSON.stringify(python).slice(1, -1).replace(/[^ -~]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, "0")}`);
-    assert.ok(url.includes("%20") && byNumber.includes("\\u5c71"));
-    const inBytes = python.replace(/[^ -~]/g, (sign) => [...Buffer.from(sign)].map((byte) => `\\x${byte.toString(16)}`).join(""));
-    for (const place of [url, encodeURIComponent(url), byNumber, inBytes, inBytes.replaceAll("\\x", "="), python.replaceAll("山田", "??"), python.normalize("NFD"), slashes.replace("'", "&#39;"), python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash, quoted(python, "''"), quoted(inBash, "'\\''"), inBash.replace(/['\s]/g, "\\$&"), python.replace(" ", "` ")]) {
-      for (const text of [`\`& '${place}\\python.exe'\``, `${place}で実行しました。`, `場所は「${place}」です。`, `__${place}__`, `_${place}_ です。`]) {
-        assert.ok(namesRuntime(text, { unsaid: [python] }), text);
-      }
-    }
-    for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`, `${url}12/python.exe`, `__${python}_old__`, `${python}-12`, "100% &#x110000; \\u5c71"]) {
-      assert.ok(!namesRuntime(text, { unsaid: [python] }), text);
-    }
-    // Letters outside ASCII within a name, and at the end of the path.
-    for (const [place, texts, others] of [
-      ["C:\\Users\\Andr\u00e9\\py", ["'C:\\\\Users\\\\Andr\\xe9\\\\py\\\\python.exe'", "C:/Users/Andr%C3%A9/py", "C:\\Users\\Andr&eacute;\\py", "C:\\Users\\Andr\\303\\251\\py", "C:\\Users\\Andre\u0301\\py"], ["C:\\Users\\Andr\u00e9\\python", "C:\\Users\\Andrew\\src"]],
-      ["C:\\Users\\山田", ["C:\\Users\\山田\\…\\python.exe", "'C:\\\\Users\\\\\\u5c71\\u7530\\\\x'", "file:///C:/Users/%E5%B1%B1%E7%94%B0/x"], ["C:\\Users\\someone\\x", "C:\\Users\\…\\x", "C:\\Users の下"]],
-      ["D:\\Python313", ["D:\\Python313", "/d/Python313/python.exe"], ["選択肢 D: Python313 です。", "D:\\Python3131\\python.exe", "D:\\tools\\Python313"]],
-    ]) {
-      for (const text of [...texts, ...others]) {
-        assert.equal(namesRuntime(text, { unsaid: [place] }), texts.includes(text), text);
-      }
-    }
     await context.answers("approved", { workflow_id });
     const { answer: silent } = await context.state();
     const version = "- Python の版: 3.13.5";
     const answer = silent.replace("読みました。", `${version}\n読みました。`);
-    for (const said of [`[os.py](${url}/Lib/os.py) を読みました。`, `\`${inBash}/python.exe -m unittest\` で確かめました。`, `& '${quoted(python, "''")}\\python.exe' -m unittest`, `${python}で実行しました。`]) {
-      await context.setState({ answer: answer.replace("本文です。", said) });
+    const given = async () => /& '.*' -m unittest/.exec((await started()).at(-1).input)[0];
+    for (const say of [() => `[os.py](${pathToFileURL(python).href}/Lib/os.py) を読みました。`, () => `${python}で実行しました。`, given]) {
+      const said = await say();
+      await context.setState({ answer: answer.replace("本文です。", () => said) });
       const unsafe = await context.run(await context.request(), "code", { run });
       assert.deepEqual([unsafe.result, unsafe.shapes, context.gh.posted.length], ["unsafe_output", ["runtime_path"], 1], said);
     }
@@ -295,7 +351,7 @@ test("a code review gets the Python under the permissions it was tried with; the
     assert.deepEqual(readable.filter((path) => path.startsWith(folder)).sort(), SHOWN.map((name) => join(folder, name)).sort());
     assert.equal(readable.length, SHOWN.length + 2);
     // The reviewer is told the place that was tried, for PowerShell.
-    assert.ok(review.input.includes(`& '${probe.executable.replaceAll("'", "''")}' -m unittest`));
+    assert.equal(await given(), startCommand(probe.executable, "-m unittest"));
     assert.ok(review.input.includes(`\`${version}\``));
 
     // Neither the permissions nor the note of the consistency check change.
@@ -310,7 +366,7 @@ test("a code review gets the Python under the permissions it was tried with; the
   });
 });
 
-test("the model is not started when the Python or a limit cannot be confirmed", async () => {
+test("a Python that does not start, or a limit that cannot be confirmed, is named", async () => {
   await inFolder(async (directory) => {
     const python = await pythonAt(join(directory, "py"));
     const [input, work] = ["input", "work"].map((name) => join(directory, name));
@@ -366,7 +422,9 @@ test("the model is not started when the Python or a limit cannot be confirmed", 
     assert.ok(left.every(({ stdout }) => !stdout.includes("bridge-check-")));
   });
 
-  // The review ends there, with nothing asked of a model and nothing posted.
+});
+
+test("a review ends where the Python cannot be used, with nothing asked of a model and nothing posted", async () => {
   await lab(async (context) => {
     await context.answers("approved");
     const python = await pythonAt(join(context.directory, "py"));
@@ -411,7 +469,7 @@ test("check --repo tries the Python as a review does", async () => {
   });
 });
 
-test("a code review is posted only when it says how many tests it ran, or why none", async () => {
+test("the number of tests and the version of Python are read from their own lines", async () => {
   const under = (...lines) => `### 検証\n\n${lines.join("\n")}\n\n### 根拠\n\nなし\n`;
   for (const [line, count] of [
     ["- 動かしたテスト: 3 件（成功 2、失敗 1）", 3],
@@ -440,7 +498,9 @@ test("a code review is posted only when it says how many tests it ran, or why no
   ]) {
     assert.equal(statedValue(text, PYTHON_VERSION, CHECKED_HEADING), stated, text);
   }
+});
 
+test("a code review is posted only when it says how many tests it ran, or why none", async () => {
   await lab(async (context) => {
     await context.answers("approved");
     const { answer } = await context.state();
