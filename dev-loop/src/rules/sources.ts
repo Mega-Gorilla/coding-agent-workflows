@@ -1,12 +1,11 @@
-import type { Answer, Input, Status } from '../contracts/index.js'
+import { Value } from 'typebox/value'
+import { TargetSnapshot, type Answer, type Input } from '../contracts/index.js'
 import { Fault } from '../operations/common.js'
 import type { Identity } from './access.js'
 
-export type Snapshot = Pick<Status, 'head' | 'base' | 'merge_base'> & {
-  criteria: string
-  decisions: string
-  requirements: Record<string, string>
-}
+// The source assigns a fresh revision for each observed change, even A -> B -> A.
+// Reading status must not write a receipt or advance the DB's target_epoch.
+export type Snapshot = TargetSnapshot
 
 export type Decision = Omit<Answer, 'command_id' | 'generation' | 'restore_id' | 'decision_ref'> &
   { repo_id: string, pr: number }
@@ -26,6 +25,17 @@ export type Access = {
 // under a database lock. A change forces a new resolution outside the transaction.
 export type Observation = { access: Access, stillCurrent: () => boolean }
 export type Resolve = (token: string, repo: string, pr: number) => Promise<Observation>
+
+export function checkTarget({ snapshot, checked_at }: Access) {
+  if (!Value.Check(TargetSnapshot, snapshot) ||
+      ![snapshot.head, snapshot.base].every(r => /^refs\/[^\s/]+\/[^\s/]+(?:\/[^\s/]+)*$/.test(r.ref)) ||
+      !snapshot.criteria.trim() || !snapshot.decisions.trim() ||
+      Object.values(snapshot.requirements).some(v => !v.trim()) ||
+      typeof checked_at !== 'string' || !/^\d{4}-\d\d-\d\dT/.test(checked_at) ||
+      checked_at.length > 64 || !Number.isFinite(Date.parse(checked_at))) {
+    throw new Fault(503, 'unavailable')
+  }
+}
 
 export function currentOwner(access: Access) {
   const { owner, identity } = access

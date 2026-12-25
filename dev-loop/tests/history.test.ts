@@ -110,8 +110,8 @@ test('L: explicit issue links and pre-PR research survive retries and attachment
       JSON.stringify({ event: 'finished', run_id: first.run_id, outcome: 'found' }) + '\n')
   }
 
-  const attach = (pr: number) => history.record(who, scope, randomUUID(),
-    { op: 'attach', pr, run_id: result.run_id })
+  const attach = (pr: number, run_id = result.run_id, id = randomUUID()) =>
+    history.record(who, scope, id, { op: 'attach', pr, run_id })
   const expected = [{
     issue: 98, work_id: first.work_id, condition_version: 'v1', run_id: first.run_id,
     start_receipt: first.receipt_id, result_receipt: done.receipt_id, outcome: 'found',
@@ -150,9 +150,28 @@ test('L: explicit issue links and pre-PR research survive retries and attachment
     assert.deepEqual(await readdir(root), [artifact.storage_key])
   })
 
-  const rerun = await history.record(who, scope, randomUUID(), { ...start, work_id: first.work_id })
-  assert.equal(rerun.work_id, first.work_id)
-  assert.notEqual(rerun.run_id, first.run_id)
-  assert.equal((await pool.query('SELECT 1 FROM work_runs')).rowCount, 2)
-  assert.equal((await pool.query('SELECT 1 FROM work_items')).rowCount, 1)
+  const work_id = first.work_id
+  await t.test('only the first PR follows reruns until each run is explicitly shared', async () => {
+    const rerun = await history.record(who, scope, randomUUID(), { ...start, work_id })
+    assert.equal(rerun.work_id, work_id)
+    assert.ok(rerun.run_id && rerun.run_id !== first.run_id)
+    assert.deepEqual(await history.runs(who, a, { pr: 113 }), expected)
+    await history.record(who, scope, randomUUID(), { ...result, run_id: rerun.run_id })
+    const both = await history.runs(who, a, { issue: 98 })
+    assert.deepEqual(both.map(row => row.run_id), [first.run_id, rerun.run_id])
+    assert.deepEqual(await history.runs(who, a, { pr: 114 }), both)
+    assert.deepEqual(await history.runs(who, a, { pr: 113 }), expected)
+    await assert.rejects(attach(114, rerun.run_id), { code: 'already_attached' })
+
+    const before = await readdir(root)
+    const id = randomUUID()
+    const shared = await attach(113, rerun.run_id, id)
+    assert.deepEqual(await attach(113, rerun.run_id, id), shared)
+    await assert.rejects(attach(113, rerun.run_id), { code: 'already_attached' })
+    assert.deepEqual(await history.runs(who, a, { pr: 113 }), both)
+    assert.deepEqual((await readdir(root)).sort(), before.sort())
+    assert.equal((await pool.query('SELECT 1 FROM work_runs')).rowCount, 2)
+    assert.equal((await pool.query('SELECT 1 FROM work_items')).rowCount, 1)
+    assert.equal((await pool.query('SELECT 1 FROM evidence_files')).rowCount, 4)
+  })
 })

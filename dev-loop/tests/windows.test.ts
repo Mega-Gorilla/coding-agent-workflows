@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url'
 import type { ClientConfig } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import { cluster } from './postgres.js'
-import type { Decision } from '../src/rules/sources.js'
-import { repo, current, answer, request, one, two, token } from './fixtures.js'
+import type { Decision, Snapshot } from '../src/rules/sources.js'
+import { Fixtures, repo, current, answer, request, one, two, token } from './fixtures.js'
 
 const env = { SystemRoot: process.env.SystemRoot, TEMP: process.env.DL_TMP, TMP: process.env.DL_TMP }
-async function launch(db: ClientConfig, decisions: [string, Decision][] = []) {
+async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Decision][] = []) {
   const child = fork(new URL('./server.js', import.meta.url), [], { env, execArgv: [] })
   const ended = once(child, 'exit')
   async function send(message: object): Promise<string> {
@@ -20,7 +20,7 @@ async function launch(db: ClientConfig, decisions: [string, Decision][] = []) {
     assert.equal(typeof value, 'string', 'API process terminated during setup')
     return value
   }
-  const url = await send({ db, decisions })
+  const url = await send({ db, target, decisions })
   return {
     send,
     async close() {
@@ -56,7 +56,9 @@ test('W: separate CLI and API, explicit reuse survives a cold API restart', asyn
     try { await running?.close() } finally { await pg.close() }
   })
   await migrate(pg.migrator)
-  const server = running = await launch(pg.app)
+  const upstream = new Fixtures()
+  const { access } = await upstream.resolve(token, repo, 42)
+  const server = running = await launch(pg.app, access.snapshot)
   const { cli } = server
   const sync = await cli('sync', { ...current, target_epoch: 0 })
   assert.ok(Number.isFinite(Date.parse(sync.checked_at)))
@@ -91,7 +93,7 @@ test('W: separate CLI and API, explicit reuse survives a cold API restart', asyn
   assert.deepEqual(before.blockers, [{ code: 'unanswered', source: b.request_id + '/V2', until: 'explicit_answer' }])
   await server.close()
   running = undefined
-  running = await launch(pg.app, decisions)
+  running = await launch(pg.app, access.snapshot, decisions)
   const after = await running.cli('status')
   assert.deepEqual({ ...after, checked_at: before.checked_at }, before)
   assert.ok(after.allowed.includes('answer') && after.blocked.includes('merge'))
@@ -103,4 +105,17 @@ test('W: separate CLI and API, explicit reuse survives a cold API restart', asyn
   }
   assert.deepEqual(await running.cli('receipt', undefined, ['--command', last.command_id]), last)
   assert.deepEqual(await running.cli('receipt', undefined, ['--id', start.receipt_id]), start)
+
+  // A source that witnessed A -> B -> A must not resurrect the answers
+  // when a fresh API process sees the same SHA again.
+  await running.close()
+  running = undefined
+  upstream.state.snapshot.head.sha = 'e'.repeat(40)
+  await upstream.resolve(token, repo, 42)
+  upstream.state.snapshot.head.sha = access.snapshot.head.sha
+  const restored = await upstream.resolve(token, repo, 42)
+  running = await launch(pg.app, restored.access.snapshot, decisions)
+  const held = await running.cli('status')
+  assert.equal(held.answers.length, 0)
+  assert.equal(held.blockers[0].code, 'target_changed')
 })

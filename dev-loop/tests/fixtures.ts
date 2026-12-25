@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { Fault } from '../src/operations/common.js'
-import type { Access, Decision, Resolve } from '../src/rules/sources.js'
+import type { Access, Decision, Resolve, Snapshot } from '../src/rules/sources.js'
 import type { Answer, RequestBody } from '../src/contracts/index.js'
 
 export const repo = '9007199254740993'
@@ -27,7 +27,10 @@ export class Fixtures {
   readable = true
   reachable = true
   comment = ''
-  readonly state: Omit<Access, 'decisions'> = {
+  // Synthetic upstream history, separate from the API. Never reuse a revision
+  // when the source is lost or when the same content comes back.
+  readonly targets = new Map<number, Snapshot>()
+  readonly state: Omit<Access, 'decisions' | 'snapshot'> & { snapshot: Omit<Snapshot, 'source_revision'> } = {
     pr: 1,
     identity: { actor: 'dev', device: 'pc', session: 's', role: 'implementer', repo_id: repo,
       write: true, expires: Date.now() + 600_000, restore_id: 'initial' },
@@ -48,7 +51,12 @@ export class Fixtures {
     if (credential !== token) throw new Fault(401, 'unauthorized')
     if (!this.reachable) throw new Fault(503, 'unavailable')
     if (!this.readable || repoId !== repo) throw new Fault(403, 'forbidden')
+    const prior = this.targets.get(pr)
+    if (!prior || !isDeepStrictEqual(prior, { ...this.state.snapshot, source_revision: prior.source_revision })) {
+      this.targets.set(pr, { ...structuredClone(this.state.snapshot), source_revision: randomUUID() })
+    }
     const observe = () => ({ ...this.state, pr,
+      snapshot: { ...this.state.snapshot, source_revision: this.targets.get(pr)!.source_revision },
       decisions: new Map([...this.decisions].filter(([, d]) => d.repo_id === repoId && d.pr === pr)) })
     const access = structuredClone(observe())
     return { access, stillCurrent: () => this.readable && this.reachable && isDeepStrictEqual(access, observe()) }

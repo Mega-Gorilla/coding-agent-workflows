@@ -52,6 +52,13 @@ export const Receipt = strict({
   items: Type.Optional(Type.Array(strict({ item_id: Id, item_epoch: PositiveInt }))),
 })
 const ref = strict({ repo_id: RepoId, ref: text, sha })
+// Input from the trusted source only. Never accept a revision from the CLI.
+export const TargetSnapshot = strict({
+  head: ref, base: ref, merge_base: sha, criteria: text, decisions: text,
+  requirements: Type.Record(PrParam, text, { additionalProperties: false }),
+  source_revision: Id,
+})
+export type TargetSnapshot = Static<typeof TargetSnapshot>
 export const Status = strict({
   repo_id: RepoId, pr: PositiveInt, target_epoch: PositiveInt, head: ref, base: ref, merge_base: sha,
   checked_at: text, generation, owner: text,

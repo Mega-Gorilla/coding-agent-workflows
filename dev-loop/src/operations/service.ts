@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import type { Input, Receipt, Result, Service, Status } from '../contracts/index.js'
 import { authorize } from '../rules/access.js'
-import { checkOwner, currentOwner, requireSource, type Access, type Observation, type Resolve, type Snapshot } from '../rules/sources.js'
+import { checkOwner, checkTarget, currentOwner, requireSource, type Access, type Observation, type Resolve, type Snapshot } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, Fault } from './common.js'
 import { prepare } from './records.js'
 
@@ -106,14 +106,16 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   if (read) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
   let seq: number | undefined
   if (!read) {
-    if (op === 'sync') {
+    // A command can precede the first successful sync. Its rejection also
+    // needs a stable PR-scoped receipt, without inventing a target version.
+    const lock = async () => (await db.query(
+      'SELECT next_seq FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', scope)).rows[0]?.next_seq
+    seq = await lock()
+    if (seq === undefined) {
       await db.query('INSERT INTO repositories VALUES ($1) ON CONFLICT DO NOTHING', [repo_id])
       await db.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,$2) ON CONFLICT DO NOTHING', scope)
+      seq = await lock()
     }
-    const { rows: [parent] } = await db.query(
-      'SELECT next_seq FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', scope)
-    if (!parent) throw new Fault(404, 'not_found')
-    seq = parent.next_seq
   }
   // Check again after waiting for the parent row. No external calls in the transaction.
   if (!observed.stillCurrent()) throw new ObservationChanged()
@@ -129,14 +131,13 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   if (!body) return { status: 200, data: await status(db, input, access, epoch, changed) }
   authorize(identity, repo_id, true)
   checkOwner(access, body)
-  if (!epoch && op !== 'sync') throw new Fault(409, 'stale_source')
   const id = randomUUID()
   let code = 201
   let details: Partial<Receipt>
   let save: (() => Promise<void>) | undefined
   try {
     if (changed) throw new Fault(409, 'target_changed')
-    if (body.target_epoch !== epoch) throw new Fault(409, 'stale_source')
+    if (body.target_epoch !== epoch || (!epoch && op !== 'sync')) throw new Fault(409, 'stale_source')
     const change = await prepare(db, input, access, epoch, id)
     details = change.details
     save = change.save
@@ -163,12 +164,17 @@ export function service(pool: Pool, resolve: Resolve): Service {
       const observed = await resolve(token, repo_id, pr)
       const { access } = observed
       authorize(access.identity, repo_id, false)
+      checkTarget(access)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
       try {
         return await atomic(pool, async db => {
           const result = await execute(db, input, observed, lookupOnly)
           if (!observed.stillCurrent()) throw new ObservationChanged()
-          authorize(access.identity, repo_id, false)
+          // The insert itself may have waited after the first ownership check.
+          // Replays (200) only read a previous receipt, even after a handoff.
+          const write = result.status === 200 ? undefined : input.body
+          authorize(access.identity, repo_id, Boolean(write))
+          if (write) checkOwner(access, write)
           return result
         })
       } catch (error) {

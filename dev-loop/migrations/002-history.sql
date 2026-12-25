@@ -18,8 +18,8 @@ CREATE TABLE public.work_runs (
   FOREIGN KEY (repo_id, issue, work_id) REFERENCES public.work_items
 );
 
--- The issue owns the sequence even after a PR is attached. A successful
--- attachment is itself the work-to-PR edge, with the run used as evidence.
+-- The first successful attachment binds the work to one PR. Other PRs
+-- reference only the attached runs. The issue keeps its original sequence.
 CREATE TABLE public.work_receipts (
   repo_id text NOT NULL,
   issue integer NOT NULL,
@@ -35,6 +35,7 @@ CREATE TABLE public.work_receipts (
   work_id uuid,
   run_id uuid,
   pr integer,
+  owns_work boolean NOT NULL DEFAULT false,
   outcome text CHECK (outcome IN ('found', 'absent')),
   log_error text,
   PRIMARY KEY (repo_id, issue, receipt_id),
@@ -47,11 +48,14 @@ CREATE TABLE public.work_receipts (
   CHECK ((work_id IS NOT NULL) = (run_id IS NOT NULL)),
   CHECK ((run_id IS NOT NULL) = (reason IS NULL AND operation <> 'link')),
   CHECK ((pr IS NOT NULL) = (reason IS NULL AND operation IN ('link', 'attach'))),
+  CHECK (NOT owns_work OR (operation = 'attach' AND reason IS NULL)),
   CHECK ((outcome IS NOT NULL) = (reason IS NULL AND operation = 'result'))
 );
 CREATE UNIQUE INDEX work_run_event ON public.work_receipts (repo_id, run_id, operation)
   WHERE operation IN ('start', 'result');
-CREATE UNIQUE INDEX work_attachment ON public.work_receipts (repo_id, issue, work_id, pr)
+CREATE UNIQUE INDEX work_attachment ON public.work_receipts (repo_id, issue, work_id)
+  WHERE owns_work;
+CREATE UNIQUE INDEX run_attachment ON public.work_receipts (repo_id, run_id, pr)
   WHERE operation = 'attach';
 
 CREATE TABLE public.evidence_files (

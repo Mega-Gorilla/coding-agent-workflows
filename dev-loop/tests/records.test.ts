@@ -101,6 +101,39 @@ test('PR-scoped records', async t => {
     }
   })
 
+  await t.test('A: an incomplete observation cannot leave a partial sync', async () => {
+    const c = calls(14)
+    const original = fixture.state.snapshot
+    try {
+      for (const invalid of [{ merge_base: '' }, { head: { ...original.head, sha: 'bad' } },
+                             { criteria: ' ' }, { base: { ...original.base, ref: 'main' } }]) {
+        fixture.state.snapshot = { ...original, ...invalid }
+        await c.post('targets/sync', { target_epoch: 0 }, 503)
+      }
+    } finally { fixture.state.snapshot = original }
+    assert.equal((await admin.query('SELECT FROM pulls WHERE pr=14')).rowCount, 0)
+    assert.equal((await c.sync()).event_seq, 1)
+  })
+
+  await t.test('A: observing A -> B -> A via status alone holds the old answer without writing', async () => {
+    const c = calls(15)
+    await c.sync()
+    const origin = await c.post('requests', request())
+    const accepted = await c.accept(origin, await c.measure(origin))
+    const a = await c.status()
+    assert.equal(a.answers.length, 1)
+    const head = fixture.state.snapshot.head
+    try {
+      head.sha = 'e'.repeat(40)
+      assert.equal((await c.status()).blockers[0].code, 'target_changed')
+    } finally { head.sha = a.head.sha }
+    const held = await c.status()
+    assert.equal(held.answers.length, 0)
+    assert.equal(held.blockers[0].code, 'target_changed')
+    assert.deepEqual(await c.call('receipts/' + accepted.receipt_id), accepted)
+    assert.equal((await c.post('requests', request(), 409)).event_seq, accepted.event_seq + 1)
+  })
+
   await t.test('A: separate measurement checks from proof of user intent', async () => {
     const c = calls(21), other = calls(22)
     await c.sync()
@@ -161,6 +194,19 @@ test('PR-scoped records', async t => {
     const replay = await c.post(path, { command_id: failed.command_id, result: 'fail' }, 200)
     assert.deepEqual(replay, { ...failed, duplicate: true })
     assert.equal((await c.status()).blockers.length, 1)
+  })
+
+  await t.test('R: retry of a pre-sync refusal cannot become a new request', async () => {
+    const c = calls(33)
+    await c.post('targets/sync', { target_epoch: 1 }, 409)
+    const body = { ...request(), command_id: randomUUID() }
+    const denied = await c.post('requests', body, 409)
+    assert.equal(denied.error, 'stale_source')
+    assert.deepEqual(await c.call('receipts?command_id=' + body.command_id), denied)
+    await c.sync()
+    assert.deepEqual(await c.post('requests', body, 200), { ...denied, duplicate: true })
+    assert.equal((await c.status()).blockers.length, 0)
+    await c.post('requests', request())
   })
 
   await t.test('R: rollback after the receipt insert and recover a lost COMMIT response', async t => {
@@ -226,6 +272,35 @@ test('PR-scoped records', async t => {
       }
       assert.equal((await blocker.query('SELECT FROM requests WHERE pr=40')).rowCount, 0)
     } finally {
+      await blocker.query('ROLLBACK')
+      blocker.release()
+    }
+  })
+
+  await t.test('P: ownership expiring during receipt insertion rolls back only new writes', async t => {
+    const c = calls(42)
+    const sync = await c.sync()
+    const blocker = await admin.connect()
+    const now = Date.now()
+    const expires = fixture.state.owner.expires
+    t.mock.timers.enable({ apis: ['Date'], now })
+    try {
+      fixture.state.owner.expires = now + 5000
+      await blocker.query('BEGIN; LOCK TABLE receipts IN SHARE MODE')
+      const denied = c.post('requests', request(), 409)
+      await t.waitFor(async () => {
+        assert.ok((await blocker.query(`SELECT FROM pg_stat_activity
+          WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`)).rowCount)
+      })
+      t.mock.timers.tick(5000)
+      await blocker.query('COMMIT')
+      assert.equal((await denied).error, 'stale_owner')
+      assert.equal((await admin.query('SELECT FROM requests WHERE pr=42')).rowCount, 0)
+      assert.equal((await admin.query('SELECT FROM receipts WHERE pr=42')).rowCount, 1)
+      const retry = await c.post('targets/sync', { target_epoch: 0, command_id: sync.command_id }, 200)
+      assert.deepEqual(retry, { ...sync, duplicate: true })
+    } finally {
+      fixture.state.owner.expires = expires
       await blocker.query('ROLLBACK')
       blocker.release()
     }

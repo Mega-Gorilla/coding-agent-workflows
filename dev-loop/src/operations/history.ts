@@ -18,7 +18,7 @@ type Receipt = {
   work_id: string | null, run_id: string | null, pr: number | null,
   outcome: string | null, log_error: string | null
 }
-type Change = Partial<Pick<Receipt, 'reason' | 'work_id' | 'run_id' | 'pr' | 'outcome'>>
+type Change = Partial<Pick<Receipt, 'reason' | 'work_id' | 'run_id' | 'pr' | 'outcome'>> & { owns_work?: boolean }
 const projection = 'receipt_id, event_seq, reason, work_id, run_id, pr, outcome, log_error'
 
 // Repository operations are called only by the synthetic adapter in stage 2A.
@@ -42,7 +42,7 @@ export class History {
   }
 
   runs(who: Identity, repo: string, by: Filter) {
-    // PR lookup follows only explicit attachments. A shared issue is insufficient.
+    // Only the owning PR sees every run. Other PRs need a reference to this run.
     return this.read(who, repo, async db => (await db.query(`
       SELECT s.issue, s.work_id, w.condition_version, s.run_id, s.receipt_id AS start_receipt,
         r.receipt_id AS result_receipt, r.outcome, r.log_error,
@@ -53,7 +53,7 @@ export class History {
       WHERE s.repo_id=$1 AND s.operation='start' AND
         ${'issue' in by ? 's.issue=$2' : `EXISTS (SELECT 1 FROM work_receipts a
           WHERE (a.repo_id,a.issue,a.work_id)=(s.repo_id,s.issue,s.work_id)
-            AND a.operation='attach' AND a.pr=$2)`}
+            AND a.operation='attach' AND a.pr=$2 AND (a.owns_work OR a.run_id=s.run_id))`}
       ORDER BY s.issue, s.event_seq`, [repo, 'issue' in by ? by.issue : by.pr])).rows)
   }
 
@@ -116,11 +116,12 @@ export class History {
           const change = await this.apply(db, scope, item.condition_version, action)
           const { rows: [receipt] } = await db.query<Receipt>(`
             INSERT INTO work_receipts (repo_id, issue, receipt_id, command_id, actor, restore_id,
-              input_hash, operation, reason, work_id, run_id, pr, outcome, log_error, event_seq)
-            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,coalesce(max(event_seq),0)+1
+              input_hash, operation, reason, work_id, run_id, pr, outcome, log_error, owns_work, event_seq)
+            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,coalesce(max(event_seq),0)+1
             FROM work_receipts WHERE repo_id=$1 AND issue=$2 RETURNING ${projection}`,
             [repo, issue, id, command, who.actor, who.restore_id, hash, action.op, change.reason,
-              change.work_id, change.run_id, change.pr, change.outcome, change.reason ? null : pending?.logError])
+              change.work_id, change.run_id, change.pr, change.outcome, change.reason ? null : pending?.logError,
+              change.owns_work ?? false])
           if (pending && !change.reason) {
             for (const file of pending.files) {
               await db.query(`
@@ -197,15 +198,18 @@ export class History {
       'SELECT 1 FROM issue_pr WHERE repo_id=$1 AND issue=$2 AND pr=$3', [repo, issue, pr])).rowCount) {
       return { reason: 'wrong_target' }
     }
-    if ((await db.query(`SELECT 1 FROM work_receipts
-        WHERE repo_id=$1 AND issue=$2 AND work_id=$3 AND pr=$4 AND operation='attach'`,
-        [repo, issue, work_id, pr])).rowCount) return { reason: 'already_attached' }
+    // The issue lock serializes attachments even when the PRs differ.
+    const { rows: [attachments] } = await db.query(`
+      SELECT count(*)=0 AS first, bool_or(pr=$4 AND (owns_work OR run_id=$5)) AS duplicate
+      FROM work_receipts WHERE repo_id=$1 AND issue=$2 AND work_id=$3 AND operation='attach'`,
+      [repo, issue, work_id, pr, run_id])
+    if (attachments.duplicate) return { reason: 'already_attached' }
 
     const { rows: [file] } = await db.query(`SELECT storage_key, format, stored_bytes, sha256
       FROM evidence_files WHERE repo_id=$1 AND run_id=$2 AND required AND expires_at>clock_timestamp()`,
       [repo, run_id])
     if (!file || !await intact(this.root, file)) return { reason: 'evidence_unavailable' }
-    return { work_id, run_id, pr }
+    return { work_id, run_id, pr, owns_work: attachments.first }
   }
 }
 

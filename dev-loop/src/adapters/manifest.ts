@@ -9,7 +9,7 @@ export const manifest = [
   {
     "version": 2,
     "name": "002-history.sql",
-    "sha256": "786ca468aced5b9572e763bc3c54c173dd8df651e6951f45a7e38a915b863759",
-    "structure": "ab82d34ad67f45f05207093fced357a286fcbc79a62ccf72938b56d3b523de57"
+    "sha256": "fd6107b19bdd17963473319ac9f0b7c75b89106e9c28c9367c7c04ddb0aa253c",
+    "structure": "7f1b6625aff748057960f1ebf0b8855f7bb838ad1bc40ea6fafb22e8f6fa06c8"
   }
 ]
