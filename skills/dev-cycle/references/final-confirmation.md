@@ -17,8 +17,8 @@ It has these seven headings, in this order. Keep every one, and write 「なし�
 | 3 | 実装内容 | What changed, by area. Use a figure or a table where it is clearer than text |
 | 4 | 結果 | Each acceptance criterion, with what shows that it is met, or that it is not |
 | 5 | 検証 | What was run on this `head_sha`, or on the same content, with the commands and the results. Keep what the reviewers ran apart from what they only read. What the user checked, with the version it was checked on |
-| 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小. What you decided yourself on the way, with the reason, and what the user decided on the way |
-| 7 | 確認点 | What the user should look at: unverified items, the images the pull request changes (below), optional checks that were not made or no longer hold, what the user checked on another version than this `head_sha` (below), rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, posts on the pull request that the user is to be told of (Loop, in the Skill), a consistency check skipped because the size is 小 and why, and what changes for others once it is merged |
+| 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小. A review that went by another version of an Issue and stands all the same, with the reason (The linked Issues, in the Skill). What you decided yourself on the way, with the reason, and what the user decided on the way |
+| 7 | 確認点 | What the user should look at: unverified items, the images the pull request changes (below), optional checks that were not made or no longer hold, what the user checked on another version than this `head_sha` (below), rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, posts on the pull request that the user is to be told of (Loop, in the Skill), for a pull request without a link record, that changes of an Issue are not compared, with each Issue its text names and both its versions (The linked Issues, in the Skill), a consistency check skipped because the size is 小 and why, and what changes for others once it is merged |
 
 What the user checked holds for the version it was checked on. When that is another one than this `head_sha`, or is not known, 確認点 gives for each such check: what was checked, the version, or that it is not known, what changed since, and whether you take it to hold still, with the reason. An optional check that no longer holds, that you cannot tell about, or that still waits for an answer stands there as not checked, and holds nothing back. A required check that no longer holds, or that you cannot tell about, is no item for this list: no material is made until the user has checked again (What an answer covers, in the Skill).
 
@@ -64,7 +64,7 @@ revision_event: <revision_event>
 ### 目的
 
 <Issue と目的。判定に使った条件>
-- 対象 Issue の版: <PR の Issue ごとに 1 行で、番号と scope（target.issue_links のとおり。それが空の PR では、タイトルか本文が実装対象として示す Issue を挙げ、scope は「記録なし」）、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。Issue がなければ「なし」>
+- 対象 Issue の版: <target.issue_links の Issue ごとに 1 行で、番号と scope、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。1 つもなければ「なし」>
 
 ### 実装内容
 
