@@ -160,6 +160,28 @@ test('L: explicit issue links and pre-PR research survive retries and attachment
   assert.equal((await pool.query('SELECT 1 FROM evidence_files')).rowCount, 2)
   assert.deepEqual((await readdir(root)).sort(), [artifact.storage_key, log.storage_key].sort())
 
+  await t.test('expiry during attachment rejects only that command, including retries', async t => {
+    const id = randomUUID()
+    const retry = () => attach(113, result.run_id, id)
+    await seed.query('BEGIN; LOCK TABLE work_receipts IN SHARE MODE')
+    const denied = assert.rejects(retry(), { status: 409, code: 'evidence_unavailable' })
+    try {
+      await t.waitFor(async () => {
+        assert.ok((await seed.query(`SELECT FROM pg_locks WHERE relation='work_receipts'::regclass
+          AND mode='RowExclusiveLock' AND NOT granted`)).rowCount)
+      })
+      await seed.query('UPDATE evidence_files SET expires_at=clock_timestamp() WHERE required')
+    } finally {
+      // Publish the expiry and release the blocked INSERT together.
+      await seed.query('COMMIT')
+      await denied
+    }
+    await seed.query('UPDATE evidence_files SET expires_at=$1 WHERE required', [artifact.expires_at])
+    await assert.rejects(retry(), { code: 'evidence_unavailable' })
+    assert.deepEqual(await history.runs(who, a, { pr: 113 }), [])
+    assert.deepEqual(await history.runs(who, a, { pr: 114 }), expected)
+  })
+
   await t.test('a dependent operation verifies the artifact again, independent of the log', async () => {
     const path = join(root, artifact.storage_key)
     await writeFile(path, Buffer.from('altered'))

@@ -116,14 +116,17 @@ export class History {
           if (prior) return prior
           authorize(who, repo, true)
           const change = await this.apply(db, scope, item.condition_version, action)
-          const { rows: [receipt] } = await db.query<Receipt>(`
+          const insert = async (entry: Change) => (await db.query<Receipt>(`
             INSERT INTO work_receipts (repo_id, issue, receipt_id, command_id, actor, restore_id,
               input_hash, operation, reason, work_id, run_id, pr, outcome, log_error, owns_work, event_seq)
             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,coalesce(max(event_seq),0)+1
             FROM work_receipts WHERE repo_id=$1 AND issue=$2 RETURNING ${projection}`,
-            [repo, issue, id, command, who.actor, who.restore_id, hash, action.op, change.reason,
-              change.work_id, change.run_id, change.pr, change.outcome, change.reason ? null : pending?.logError,
-              change.owns_work ?? false])
+            [repo, issue, id, command, who.actor, who.restore_id, hash, action.op, entry.reason,
+              entry.work_id, entry.run_id, entry.pr, entry.outcome, entry.reason ? null : pending?.logError,
+              entry.owns_work ?? false])).rows[0]
+          const attachment = action.op === 'attach' && !change.reason ? action : undefined
+          if (attachment) await db.query('SAVEPOINT attachment')
+          let receipt = await insert(change)
           if (pending && !change.reason) {
             for (const file of pending.files) {
               await db.query(`
@@ -132,6 +135,11 @@ export class History {
                 [repo, issue, receipt.run_id, id, file.file_id, file.storage_key,
                   file.kind, file.format, file.stored_bytes, file.sha256, file.kind === 'artifact'])
             }
+          }
+          // Check after any INSERT wait. Preserve the refusal, never the tentative link.
+          if (attachment && !await this.liveArtifact(db, repo, attachment.run_id)) {
+            await db.query('ROLLBACK TO SAVEPOINT attachment')
+            receipt = await insert({ reason: 'evidence_unavailable' })
           }
           // The receipt and evidence inserts can block past the session deadline.
           authorize(who, repo, true)
@@ -210,12 +218,18 @@ export class History {
       FROM work_receipts WHERE repo_id=$1 AND issue=$2 AND work_id=$3 AND operation='attach'`,
       [repo, issue, work_id, pr, run_id])
     if (attachments.duplicate) return { reason: 'already_attached' }
-
-    const { rows: [file] } = await db.query(`SELECT storage_key, format, stored_bytes, sha256
-      FROM evidence_files WHERE repo_id=$1 AND run_id=$2 AND required AND expires_at>clock_timestamp()`,
-      [repo, run_id])
-    if (!file || !await intact(this.root, file)) return { reason: 'evidence_unavailable' }
     return { work_id, run_id, pr, owns_work: attachments.first }
+  }
+
+  private async liveArtifact(db: PoolClient, repo: string, run: string) {
+    const { rows: [file] } = await db.query(`SELECT file_id, storage_key, format, stored_bytes, sha256
+      FROM evidence_files WHERE repo_id=$1 AND run_id=$2 AND required AND expires_at>clock_timestamp()`,
+      [repo, run])
+    if (!file || !await intact(this.root, file)) return false
+    // File I/O can also cross the deadline. Use the database clock throughout.
+    return (await db.query(`SELECT 1 FROM evidence_files
+      WHERE repo_id=$1 AND file_id=$2 AND required AND expires_at>clock_timestamp()`,
+      [repo, file.file_id])).rowCount === 1
   }
 }
 
