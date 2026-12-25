@@ -17,12 +17,13 @@ const result = Type.Union([Type.Literal('pass'), Type.Literal('fail')])
 
 const common = { command_id: Id, restore_id: Id, generation, target_epoch: PositiveInt }
 const item = { request_id: Id, item_id: Id, item_epoch: PositiveInt }
+const nonBlank = Type.Intersect([text, Type.String({ pattern: '\\S' })])
+export const TestSpec = Type.Object({ definition: nonBlank, version: nonBlank, conditions: nonBlank })
 export const Sync = strict({ ...common, target_epoch: epoch })
 export const RequestBody = strict({
   ...common, kind: test,
   items: Type.Array(strict({
-    item_id: Id, required: Type.Boolean(), definition: text, version: text,
-    conditions: text, issue: Type.Optional(PositiveInt),
+    item_id: Id, required: Type.Boolean(), ...TestSpec.properties, issue: Type.Optional(PositiveInt),
   }), { minItems: 1, maxItems: 100 }),
 })
 export const Start = strict({ ...common, ...item })

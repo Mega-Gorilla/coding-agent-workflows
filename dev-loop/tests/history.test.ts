@@ -46,6 +46,35 @@ test('L: explicit issue links and pre-PR research survive retries and attachment
   const first = await history.record(who, scope, command, start)
   assert.ok(first.run_id && first.work_id)
   assert.equal(first.event_seq, 1)
+
+  await t.test('session expiry during receipt SQL rolls back writes and denies reads and replays', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+    const session = { ...who }
+    for (const [mode, action] of [
+      ['SHARE', () => history.record(session, scope, randomUUID(), start)],
+      ['ACCESS EXCLUSIVE', () => history.receipt(session, scope, first.receipt_id)],
+      ['ACCESS EXCLUSIVE', () => history.receipt(session, scope, randomUUID())],
+      ['ACCESS EXCLUSIVE', () => history.record(session, scope, command, start)]
+    ] as const) {
+      session.expires = Date.now() + 5000
+      await seed.query(`BEGIN; LOCK TABLE work_receipts IN ${mode} MODE`)
+      const denied = assert.rejects(action(), { code: 'unauthorized' })
+      try {
+        await t.waitFor(async () => {
+          assert.ok((await seed.query(`SELECT FROM pg_locks
+            WHERE relation='work_receipts'::regclass AND NOT granted`)).rowCount)
+        })
+        t.mock.timers.tick(5000)
+      } finally {
+        await seed.query('ROLLBACK')
+        await denied
+      }
+    }
+    assert.equal((await pool.query('SELECT 1 FROM work_items')).rowCount, 1)
+    assert.equal((await pool.query('SELECT 1 FROM work_runs')).rowCount, 1)
+    assert.equal((await pool.query('SELECT 1 FROM work_receipts')).rowCount, 1)
+  })
+
   assert.deepEqual(await history.record(who, scope, command, start), first)
   const result = {
     op: 'result', run_id: first.run_id, outcome: 'found', artifact: Buffer.from('fixture')

@@ -27,11 +27,13 @@ export class History {
 
   private async read<T>(who: Identity, repo: string, query: (db: PoolClient) => Promise<T>) {
     authorize(who, repo, false)
-    return atomic(this.pool, async db => {
+    const result = await atomic(this.pool, async db => {
       await checkRestore(db, who)
       authorize(who, repo, false)
       return query(db)
     })
+    authorize(who, repo, false)
+    return result
   }
 
   links(who: Identity, repo: string, by: Filter, role?: Role) {
@@ -57,13 +59,12 @@ export class History {
       ORDER BY s.issue, s.event_seq`, [repo, 'issue' in by ? by.issue : by.pr])).rows)
   }
 
-  receipt(who: Identity, scope: Issue, id: string) {
-    return this.read(who, scope.repo_id, async db => {
-      const { rows: [row] } = await db.query<Receipt>(`SELECT ${projection} FROM work_receipts
-        WHERE repo_id=$1 AND issue=$2 AND receipt_id=$3`, [scope.repo_id, scope.issue, id])
-      if (!row) throw new Fault(422, 'missing_source')
-      return row
-    })
+  async receipt(who: Identity, scope: Issue, id: string) {
+    const row = await this.read(who, scope.repo_id, async db => (await db.query<Receipt>(
+      `SELECT ${projection} FROM work_receipts WHERE repo_id=$1 AND issue=$2 AND receipt_id=$3`,
+      [scope.repo_id, scope.issue, id])).rows[0])
+    if (!row) throw new Fault(422, 'missing_source')
+    return row
   }
 
   async record(who: Identity, scope: Issue, command: string, action: Action): Promise<Receipt> {
@@ -77,6 +78,7 @@ export class History {
         SELECT ${projection}, actor=$4 AND restore_id=$5 AND input_hash=$6 AS matches
         FROM work_receipts WHERE repo_id=$1 AND issue=$2 AND command_id=$3`,
         [repo, issue, command, who.actor, who.restore_id, hash])
+      authorize(who, repo, false)
       if (!prior) return
       const { matches, ...receipt } = prior
       if (!matches) throw new Fault(409, 'command_conflict')
@@ -97,8 +99,8 @@ export class History {
     }
     const id = randomUUID()
     let keep = false
+    let saved: Receipt | undefined
     try {
-      let saved: Receipt | undefined
       try {
         saved = await atomic(this.pool, async db => {
           const pr = 'pr' in action ? action.pr : null
@@ -131,6 +133,8 @@ export class History {
                   file.kind, file.format, file.stored_bytes, file.sha256, file.kind === 'artifact'])
             }
           }
+          // The receipt and evidence inserts can block past the session deadline.
+          authorize(who, repo, true)
           return receipt
         })
       } catch (error) {
@@ -142,10 +146,12 @@ export class History {
         if (!saved) throw new Fault(503, 'commit_unknown')
       }
       keep = saved.receipt_id === id && !saved.reason
-      return accepted(saved)
     } finally {
       if (!keep) await pending?.discard()
     }
+    // Expiry after COMMIT must not discard evidence for a committed receipt.
+    authorize(who, repo, false)
+    return accepted(saved)
   }
 
   private async apply(db: PoolClient, scope: Issue, version: string, action: Action): Promise<Change> {

@@ -88,6 +88,8 @@ test('C: invalid types, unknown keys, ambiguous selectors and missing tokens nev
   for (const payload of [
     ...['1', false, undefined, -1, 0, 1.5, Number.MAX_SAFE_INTEGER + 1].map(generation => ({ ...request, generation })),
     { ...request, role: 'owner' }, { ...request, items: [{ ...one, actor: 'owner' }] },
+    ...['definition', 'version', 'conditions'].flatMap(key => [' ', '\u3000'].map(blank =>
+      ({ ...request, items: [{ ...one, [key]: blank }] }))),
     { ...request, items: [{ ...one, required: 'true' }] }, { ...request, command_id: '../other' },
     { ...request, target_epoch: 2147483648 }, { ...request, items: [{ ...one, issue: 2147483648 }] },
   ]) {

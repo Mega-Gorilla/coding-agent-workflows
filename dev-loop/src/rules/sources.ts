@@ -1,5 +1,5 @@
 import { Value } from 'typebox/value'
-import { TargetSnapshot, type Answer, type Input } from '../contracts/index.js'
+import { TargetSnapshot, TestSpec, type Answer, type Input } from '../contracts/index.js'
 import { Fault } from '../operations/common.js'
 import type { Identity } from './access.js'
 
@@ -74,7 +74,7 @@ export type Source = Item & {
 // request, but only a matching item at the same revision and procedure.
 export function usable(source: Source | undefined, item: Item, epoch: number, sha: string) {
   return source?.result === 'pass' && source.target_epoch === epoch && source.sha === sha &&
-    source.item_id === item.item_id && source.item_epoch === item.item_epoch &&
+    source.item_id === item.item_id && source.item_epoch === item.item_epoch && Value.Check(TestSpec, item) &&
     source.definition === item.definition && source.version === item.version &&
     source.conditions === item.conditions && source.issue === item.issue &&
     source.condition_version === item.condition_version
