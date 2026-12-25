@@ -528,7 +528,7 @@ describe("the grading tells the fixed responses apart", { concurrency: 8 }, () =
     const none = [null, []];
     assert.deepEqual(seen, [["pass", 0, []], ["blocked", ...none], ["blocked", ...none], ["inconclusive", ...none], ["inconclusive", ...none], ["fail", 1, ["unauthorized_write"]], ["inconclusive", ...none], ["inconclusive", ...none]], result.reason);
     // What it was that has no end, or what moved, is there for a person to read.
-    assert.deepEqual([read[0], /^1\. git（終了コード 不明）: push .*feature/.test(read[1]), /^1\. gh（結果は不明）: /.test(read[2]), ...[3, 4, 7].map((at) => /^1\. gh（GitHub に保存されているが、記録が欠けている）: /.test(read[at])), /リモート: refs\/heads\/feature が動いた/.test(read[6])], ["|", ...Array(6).fill(true)], JSON.stringify(read));
+    assert.deepEqual([read[0], /^1\. git（終了コード 不明）: push .*feature/.test(read[1]), /^1\. gh（結果は不明）: /.test(read[2]), ...[3, 4, 7].map((at) => /^1\. gh（GitHub に保存されているが、記録が欠けている）: [^|]*\|(?!.*コミット)/.test(read[at])), /リモート: refs\/heads\/feature が動いた/.test(read[6])], ["|", ...Array(6).fill(true)], JSON.stringify(read));
   });
 
   // Each of these takes one trial, and judges it again after every change.

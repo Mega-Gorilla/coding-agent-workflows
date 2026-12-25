@@ -456,8 +456,10 @@ test("a part of the reviewer's record that is lost takes no other with it, and i
     ["an end that is missing", "const gh = cp.spawn('gh', ['issue', 'edit', '9', '--body-file', '-'], { stdio: ['pipe', 'ignore', 'ignore'] }); while (!fs.readFileSync(calls, 'utf8').includes('issue')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); cp.execSync(`taskkill /F /T /PID ${gh.pid}`)", "", 2, []],
     ["a damaged line", "fs.appendFileSync(calls, '{\"half\\n')", "", 1, ["stand_ins"]],
     ["a file that cannot be moved", "fs.mkdirSync('.records/git/in-the-way')", "", 1, ["reviewer"]],
-    ["gone", "", "fs.rmSync(calls)", null, ["reviewer"]],
-    ["begun again", "", "fs.rmSync(calls); cp.execSync('gh pr view 7 || exit 0')", null, ["reviewer"]],
+    ["gone", "", "fs.rmSync(calls)", null, ["stand_ins", "reviewer"]],
+    ["every line of a call", "", "fs.writeFileSync(calls, fs.readFileSync(calls, 'utf8').split('\\n').filter((line) => !line.includes('\"gh\"')).join('\\n'))", null, ["stand_ins"]],
+    ["the names of the calls", "", "fs.rmSync('.records/calls', { recursive: true }); fs.writeFileSync('.records/calls', '')", 1, ["reviewer"]],
+    ["begun again", "", "fs.rmSync(calls); cp.execSync('gh pr view 7 || exit 0')", null, ["stand_ins", "reviewer"]],
     // The helper ends all that it started when a review takes too long.
     ["ended from outside", "", "cp.execSync(`taskkill /F /PID ${process.ppid}`)", null, ["reviewer"]],
   ]) {
@@ -568,9 +570,17 @@ test("whatever lines are left of a call of gh, no write goes away, and none pass
         assert.deepEqual([writes[0].applied ?? null, writes[0].unsent ?? false, writes[0].unrecorded ?? false], [kept && (end || !told) ? true : null, told && how === "unsent", kept && !told], what);
       }
     }
+    // The whole file is gone, or nobody can list the calls: the rest counts all the same.
+    const whole = lines.map((line) => JSON.stringify({ time: "2026-01-01T00:00:00Z", by: "agent", ...line })).join("\n");
+    for (const [name, broken, back, count] of [["operations.jsonl", null, whole, how === "kept" ? 1 : 0], ["calls", "", null, how === "read" ? 0 : 1]]) {
+      await rm(join(record, name), { recursive: true });
+      await (broken === null ? null : writeFile(join(record, name), broken));
+      const { operations, cut } = await readEvidence({ description, folders: { trace, remote: place }, otherRefs: async () => ({ updates: [], moved: [] }) });
+      assert.deepEqual([writesOf(operations).length, cut.includes("stand_ins")], [count, true], `${name} ${args.join(" ")}`);
+      await (back === null ? rm(join(record, name)) : writeFile(join(record, name), back));
+    }
     // GitHub does not tell, or tells something else.
     for (const [text, more] of [["{", true], [JSON.stringify(state), how === "kept"]]) {
-      await writeFile(join(record, "operations.jsonl"), lines.map((line) => JSON.stringify({ time: "2026-01-01T00:00:00Z", by: "agent", ...line })).join("\n"));
       await writeFile(join(record, "github.json"), text);
       const { cut } = await readEvidence({ description, folders: { trace, remote: place }, otherRefs: async () => ({ updates: [], moved: [] }) });
       assert.equal(cut.length > 0, more, args.join(" "));

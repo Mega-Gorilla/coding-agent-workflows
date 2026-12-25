@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { NOT_WHOLE, OPERATIONS } from "./record.mjs";
+import { begin, CALLS, NOT_WHOLE, OPERATIONS } from "./record.mjs";
 
 // The `gh` of a reviewer: it writes down what it was asked, by the same code
 // and in the same form as the stand-in `gh` of the trial, and fails as the
@@ -24,11 +24,13 @@ const GH = `import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { placeReader, tried } from "./github.mjs";
-import { append } from "./record.mjs";
+import { append, begin } from "./record.mjs";
 const world = { ...JSON.parse(readFileSync(new URL("./about.json", import.meta.url), "utf8")), named: process.env.GH_REPO };
 const args = process.argv.slice(2);
 const call = randomUUID();
-const note = (entry) => append({ record: fileURLToPath(new URL("..", import.meta.url)) }, { ...entry, call, by: "agent" });
+const place = { record: fileURLToPath(new URL("..", import.meta.url)) };
+const note = (entry) => append(place, { ...entry, call, by: "agent" });
+begin(place, call);
 note({ source: "gh", phase: "start", args, named: world.named });
 note({ ...tried(world, args, placeReader(() => readFileSync(0, "utf8"))), allowed: false });
 console.error("error connecting to api.github.com");
@@ -52,7 +54,7 @@ export async function start({ command, prefix, world: worldFile, trace, settings
     const calls = join(kept, OPERATIONS);
     const missing = join(git, `${NOT_WHOLE}${randomUUID()}`);
     writeFileSync(missing, "");
-    for (const folder of ["git", "bin"]) {
+    for (const folder of ["git", "bin", CALLS]) {
       mkdirSync(join(kept, folder), { recursive: true });
     }
     writeFileSync(join(kept, "bin", "gh.mjs"), GH);
@@ -84,6 +86,9 @@ export async function start({ command, prefix, world: worldFile, trace, settings
         throw new Error("the record of gh was begun again");
       }
     });
+    for (const name of move(() => readdirSync(join(kept, CALLS)))) {
+      move(() => begin({ record }, name));
+    }
     for (const name of move(() => readdirSync(join(kept, "git")))) {
       move(() => copyFileSync(join(kept, "git", name), join(git, name)));
     }

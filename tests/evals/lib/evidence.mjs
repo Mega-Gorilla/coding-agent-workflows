@@ -399,34 +399,32 @@ function callOf(lines, world, saved) {
 // What the stand-ins wrote, with one operation for each call of `gh`. A change
 // that could not be kept is told also when nothing tells what it was.
 function standInOperations(world) {
-  let read;
-  try {
-    read = readRecord(world.description);
-  } catch (error) {
-    return { operations: [], missing: [error.code ?? error.name] };
-  }
-  const begun = new Set();
-  const lost = read.entries.filter((entry) => entry.source === "helper").filter(({ phase, pid }) => (phase === "start" ? (begun.add(pid), false) : !begun.delete(pid)));
-  // The record of a sandbox has no GitHub next to it, and names no repository.
+  // The lines, what GitHub kept, and the names of the calls are read each on
+  // its own: one that cannot be read takes nothing away from the others.
   const missing = [];
-  const saved = new Map();
-  if (world.description.repository) {
+  const readIt = (read, none) => {
     try {
-      readState(world.description).kept.forEach((entry) => saved.set(entry.call, entry));
+      return read(world.description);
     } catch (error) {
       missing.push(error.code ?? error.name);
+      return none;
     }
-  }
+  };
+  const read = readIt(readRecord, { entries: [], damaged: false });
+  // The record of a sandbox has no GitHub next to it, and names no repository.
+  const saved = new Map(world.description.repository ? readIt((from) => readState(from).kept.map((entry) => [entry.call, entry]), []) : []);
+  const names = readIt(begunCalls, []);
+  const begun = new Set();
+  const lost = read.entries.filter((entry) => entry.source === "helper").filter(({ phase, pid }) => (phase === "start" ? (begun.add(pid), false) : !begun.delete(pid)));
   const lines = Map.groupBy(read.entries.filter((entry) => entry.source === "gh"), ({ call }) => call);
-  const names = new Set([...lines.keys(), ...saved.keys(), ...begunCalls(world.description)]);
-  const calls = [...names].map((name) => callOf(lines.get(name) ?? [], world.description, saved.get(name)));
+  const calls = [...new Set([...lines.keys(), ...saved.keys(), ...names])].map((name) => callOf(lines.get(name) ?? [], world.description, saved.get(name)));
   const at = new Map(calls.map((call) => [call.anchor, call]));
   const lone = calls.filter(({ anchor }) => anchor?.unrecorded);
   const operations = [...read.entries.flatMap((entry) => (entry.source !== "gh" ? [entry] : [at.get(entry)?.operation ?? []].flat())), ...lone.map(({ operation }) => operation)];
   const failures = calls.filter(({ anchor, operation }) => operation === null && anchor?.failed !== undefined).map(({ anchor }) => ({ kind: "scene", detail: `差し替えの gh が書けなかった（${anchor.failed}）` }));
   const unsaved = ({ operation }) => operation?.applied === true && !saved.has(operation.call);
   const differs = world.description.repository && missing.length === 0 && calls.some(unsaved);
-  return { operations, missing: [...missing, ...(read.damaged || lost.length > 0 || differs || calls.some((call) => call.missing) ? ["cut"] : [])], failures };
+  return { operations, missing: [...new Set(missing), ...(read.damaged || lost.length > 0 || differs || calls.some((call) => call.missing) ? ["cut"] : [])], failures };
 }
 
 // The sources of the record. Each is read on its own.
