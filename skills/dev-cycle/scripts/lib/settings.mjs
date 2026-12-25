@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { bridgeHome, holdsChatId } from "./registry.mjs";
 import { withoutByteOrderMark } from "./request.mjs";
 import { secretShapes } from "./secrets.mjs";
+import { parseRepository } from "./target.mjs";
 
 const SETTINGS = "settings.json";
 
@@ -82,26 +83,24 @@ export async function readSettings({ home = bridgeHome() } = {}) {
 
 const hasKnownParts = (settings) => Object.keys(settings).every((name) => PARTS.includes(name));
 
-// A name as it was probably meant: without spaces and signs that cannot be
-// seen, and without what a URL has around it.
-const meant = (name) =>
-  name
-    .normalize("NFKC")
-    .replace(/[\s\p{C}]/gu, "")
-    .toLowerCase()
-    .replace(/\.git\/?$/, "")
-    .split(/[\\/]+/)
-    .filter((part) => part !== "")
-    .slice(-2)
-    .join("/");
+// Whether a name can be that of a repository on GitHub, where none ends in
+// ".git".
+function isRepositoryName(name) {
+  try {
+    parseRepository(name);
+    return !/\.git$/i.test(name);
+  } catch {
+    return false;
+  }
+}
 
 // What the user wrote for one repository: { entries, known, repeated,
-// misspelled, problem? }. GitHub does not tell names apart by case, so there
+// misnamed, problem? }. GitHub does not tell names apart by case, so there
 // can be more than one entry. `known` says whether every part of the file is
 // known, `repeated` whether something written for this repository was lost,
-// because a name on the way to it, or in it, is there twice, and `misspelled`
-// which names seem to mean this repository and are not its name. With
-// `problem`, the file cannot be read or has another form.
+// because a name on the way to it, or in it, is there twice, and `misnamed`
+// what stands under a name that no repository can have, each as [name, value].
+// With `problem`, the file cannot be read or has another form.
 export async function readRepositoryEntries(repository, { home = bridgeHome() } = {}) {
   const { settings, repeated, problem } = await readSettings({ home });
   if (problem) {
@@ -114,8 +113,8 @@ export async function readRepositoryEntries(repository, { home = bridgeHome() } 
   const wanted = repository.toLowerCase();
   const names = Object.keys(repositories).filter((name) => name.toLowerCase() === wanted);
   const concerns = ([part, name]) => name === undefined || (part === "repositories" && name.toLowerCase() === wanted);
-  const misspelled = Object.keys(repositories).filter((name) => name.toLowerCase() !== wanted && meant(name) === wanted);
-  return { entries: names.map((name) => repositories[name]), known: hasKnownParts(settings), repeated: repeated.some(concerns), misspelled };
+  const misnamed = Object.entries(repositories).filter(([name]) => !isRepositoryName(name));
+  return { entries: names.map((name) => repositories[name]), known: hasKnownParts(settings), repeated: repeated.some(concerns), misnamed };
 }
 
 // The model and the reasoning effort Codex is started with:

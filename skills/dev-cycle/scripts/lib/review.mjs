@@ -15,7 +15,7 @@ import { beginDelivery } from "./delivery.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedTests, statedValue, statesPython } from "./markers.mjs";
+import { CHECKED_HEADING, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, PYTHON_VERSION, READ_RANGE, shownLines, statedTests, statedValue } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, readProjectChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
@@ -92,8 +92,8 @@ function locationNote({ kind, prepared, headSha, scope = null, runtime = null })
   if (runtime !== null) {
     lines.push(
       `- Python のテストには、次の場所の Python ${runtime.version} だけを使ってください（例: & '${runtime.executable.replaceAll("'", "''")}' -m unittest）。この権限で起動することは、ヘルパーが確かめました。\`py\`、\`python\`、\`pytest\` などの名前では、別の版が起動することがあります。読めるのは、起動に要る部分と、その中に入っているライブラリだけです。`,
-      `- 答えには、この Python の場所を書かないでください。版（Python ${runtime.version}）だけを書き、コマンドの中の場所は \`python\` に置き換えます。場所を含む答えは、投稿されません。`,
-      `- 「検証」に、この版を「Python ${runtime.version}」の形で必ず書いてください（例: Python ${runtime.version} を使用）。Python のテストを動かさなかった場合も書きます。この形の版がない答えは、投稿されません。`,
+      `- 答えには、この Python の場所も、利用者のフォルダーの場所も書かないでください。コマンドの中の場所は \`python\` に置き換えます。場所を含む答えは、投稿されません。`,
+      `- 「検証」の、テストの件数の行の次に、\`- ${PYTHON_VERSION}: ${runtime.version}\` の行を、このまま 1 回だけ書いてください。Python のテストを動かさなかった場合も書きます。この行がない答えは、投稿されません。`,
     );
   }
   const range = (parts) => (parts.length === 1 ? `${parts[0].path}（1 個）` : `${parts[0].path} から ${parts.at(-1).file} まで（${parts.length} 個）`);
@@ -378,9 +378,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     let runtime = null;
     if (kind === "code") {
       const chosen = await readRuntimeChoice(name, { home });
-      const found = chosen.choice === null ? chosen : await findRuntime(chosen.choice, { repository: name, home, source: launch.source, run: launch.run });
+      const found = chosen.choice === null ? chosen : await findRuntime(chosen.choice, { home, source: launch.source });
       if (found.problem) {
-        return answer(found.problem === "cancelled" ? "cancelled" : "failed", { reason: found.problem, detail: found.detail, web_search: search });
+        return answer("failed", { reason: found.problem, detail: found.detail, web_search: search });
       }
       runtime = found.runtime ?? null;
     }
@@ -500,7 +500,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
         if (statedTests(value.last_message) === null) {
           return { stop: ["invalid_output", { reason: "tests_not_stated" }], diff };
         }
-        if (runtime !== null && !statesPython(value.last_message, version)) {
+        if (runtime !== null && statedValue(value.last_message, PYTHON_VERSION, CHECKED_HEADING) !== version) {
           return { stop: ["invalid_output", { reason: "runtime_version_not_stated" }], diff };
         }
       }

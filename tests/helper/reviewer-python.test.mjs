@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
-import { statedTests, statesPython } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
+import { CHECKED_HEADING, PYTHON_VERSION, statedTests, statedValue } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { checkRuntime, findRuntime, namesRuntime, probeRuntime, readRuntimeChoice } from "../../skills/dev-cycle/scripts/lib/runtime.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { lab, REPOSITORY } from "./review-lab.mjs";
@@ -80,11 +80,10 @@ test("only the folder of a Python that may be shown is accepted, and only what i
     const user = join(directory, "user");
     const home = join(user, ".coding-agent-bridge");
     const cwd = join(directory, "own");
-    const git = (...args) => runProcess("git", args, { env: process.env });
     await Promise.all([home, cwd, join(user, ".ssh"), join(directory, "empty"), join(directory, "venv", "Scripts")].map((path) => mkdir(path, { recursive: true })));
     const python = await pythonAt(join(user, "apps", "py 3"));
     const source = { ...process.env, USERPROFILE: user, APPDATA: join(user, "roaming"), LOCALAPPDATA: join(user, "local"), CODEX_HOME: join(user, "codex") };
-    await Promise.all([pythonAt(join(home, "py")), pythonAt(join(user, ".ssh", "py")), pythonAt(join(user, "codex", "py")), pythonAt(join(cwd, "py")), ...["clone", "short", "pushes", "other"].map((name) => pythonAt(join(directory, name, "py")))]);
+    await Promise.all([pythonAt(join(home, "py")), pythonAt(join(user, ".ssh", "py")), pythonAt(join(user, "codex", "py")), pythonAt(join(cwd, "py")), pythonAt(join(directory, "linked", "apps", "py"))]);
     const copy = async (name) => {
       await cp(python, join(directory, name), { recursive: true });
       return join(directory, name);
@@ -99,29 +98,15 @@ test("only the folder of a Python that may be shown is accepted, and only what i
     await symlink(join(python, "Lib"), join(linkedPart, "Lib"), "junction");
     await symlink(python, join(directory, "link"), "junction");
     await symlink(join(user, ".ssh", "py"), join(directory, "link-to-keys"), "junction");
-    // Working trees inside the folder, where the reviewer would see them and
-    // where not. A link in it leads the reviewer nowhere.
-    const [shownTree, ourTree, otherTree] = await Promise.all(["shown-tree", "our-tree", "other-tree"].map(copy));
-    const trees = [join(shownTree, "Lib", "site-packages", "work"), join(ourTree, "Scripts", "work"), join(otherTree, "Scripts", "work")];
-    for (const [at, tree] of trees.entries()) {
-      await git("init", "-q", tree);
-      await git("-C", tree, "remote", "add", "origin", `https://github.com/${at === 1 ? REPOSITORY : "example/another"}`);
-    }
-    await symlink(trees[1], join(otherTree, "Lib", "work"), "junction");
-    await git("init", "-q", cwd);
-    for (const [name, url, ...config] of [
-      ["clone", `git@github.com:${REPOSITORY.toUpperCase()}.git`],
-      ["short", "it:project", "url.https://github.com/example/.insteadOf", "it:"],
-      ["pushes", "https://github.com/example/another", `url.git@github.com:${REPOSITORY}.pushInsteadOf`, "https://github.com/example/another"],
-      ["other", "https://github.com/example/another"],
-    ]) {
-      await git("init", "-q", join(directory, name));
-      await git("-C", join(directory, name), "remote", "add", "origin", url);
-      if (config.length > 0) {
-        await git("-C", join(directory, name), "config", ...config);
-      }
-    }
-    const find = (path) => findRuntime({ type: "python", path }, { repository: REPOSITORY, home, source, cwd });
+    // Git working trees around the folder and in it: ".git" is a folder, or a
+    // file in a linked tree. Nothing says whose they are. A link in the folder
+    // leads the reviewer nowhere.
+    const [shownTree, hiddenTree, linkToTree] = await Promise.all(["shown-tree", "hidden-tree", "link-to-tree"].map(copy));
+    await Promise.all([join(cwd, ".git"), join(shownTree, "Lib", "site-packages", "work", ".git")].map((path) => mkdir(path, { recursive: true })));
+    await mkdir(join(hiddenTree, "Scripts", "work"));
+    await Promise.all([join(directory, "linked", ".git"), join(hiddenTree, "Scripts", "work", ".git")].map((path) => writeFile(path, "gitdir: synthetic")));
+    await symlink(cwd, join(linkToTree, "Lib", "work"), "junction");
+    const find = (path) => findRuntime({ type: "python", path }, { home, source });
 
     for (const [path, why] of [
       ["apps\\py 3", /not an absolute path/],
@@ -143,12 +128,10 @@ test("only the folder of a Python that may be shown is accepted, and only what i
       [falseLibrary, /name of a DLL and is not a file/],
       [withIni, /pip\.ini/],
       [linkedPart, /link to another place/],
-      [join(cwd, "py"), /working tree/],
-      [join(directory, "clone", "py"), /working tree/],
-      [join(directory, "short", "py"), /working tree/],
-      [join(directory, "pushes", "py"), /working tree/],
-      [ourTree, /overlaps a working tree of the repository/],
-      [shownTree, /would be shown holds a Git working tree/],
+      [join(cwd, "py"), /Git working tree/],
+      [join(directory, "linked", "apps", "py"), /Git working tree/],
+      [shownTree, /Git working tree/],
+      [hiddenTree, /Git working tree/],
     ]) {
       const found = await find(path);
       assert.equal(found.problem, "runtime_refused", path);
@@ -165,14 +148,17 @@ test("only the folder of a Python that may be shown is accepted, and only what i
       // A folder is tried as a folder, and a file as a file.
       assert.deepEqual(names(runtime.rest.filter((place) => place.kind === "folder").map((place) => place.path)), ["Scripts", "etc"]);
     }
-    // The working tree of another repository is no reason to refuse, as long
-    // as the reviewer would see nothing of it.
-    for (const path of [join(directory, "other", "py"), otherTree]) {
-      assert.ok((await find(path)).runtime, path);
+    // An answer may not name the folder of the user either, when the Python
+    // lies there: what stands between the two can be left out.
+    const [ours, elsewhere] = await Promise.all([python, linkToTree].map(async (path) => (await find(path)).runtime));
+    for (const [text, runtime, named] of [
+      [`${user}\\…\\python.exe`, ours, true],
+      [`${user}2\\python.exe`, ours, false],
+      [`${user}\\…\\python.exe`, elsewhere, false],
+      [linkToTree, elsewhere, true],
+    ]) {
+      assert.equal(namesRuntime(text, runtime), named, text);
     }
-    // Git that cannot tell is.
-    const unsure = await findRuntime({ type: "python", path: python }, { repository: REPOSITORY, home, source, cwd, run: async () => ({ code: 128, stdout: "", stderr: "fatal: synthetic" }) });
-    assert.match(unsure.detail, /could not tell/);
   });
 });
 
@@ -189,6 +175,11 @@ test("a setting that is not understood stops, and no setting changes nothing", a
     assert.deepEqual(await readRuntimeChoice(REPOSITORY, { home }), { choice: right });
     assert.deepEqual(await readSearchChoice(REPOSITORY, { home }), { choice: "enabled" });
 
+    // A name that no repository can have is no matter of the runtime as long
+    // as it only sets something else.
+    await keep(home, { repositories: { [REPOSITORY]: { review_runtime: right }, "example/other ": { review_web_search: "enabled" } } });
+    assert.deepEqual(await readRuntimeChoice(REPOSITORY, { home }), { choice: right });
+
     // Of a name that is there twice, `JSON.parse` keeps the last value alone.
     const [one, none] = [JSON.stringify({ review_runtime: right }), "{}"];
     for (const settings of [
@@ -200,7 +191,7 @@ test("a setting that is not understood stops, and no setting changes nothing", a
       { repository: {} },
       { repositories: { [REPOSITORY]: { review_runtimes: right } } },
       { repositories: { [REPOSITORY]: "python" } },
-      ...[`${REPOSITORY} `, REPOSITORY.replace("/", " / "), REPOSITORY.replace("/", "\\"), `https://github.com/${REPOSITORY}.git`].map((name) => ({ repositories: { [name]: { review_runtime: right } } })),
+      ...[`${REPOSITORY} `, REPOSITORY.replace("/", " / "), REPOSITORY.replace("/", "\\"), `https://github.com/${REPOSITORY}.git`, `git@github.com:${REPOSITORY}.git`, `${REPOSITORY}.git`, "project", "example/other "].map((name) => ({ repositories: { [name]: { review_runtime: right } } })),
       { repositories: { [REPOSITORY]: { review_runtime: right }, "Example/Project": { review_runtime: { ...right, path: "C:\\other" } } } },
       settingsWith("C:\\py"),
       settingsWith({ path: "C:\\py" }),
@@ -240,8 +231,8 @@ test("a code review gets the Python under the permissions it was tried with; the
     await keep(context.home, settingsWith({ type: "python", path: python }));
     context.world.head = await context.origin.commit("feature", "app.js", "export const one = 3;\n");
 
-    // An answer that says where Python is, in any way of writing, never
-    // reaches GitHub.
+    // An answer that says where Python is never reaches GitHub, however it
+    // writes the signs and the letters outside ASCII.
     const workflow_id = "22222222-2222-4222-8222-222222222222";
     const slashes = python.replaceAll("\\", "/");
     const inBash = `/${slashes[0].toLowerCase()}${slashes.slice(2)}`;
@@ -249,24 +240,37 @@ test("a code review gets the Python under the permissions it was tried with; the
     const url = pathToFileURL(python).href;
     const byNumber = JSON.stringify(python).slice(1, -1).replace(/[^ -~]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, "0")}`);
     assert.ok(url.includes("%20") && byNumber.includes("\\u5c71"));
-    for (const place of [url, encodeURIComponent(url), byNumber, slashes.replace("'", "&#39;"), python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash, quoted(python, "''"), quoted(inBash, "'\\''"), inBash.replace(/['\s]/g, "\\$&"), python.replace(" ", "` ")]) {
-      for (const text of [`\`& '${place}\\python.exe'\``, `${place}で実行しました。`, `場所は「${place}」です。`]) {
-        assert.ok(namesRuntime(text, { folder: python, written: python }), text);
+    const inBytes = python.replace(/[^ -~]/g, (sign) => [...Buffer.from(sign)].map((byte) => `\\x${byte.toString(16)}`).join(""));
+    for (const place of [url, encodeURIComponent(url), byNumber, inBytes, inBytes.replaceAll("\\x", "="), python.replaceAll("山田", "??"), python.normalize("NFD"), slashes.replace("'", "&#39;"), python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash, quoted(python, "''"), quoted(inBash, "'\\''"), inBash.replace(/['\s]/g, "\\$&"), python.replace(" ", "` ")]) {
+      for (const text of [`\`& '${place}\\python.exe'\``, `${place}で実行しました。`, `場所は「${place}」です。`, `__${place}__`, `_${place}_ です。`]) {
+        assert.ok(namesRuntime(text, { unsaid: [python] }), text);
       }
     }
-    for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`, `${url}12/python.exe`, "100% &#x110000; \\u5c71"]) {
-      assert.ok(!namesRuntime(text, { folder: python, written: python }), text);
+    for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`, `${url}12/python.exe`, `__${python}_old__`, `${python}-12`, "100% &#x110000; \\u5c71"]) {
+      assert.ok(!namesRuntime(text, { unsaid: [python] }), text);
+    }
+    // Letters outside ASCII within a name, and at the end of the path.
+    for (const [place, texts, others] of [
+      ["C:\\Users\\Andr\u00e9\\py", ["'C:\\\\Users\\\\Andr\\xe9\\\\py\\\\python.exe'", "C:/Users/Andr%C3%A9/py", "C:\\Users\\Andr&eacute;\\py", "C:\\Users\\Andr\\303\\251\\py", "C:\\Users\\Andre\u0301\\py"], ["C:\\Users\\Andr\u00e9\\python", "C:\\Users\\Andrew\\src"]],
+      ["C:\\Users\\山田", ["C:\\Users\\山田\\…\\python.exe", "'C:\\\\Users\\\\\\u5c71\\u7530\\\\x'", "file:///C:/Users/%E5%B1%B1%E7%94%B0/x"], ["C:\\Users\\someone\\x", "C:\\Users\\…\\x", "C:\\Users の下"]],
+      ["D:\\Python313", ["D:\\Python313", "/d/Python313/python.exe"], ["選択肢 D: Python313 です。", "D:\\Python3131\\python.exe", "D:\\tools\\Python313"]],
+    ]) {
+      for (const text of [...texts, ...others]) {
+        assert.equal(namesRuntime(text, { unsaid: [place] }), texts.includes(text), text);
+      }
     }
     await context.answers("approved", { workflow_id });
     const { answer: silent } = await context.state();
-    const answer = silent.replace("読みました。", "Python 3.13.5 を使用しました。");
+    const version = "- Python の版: 3.13.5";
+    const answer = silent.replace("読みました。", `${version}\n読みました。`);
     for (const said of [`[os.py](${url}/Lib/os.py) を読みました。`, `\`${inBash}/python.exe -m unittest\` で確かめました。`, `& '${quoted(python, "''")}\\python.exe' -m unittest`, `${python}で実行しました。`]) {
       await context.setState({ answer: answer.replace("本文です。", said) });
       const unsafe = await context.run(await context.request(), "code", { run });
       assert.deepEqual([unsafe.result, unsafe.shapes, context.gh.posted.length], ["unsafe_output", ["runtime_path"], 1], said);
     }
-    // Nor does one that leaves out the version the helper tried.
-    for (const said of [silent, silent.replace("本文です。", "Python 3.13.5 です。"), answer.replace("3.13.5", "3.13.55")]) {
+    // Nor does one that leaves out the version the helper tried, or says it
+    // anywhere but in the one line for it.
+    for (const said of [silent, silent.replace("本文です。", version), `${answer}\n${version}\n`, answer.replace("3.13.5", "3.13.55"), silent.replace("読みました。", "- Python 3.12.10、example-python==3.13.5\n- requires-python: 3.13.5")]) {
       await context.setState({ answer: said });
       const without = await context.run(await context.request(), "code", { run });
       assert.deepEqual([without.result, without.reason, context.gh.posted.length], ["invalid_output", "runtime_version_not_stated", 1], said);
@@ -292,7 +296,7 @@ test("a code review gets the Python under the permissions it was tried with; the
     assert.equal(readable.length, SHOWN.length + 2);
     // The reviewer is told the place that was tried, for PowerShell.
     assert.ok(review.input.includes(`& '${probe.executable.replaceAll("'", "''")}' -m unittest`));
-    assert.match(review.input, /Python 3\.13\.5/);
+    assert.ok(review.input.includes(`\`${version}\``));
 
     // Neither the permissions nor the note of the consistency check change.
     await context.answers("approved", { workflow_id }, "consistency-review");
@@ -314,7 +318,7 @@ test("the model is not started when the Python or a limit cannot be confirmed", 
     const codex = join(directory, "codex.mjs");
     await writeFile(codex, "");
     const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex };
-    const { runtime } = await findRuntime({ type: "python", path: python }, { repository: REPOSITORY, home: join(directory, "home"), source, cwd: directory });
+    const { runtime } = await findRuntime({ type: "python", path: python }, { home: join(directory, "home"), source });
     // A place to connect to that answers this process as told, and counts.
     const listener = (reachable = [true, true], arrived = 0) => async () => ({ port: 9, reachable: async () => reachable.shift(), arrived: () => arrived, close() {} });
     const refusedToListen = async () => {
@@ -389,7 +393,7 @@ test("check --repo tries the Python as a review does", async () => {
     const codex = join(directory, "codex.mjs");
     await writeFile(codex, "");
     const checked = { result: "ok", items: [{ name: "synthetic", ok: true }] };
-    const check = (answer, before = checked) => checkRuntime(before, REPOSITORY, { home, tmpRoot, cwd: directory, source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex }, run: withProbe(answer).run });
+    const check = (answer, before = checked) => checkRuntime(before, REPOSITORY, { home, tmpRoot, source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex }, run: withProbe(answer).run });
 
     assert.deepEqual(await check(), { ...checked, runtime: null });
     await keep(home, settingsWith({ type: "python", path: python }));
@@ -426,16 +430,15 @@ test("a code review is posted only when it says how many tests it ran, or why no
   for (const text of [under("実行しました。", three), under("```text", three, "```"), `### 確認した範囲\n\n${three}\n\n${under("なし")}`]) {
     assert.equal(statedTests(text), null, text);
   }
-  // The version has to be that of Python, not one that stands further on.
-  for (const [line, stated] of [
-    ["- `python -m unittest`（Python 3.13.5）: 終了コード 0", true],
-    ["- Python の版は 3.13.5 です。", true],
-    ["| Python | `3.13.5` |", true],
-    ["- `python -m pytest`（Python 3.12.10、依存パッケージ 3.13.5）", false],
-    ["- `python -m pytest`（pytest 3.13.5）", false],
-    ["- Python 3.13.5.1 を使用", false],
+  // The version of Python has a line of its own, there and nowhere else.
+  const version = "- Python の版: 3.13.5";
+  for (const [text, stated] of [
+    [under(three, version), "3.13.5"],
+    [under(three, "Python 3.13.5 を使用しました。"), null],
+    [under(three, version, version), null],
+    [`### 確認した範囲\n\n${version}\n\n${under(three)}`, null],
   ]) {
-    assert.equal(statesPython(under(line), "3.13.5"), stated, line);
+    assert.equal(statedValue(text, PYTHON_VERSION, CHECKED_HEADING), stated, text);
   }
 
   await lab(async (context) => {

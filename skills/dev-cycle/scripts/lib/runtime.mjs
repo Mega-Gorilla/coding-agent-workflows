@@ -16,7 +16,7 @@ import { lstat, mkdir, readdir, realpath, rm, stat, writeFile } from "node:fs/pr
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CHECK_TIMEOUT_MS, connection, isAnswer, lastJsonLine, limit, openListener } from "./check.mjs";
-import { CodexError, runCodex, runProcess, sandboxArguments } from "./codex.mjs";
+import { CodexError, runCodex, sandboxArguments } from "./codex.mjs";
 import { firstLine, item } from "./outside.mjs";
 import { codexHome } from "./record.mjs";
 import { bridgeHome } from "./registry.mjs";
@@ -34,15 +34,18 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 // set, or { choice: null, problem, detail }.
 export async function readRuntimeChoice(repository, { home = bridgeHome() } = {}) {
   const wrong = (detail) => ({ choice: null, problem: "settings_unreadable", detail });
-  const { entries, known, repeated, misspelled, problem } = await readRepositoryEntries(repository, { home });
+  const { entries, known, repeated, misnamed, problem } = await readRepositoryEntries(repository, { home });
   if (problem || !known) {
     return wrong("the local settings file cannot be read, or holds something that is not understood");
   }
   if (repeated) {
     return wrong("a name is given twice in the settings of this repository, or above them, so that one of the two values is lost");
   }
-  if (misspelled.length > 0) {
-    return wrong(`a name in "repositories" seems to mean this repository and is not written as owner/name: ${misspelled.map((name) => JSON.stringify(name)).join(", ")}`);
+  // Whose settings those are cannot be told, so they may be the ones meant for
+  // this repository. What only sets the web search is no matter of this.
+  const lost = misnamed.filter(([, entry]) => !isObject(entry) || Object.keys(entry).some((name) => name !== "review_web_search"));
+  if (lost.length > 0) {
+    return wrong(`a name in "repositories" is not that of a repository, written as owner/name: ${lost.map(([name]) => JSON.stringify(name)).join(", ")}`);
   }
   for (const entry of entries) {
     const unknown = isObject(entry) ? Object.keys(entry).filter((name) => !REPOSITORY_SETTINGS.includes(name)) : null;
@@ -114,78 +117,29 @@ async function overlapsAny(folder, places) {
   return false;
 }
 
-// The folders in `folder`, itself included, that are the top of a Git working
-// tree. Links are not followed. Throws when a folder cannot be listed.
-async function treesWithin(folder) {
-  const found = [];
+// Whether `folder` lies in a Git working tree, or holds one. Links are not
+// followed. Throws when a folder cannot be listed. Whose tree it is does not
+// matter: neither its remotes nor its name can rule out that it is one of the
+// repository under review.
+async function overlapsWorkingTree(folder) {
+  for (let at = folder, below = null; at !== below; [at, below] = [dirname(at), at]) {
+    if (await exists(join(at, ".git"))) {
+      return true;
+    }
+  }
   const open = [folder];
   while (open.length > 0) {
     const at = open.pop();
     for (const entry of await readdir(at, { withFileTypes: true })) {
       if (entry.name.toLowerCase() === ".git") {
-        found.push(at);
-      } else if (entry.isDirectory()) {
+        return true;
+      }
+      if (entry.isDirectory()) {
         open.push(join(at, entry.name));
       }
     }
   }
-  return found;
-}
-
-// Why a working tree keeps `folder` from being used, or null. One of
-// `repository` must not overlap it: those of the repository the helper was
-// started in, those the folder lies in, and those that lie in the folder. In
-// the parts that would be shown (`shown`) there must be none at all, since
-// all of it could be read, whosever it is.
-async function treeInTheWay(folder, shown, repository, { cwd, env, run }) {
-  const unsure = "Git or the file system could not tell whether the folder overlaps a working tree of the repository";
-  const overlap = "the folder overlaps a working tree of the repository";
-  const git = async (directory, args) => {
-    const result = await run("git", ["-C", directory, ...args], { env: { ...env, LC_ALL: "C" }, timeoutMs: CHECK_TIMEOUT_MS });
-    if (result.cancelled) {
-      throw new CodexError("cancelled", "stopped because the run was cancelled");
-    }
-    return result;
-  };
-  const linesOf = ({ stdout }) => stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
-  const listed = await git(cwd, ["worktree", "list", "--porcelain"]);
-  if (listed.code !== 0 && !/not a git repository/i.test(listed.stderr)) {
-    return unsure;
-  }
-  const trees = listed.code === 0 ? linesOf(listed).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length)) : [];
-  if (await overlapsAny(folder, trees)) {
-    return overlap;
-  }
-  const near = await treesWithin(folder).catch(() => null);
-  if (near === null) {
-    return unsure;
-  }
-  if (near.some((tree) => shown.some((part) => isWithin(tree, part)))) {
-    return "a part of the folder that would be shown holds a Git working tree";
-  }
-  for (let at = folder; dirname(at) !== at; ) {
-    at = dirname(at);
-    if (await exists(join(at, ".git"))) {
-      near.push(at);
-    }
-  }
-  for (const at of near) {
-    // Git says where each remote leads, for the fetch and for the push: the
-    // settings can hold a short form of it (`url.<base>.insteadOf`).
-    const remotes = await git(at, ["remote"]);
-    const asked = [remotes];
-    for (const remote of remotes.code === 0 ? linesOf(remotes) : []) {
-      asked.push(await git(at, ["remote", "get-url", "--all", "--", remote]), await git(at, ["remote", "get-url", "--push", "--all", "--", remote]));
-    }
-    if (asked.some(({ code }) => code !== 0)) {
-      return unsure;
-    }
-    const urls = asked.slice(1).flatMap(linesOf).map((line) => line.toLowerCase().replace(/\/?(?:\.git)?\/?$/, ""));
-    if (urls.some((url) => /[/:]$/.test(url.slice(0, -repository.length)) && url.endsWith(repository.toLowerCase()))) {
-      return overlap;
-    }
-  }
-  return null;
+  return false;
 }
 
 // What Python needs to start, among the names in its folder.
@@ -196,9 +150,10 @@ const FOLDERS = ["DLLs", "Lib"];
 // Returns { runtime } or { problem, detail }. The runtime says where it is:
 // `executable`, the parts to read (`read`), and what else its folder holds,
 // which stays out of sight (`rest`, each { path, kind }). All of them are where
-// the links lead; the path as it was written is used no further. Nothing is
-// started but Git, and no file is opened.
-export async function findRuntime({ type, path }, { repository, home = bridgeHome(), source: env = process.env, cwd = process.cwd(), run = runProcess } = {}) {
+// the links lead; the path as it was written is used no further. `unsaid` are
+// the places that no answer may name. Nothing is started, and no file is
+// opened.
+export async function findRuntime({ type, path }, { home = bridgeHome(), source: env = process.env } = {}) {
   const refused = (detail) => ({ problem: "runtime_refused", detail });
   if (!onDrive(path) || /[\u0000-\u001f"]/.test(path)) {
     return refused("the path is not an absolute path on a drive");
@@ -211,7 +166,8 @@ export async function findRuntime({ type, path }, { repository, home = bridgeHom
     return refused("the folder is not on a drive of this computer");
   }
   const user = variable(env, "USERPROFILE") ?? homedir();
-  if (dirname(folder) === folder || isWithin(user, folder) || isWithin((await resolved(user)) ?? user, folder)) {
+  const users = [user, (await resolved(user)) ?? user];
+  if (dirname(folder) === folder || users.some((place) => isWithin(place, folder))) {
     return refused("the folder is a whole drive, the user's whole folder, or above it");
   }
   if (await overlapsAny(folder, credentialPlaces(env, user))) {
@@ -244,17 +200,9 @@ export async function findRuntime({ type, path }, { repository, home = bridgeHom
       return refused("a part of the folder is a link to another place");
     }
   }
-  let tree;
-  try {
-    tree = await treeInTheWay(folder, read, repository, { cwd, env, run });
-  } catch (error) {
-    if (error instanceof CodexError) {
-      return { problem: error.code, detail: error.message };
-    }
-    throw error;
-  }
-  if (tree !== null) {
-    return refused(tree);
+  const overlap = await overlapsWorkingTree(folder).catch(() => null);
+  if (overlap !== false) {
+    return refused(overlap ? "the folder lies in a Git working tree, or holds one" : "a folder in it cannot be listed, so it may hold a Git working tree");
   }
   // Codex lets every command read these places, so nothing there is out of
   // sight, with this setting or without.
@@ -262,7 +210,10 @@ export async function findRuntime({ type, path }, { repository, home = bridgeHom
   const shown = new Set(read.map(comparable));
   const hidden = readable ? [] : names.map((name) => join(folder, name)).filter((place) => !shown.has(comparable(place)));
   const rest = await Promise.all(hidden.map(async (place) => ({ path: place, kind: await kind(place) })));
-  return { runtime: { type, folder, written: path, executable: join(folder, "python.exe"), read, rest } };
+  // The folder of the user is named with it, because an answer can leave out
+  // what stands between the two.
+  const unsaid = [folder, path, ...users.filter((place) => isWithin(folder, place) || isWithin(path, place))];
+  return { runtime: { type, folder, executable: join(folder, "python.exe"), read, rest, unsaid } };
 }
 
 // Runs inside the sandbox as `python -I -c`, so no script file has to be
@@ -417,44 +368,50 @@ export async function probeRuntime(runtime, { input, target, work, outside, envi
   return open.length > 0 ? { ...unconfirmed(open.join("; ")), items } : { version: answer.version, items };
 }
 
-// A path as a pattern that also fits how PowerShell and Git Bash write it in a
-// command: with any slashes, a quote doubled or closed and opened again, and
-// other signs after "\\" or a backtick.
-const asWritten = (path) =>
-  path.replace(/[\\/]+|'|[^\p{L}\p{N}]/gu, (sign) => (/[\\/]/.test(sign) ? "[\\\\/]+" : sign === "'" ? "\\\\?'(?:\\\\?'){0,2}" : `[\\\\\`]?\\u{${sign.codePointAt(0).toString(16)}}`));
+// A sign, or a letter outside ASCII, can be written in many ways: quoted, set
+// in bold, or by number in a string (`\x5c`, `\u5c71`), in a URL (`%5C`, also
+// `%255C`), or in HTML (`&#92;`). So the names in a path are looked for by
+// their letters and digits of ASCII alone, and what stands between them is
+// not compared.
+const byNumber = (hex, name) => `(?:\\\\{1,8}(?:x|u00)${hex}|%(?:25)*${hex}|&(?:amp;)*(?:#${parseInt(hex, 16)}|#x${hex}|${name});)`;
+const COLON = `(?:\\\\?:|${byNumber("3a", "colon")})`;
+const SLASH = `(?:${byNumber("5c", "bsol")}|${byNumber("2f", "sol")}|[\\\\/])`;
+const SIGN = "(?:[^a-z0-9](?:(?<=\\\\)(?:x|u00)[2-7][\\da-f]|(?<=%)(?:25)*[2-7][\\da-f]|(?<=&)(?:amp;)*#?[\\da-z]+;)?)";
+const LETTER = "(?:\\\\{1,8}(?:x[89a-f][\\da-f]|u(?:[\\da-f]{4}){1,2}|u\\{[\\da-f]+\\}|[23][0-7]{2})|%(?:25)*[89a-f][\\da-f]|&(?:amp;)*#?[\\da-z]+;)";
 
-// A text with the signs that it gives by number put in: as a URL has them
-// (`%20`), as a program prints them (`\u5c71`, `\xe5`), and as HTML does.
-const NAMED = { amp: "&", apos: "'", nbsp: " " };
-const withSigns = (text) =>
-  text
-    .replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|apos|nbsp));/gi, (whole, decimal, hex, name) => {
-      const code = decimal === undefined ? parseInt(hex, 16) : Number(decimal);
-      return name ? NAMED[name.toLowerCase()] : code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-    })
-    .replace(/\\u([\da-f]{4})/gi, (whole, hex) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/(?:(?:%|\\x)[\da-f]{2})+/gi, (bytes) => Buffer.from(bytes.replace(/%|\\x/gi, ""), "hex").toString("utf8"));
-
-// Whether a text names the place of the runtime, in any case, also as Git Bash
-// writes a drive (`/c/…`), and with signs given by number, once or more than
-// once over. A longer name, such as that of another version beside it, is
-// another place; but only a letter, a digit, "_", or "-" of ASCII makes a name
-// longer, since Japanese text follows without a space.
-export function namesRuntime(text, { folder, written }) {
-  const places = [folder, written].map((path) => new RegExp(`(?:${path[0]}:|[\\\\/]${path[0]})${asWritten(path.slice(2).replace(/[\\/]+$/, ""))}(?![A-Za-z0-9_-])`, "iu"));
-  // Every step makes the text shorter, or is the last one.
-  for (let now = String(text ?? ""), before = null; now !== before; [before, now] = [now, withSigns(now)]) {
-    if (places.some((place) => place.test(now))) {
-      return true;
+// A pattern for one place. Between two names, signs of ASCII are any signs;
+// with other letters among them it is anything, up to the longest way to
+// write that many. Other letters at the end of the path are looked for as
+// they are, or as any letter by number, since anything would be too much
+// there.
+function placePattern(path) {
+  const parts = path.normalize("NFC").slice(2).match(/[a-z0-9]+|[^a-z0-9]+/gi) ?? [];
+  const pattern = parts.map((part, at) => {
+    const [letters] = /[^\x00-\x7f]+/.exec(part) ?? [];
+    if (/^[a-z0-9]/i.test(part)) {
+      return part;
     }
-  }
-  return false;
+    if (at === parts.length - 1) {
+      return letters ? `${SIGN}*?(?:${letters}|${LETTER})` : "";
+    }
+    return letters ? `[^]{0,${24 * part.length}}` : `${SIGN}${at === 0 ? "*" : "+"}`;
+  });
+  // The drive is `C:\`, or `/c/` as in Git Bash. A name that goes on is that of
+  // another place; but only with a letter or a digit of ASCII, since Japanese
+  // text follows without a space, and "_" can end a text in bold.
+  return new RegExp(`(?:${path[0]}${COLON}|${SLASH}${path[0]})${SLASH}${pattern.join("")}(?![_-]*[a-z0-9])`, "iu");
+}
+
+// Whether a text names one of the places that no answer may name.
+export function namesRuntime(text, { unsaid }) {
+  const whole = String(text ?? "").normalize("NFC");
+  return unsaid.some((path) => placePattern(path).test(whole));
 }
 
 // Adds to a result of `check` whether the runtime set for `repository` can be
 // used, tried as `review` does, with synthetic folders. `runtime` is null when
 // none is set.
-export async function checkRuntime(checked, repository, { home = bridgeHome(), tmpRoot = tmpdir(), cwd, listen, ...launch } = {}) {
+export async function checkRuntime(checked, repository, { home = bridgeHome(), tmpRoot = tmpdir(), listen, ...launch } = {}) {
   if (checked.result !== "ok") {
     return checked;
   }
@@ -466,7 +423,7 @@ export async function checkRuntime(checked, repository, { home = bridgeHome(), t
   if (chosen.choice === null) {
     return { ...checked, runtime: null };
   }
-  const found = await findRuntime(chosen.choice, { repository, home, cwd, ...launch });
+  const found = await findRuntime(chosen.choice, { home, source: launch.source });
   if (found.problem) {
     return failed(found);
   }
