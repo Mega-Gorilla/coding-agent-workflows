@@ -15,7 +15,7 @@ import { beginDelivery } from "./delivery.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedValue } from "./markers.mjs";
+import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedTests, statedValue, statesPython } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, readProjectChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
@@ -93,6 +93,7 @@ function locationNote({ kind, prepared, headSha, scope = null, runtime = null })
     lines.push(
       `- Python のテストには、次の場所の Python ${runtime.version} だけを使ってください（例: & '${runtime.executable.replaceAll("'", "''")}' -m unittest）。この権限で起動することは、ヘルパーが確かめました。\`py\`、\`python\`、\`pytest\` などの名前では、別の版が起動することがあります。読めるのは、起動に要る部分と、その中に入っているライブラリだけです。`,
       `- 答えには、この Python の場所を書かないでください。版（Python ${runtime.version}）だけを書き、コマンドの中の場所は \`python\` に置き換えます。場所を含む答えは、投稿されません。`,
+      `- 「検証」に、この版を必ず書いてください（例: Python ${runtime.version} を使用）。Python のテストを動かさなかった場合も書きます。版のない答えは、投稿されません。`,
     );
   }
   const range = (parts) => (parts.length === 1 ? `${parts[0].path}（1 個）` : `${parts[0].path} から ${parts.at(-1).file} まで（${parts.length} 個）`);
@@ -494,6 +495,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           // right range elsewhere in the answer does not stand for a wrong
           // one there.
           return { stop: ["invalid_output", { reason: "diff_range_not_stated" }], diff };
+        }
+        // An approval without a single test has to be seen on GitHub as one.
+        if (statedTests(value.last_message) === null) {
+          return { stop: ["invalid_output", { reason: "tests_not_stated" }], diff };
+        }
+        if (runtime !== null && !statesPython(value.last_message, version)) {
+          return { stop: ["invalid_output", { reason: "runtime_version_not_stated" }], diff };
         }
       }
       return { checked, diff };

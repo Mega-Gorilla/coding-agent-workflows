@@ -35,18 +35,46 @@ const hasForm = (field, value) => typeof value === "string" && MODEL_FIELDS[fiel
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
-// Returns { settings } or { settings: null, problem }. Without a file, the
-// settings are empty.
+// The names that a JSON text gives twice in one object, each as its path from
+// the top. `JSON.parse` keeps the last value of such a name and says nothing
+// of the one before. The text has to be valid.
+function repeatedNames(text) {
+  const found = [];
+  const open = [];
+  let last;
+  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:]/g)) {
+    if (token === "{" || token === "[") {
+      open.push({ names: new Set(), at: null });
+    } else if (token === "}" || token === "]") {
+      open.pop();
+    } else if (token === ":") {
+      const here = open.at(-1);
+      if (here.names.has(last)) {
+        found.push([...open.slice(0, -1).map(({ at }) => at), last]);
+      }
+      here.names.add(last);
+      here.at = last;
+    } else {
+      last = JSON.parse(token);
+    }
+  }
+  return found;
+}
+
+// Returns { settings, repeated } or { settings: null, problem }. Without a
+// file, the settings are empty. `repeated` are the names given twice
+// (`repeatedNames`).
 export async function readSettings({ home = bridgeHome() } = {}) {
   let text;
   try {
     text = await readFile(join(home, SETTINGS), "utf8");
   } catch (error) {
-    return error.code === "ENOENT" ? { settings: {} } : { settings: null, problem: "settings_unreadable" };
+    return error.code === "ENOENT" ? { settings: {}, repeated: [] } : { settings: null, problem: "settings_unreadable" };
   }
   try {
-    const settings = JSON.parse(withoutByteOrderMark(text));
-    return isObject(settings) ? { settings } : { settings: null, problem: "settings_unreadable" };
+    const json = withoutByteOrderMark(text);
+    const settings = JSON.parse(json);
+    return isObject(settings) ? { settings, repeated: repeatedNames(json) } : { settings: null, problem: "settings_unreadable" };
   } catch {
     return { settings: null, problem: "settings_unreadable" };
   }
@@ -54,12 +82,14 @@ export async function readSettings({ home = bridgeHome() } = {}) {
 
 const hasKnownParts = (settings) => Object.keys(settings).every((name) => PARTS.includes(name));
 
-// What the user wrote for one repository: { entries, known, problem? }. GitHub
-// does not tell names apart by case, so there can be more than one entry.
-// `known` says whether every part of the file is known. With `problem`, the
-// file cannot be read or has another form.
+// What the user wrote for one repository: { entries, known, repeated,
+// problem? }. GitHub does not tell names apart by case, so there can be more
+// than one entry. `known` says whether every part of the file is known, and
+// `repeated` whether something written for this repository was lost, because
+// a name on the way to it, or in it, is there twice. With `problem`, the file
+// cannot be read or has another form.
 export async function readRepositoryEntries(repository, { home = bridgeHome() } = {}) {
-  const { settings, problem } = await readSettings({ home });
+  const { settings, repeated, problem } = await readSettings({ home });
   if (problem) {
     return { entries: [], problem };
   }
@@ -69,7 +99,8 @@ export async function readRepositoryEntries(repository, { home = bridgeHome() } 
   }
   const wanted = repository.toLowerCase();
   const names = Object.keys(repositories).filter((name) => name.toLowerCase() === wanted);
-  return { entries: names.map((name) => repositories[name]), known: hasKnownParts(settings) };
+  const concerns = ([part, name]) => name === undefined || (part === "repositories" && name.toLowerCase() === wanted);
+  return { entries: names.map((name) => repositories[name]), known: hasKnownParts(settings), repeated: repeated.some(concerns) };
 }
 
 // The model and the reasoning effort Codex is started with:

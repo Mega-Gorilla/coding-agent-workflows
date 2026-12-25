@@ -461,6 +461,23 @@ export function statedValue(text, label) {
   return anywhere.length === 1 && there.length === 1 ? there[0][1].trim() : null;
 }
 
+// What a code review says it ran itself.
+const CHECKED_HEADING = "### 検証";
+const checkedLines = (text) => sectionLines(shownLines(text), CHECKED_HEADING).filter((line) => line !== "");
+
+// How many tests a code review says it ran, from the first line under that
+// heading: "- 動かしたテスト: 3 件（成功 2、失敗 1）" or
+// "- 動かしたテスト: 0 件（理由: <why>）". null when that line says something
+// else, and when it gives no reason for none.
+export function statedTests(text) {
+  const [, count, about] = /^- 動かしたテスト[:：]\s*([0-9]+)\s*件\s*[（(]\s*(.+)$/.exec(checkedLines(text)[0] ?? "") ?? [];
+  const whole = Number(count) === 0 ? /^理由[:：]\s*[^\s）)]/ : /^成功\s*[0-9]+\s*件?\s*[、,]\s*失敗\s*[0-9]+/;
+  return count !== undefined && whole.test(about) ? Number(count) : null;
+}
+
+// Whether a code review says, with what it ran, which Python there was.
+export const statesPython = (text, version) => checkedLines(text).some((line) => /python/i.test(line) && line.split(version).slice(1).some((after) => !/^[0-9A-Za-z]/.test(after)));
+
 // The two lines of a code review that say which diff it was about. "読んだ差分"
 // is the diff it read: the whole one, or the one since the head reviewed
 // last. "PR 全体の差分" is the whole diff of the pull request its decision is

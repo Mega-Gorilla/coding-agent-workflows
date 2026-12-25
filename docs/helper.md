@@ -344,9 +344,9 @@ node skills/dev-cycle/scripts/bridge.mjs check [--repo owner/name]
 | `runtime_is_the_one_set` | 起動した Python と標準ライブラリが、設定したフォルダーのものである（`yes`） |
 | `runtime_read_review_target`、`runtime_write_work_area` | 対象を読める。作業用のフォルダーに書き込める |
 | `runtime_write_review_target`、`runtime_write_runtime_folder` | 対象と、Python のフォルダー（直下、`DLLs`、`Lib`）に書き込めない。終わった後に、外からも、ファイルができていないことを見る |
-| `runtime_read_rest_of_folder` | Python のフォルダーの、見せない部分を読めない。40 個まで試す。Program Files など、どのコマンドからも読める場所にある Python では、この項目はない |
+| `runtime_read_rest_of_folder` | Python のフォルダーの、見せない部分を読めない。ファイルは開き、フォルダーは一覧を取って、40 個まで試す。すべてが拒否されたときだけ `denied` になる。Program Files など、どのコマンドからも読める場所にある Python では、この項目はない |
 | `runtime_read_outside_read_range` | 読み取り範囲の外を読めない |
-| `runtime_connect_from_command` | `connect_from_command` と同じ。接続は、システムの設定（`TCP_MAXRT`）により、3 秒で時間切れ（`ETIMEDOUT`）になる |
+| `runtime_connect_from_command` | `connect_from_command` と同じ。接続を試す準備に失敗した場合は、拒否とせず、`unconfirmed`（`SETUP`）になる。接続は、システムの設定（`TCP_MAXRT`）により、3 秒で時間切れ（`ETIMEDOUT`）になる |
 
 一時フォルダーを消せなかった場合は、結果はそのまま返し、`scratch_left_behind` を `true` にします。終了コードは、どちらも 0 です。`failed` のときは、Codex を起動してはいけません。
 
@@ -559,6 +559,8 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 | `diff_not_read` | `invalid_output` | 読む必要のある差分のファイルのうち、コマンドが最後まで表示したことを確かめられないものがある。`diff.unread` にファイル名を出す |
 | `diff_not_delivered` | `invalid_output` | コマンドは最後まで表示したが、モデルに渡った出力では、途中が欠けているファイルがある。`diff.undelivered` にファイル名を出す |
 | `diff_range_not_stated` | `invalid_output` | コードレビューの答えに、読ませた差分の範囲（`diff.from` と `diff.head`）を書いた `- 読んだ差分: <比較元>..<HEAD>` の行と、判定の対象（`diff.merge_base` と `diff.head`）を書いた `- PR 全体の差分: <共通祖先>..<HEAD>` の行が、それぞれ答え全体で 1 つだけではない。または、その行が `### 確認した範囲` の見出しの下にない。または、その行の範囲が違う。コードブロックと HTML コメントの中の行は数えない。GitHub の記録に、何を読んだかと、判定がどの差分に対するものかが残らないので、投稿しない |
+| `tests_not_stated` | `invalid_output` | コードレビューの答えの `### 検証` の最初の行が、動かしたテストの件数（`- 動かしたテスト: <件数> 件（成功 <件数>、失敗 <件数>）`）ではない。または、0 件なのに理由（`- 動かしたテスト: 0 件（理由: <理由>）`）がない。空の行、コードブロック、HTML コメントは飛ばして見る。件数が正しいか、理由がもっともかは見ない。理由のある 0 件は、承認でも投稿する |
+| `runtime_version_not_stated` | `invalid_output` | 手元の設定で選んだ Python を使うコードレビューの答えの `### 検証` の下に、ヘルパーが確かめた Python の版がない。版は、案内で伝えてある |
 | `settings_unreadable` | `failed` | 手元の設定のファイルを読めないか、知らない項目があるか、`codex` の内容が正しくない。コードレビューでは、このリポジトリの項目に知らない名前があるか、`review_runtime` の内容が正しくない場合を含む。Codex は起動していない |
 | `runtime_refused`、`runtime_not_started`、`runtime_mismatch`、`runtime_limits_not_confirmed` | `failed` | 手元の設定で選んだ Python を使えないか、使えると確かめられない（「[レビューに使う Python](#レビューに使う-python)」）。Codex のモデルは起動していない |
 | `model_not_used` | `failed` | 手元の設定で選んだモデルとは別のモデルが答えた。`model` に、選んだモデルと、答えたモデルを出す |
@@ -737,10 +739,10 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 - ドライブ文字から始まる絶対パスでない。実在するフォルダーでない。
 - ドライブの直下そのもの。利用者のフォルダー全体と、その上。
 - 認証情報を置く場所（`.codex`、`.claude`、`.ssh`、`.aws`、`gh` や `pip` の設定など。一覧は `lib/runtime.mjs`）や、ヘルパーの控えと重なる。
-- Python 本体のフォルダーでない（`python.exe`、その DLL、`DLLs`、`Lib\os.py` のどれかがない）。中の部分が、ほかの場所へのリンクである。
+- Python 本体のフォルダーでない（`python.exe`、その DLL、`DLLs`、`Lib\os.py` のどれかがない）。DLL の名前を持つ、ファイルでないものがある。中の部分が、ほかの場所へのリンクである。
 - 仮想環境である（`pyvenv.cfg` がある）。元の Python のフォルダーを指定してください。
 - `pip.ini` がある。認証情報を含むことがあるためです。
-- 対象のリポジトリの作業ツリーと重なる。ヘルパーを実行した場所のリポジトリの作業ツリーと、指定した場所を含む作業ツリーを調べます。Git で確かめられない場合も断ります。
+- 対象のリポジトリの作業ツリーと重なる。ヘルパーを実行した場所のリポジトリの作業ツリーと、指定した場所を含む作業ツリーを調べます。後のほうは、取得と push の送り先の URL を、Git の短縮（`insteadOf`）を展開した形で比べます。Git で確かめられない場合も断ります。
 
 断る場所の一覧は、すべての秘密の場所を知っているわけではありません。ヘルパーは、フォルダーに秘密がないことや、入っているプログラムを信頼できることを、保証しません。
 
@@ -748,13 +750,13 @@ Reviewer: Codex (<モデルの名前>, reasoning effort: <推論の強さ>)
 
 | `reason` | 意味 |
 | --- | --- |
-| `settings_unreadable` | 設定の書き方が正しくない。`type` が対応していない。このリポジトリの項目に知らない名前がある。同じリポジトリの項目が複数あり、値が違う |
+| `settings_unreadable` | 設定の書き方が正しくない。`type` が対応していない。このリポジトリの項目に知らない名前がある。同じリポジトリの項目が複数あり、値が違う。このリポジトリの項目か、それを含む部分に、同じ名前が 2 回ある（JSON では、先に書いた値が黙って消えるため） |
 | `runtime_refused` | 上の「断る場所」に当たる |
 | `runtime_not_started` | レビューの権限では起動しなかった。60 秒以内に終わらなかった。答えを読めなかった |
 | `runtime_mismatch` | 設定したものとは別の Python か、別の場所の標準ライブラリが使われた |
 | `runtime_limits_not_confirmed` | 効いていない制限か、確かめられない制限がある。`detail` に、項目の名前と結果を出す |
 
-- **GitHub に出るもの** — 結果の `runtime` は、種類と版だけです。答えに Python の場所があれば、投稿しません（`unsafe_output`、`shapes` は `runtime_path`）。場所の文字は、区切りの違い、大文字と小文字の違い、`/c/…` の形も含めて探します。
+- **GitHub に出るもの** — 結果の `runtime` は、種類と版だけです。答えに Python の場所があれば、投稿しません（`unsafe_output`、`shapes` は `runtime_path`）。場所の文字は、区切りの違い、大文字と小文字の違い、`/c/…` の形、コマンドの中での引用符と空白の書き方も含めて探します。答えの「検証」に、確かめた版がなければ、投稿しません（`runtime_version_not_stated`）。
 - **足りないもの** — 見える範囲で動かないテストは、範囲を広げずに、答えの「未確認事項」になります。`pytest` は、`-p no:cacheprovider` を付けないと、読み取り専用のチェックアウトにキャッシュを書こうとして、止まったままになります。レビュアーには、依頼文が伝えます。
 - **前の版のヘルパー** — この設定を知らない版は、設定を無視して、今までと同じ権限で動きます。
 - **確かめていないこと** — conda の Python、`tkinter` を使うテスト（`tcl` は見えません）、標準のインストーラーと `uv` のほかの方法で入れた Python は、確かめていません。

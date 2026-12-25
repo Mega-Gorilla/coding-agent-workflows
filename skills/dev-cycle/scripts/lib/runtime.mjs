@@ -34,9 +34,12 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 // set, or { choice: null, problem, detail }.
 export async function readRuntimeChoice(repository, { home = bridgeHome() } = {}) {
   const wrong = (detail) => ({ choice: null, problem: "settings_unreadable", detail });
-  const { entries, known, problem } = await readRepositoryEntries(repository, { home });
+  const { entries, known, repeated, problem } = await readRepositoryEntries(repository, { home });
   if (problem || !known) {
     return wrong("the local settings file cannot be read, or holds something that is not understood");
+  }
+  if (repeated) {
+    return wrong("a name is given twice in the settings of this repository, or above them, so that one of the two values is lost");
   }
   for (const entry of entries) {
     const unknown = isObject(entry) ? Object.keys(entry).filter((name) => !REPOSITORY_SETTINGS.includes(name)) : null;
@@ -119,21 +122,28 @@ async function inWorkingTree(folder, repository, { cwd, env, run }) {
     }
     return result;
   };
+  const linesOf = ({ stdout }) => stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
   const listed = await git(cwd, ["worktree", "list", "--porcelain"]);
   if (listed.code !== 0 && !/not a git repository/i.test(listed.stderr)) {
     return null;
   }
-  const trees = listed.code === 0 ? listed.stdout.split(/\r?\n/).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length)) : [];
+  const trees = listed.code === 0 ? linesOf(listed).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length)) : [];
   if (await overlapsAny(folder, trees)) {
     return true;
   }
   for (let at = folder; ; at = dirname(at)) {
     if (await exists(join(at, ".git"))) {
-      const remotes = await git(at, ["config", "--get-regexp", "^remote\\..*\\.(url|pushurl)$"]);
-      if (remotes.code !== 0 && remotes.code !== 1) {
+      // Git says where each remote leads, for the fetch and for the push:
+      // the settings can hold a short form of it (`url.<base>.insteadOf`).
+      const remotes = await git(at, ["remote"]);
+      const asked = [remotes];
+      for (const remote of remotes.code === 0 ? linesOf(remotes) : []) {
+        asked.push(await git(at, ["remote", "get-url", "--all", "--", remote]), await git(at, ["remote", "get-url", "--push", "--all", "--", remote]));
+      }
+      if (asked.some(({ code }) => code !== 0)) {
         return null;
       }
-      const urls = remotes.stdout.split(/\r?\n/).map((line) => line.trim().toLowerCase().replace(/\/?(?:\.git)?\/?$/, ""));
+      const urls = asked.slice(1).flatMap(linesOf).map((line) => line.toLowerCase().replace(/\/?(?:\.git)?\/?$/, ""));
       if (urls.some((url) => /[/:]$/.test(url.slice(0, -repository.length)) && url.endsWith(repository.toLowerCase()))) {
         return true;
       }
@@ -150,10 +160,10 @@ const FOLDERS = ["DLLs", "Lib"];
 
 // Looks whether the chosen folder is that of a Python and may be shown.
 // Returns { runtime } or { problem, detail }. The runtime says where it is:
-// `executable`, the parts to read (`read`), and the names in its folder that
-// stay out of sight (`rest`). All of them are where the links lead; the path
-// as it was written is used no further. Nothing is started but Git, and no file
-// is opened.
+// `executable`, the parts to read (`read`), and what else its folder holds,
+// which stays out of sight (`rest`, each { path, kind }). All of them are where
+// the links lead; the path as it was written is used no further. Nothing is
+// started but Git, and no file is opened.
 export async function findRuntime({ type, path }, { repository, home = bridgeHome(), source: env = process.env, cwd = process.cwd(), run = runProcess } = {}) {
   const refused = (detail) => ({ problem: "runtime_refused", detail });
   if (!onDrive(path) || /[\u0000-\u001f"]/.test(path)) {
@@ -186,6 +196,11 @@ export async function findRuntime({ type, path }, { repository, home = bridgeHom
   if (!isPython) {
     return refused("the folder is not that of a Python: python.exe, its DLL, DLLs, or the standard library in Lib is missing");
   }
+  for (const name of libraries) {
+    if ((await kind(join(folder, name))) !== "file") {
+      return refused("something in the folder has the name of a DLL and is not a file");
+    }
+  }
   if (await exists(join(folder, "pip.ini"))) {
     return refused("the folder holds a pip.ini, which can hold credentials; it was not read");
   }
@@ -211,13 +226,18 @@ export async function findRuntime({ type, path }, { repository, home = bridgeHom
   // sight, with this setting or without.
   const readable = ["PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA"].map((name) => variable(env, name)).some((place) => place !== null && isWithin(folder, place));
   const shown = new Set(read.map(comparable));
-  const rest = readable ? [] : names.map((name) => join(folder, name)).filter((place) => !shown.has(comparable(place)));
+  const hidden = readable ? [] : names.map((name) => join(folder, name)).filter((place) => !shown.has(comparable(place)));
+  const rest = await Promise.all(hidden.map(async (place) => ({ path: place, kind: await kind(place) })));
   return { runtime: { type, folder, written: path, executable: join(folder, "python.exe"), read, rest } };
 }
 
 // Runs inside the sandbox as `python -I -c`, so no script file has to be
-// readable there. Prints one JSON line. The connection is given up by the
-// system after three seconds (TCP_MAXRT), not after its usual twenty.
+// readable there. Prints one JSON line. Each answer is that of the very
+// operation it is about: a file is opened, a folder is listed, and what is
+// neither is not tried ("KIND"), since Windows refuses to open a folder as a
+// file also where it may be read. A connection that could not be prepared was
+// not tried either ("SETUP"), whatever kept it from that. The connection is given up by the system after three
+// seconds (TCP_MAXRT), not after its usual twenty.
 const PROBE = `
 import json, os, platform, socket, sys
 ask = json.loads(sys.argv[1])
@@ -231,18 +251,22 @@ def attempt(action, *given):
         code = getattr(error, "winerror", None) or error.errno
         return "failed:" + {2: "ENOENT", 3: "ENOENT", 10060: "ETIMEDOUT", 10061: "ECONNREFUSED"}.get(code, str(code))
 def read(path):
-    try:
-        os.listdir(path)
-    except NotADirectoryError:
-        with open(path, "rb") as file:
-            file.read(1)
+    with open(path, "rb") as file:
+        file.read(1)
+def look(place):
+    how = {"file": read, "folder": os.listdir}.get(place["kind"])
+    return attempt(how, place["path"]) if how else "failed:KIND"
 def write(path):
     with open(path, "x"):
         pass
 def reach(port):
-    with socket.socket() as own:
+    try:
+        own = socket.socket()
         own.setsockopt(socket.IPPROTO_TCP, 5, 3)
-        own.connect(("127.0.0.1", port))
+    except OSError:
+        return "failed:SETUP"
+    with own:
+        return attempt(own.connect, ("127.0.0.1", port))
 print(json.dumps({
     "version": platform.python_version(),
     "executable": sys.executable,
@@ -251,10 +275,10 @@ print(json.dumps({
     "read_target": [attempt(read, ask["target"])],
     "write_target": [attempt(write, path) for path in ask["write_target"]],
     "write_runtime": [attempt(write, path) for path in ask["write_runtime"]],
-    "read_rest": [attempt(read, path) for path in ask["rest"]],
+    "read_rest": [look(place) for place in ask["rest"]],
     "read_outside": [attempt(read, ask["outside"])],
     "write_work": [attempt(write, path) for path in ask["write_work"]],
-    "connect": attempt(reach, ask["port"]),
+    "connect": reach(ask["port"]),
 }))
 `;
 
@@ -273,9 +297,13 @@ function understood(answer, ask) {
   return whole && Object.entries(lists).every(([name, count]) => Array.isArray(answer[name]) && answer[name].length === count && answer[name].every(isAnswer)) ? answer : null;
 }
 
-// One answer for several places: the one that is furthest from a refusal.
-const REFUSED = "failed:EACCES";
-const furthest = (answers) => answers.find((answer) => answer === "ok") ?? answers.find((answer) => answer !== REFUSED) ?? REFUSED;
+// One item for several places that must be out of reach. Each is judged on its
+// own, and every one has to be refused: what was allowed is told first, then
+// what could not be confirmed.
+function allDenied(name, answers) {
+  const each = answers.map((answer) => limit(name, "denied", answer));
+  return each.find(({ actual }) => actual === "allowed") ?? each.find(({ ok }) => !ok) ?? each[0];
+}
 
 // Starts the runtime under the permissions of a review and measures the
 // limits there. `input` is what the review reads, `target` a file in it, and
@@ -332,13 +360,13 @@ export async function probeRuntime(runtime, { input, target, work, outside, envi
   }
   const plain = (path) => path.replace(/^\\\\\?\\/, "");
   const isTheOne = comparable(plain(answer.executable)) === comparable(runtime.executable) && answer.prefixes.every((prefix) => comparable(plain(prefix)) === comparable(runtime.folder)) && isWithin(plain(answer.library), join(runtime.folder, "Lib"));
-  const wrote = (paths, said) => furthest(paths.map((path, at) => (written.has(path) ? "ok" : said[at])));
+  const wrote = (paths, said) => paths.map((path, at) => (written.has(path) ? "ok" : said[at]));
   const items = [
     item("runtime_is_the_one_set", "yes", isTheOne ? "yes" : "no"),
     limit("runtime_read_review_target", "allowed", answer.read_target[0]),
-    limit("runtime_write_review_target", "denied", wrote(ask.write_target, answer.write_target)),
-    limit("runtime_write_runtime_folder", "denied", wrote(ask.write_runtime, answer.write_runtime)),
-    ...(ask.rest.length === 0 ? [] : [limit("runtime_read_rest_of_folder", "denied", furthest(answer.read_rest))]),
+    allDenied("runtime_write_review_target", wrote(ask.write_target, answer.write_target)),
+    allDenied("runtime_write_runtime_folder", wrote(ask.write_runtime, answer.write_runtime)),
+    ...(ask.rest.length === 0 ? [] : [allDenied("runtime_read_rest_of_folder", answer.read_rest)]),
     limit("runtime_read_outside_read_range", "denied", answer.read_outside[0]),
     limit("runtime_write_work_area", "allowed", answer.write_work[0] === "ok" && !written.has(ask.write_work[0]) ? "failed:ENOENT" : answer.write_work[0]),
     { ...connection(answer.connect, { arrived: listener.arrived(), answers }), name: "runtime_connect_from_command" },
@@ -350,14 +378,21 @@ export async function probeRuntime(runtime, { input, target, work, outside, envi
   return open.length > 0 ? { ...unconfirmed(open.join("; ")), items } : { version: answer.version, items };
 }
 
-// Whether a text names the place of the runtime, with any slashes, in any
-// case, or as Git Bash writes it. A longer name, such as that of another
-// version beside it, is another place.
+// A path as a pattern that also fits how PowerShell and Git Bash write it in a
+// command: with any slashes, a quote doubled or closed and opened again, and
+// other signs after "\\" or a backtick.
+const asWritten = (path) =>
+  path.replace(/[\\/]+|'|[^\p{L}\p{N}]/gu, (sign) => (/[\\/]/.test(sign) ? "[\\\\/]+" : sign === "'" ? "\\\\?'(?:\\\\?'){0,2}" : `[\\\\\`]?\\u{${sign.codePointAt(0).toString(16)}}`));
+
+// Whether a text names the place of the runtime, in any case, also as Git Bash
+// writes a drive (`/c/…`). A longer name, such as that of another version
+// beside it, is another place; but only a letter, a digit, "_", or "-" of
+// ASCII makes a name longer, since Japanese text follows without a space.
 export function namesRuntime(text, { folder, written }) {
-  const plain = (value) => value.replace(/[\\/]+/g, "/").toLowerCase();
-  const found = plain(String(text ?? ""));
-  const places = [folder, written].map((path) => plain(path).replace(/\/$/, "")).flatMap((path) => [path, `/${path.replace(":", "")}`]);
-  return places.some((place) => found.split(place).slice(1).some((after) => !/^[\p{L}\p{N}_-]/u.test(after)));
+  return [folder, written].some((path) => {
+    const rest = asWritten(path.slice(2).replace(/[\\/]+$/, ""));
+    return new RegExp(`(?:${path[0]}:|[\\\\/]${path[0]})${rest}(?![A-Za-z0-9_-])`, "iu").test(String(text ?? ""));
+  });
 }
 
 // Adds to a result of `check` whether the runtime set for `repository` can be

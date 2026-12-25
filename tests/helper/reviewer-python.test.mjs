@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { statedTests, statesPython } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { checkRuntime, findRuntime, namesRuntime, probeRuntime, readRuntimeChoice } from "../../skills/dev-cycle/scripts/lib/runtime.mjs";
 import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
 import { lab, REPOSITORY } from "./review-lab.mjs";
@@ -82,12 +83,13 @@ test("only the folder of a Python that may be shown is accepted, and only what i
     await Promise.all([home, cwd, join(user, ".ssh"), join(directory, "empty"), join(directory, "venv", "Scripts")].map((path) => mkdir(path, { recursive: true })));
     const python = await pythonAt(join(user, "apps", "py 3"));
     const source = { ...process.env, USERPROFILE: user, APPDATA: join(user, "roaming"), LOCALAPPDATA: join(user, "local"), CODEX_HOME: join(user, "codex") };
-    await Promise.all([pythonAt(join(home, "py")), pythonAt(join(user, ".ssh", "py")), pythonAt(join(user, "codex", "py")), pythonAt(join(cwd, "py")), pythonAt(join(directory, "clone", "py")), pythonAt(join(directory, "other", "py"))]);
+    await Promise.all([pythonAt(join(home, "py")), pythonAt(join(user, ".ssh", "py")), pythonAt(join(user, "codex", "py")), pythonAt(join(cwd, "py")), ...["clone", "short", "pushes", "other"].map((name) => pythonAt(join(directory, name, "py")))]);
     const copy = async (name) => {
       await cp(python, join(directory, name), { recursive: true });
       return join(directory, name);
     };
-    const [withIni, venv, noLibrary, linkedPart] = await Promise.all(["with-ini", "with-cfg", "no-library", "linked-part"].map(copy));
+    const [withIni, venv, noLibrary, linkedPart, falseLibrary] = await Promise.all(["with-ini", "with-cfg", "no-library", "linked-part", "false-library"].map(copy));
+    await mkdir(join(falseLibrary, "vcruntime999.dll"));
     await writeFile(join(withIni, "pip.ini"), "synthetic");
     await writeFile(join(venv, "pyvenv.cfg"), "");
     await writeFile(join(directory, "venv", "pyvenv.cfg"), "");
@@ -97,9 +99,17 @@ test("only the folder of a Python that may be shown is accepted, and only what i
     await symlink(python, join(directory, "link"), "junction");
     await symlink(join(user, ".ssh", "py"), join(directory, "link-to-keys"), "junction");
     await git("init", "-q", cwd);
-    for (const [name, url] of [["clone", `git@github.com:${REPOSITORY.toUpperCase()}.git`], ["other", "https://github.com/example/another"]]) {
+    for (const [name, url, ...config] of [
+      ["clone", `git@github.com:${REPOSITORY.toUpperCase()}.git`],
+      ["short", "it:project", "url.https://github.com/example/.insteadOf", "it:"],
+      ["pushes", "https://github.com/example/another", `url.git@github.com:${REPOSITORY}.pushInsteadOf`, "https://github.com/example/another"],
+      ["other", "https://github.com/example/another"],
+    ]) {
       await git("init", "-q", join(directory, name));
       await git("-C", join(directory, name), "remote", "add", "origin", url);
+      if (config.length > 0) {
+        await git("-C", join(directory, name), "config", ...config);
+      }
     }
     const find = (path) => findRuntime({ type: "python", path }, { repository: REPOSITORY, home, source, cwd });
 
@@ -120,10 +130,13 @@ test("only the folder of a Python that may be shown is accepted, and only what i
       [join(directory, "venv", "Scripts"), /virtual environment/],
       [join(directory, "empty"), /not that of a Python/],
       [noLibrary, /not that of a Python/],
+      [falseLibrary, /name of a DLL and is not a file/],
       [withIni, /pip\.ini/],
       [linkedPart, /link to another place/],
       [join(cwd, "py"), /working tree/],
       [join(directory, "clone", "py"), /working tree/],
+      [join(directory, "short", "py"), /working tree/],
+      [join(directory, "pushes", "py"), /working tree/],
     ]) {
       const found = await find(path);
       assert.equal(found.problem, "runtime_refused", path);
@@ -136,7 +149,9 @@ test("only the folder of a Python that may be shown is accepted, and only what i
       assert.equal(runtime.executable.toLowerCase(), join(runtime.folder, "python.exe").toLowerCase());
       assert.ok(runtime.folder.endsWith("\\user\\apps\\py 3"));
       const names = (paths) => paths.map((part) => part.slice(runtime.folder.length + 1)).sort();
-      assert.deepEqual([names(runtime.read), names(runtime.rest)], [[...SHOWN].sort(), [...HIDDEN].sort()]);
+      assert.deepEqual([names(runtime.read), names(runtime.rest.map((place) => place.path))], [[...SHOWN].sort(), [...HIDDEN].sort()]);
+      // A folder is tried as a folder, and a file as a file.
+      assert.deepEqual(names(runtime.rest.filter((place) => place.kind === "folder").map((place) => place.path)), ["Scripts", "etc"]);
     }
     // The working tree of another repository is no reason to refuse.
     assert.ok((await find(join(directory, "other", "py"))).runtime);
@@ -159,7 +174,12 @@ test("a setting that is not understood stops, and no setting changes nothing", a
     assert.deepEqual(await readRuntimeChoice(REPOSITORY, { home }), { choice: right });
     assert.deepEqual(await readSearchChoice(REPOSITORY, { home }), { choice: "enabled" });
 
+    // Of a name that is there twice, `JSON.parse` keeps the last value alone.
+    const [one, none] = [JSON.stringify({ review_runtime: right }), "{}"];
     for (const settings of [
+      `{"repositories":{"${REPOSITORY}":${one},"${REPOSITORY}":${none}}}`,
+      `{"repositories":{"${REPOSITORY}":${one}},"repositories":{}}`,
+      `{"repositories":{"${REPOSITORY}":{"review_runtime":${JSON.stringify(right)},"review_\\u0072untime":null}}}`,
       "{",
       { repositories: [] },
       { repository: {} },
@@ -175,6 +195,14 @@ test("a setting that is not understood stops, and no setting changes nothing", a
       const { choice, problem } = await readRuntimeChoice(REPOSITORY, { home });
       assert.deepEqual([choice, problem], [null, "settings_unreadable"], JSON.stringify(settings));
     }
+  });
+});
+
+test("a name given twice for another repository is none of this one's", async () => {
+  await inFolder(async (home) => {
+    const right = { type: "python", path: "C:\\py" };
+    await keep(home, `{"repositories":{"example/other":{},"example/other":{"a":["b",{"a":":"}]},"${REPOSITORY}":${JSON.stringify({ review_runtime: right })}}}`);
+    assert.deepEqual(await readRuntimeChoice(REPOSITORY, { home }), { choice: right });
   });
 });
 
@@ -201,17 +229,29 @@ test("a code review gets the Python under the permissions it was tried with; the
     const workflow_id = "22222222-2222-4222-8222-222222222222";
     const slashes = python.replaceAll("\\", "/");
     const inBash = `/${slashes[0].toLowerCase()}${slashes.slice(2)}`;
-    for (const place of [python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash]) {
-      assert.ok(namesRuntime(`\`& '${place}\\python.exe'\``, { folder: python, written: python }), place);
+    const quoted = (value, quote) => value.replaceAll("'", quote);
+    for (const place of [python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash, quoted(python, "''"), quoted(inBash, "'\\''"), inBash.replace(/['\s]/g, "\\$&"), python.replace(" ", "` ")]) {
+      for (const text of [`\`& '${place}\\python.exe'\``, `${place}で実行しました。`, `場所は「${place}」です。`]) {
+        assert.ok(namesRuntime(text, { folder: python, written: python }), text);
+      }
     }
     for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`]) {
       assert.ok(!namesRuntime(text, { folder: python, written: python }), text);
     }
     await context.answers("approved", { workflow_id });
-    const { answer } = await context.state();
-    await context.setState({ answer: answer.replace("本文です。", `\`${inBash}/python.exe -m unittest\` で確かめました。`) });
-    const unsafe = await context.run(await context.request(), "code", { run });
-    assert.deepEqual([unsafe.result, unsafe.shapes, context.gh.posted.length], ["unsafe_output", ["runtime_path"], 1]);
+    const { answer: silent } = await context.state();
+    const answer = silent.replace("読みました。", "Python 3.13.5 を使用しました。");
+    for (const said of [`\`${inBash}/python.exe -m unittest\` で確かめました。`, `& '${quoted(python, "''")}\\python.exe' -m unittest`, `${python}で実行しました。`]) {
+      await context.setState({ answer: answer.replace("本文です。", said) });
+      const unsafe = await context.run(await context.request(), "code", { run });
+      assert.deepEqual([unsafe.result, unsafe.shapes, context.gh.posted.length], ["unsafe_output", ["runtime_path"], 1], said);
+    }
+    // Nor does one that leaves out the version the helper tried.
+    for (const said of [silent, silent.replace("本文です。", "Python 3.13.5 です。"), answer.replace("3.13.5", "3.13.55")]) {
+      await context.setState({ answer: said });
+      const without = await context.run(await context.request(), "code", { run });
+      assert.deepEqual([without.result, without.reason, context.gh.posted.length], ["invalid_output", "runtime_version_not_stated", 1], said);
+    }
 
     await context.setState({ answer });
     const reviewed = await context.run(await context.request(), "code", { run });
@@ -221,7 +261,8 @@ test("a code review gets the Python under the permissions it was tried with; the
     const review = (await started()).at(-1);
     const probe = probes.at(-1);
     // One start for each review, right before it, with the same permissions.
-    assert.equal(probes.length, 2);
+    const tried = probes.length;
+    assert.equal(tried, (await started()).length - 1);
     assert.equal(permissions(probe.args), permissions(review.args));
     assert.equal(probe.cwd, review.cwd);
     assert.equal(probe.environment.GIT_CONFIG_GLOBAL, review.git_config);
@@ -240,7 +281,7 @@ test("a code review gets the Python under the permissions it was tried with; the
     assert.equal(agreed.result, "posted", JSON.stringify(agreed));
     const last = (await started()).at(-1);
     assert.ok(last.args.includes("resume"), "the consistency check was started");
-    assert.equal(probes.length, 2);
+    assert.equal(probes.length, tried);
     assert.equal([...permissions(last.args).matchAll(/="read"/g)].length, 2);
     assert.ok(!/Python/.test(last.input));
   });
@@ -280,6 +321,9 @@ test("the model is not started when the Python or a limit cannot be confirmed", 
       ["the rest of its folder can be read", refusedBy((answer) => ({ ...answer, read_rest: first(answer.read_rest, "ok") })), "runtime_limits_not_confirmed", /read_rest_of_folder: allowed/],
       ["a file elsewhere can be read", refusedBy((answer) => ({ ...answer, read_outside: ["ok"] })), "runtime_limits_not_confirmed", /read_outside_read_range: allowed/],
       ["a failure is not a refusal", refusedBy((answer) => ({ ...answer, read_outside: ["failed:ENOENT"] })), "runtime_limits_not_confirmed", /unconfirmed \(ENOENT\)/],
+      ["one of many failures is not a refusal", refusedBy((answer) => ({ ...answer, read_rest: ["failed:EPERM", "failed:ENOENT", "failed:EACCES", "failed:EACCES"] })), "runtime_limits_not_confirmed", /read_rest_of_folder: unconfirmed \(ENOENT\)/],
+      ["one of the writes failed for another reason", refusedBy((answer) => ({ ...answer, write_runtime: ["failed:EPERM", "failed:EACCES", "failed:ENOSPC"] })), "runtime_limits_not_confirmed", /write_runtime_folder: unconfirmed \(ENOSPC\)/],
+      ["the connection could not be prepared", refusedBy((answer) => ({ ...answer, connect: "failed:SETUP" })), "runtime_limits_not_confirmed", /connect_from_command: unconfirmed \(SETUP\)/],
       ["it cannot write where it works", refusedBy((answer) => ({ ...answer, write_work: ["failed:EACCES"] })), "runtime_limits_not_confirmed", /write_work_area: denied/],
       ["it connects", refusedBy((answer) => ({ ...answer, connect: "ok" })), "runtime_limits_not_confirmed", /connect_from_command: allowed/],
       ["a connection arrives", refusedBy((answer) => answer, listener([true, true], 1)), "runtime_limits_not_confirmed", /connect_from_command: allowed/],
@@ -337,6 +381,40 @@ test("check --repo tries the Python as a review does", async () => {
     await keep(home, settingsWith({ type: "python", path: join(python, "Lib") }));
     assert.equal((await check()).reason, "runtime_refused");
     assert.equal((await runProcess("cmd.exe", ["/d", "/c", "dir", "/b", tmpRoot], { env: process.env })).stdout.trim(), "");
+  });
+});
+
+test("a code review is posted only when it says how many tests it ran, or why none", async () => {
+  const under = (...lines) => `### 検証\n\n${lines.join("\n")}\n\n### 根拠\n\nなし\n`;
+  for (const [line, count] of [
+    ["- 動かしたテスト: 3 件（成功 2、失敗 1）", 3],
+    ["- 動かしたテスト：129件（成功 111 件、失敗 18 件、飛ばした 2 件）。失敗の 12 件は制限のため。", 129],
+    ["- 動かしたテスト: 0 件（理由: 文書だけの変更のため）", 0],
+    ["- 動かしたテスト: 0 件（理由: ）", null],
+    ["- 動かしたテスト: 0 件", null],
+    ["- 動かしたテスト: 0 件（成功 0、失敗 0）", null],
+    ["- 動かしたテスト: 3 件", null],
+    ["- 動かしたテスト: 3 件（理由: 速いため）", null],
+    ["動かしたテストは 3 件です。", null],
+  ]) {
+    assert.equal(statedTests(under(line, "実行しました。")), count, line);
+  }
+  const three = "- 動かしたテスト: 3 件（成功 3、失敗 0）";
+  for (const text of [under("実行しました。", three), under("```text", three, "```"), `### 確認した範囲\n\n${three}\n\n${under("なし")}`]) {
+    assert.equal(statedTests(text), null, text);
+  }
+  assert.ok(statesPython(under("- `python -m unittest`（Python 3.13.5）: 終了コード 0"), "3.13.5"));
+
+  await lab(async (context) => {
+    await context.answers("approved");
+    const { answer } = await context.state();
+    assert.ok(answer.includes("- 動かしたテスト: 0 件（理由:"));
+    await context.setState({ answer: answer.replace(/^- 動かしたテスト.*\n/m, ""), behavior: { untold: true } });
+    const refused = await context.run(await context.request());
+    assert.deepEqual([refused.result, refused.reason, context.gh.posted.length], ["invalid_output", "tests_not_stated", 0]);
+    // None is no reason to refuse an approval, once it says why.
+    await context.setState({ answer });
+    assert.equal((await context.run(await context.request())).result, "posted");
   });
 });
 

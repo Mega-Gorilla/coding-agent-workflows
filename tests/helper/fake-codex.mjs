@@ -2,7 +2,7 @@
 // CODING_AGENT_BRIDGE_CODEX. It keeps its chats in files beside itself, so
 // each test copies it into its own scratch folder. It never calls a model.
 //
-//   state.json     { chats: [ids], archived: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved?, outside?, on?, servers?, mute? }, answers: n, answer? }
+//   state.json     { chats: [ids], archived: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved?, outside?, on?, servers?, mute?, untold? }, answers: n, answer? }
 //   calls.jsonl    one line per start: arguments, variable names, input, cwd
 //   asked.jsonl    one line per question without a model: arguments, cwd
 //   hanging.jsonl  one line per program of a run that does not end (`exec: "hang"`)
@@ -12,7 +12,9 @@
 // `behavior.read` says. `answer` replaces the last message it writes; in it,
 // `{diff_range}` stands for the range of the diff the request asks it to
 // read, `{pr_range}` for the whole diff of the pull request, `{chat_id}` for
-// the id of the chat, and `{CHAT_ID}` for the same in capitals.
+// the id of the chat, and `{CHAT_ID}` for the same in capitals. An answer to a
+// code review that says nothing of its tests gets the line that it ran none,
+// since most tests are not about it; with `behavior.untold` it does not.
 //
 // Like Codex, it keeps a record of each chat under CODEX_HOME, with what the
 // model was given as the output of each command. `behavior.shown` says how
@@ -314,7 +316,9 @@ if (args[0] === "exec") {
     // template asks a reviewer to.
     const range = /判定の前に読む差分の範囲: ([0-9a-f]{40}\.\.[0-9a-f]{40})/.exec(input)?.[1] ?? "no-range-asked";
     const whole = /PR 全体の差分の範囲（共通祖先から HEAD まで）: ([0-9a-f]{40}\.\.[0-9a-f]{40})/.exec(input)?.[1] ?? "no-range-given";
-    writeFileSync(args[args.indexOf("-o") + 1], (state.answer ?? `answer ${state.answers}`).replaceAll("{diff_range}", range).replaceAll("{pr_range}", whole).replaceAll("{chat_id}", id).replaceAll("{CHAT_ID}", id.toUpperCase()));
+    const answer = state.answer ?? `answer ${state.answers}`;
+    const told = range === "no-range-asked" || state.behavior.untold || answer.includes("- 動かしたテスト") ? answer : answer.replace(/^### 検証\n\n/m, "$&- 動かしたテスト: 0 件（理由: 模擬の答えです）\n");
+    writeFileSync(args[args.indexOf("-o") + 1], told.replaceAll("{diff_range}", range).replaceAll("{pr_range}", whole).replaceAll("{chat_id}", id).replaceAll("{CHAT_ID}", id.toUpperCase()));
   }
   process.exit(0);
 }
