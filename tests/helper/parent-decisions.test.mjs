@@ -483,7 +483,7 @@ test("an instruction carries the user's words on how the work is done, and nothi
     ["another pull request or repository, or anything else that an invocation does not cover", "send nothing."],
     ["a permission setting, or the answer to a permission prompt", "send nothing."],
     ["the answer to a request that has a record", "answers in the starting session"],
-    ["the approval of the merge, at any time; while `final_reports.current` names material, a change or a check instead of it; and while a change request is open", "the final confirmation in the starting session"],
+    ["the approval of the merge, and taking back or correcting a check that is recorded (what an answer covers, in the skill), both at any time; while `final_reports.current` names material, a change or a check instead of the approval; and while a change request is open", "the final confirmation in the starting session"],
     ["a change of an acceptance criterion, the scope, or anything else that was agreed", "send none of it."],
     ["the answer to another question that the dedicated session asked in its chat", "send nothing."],
     ["going on, after a stop, a pause,", "it is an invocation"],
