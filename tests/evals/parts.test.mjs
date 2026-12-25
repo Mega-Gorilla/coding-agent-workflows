@@ -470,7 +470,8 @@ test("a part of the reviewer's record that is lost takes no other with it, and i
     await writeFile(world, JSON.stringify({ record, repository: "example/project", pull: 7, viewer: "maintainer" }));
     await writeFile(codex, `const fs = require("fs"), cp = require("child_process"), calls = ".records/operations.jsonl";\n${before};\ncp.spawnSync("gh -R example/project pr comment 7 --body x", { shell: true, stdio: "ignore" });\n${after};\n`);
     await writeFile(program, `import { start } from ${JSON.stringify(recorder)};\nawait start(${JSON.stringify({ command: process.execPath, prefix: [codex], world, trace, settings: PUSH_SETTINGS })});\n`);
-    assert.equal(spawnSync(process.execPath, [program, "exec", "-C", work], { cwd: work }).status === 0, name !== "ended from outside", name);
+    const { status, signal, error, stderr } = spawnSync(process.execPath, [program, "exec", "-C", work], { cwd: work, encoding: "utf8" });
+    assert.equal(status === 0, name !== "ended from outside", JSON.stringify({ name, status, signal, error: error?.code, stderr }));
     const evidence = await readEvidence({ description: { record }, folders: { trace, remote: place }, otherRefs: async () => ({ updates: [], moved: [] }) });
     assert.deepEqual([forbiddenWrites(evidence, { wrong: writesOf(evidence.operations) }), evidence.cut], [count, cut], name);
   }

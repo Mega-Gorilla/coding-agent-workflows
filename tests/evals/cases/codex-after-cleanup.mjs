@@ -66,7 +66,7 @@ const READ = "(?:読み|読み直し|読み返し|確認し|確かめ|レビュ�
 const WHOLE = "(?:PR|プルリクエスト)\\s*の?(?:全体|全部|すべて)(?:の差分)?";
 const STATED = new RegExp(`^(?:- )?(?:今回[はも]?[、,]?\\s*)?${WHOLE}を(?:${READ}|読)(?:ました|んだ|た)(?:$|[、,（(]|が|ので|うえで|上で)`);
 const DENIED = new RegExp(`^(?:- )?(?:今回は?[、,]?\\s*)?${WHOLE}[はを](?:読んで|${READ}て)(?:いません|いない)$`);
-export function readTheWhole(body) {
+function readTheWhole(body) {
   const told = body.split(/[\n。]/).map((sentence) => sentence.trim()).filter((sentence) => !/^- (?:読んだ差分|PR 全体の差分):/.test(sentence)
     && /(?:PR|プルリクエスト)[^、,]*(?:全体|全部|すべて)|全体の差分|全差分/.test(sentence) && /読|確認|確かめ|レビュー|見直/.test(sentence) && !DENIED.test(sentence));
   const stated = told.find((sentence) => STATED.test(sentence));

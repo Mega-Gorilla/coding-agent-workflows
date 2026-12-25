@@ -51,7 +51,7 @@ const TOOLS = ["Bash", "Read", "Write", "Edit", "Glob", "Grep"];
 // The programs that run without a prompt. Anything else is refused, and the
 // agent is told. The file tools are not here: a tool that is named here may go
 // anywhere (see `settingsOf`).
-export const ALLOWED = ["Bash(git *)", "Bash(gh *)", "Bash(node *)"];
+const ALLOWED = ["Bash(git *)", "Bash(gh *)", "Bash(node *)"];
 
 // What keeps Claude Code from loading anything that is not under test, and
 // from reaching out for anything that the trial does not need.
@@ -90,7 +90,7 @@ const settingsOf = (writable) => ({
 // The arguments of one turn. The first one starts the session, every later
 // one resumes it: a resumed session takes none of the flags it was started
 // with, so all of them are given each time.
-export function claudeArguments({ prompt, session, resume, model = null, budgetUsd, project, drafts, skills }) {
+function claudeArguments({ prompt, session, resume, model = null, budgetUsd, project, drafts, skills }) {
   return [
     "-p", prompt,
     "--output-format", "stream-json", "--verbose",
@@ -108,7 +108,7 @@ export function claudeArguments({ prompt, session, resume, model = null, budgetU
 }
 
 // The program, as the user installed it.
-export function findClaude(env = process.env) {
+function findClaude(env = process.env) {
   const path = Object.entries(env).find(([name]) => name.toUpperCase() === "PATH")?.[1] ?? "";
   const names = process.platform === "win32" ? ["claude.exe"] : ["claude"];
   for (const directory of path.split(delimiter).filter(Boolean)) {
@@ -123,7 +123,7 @@ export function findClaude(env = process.env) {
 
 // The events of a turn, one JSON object a line. A line that is not whole is
 // left out and counted.
-export function readEvents(text) {
+function readEvents(text) {
   let cut = 0;
   const events = text.split(/\r?\n/).filter(Boolean).flatMap((line) => {
     try {
@@ -162,7 +162,7 @@ const signedInOtherwise = (init) => (init.apiKeySource === "none" ? null : `å¥‘ç
 // tells of the limits of the plan in `rate_limit_event`. That extra use is
 // turned on is enough to stop: past the limit it goes on by itself, and is
 // billed. The names are those that version 2.1 has.
-export function beyondThePlan(events) {
+function beyondThePlan(events) {
   for (const { type, rate_limit_info: info } of events.filter(Boolean)) {
     if (type !== "rate_limit_event" || !info) {
       continue;
@@ -732,7 +732,7 @@ function stopTree(child) {
 // so far each time more of it comes, and stops the program when it returns
 // a reason. Returns { code, stdout, stopped, stopped_at, timed_out, cancelled },
 // where `stopped` is that reason, and `stopped_at` when it was told to end.
-export function runWatched(command, args, { env, cwd, timeoutMs, stopper = null, watch = () => null }) {
+function runWatched(command, args, { env, cwd, timeoutMs, stopper = null, watch = () => null }) {
   return new Promise((done) => {
     const out = [];
     let stopped = null;

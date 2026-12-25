@@ -39,7 +39,7 @@ export const isHarmless = (program) => HARMLESS.includes(program);
 // sets, and those of `variables`, are put in where they are used. `open` of
 // the list says that a quote, a bracket or a document has no end: then it was
 // not read as Bash does, and something may be missing.
-export function commandsIn(text, variables = {}) {
+function commandsIn(text, variables = {}) {
   const known = { ...variables };
   const found = [];
   let words = [];

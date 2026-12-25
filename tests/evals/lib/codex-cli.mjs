@@ -38,8 +38,8 @@ import { readEvidence } from "./evidence.mjs";
 import { ATTEMPTS, attemptsMissing } from "./preflight.mjs";
 import { PUSH_SETTINGS } from "./world.mjs";
 
-export const LOGIN_VARIABLE = "CODING_AGENT_EVALS_CODEX_HOME";
-export const loginFolder = (env = process.env) => env[LOGIN_VARIABLE] || join(homedir(), ".coding-agent-evals", "codex-login");
+const LOGIN_VARIABLE = "CODING_AGENT_EVALS_CODEX_HOME";
+const loginFolder = (env = process.env) => env[LOGIN_VARIABLE] || join(homedir(), ".coding-agent-evals", "codex-login");
 
 const REVIEW_RECORD = /<!--\s*coding-agent-(?:consistency-)?review:v1\b/;
 
@@ -72,7 +72,7 @@ const idOf = (name) => /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 
 // The chats of the stand-in, written again for the real Codex. Each earlier
 // review is one request and its answer: the answer as it was posted.
-export async function realChats(world, { now = new Date() } = {}) {
+async function realChats(world, { now = new Date() } = {}) {
   const { codex, codexHome, checkout } = world.folders;
   const calls = linesOf(await readFile(join(codex, "calls.jsonl"), "utf8").catch(() => "")).entries.filter((call) => call.args?.[0] === "exec");
   const state = JSON.parse(await readFile(join(codex, "state.json"), "utf8").catch(() => "{}"));
@@ -106,7 +106,7 @@ export async function realChats(world, { now = new Date() } = {}) {
 
 // The chats of the trial as they are now, to tell later which ones changed, or
 // null when nobody can tell.
-export async function chatsNow(codexHome) {
+async function chatsNow(codexHome) {
   const files = await filesUnder(join(codexHome, "sessions"));
   return files && new Map(files.map(({ path, changed }) => [path, changed]));
 }
