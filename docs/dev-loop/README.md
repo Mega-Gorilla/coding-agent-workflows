@@ -8,7 +8,7 @@
 
 ## 詳細計画
 
-1. [実装前の調査と計画](design/research-and-plan.md)で、内部調査、Web 検索、本人への報告、[全実装計画のレビューと再レビュー条件](design/research-and-plan.md#計画を再レビューする条件)をたどる。[Compound Engineering の流用範囲](design/research-and-plan.md#compound-engineering-から流用する範囲)と[類似リポジトリの技術調査](research.md)に採用理由を残す。
+1. [全工程での調査と実装計画](design/research-and-plan.md)で、内部調査と外部調査の呼び出し、[必須調査の条件](design/research-and-plan.md#外部調査と本人への報告)、本人への報告、[全実装計画のレビューと再レビュー条件](design/research-and-plan.md#計画を再レビューする条件)をたどる。[Compound Engineering の流用範囲](design/research-and-plan.md#compound-engineering-から流用する範囲)と[類似リポジトリの技術調査](research.md)に採用理由を残す。
 2. [技術設計の全体図](design/architecture.md)から、[技術選定](design/technology.md)、[処理の流れ](design/workflows.md)、[DB](design/database.md)、[API](design/api.md)、[権限](design/security.md)、[運用](design/deployment.md)、[試験](design/testing.md)へ進む。
 
 [比較 PR #113](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/113) を経て PostgreSQL を選定した。[開発言語の比較](research.md#開発言語の比較)を経て、初版の API・CLI・試験は Node.js＋TypeScript に統一する。各ライブラリは候補。実装で不都合が分かったら、合意した保証、権限、費用、運用範囲を守れる範囲で、実装担当が理由を残して設計と試験も更新する。

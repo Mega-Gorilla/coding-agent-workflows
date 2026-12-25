@@ -36,7 +36,11 @@ CAW の 4 つの watch・loop は、それぞれ単発の審査または指摘�
 
 ### 実装前の役割
 
-[内部調査・外部調査・計画・実装・審査](design/research-and-plan.md)は役割を表す。必要な担当だけを起動する。内部調査と計画を実装担当が兼ねる場合も、Web 検索には[読み取り専用の隔離環境](design/security.md#調査時の境界)を使う。[Compound Engineering の指示を選択して流用](design/research-and-plan.md#compound-engineering-から流用する範囲)し、上流の Skill や実行ツールを一括導入しない。
+公開 Skill は一つに保ち、[内部調査と外部調査](design/research-and-plan.md#全工程から呼べる二つの調査モジュール)を共通の呼び出し口に登録する。実装担当が調査の目的と範囲を指定し、結果を受け取る。内部調査と計画は兼任できる。調査担当には実装権、承認権、Heartbeat の更新権を渡さない。[Compound Engineering の指示を選択して流用](design/research-and-plan.md#compound-engineering-から流用する範囲)し、上流の Skill や実行ツールを一括導入しない。
+
+### 作業中の追加調査
+
+どの工程でも[必須調査の条件](design/research-and-plan.md#外部調査と本人への報告)を確認し、必要なら実装担当の判断で同じモジュールを呼ぶ。Web 検索は必ず[読み取り専用の隔離環境](design/security.md#調査時の境界)で行う。調査の都度、別の実装セッションを作らない。
 
 状況照会や審査だけの依頼から実装計画の作成には進まない。単発の指摘対応でも、編集するなら独立した Codex の承認済み計画が必要。[全計画のレビュー](design/research-and-plan.md#レビューの深さ)は規模と影響に応じて簡易・標準・詳細に分ける。[計画を変えるとき](design/research-and-plan.md#計画を再レビューする条件)は修正前に新版の承認を得る。許可がなければ範囲を広げず、その変更を保留する。後続の親子方式では、子が調査・計画をまとめ、親が要点と選択肢を伝えて本人判断を受ける。ログイン情報をチャット間で転送しない。
 
