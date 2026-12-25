@@ -49,7 +49,7 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, De
   }
 }
 
-test('W: separate CLI and API, explicit reuse survives a cold API restart', async t => {
+test('W: separate CLI and API, explicit reuse and a decline survive a cold API restart', async t => {
   const pg = await cluster()
   let running: Awaited<ReturnType<typeof launch>> | undefined
   t.after(async () => {
@@ -74,23 +74,41 @@ test('W: separate CLI and API, explicit reuse survives a cold API restart', asyn
   assert.equal(start.version, one.version)
   const m = await cli('result', { ...target, result: 'pass' }, ['--id', start.measurement_id])
   const decisions: [string, Decision][] = []
-  const accept = async (dest: typeof a) => {
-    assert.equal(dest.items[0].item_id, 'V1')
-    const choice: Decision = { repo_id: repo, pr: 42, request_id: dest.request_id, ...dest.items[0],
-      kind: 'test', answer: 'accept_measurement', target_epoch: dest.target_epoch, measurement_receipt: m.receipt_id }
+  const submit = async (choice: Decision) => {
     const ref = await server.send({ decision: choice })
     decisions.push([ref, choice])
-    return cli('answer', answer(choice, ref))
+    const receipt = await cli('answer', answer(choice, ref))
+    assert.equal(receipt.decision_ref, ref)
+    return receipt
+  }
+  const accept = (dest: typeof a) => {
+    assert.equal(dest.items[0].item_id, 'V1')
+    return submit({ repo_id: repo, pr: 42, request_id: dest.request_id, target_epoch: dest.target_epoch,
+      item_id: 'V1', item_epoch: dest.items[0].item_epoch, kind: 'test',
+      answer: 'accept_measurement', measurement_receipt: m.receipt_id })
   }
   await accept(a)
   const b = await cli('request', { ...target, ...request([one, two]) })
   const pending = await cli('status')
   assert.equal(pending.answers.length, 1)
   assert.equal(pending.blockers.length, 2)
-  const last = await accept(b)
+  const accepted = await accept(b)
+  const unanswered = await cli('status')
+  assert.equal(unanswered.answers.length, 2)
+  assert.deepEqual(unanswered.declines, [])
+  assert.deepEqual(unanswered.blockers, [{ code: 'unanswered', source: b.request_id + '/V2', until: 'explicit_answer' }])
+  assert.equal(b.items[1].item_id, 'V2')
+  const decline = { request_id: b.request_id, item_id: 'V2', item_epoch: b.items[1].item_epoch,
+    kind: 'test', answer: 'decline', reason_code: 'user_declined' } as const
+  const declined = await submit({ repo_id: repo, pr: 42, target_epoch: b.target_epoch, ...decline })
+  assert.partialDeepStrictEqual(declined, decline)
   const before = await cli('status')
-  assert.equal(before.answers.length, 2)
-  assert.deepEqual(before.blockers, [{ code: 'unanswered', source: b.request_id + '/V2', until: 'explicit_answer' }])
+  assert.deepEqual(before.answers, unanswered.answers)
+  assert.deepEqual(before.declines, [{ ...decline, origin_request: b.request_id,
+    receipt_id: declined.receipt_id, decision_ref: declined.decision_ref }])
+  assert.deepEqual(before.blockers, [
+    { code: 'declined', source: b.request_id + '/V2', until: 'explicit_answer_or_withdraw' },
+  ])
   await server.close()
   running = undefined
   running = await launch(pg.app, access.snapshot, decisions)
@@ -99,11 +117,14 @@ test('W: separate CLI and API, explicit reuse survives a cold API restart', asyn
   assert.ok(after.allowed.includes('answer') && after.blocked.includes('merge'))
   assert.deepEqual(await running.cli('receipt', undefined, ['--id', sync.receipt_id]), sync)
   for (const row of after.answers) {
+    assert.equal(row.kind, 'test')
+    assert.equal(row.answer, 'accept_measurement')
     assert.equal(row.measurement_receipt, m.receipt_id)
     assert.equal(row.start_receipt, start.receipt_id)
     assert.equal(row.origin_request, a.request_id)
   }
-  assert.deepEqual(await running.cli('receipt', undefined, ['--command', last.command_id]), last)
+  assert.deepEqual(await running.cli('receipt', undefined, ['--command', accepted.command_id]), accepted)
+  assert.deepEqual(await running.cli('receipt', undefined, ['--id', declined.receipt_id]), declined)
   assert.deepEqual(await running.cli('receipt', undefined, ['--id', start.receipt_id]), start)
 
   // A source that witnessed A -> B -> A must not resurrect the answers

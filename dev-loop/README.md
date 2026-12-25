@@ -1,6 +1,6 @@
 # Dev Loop の記録 API と CLI
 
-[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。
+[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A・2B-1](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
 ```powershell
 Set-Location dev-loop
 $env:DL_PG_BIN = 'C:\Program Files\PostgreSQL\17\bin'
-$env:DL_TMP = (New-Item -ItemType Directory -Force -Path '../.local-work/tmp/pg-2a').FullName
+$env:DL_TMP = (New-Item -ItemType Directory -Force -Path '../.local-work/tmp/pg-2b1').FullName
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm run build
@@ -52,6 +52,19 @@ npm test
 
 [CLI](src/cli/index.ts) は `--repo`、`--pr`、`--op`、環境変数 `DL_URL`（ループバック）と `DL_TOKEN` を使う。更新時は標準入力に [JSON](src/contracts/index.ts) を渡す。初回送信前に標準エラーへ `command_id`、結果は標準出力へ JSON で返す。通信断では同じ ID を照会する。成否不明時は別 ID で再送しない。呼び出し側指定の ID で通信断になった場合、照会だけでは元の入力との一致を証明できないため終了コードを失敗にする。CLI に DB 資格は渡さない。
 
+## 辞退と訂正を追跡する
+
+たとえば B の V2 を本人が辞退すると、`status.declines` に辞退理由、回答の受付 ID、本人判断の参照が残る。V1 の成功を再送しても、V2 の測定に成功しても、V2 は辞退のまま。必須項目は `blockers` に解除方法を示し、任意項目の辞退は記録だけ残す。
+
+| 操作 | 指定するもの | 結果 |
+| --- | --- | --- |
+| 辞退 | `answer` で依頼・項目・版・種類、`answer=decline`、`reason_code=user_declined` と本人の `decision_ref` | 元の受付を履歴に残す。すでに有効な回答があれば、その受付も `corrects_receipt` で指定する |
+| 本人が再回答 | 同じ項目に有効な**回答**の受付 ID を `corrects_receipt` に指定し、新しい本人出典を付ける | 試験なら `accept_measurement` と成功の測定元、操作なら `complete_operation`、方針なら `acknowledge` を照合。その項目だけ再判定する |
+| 依頼 ID を訂正 | `request` に元と同じ種類と項目一式、**依頼の登録**受付 ID を `corrects_receipt` に指定し、`expected_seq` と本人出典を付ける | 旧依頼を閉じる。後継には辞退とその出典を引き継ぐ。肯定回答を転用せず、本人の再回答を求める |
+| 依頼全体を取り下げ | `request` に `action=withdraw`、登録受付 ID、`expected_seq`、本人出典を指定する | 後継を作らずに閉じる。試験成功や許可を記録しない |
+
+`status.requests` の `receipt_id` と `expected_seq` が現在の登録受付と依頼内の最終受理順。取得後に回答や測定が進んだ場合、古い順番を使った再発行・取り下げは 409 で拒否する。`status.closures` から旧依頼と後継をたどれる。閉鎖後も過去の受付はその時の内容で照会できる。旧形式の回答や不要な入力は 400、本人判断・測定元の不足は 422。保存済みの必要な出典を照合できなければ 503 で保留する。
+
 ## 移行と停止
 
 - [移行](src/adapters/migrations.ts)は `dl_migrator`、API は `dl_api`、保全用の読み取りは `dl_backup`。移行前に API と自動再起動を停止する。更新時は先に DB と配布版を保全する。空 DB または検証済みの途中版だけを移行する。
@@ -66,6 +79,7 @@ npm test
 | [C](tests/contract.test.ts) | HTTP 8 経路の OpenAPI、型・余分な項目の拒否、応答の制限、CLI の通信断 |
 | [A・R・P](tests/records.test.ts) | 実測と本人判断を個別に照合。並行再送、確定応答の消失、権限の失効、要件と参考の区別 |
 | [L](tests/history.test.ts) | Issue と PR の双方向照会、PR 前調査の関連付け、短い合成ログと成果物の実ファイルを照合。試験用の期限は 1 日 |
-| [W](tests/windows.test.ts) | 空 DB から API 再起動まで。1 実測・2 回答を維持し、B の V2 だけが未回答 |
+| [試験03](tests/decisions.test.ts) | PR 単体・要件連携 PR・Issue 所属の3経路で訂正と旧回答の有無を比較。方針辞退後に同じ依頼に別種の回答を送る例も検査 |
+| [W](tests/windows.test.ts) | 空 DB から API 再起動まで。1 実測・2 回答に加えて B の V2 が未回答から辞退に変わり、その出典も維持される |
 
-Windows で使用した版と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査履歴の操作は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、長大なログの処理、保全先からの復元、複数 PC、投稿・マージは未検証。訂正・辞退・遅着と、対象版が元に戻った後の新しい依頼への旧実測の再利用は段階 2B。再利用には方針の確認が必要。
+Windows で使用した版と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査履歴の操作は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、長大なログの処理、保全先からの復元、複数 PC、投稿・マージは未検証。2B-1 は対象版が固定された場合に限る。条件変更と審査の失効は後続で扱う。対象条件が元に戻った後に新設した依頼への旧実測の再利用は、本人の方針確認まで保留する。

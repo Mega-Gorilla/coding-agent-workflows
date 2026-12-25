@@ -6,7 +6,7 @@ import { text } from 'node:stream/consumers'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { makeApi } from '../src/api/index.js'
-import type { Input, Receipt, Status } from '../src/contracts/index.js'
+import type { Answer, Input, Receipt, RequestBody, Status } from '../src/contracts/index.js'
 import { current, item, one, repo as repo_id, request as fixtureRequest, token } from './fixtures.js'
 
 const pr = 42
@@ -14,8 +14,14 @@ const base = '/v1/repos/' + repo_id + '/pulls/42/'
 const headers = { authorization: 'Bearer ' + token }
 const common = { command_id: 'c1', ...current }
 const request = { ...common, ...fixtureRequest() }
+const correction = { corrects_receipt: 'r1', expected_seq: 1, decision_ref: 'd1' }
+const withdraw = { ...common, action: 'withdraw', ...correction } satisfies RequestBody
 const start = { ...common, request_id: 'A', ...item }
-const answer = { ...start, kind: 'test', answer: 'accept_measurement', decision_ref: 'd1', measurement_receipt: 'm1' }
+const choice = { ...start, decision_ref: 'd1' }
+const answer = { ...choice, kind: 'test', answer: 'accept_measurement', measurement_receipt: 'm1' } satisfies Answer
+const complete = { ...choice, kind: 'operation', answer: 'complete_operation' } satisfies Answer
+const acknowledge = { ...choice, kind: 'decision', answer: 'acknowledge' } satisfies Answer
+const decline = { ...choice, kind: 'test', answer: 'decline', reason_code: 'user_declined' } satisfies Answer
 const now = '2026-12-24T01:00:00Z'
 const receipt: Receipt = {
   receipt_id: 'r1', command_id: 'c1', operation: 'sync', duplicate: false, outcome: 'accepted',
@@ -24,8 +30,8 @@ const receipt: Receipt = {
 const sha = 'a'.repeat(40)
 const status: Status = {
   repo_id, pr, target_epoch: 1, head: { repo_id, ref: 'feature', sha }, base: { repo_id, ref: 'main', sha },
-  merge_base: sha, checked_at: now, generation: 1, owner: 'tester', answers: [], blockers: [],
-  allowed: ['inspect'], blocked: ['merge'],
+  merge_base: sha, checked_at: now, generation: 1, owner: 'tester',
+  requests: [], closures: [], answers: [], declines: [], blockers: [], allowed: ['inspect'], blocked: ['merge'],
 }
 
 test('C: OpenAPI, parsed input and JSON responses agree on every route', async t => {
@@ -44,16 +50,26 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
   const json = (schema: object) => ({ content: { 'application/json': { schema } } })
   for (const [op, path, payload] of [
     ['sync', 'targets/sync', common], ['request', 'requests', request],
+    ['request', 'requests', { ...request, kind: 'operation' }],
+    ['request', 'requests', { ...request, kind: 'decision', ...correction }],
+    ['request', 'requests', withdraw],
     ['start', 'measurements/start', start], ['result', 'measurements/m1/result', { ...common, result: 'pass' }],
-    ['answer', 'answers', answer],
+    ['answer', 'answers', answer], ['answer', 'answers', complete],
+    ['answer', 'answers', { ...acknowledge, corrects_receipt: 'r1' }],
+    ['answer', 'answers', decline], ['answer', 'answers', { ...decline, kind: 'operation' }],
+    ['answer', 'answers', { ...decline, kind: 'decision', corrects_receipt: 'r1' }],
   ] as const) {
     const route = doc.paths[prefix + path.replace('/m1/', '/{id}/')]?.post
-    const required = Object.keys(payload).filter(k => k !== 'measurement_receipt')
+    const optional = op === 'answer' ? ['measurement_receipt', 'corrects_receipt'] : []
+    const shape = {
+      type: 'object', additionalProperties: false, required: Object.keys(payload).filter(k => !optional.includes(k)),
+      properties: {
+        generation: { type: 'integer', minimum: 1 }, command_id: { type: 'string' },
+        ...(op === 'answer' && { answer: { enum: [payload.answer] }, corrects_receipt: { type: 'string' } }),
+      },
+    }
     assert.partialDeepStrictEqual(route, {
-      requestBody: { required: true, ...json({
-        type: 'object', additionalProperties: false, required,
-        properties: { generation: { type: 'integer', minimum: 1 }, command_id: { type: 'string' } },
-      }) },
+      requestBody: { required: true, ...json(op === 'request' || op === 'answer' ? { anyOf: [shape] } : shape) },
       responses: {
         201: json({ required: Object.keys(receipt), properties: { event_seq: { type: 'integer' } } }),
         400: json({ required: ['error'], properties: { error: { type: 'string' } } }),
@@ -92,8 +108,22 @@ test('C: invalid types, unknown keys, ambiguous selectors and missing tokens nev
       ({ ...request, items: [{ ...one, [key]: blank }] }))),
     { ...request, items: [{ ...one, required: 'true' }] }, { ...request, command_id: '../other' },
     { ...request, target_epoch: 2147483648 }, { ...request, items: [{ ...one, issue: 2147483648 }] },
+    { ...request, kind: 'review' }, { ...request, corrects_receipt: 'r1' },
+    { ...request, ...correction, decision_ref: undefined }, { ...request, ...correction, expected_seq: 0 },
+    { ...withdraw, expected_seq: '1' }, { ...withdraw, corrects_receipt: undefined }, { ...withdraw, ...request },
   ]) {
     const res = await app.inject({ method: 'POST', url: base + 'requests', headers, payload })
+    assert.equal(res.statusCode, 400)
+    assert.deepEqual(res.json(), { error: 'invalid_input' })
+  }
+  for (const payload of [
+    { ...answer, kind: 'operation' }, { ...complete, kind: 'decision' }, { ...acknowledge, kind: 'test' },
+    { ...decline, reason_code: undefined }, { ...decline, reason_code: 'free_text' },
+    { ...decline, decision_ref: undefined }, { ...decline, corrects_receipt: '' },
+    { ...answer, reason_code: 'user_declined' }, { ...answer, actor: 'owner' },
+    ...[decline, complete, acknowledge].map(value => ({ ...value, measurement_receipt: 'm1' })),
+  ]) {
+    const res = await app.inject({ method: 'POST', url: base + 'answers', headers, payload })
     assert.equal(res.statusCode, 400)
     assert.deepEqual(res.json(), { error: 'invalid_input' })
   }

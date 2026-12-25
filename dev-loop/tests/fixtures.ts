@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { Fault } from '../src/operations/common.js'
-import type { Access, Decision, Resolve, Snapshot } from '../src/rules/sources.js'
-import type { Answer, RequestBody } from '../src/contracts/index.js'
+import type { Access, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
+import type { Registration } from '../src/contracts/index.js'
 
 export const repo = '9007199254740993'
 export const token = 'synthetic-session'
@@ -10,12 +10,12 @@ export const current = { restore_id: 'initial', generation: 7, target_epoch: 1 }
 export const item = { item_id: 'V1', item_epoch: 1 }
 export const one = { item_id: 'V1', definition: 'checkout', version: '1', conditions: 'windows', required: true }
 export const two = { ...one, item_id: 'V2' }
-export const request = (items: RequestBody['items'] = [one]) => ({ kind: 'test' as const, items })
+export const request = (items: Registration['items'] = [one]) => ({ kind: 'test' as const, items })
 export const decision = (pr: number, request_id: string, measurement_receipt: string): Decision => ({
   repo_id: repo, pr, request_id, ...item, kind: 'test', target_epoch: 1, answer: 'accept_measurement',
   measurement_receipt,
 })
-export function answer(choice: Decision, ref: string): Omit<Answer,'command_id'> {
+export function answer(choice: Decision, ref: string) {
   const { repo_id, pr, ...fields } = choice
   return { ...current, ...fields, decision_ref: ref }
 }
@@ -23,7 +23,7 @@ export function answer(choice: Decision, ref: string): Omit<Answer,'command_id'>
 // Only the parent test process can register a decision. Values are captured
 // after IDs have been returned by the real API, never inferred from a request.
 export class Fixtures {
-  decisions = new Map<string, Decision>()
+  decisions = new Map<string, UserDecision>()
   readable = true
   reachable = true
   comment = ''
@@ -42,7 +42,7 @@ export class Fixtures {
     },
     checked_at: new Date().toISOString(),
   }
-  register(value: Decision) {
+  register(value: UserDecision) {
     const ref = randomUUID()
     this.decisions.set(ref, structuredClone(value))
     return ref
