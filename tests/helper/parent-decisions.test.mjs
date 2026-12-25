@@ -393,22 +393,21 @@ test("what the starting session posted for an answer does not hold back the next
   ]);
   has(line(steps, "7. "), ["An answer about two commits takes a result for each: do this step for one after the other. After each post, run `status`, and go on only when `user_requests` names your comment as the `result_event` of that request."]);
   has(line(steps, "8. "), ["After the last result for a request, send the message that a result is recorded (above) for it, one for each request that the answer settled,"]);
-  // Step 5 right before a post: what is there now against what was there when
-  // the user was asked, but for what this session posted since. The comments
+  // Step 5 right before a post: nothing was there when the user was asked, and
+  // what is there now has to be what this session posted since. The comments
   // that name the request under 前の依頼 are found by its ID.
-  const mayPost = (comments, shown, own) => {
+  const mayPost = (comments, own) => {
     const status = computeStatus(snapshot(comments));
     const names = comments.map((entry, index) => [`issue_comment:${100 + index}`, entry.body ?? entry]).filter(([, body]) => body.includes(`（request_id: ${REQ}）`)).map(([id]) => id);
     const newest = requestOf(status).result_event;
-    return (newest === shown.result || own.includes(newest)) && names.every((id) => shown.names.includes(id) || own.includes(id));
+    return (newest === null || own.includes(newest)) && names.every((id) => own.includes(id));
   };
-  const nothing = { result: null, names: [] };
   // A part of a request of version 1: the request for the rest, then the
   // result of the first one, then that of the rest.
   const rest = `## ユーザーへの依頼\n\n### 詳しく\n\n- 前の依頼: 残りを尋ねる依頼（request_id: ${REQ}）\n\n${ask(REST)}`;
   const first = [found, asked, rest];
   assert.deepEqual(computeStatus(snapshot(first)).state_reasons, ["user_request_waiting"]);
-  assert.deepEqual([mayPost(first, nothing, ["issue_comment:102"]), mayPost(first, nothing, [])], [true, false]);
+  assert.deepEqual([mayPost(first, ["issue_comment:102"]), mayPost(first, [])], [true, false]);
   const kept = computeStatus(snapshot([...first, answer(REQ)]));
   assert.deepEqual([requestOf(kept).result_event, kept.state_reasons], ["issue_comment:103", ["user_request_waiting"]]);
   assert.deepEqual(computeStatus(snapshot([...first, answer(REQ), answer(REST)])).state_reasons, ["findings_open"]);
@@ -419,12 +418,12 @@ test("what the starting session posted for an answer does not hold back the next
   const both = [found, checkRequest("V1=not_checked,V2=not_checked")];
   const checked = (checks, verified_sha) => userResult("verification", { checks, verified_sha });
   const one = [...both, checked("V1=passed,V2=not_checked", HEAD)];
-  assert.deepEqual([requestOf(computeStatus(snapshot(one))).state, mayPost(one, nothing, ["issue_comment:102"])], ["partial", true]);
+  assert.deepEqual([requestOf(computeStatus(snapshot(one))).state, mayPost(one, ["issue_comment:102"])], ["partial", true]);
   const two = requestOf(computeStatus(snapshot([...one, checked("V1=not_checked,V2=passed", NEWER)])));
   assert.deepEqual([two.state, two.result_event, two.verified.map((item) => [item.check, item.result, item.verified_sha])], ["answered", "issue_comment:103", [["V1", "passed", HEAD], ["V2", "passed", NEWER]]]);
   // A result of another session in between, or its request, still stops it.
-  assert.equal(mayPost([...one, checked("V1=failed,V2=not_checked", HEAD)], nothing, ["issue_comment:102"]), false);
-  assert.equal(mayPost([...first, rest], nothing, ["issue_comment:102"]), false);
+  assert.equal(mayPost([...one, checked("V1=failed,V2=not_checked", HEAD)], ["issue_comment:102"]), false);
+  assert.equal(mayPost([...first, rest], ["issue_comment:102"]), false);
 });
 
 // What the first consistency check and the review after it found: a request
