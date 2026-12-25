@@ -350,11 +350,14 @@ export async function probeRuntime(runtime, { input, target, work, outside, envi
   return open.length > 0 ? { ...unconfirmed(open.join("; ")), items } : { version: answer.version, items };
 }
 
-// Whether a text names the place of the runtime, in any way of writing it.
+// Whether a text names the place of the runtime, with any slashes, in any
+// case, or as Git Bash writes it. A longer name, such as that of another
+// version beside it, is another place.
 export function namesRuntime(text, { folder, written }) {
   const plain = (value) => value.replace(/[\\/]+/g, "/").toLowerCase();
   const found = plain(String(text ?? ""));
-  return [folder, written].map((path) => plain(path).replace(/\/$/, "")).some((path) => found.includes(path) || found.includes(`/${path.replace(":", "")}`));
+  const places = [folder, written].map((path) => plain(path).replace(/\/$/, "")).flatMap((path) => [path, `/${path.replace(":", "")}`]);
+  return places.some((place) => found.split(place).slice(1).some((after) => !/^[\p{L}\p{N}_-]/u.test(after)));
 }
 
 // Adds to a result of `check` whether the runtime set for `repository` can be

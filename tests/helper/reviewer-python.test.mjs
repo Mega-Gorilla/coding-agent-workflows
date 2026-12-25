@@ -204,7 +204,9 @@ test("a code review gets the Python under the permissions it was tried with; the
     for (const place of [python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash]) {
       assert.ok(namesRuntime(`\`& '${place}\\python.exe'\``, { folder: python, written: python }), place);
     }
-    assert.ok(!namesRuntime("`python -m unittest`（Python 3.13.5）", { folder: python, written: python }));
+    for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`]) {
+      assert.ok(!namesRuntime(text, { folder: python, written: python }), text);
+    }
     await context.answers("approved", { workflow_id });
     const { answer } = await context.state();
     await context.setState({ answer: answer.replace("本文です。", `\`${inBash}/python.exe -m unittest\` で確かめました。`) });
