@@ -84,7 +84,11 @@ test("only the folder of a Python that may be shown is accepted, and only what i
     const cwd = join(directory, "own");
     await Promise.all([home, cwd, join(user, ".ssh"), join(directory, "empty"), join(directory, "venv", "Scripts")].map((path) => mkdir(path, { recursive: true })));
     const python = await pythonAt(join(user, "apps", "py 3"));
-    const source = { ...process.env, USERPROFILE: user, APPDATA: join(user, "roaming"), LOCALAPPDATA: join(user, "local"), CODEX_HOME: join(user, "codex") };
+    // Windows can name the folder of the user another way there. A link stands
+    // in for the short name.
+    const short = join(directory, "YAMADA~1");
+    await symlink(user, short, "junction");
+    const source = { ...process.env, TEMP: join(short, "temp"), TMP: join(directory, "temp"), USERPROFILE: user, APPDATA: join(user, "roaming"), LOCALAPPDATA: join(user, "local"), CODEX_HOME: join(user, "codex") };
     await Promise.all([pythonAt(join(home, "py")), pythonAt(join(user, ".ssh", "py")), pythonAt(join(user, "codex", "py")), pythonAt(join(cwd, "py")), pythonAt(join(directory, "linked", "apps", "py"))]);
     const copy = async (name) => {
       await cp(python, join(directory, name), { recursive: true });
@@ -156,6 +160,8 @@ test("only the folder of a Python that may be shown is accepted, and only what i
     for (const [text, runtime, named] of [
       [`${user}\\…\\python.exe`, ours, true],
       [`${user}2\\python.exe`, ours, false],
+      [join(short, "temp", "x.py"), ours, true],
+      [join(short, "temp", "x.py"), elsewhere, false],
       [`${user}\\…\\python.exe`, elsewhere, false],
       [linkToTree, elsewhere, true],
     ]) {
@@ -229,28 +235,39 @@ test("nothing that is written for a repository is passed over, whatever stands b
   });
 });
 
-test("a place is found in a text, however the signs and the letters outside ASCII are written", () => {
-  const python = "C:\\Users\\someone\\it's 山田 py";
-  const slashes = python.replaceAll("\\", "/");
-  const inBash = `/${slashes[0].toLowerCase()}${slashes.slice(2)}`;
-  const quoted = (value, quote) => value.replaceAll("'", quote);
-  const url = pathToFileURL(python).href;
-  const byNumber = JSON.stringify(python).slice(1, -1).replace(/[^ -~]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  assert.ok(url.includes("%20") && byNumber.includes("\\u5c71"));
-  const inBytes = python.replace(/[^ -~]/g, (sign) => [...Buffer.from(sign)].map((byte) => `\\x${byte.toString(16)}`).join(""));
-  for (const place of [url, encodeURIComponent(url), byNumber, inBytes, inBytes.replaceAll("\\x", "="), python.replaceAll("山田", "??"), python.normalize("NFD"), slashes.replace("'", "&#39;"), python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash, quoted(python, "''"), quoted(inBash, "'\\''"), inBash.replace(/['\s]/g, "\\$&"), python.replace(" ", "` ")]) {
-    for (const text of [`\`& '${place}\\python.exe'\``, `${place}で実行しました。`, `場所は「${place}」です。`, `__${place}__`, `_${place}_ です。`]) {
-      assert.ok(namesRuntime(text, { unsaid: [python] }), text);
-    }
+test("a place is found in a text, whatever tools did to it on the way", () => {
+  const same = (value) => value;
+  const byNumber = (how) => (value) => value.replace(/[^ -~]/gu, how);
+  const hex = (value, width) => value.toString(16).padStart(width, "0");
+  const bytes = (how) => byNumber((letter) => [...Buffer.from(letter)].map(how).join(""));
+  const slashes = (value) => value.replaceAll("\\", "/");
+  // One kind of change after another, in the order in which tools make them.
+  const steps = [
+    [same, (value) => value.normalize("NFC"), (value) => value.normalize("NFD")],
+    [same, (value) => value.toUpperCase()],
+    // Quoted for PowerShell, for Bash, and for Markdown.
+    [same, (value) => value.replace(/['‘-‛]/g, "$&$&"), (value) => value.replace(/["“-„]/g, "$&$&"), (value) => value.replace(/[\s'"()‘-„]/g, "`$&"), (value) => value.replaceAll("'", "'\\''"), (value) => value.replace(/[_*()[\]#-]/g, "\\$&"), (value) => value.replace(/[‘-‛]/g, "'")],
+    [same, slashes, (value) => `/${value[0].toLowerCase()}${slashes(value).slice(2)}`],
+    // Strings of JSON and of Python, HTML, and URLs.
+    [same, byNumber((letter) => letter.split("").map((unit) => `\\u${hex(unit.charCodeAt(0), 4)}`).join("")), bytes((byte) => `\\x${hex(byte, 2)}`), bytes((byte) => `\\${byte.toString(8)}`), byNumber((letter) => `&#${letter.codePointAt(0)};`), (value) => encodeURI(slashes(value)), (value) => encodeURIComponent(encodeURI(slashes(value)))],
+    [same, (value) => value.replaceAll("\\", "\\\\")],
+    [(value) => `& '${value}\\python.exe'`, (value) => `場所は${value}です。`, (value) => `__${value}__`, (value) => `[os.py](file:///${value}/Lib/os.py)`],
+  ];
+  const places = ["D:\\Python313", "C:\\Users\\someone\\it's 山田 py", "C:\\Users\\Andr\u00e9\\py", "C:\\Python-Andre\u0301", "C:\\Users\\山田\u3000太郎", "D:\\道具\\カ\u3099イト\u3099", "D:\\道具\\Python（’２６）", "D:\\“a”b 100%\\한글", "D:\\tools\\😀"];
+  for (const place of places) {
+    const changed = steps.reduce((texts, hows) => [...new Set(texts.flatMap((value) => hows.map((how) => how(value))))], [place]);
+    assert.deepEqual(changed.filter((value) => !namesRuntime(value, { unsaid: [place] })), [], place);
   }
-  for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`, `${url}12/python.exe`, `__${python}_old__`, `${python}-12`, "100% &#x110000; \\u5c71"]) {
-    assert.ok(!namesRuntime(text, { unsaid: [python] }), text);
+  const python = places[1];
+  for (const value of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`, `${pathToFileURL(python).href}12/python.exe`, `__${python}_old__`, `${python}-12`, "100% &#x110000; \\u5c71"]) {
+    assert.ok(!namesRuntime(value, { unsaid: [python] }), value);
   }
   // Letters outside ASCII within a name, and at the end of the path.
   for (const [place, texts, others] of [
-    ["C:\\Users\\Andr\u00e9\\py", ["'C:\\\\Users\\\\Andr\\xe9\\\\py\\\\python.exe'", "C:/Users/Andr%C3%A9/py", "C:\\Users\\Andr&eacute;\\py", "C:\\Users\\Andr\\303\\251\\py", "C:\\Users\\Andre\u0301\\py"], ["C:\\Users\\Andr\u00e9\\python", "C:\\Users\\Andrew\\src"]],
+    ["C:\\Users\\Andr\u00e9\\py", ["'C:\\\\Users\\\\Andr\\xe9\\\\py\\\\python.exe'", "C:\\Users\\Andr&eacute;\\py", "C:\\Users\\Andr??\\py"], ["C:\\Users\\Andr\u00e9\\python", "C:\\Users\\Andrew\\src"]],
     ["C:\\Users\\山田", ["C:\\Users\\山田\\…\\python.exe", "'C:\\\\Users\\\\\\u5c71\\u7530\\\\x'", "file:///C:/Users/%E5%B1%B1%E7%94%B0/x"], ["C:\\Users\\someone\\x", "C:\\Users\\…\\x", "C:\\Users の下"]],
     ["C:\\Users\\山田\u3000太郎", ["'C:\\\\Users\\\\山田\\u3000太郎\\\\py'", "C:\\Users\\山田\u3000太郎"], ["C:\\Users\\山田\u3000花子", "C:\\Users\\山田"]],
+    ["C:\\Python-Andre\u0301", ["file:///C:/Python-Andre%CC%81/Lib/os.py", "'C:\\\\Python-Andre\\u0301'"], ["C:\\Python-Andrew", "C:\\Python-Andre\\python.exe"]],
     ["D:\\Python313", ["D:\\Python313", "/d/Python313/python.exe"], ["選択肢 D: Python313 です。", "D:\\Python3131\\python.exe", "D:\\tools\\Python313"]],
   ]) {
     for (const text of [...texts, ...others]) {
@@ -283,18 +300,13 @@ $read
         assert.deepEqual(read.stdout.trim().split(/\r?\n/), expected, `${shell}: ${read.stderr}`);
       }
     }
-    for (const [at, path] of paths.entries()) {
-      const twice = path.replace(/["“-„]/g, "$&$&");
-      for (const text of [commands[at], `& "${twice}\\python.exe"`, `& ${path.replace(/['"（）‘-„]/g, "`$&")}\\python.exe`, path.replaceAll("’", "&rsquo;"), path.replace(/[‘-‛]/g, "'")]) {
-        assert.ok(namesRuntime(text, { unsaid: [path] }), text);
-      }
-    }
+    assert.deepEqual(commands.filter((command, at) => !namesRuntime(command, { unsaid: [paths[at]] })), []);
   });
 });
 
 test("a code review gets the Python under the permissions it was tried with; the consistency check does not", async () => {
   await lab(async (context) => {
-    const python = await pythonAt(join(context.directory, "it’s 山田（’２６）"));
+    const python = await pythonAt(join(context.directory, "it’s 山田 Andre\u0301"));
     const { run, probes } = withProbe();
     const started = async () => (await context.calls()).filter(({ args }) => args[0] === "exec");
 
@@ -318,7 +330,7 @@ test("a code review gets the Python under the permissions it was tried with; the
     const version = "- Python の版: 3.13.5";
     const answer = silent.replace("読みました。", `${version}\n読みました。`);
     const given = async () => /& '.*' -m unittest/.exec((await started()).at(-1).input)[0];
-    for (const say of [() => `[os.py](${pathToFileURL(python).href}/Lib/os.py) を読みました。`, () => `${python}で実行しました。`, given]) {
+    for (const say of [() => `[os.py](${pathToFileURL(python).href}/Lib/os.py) を読みました。`, () => JSON.stringify(python).replace(/[^ -~]/g, (letter) => `\\u${letter.charCodeAt(0).toString(16).padStart(4, "0")}`), () => `${python}で実行しました。`, given]) {
       const said = await say();
       await context.setState({ answer: answer.replace("本文です。", () => said) });
       const unsafe = await context.run(await context.request(), "code", { run });

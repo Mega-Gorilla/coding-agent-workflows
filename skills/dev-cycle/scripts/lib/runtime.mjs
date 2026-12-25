@@ -142,6 +142,21 @@ async function overlapsWorkingTree(folder) {
   return false;
 }
 
+// How the environment names the folder of the user besides its own name. Windows
+// can give the place for temporary files with short names, such as
+// `C:\Users\YAMADA~1\AppData\Local\Temp`, and tests print it.
+async function otherNames(env, user) {
+  const found = [];
+  for (const place of [variable(env, "TEMP"), variable(env, "TMP")].filter((path) => path !== null && onDrive(path))) {
+    for (let at = place; dirname(at) !== at; at = dirname(at)) {
+      if (comparable((await resolved(at)) ?? "") === comparable(user)) {
+        found.push(at);
+      }
+    }
+  }
+  return found;
+}
+
 // What Python needs to start, among the names in its folder.
 const isLibrary = (name) => /^(?:python3\d*|vcruntime\d+(?:_\d+)?)\.dll$/i.test(name);
 const FOLDERS = ["DLLs", "Lib"];
@@ -212,7 +227,8 @@ export async function findRuntime({ type, path }, { home = bridgeHome(), source:
   const rest = await Promise.all(hidden.map(async (place) => ({ path: place, kind: await kind(place) })));
   // The folder of the user is named with it, because an answer can leave out
   // what stands between the two.
-  const unsaid = [folder, path, ...users.filter((place) => isWithin(folder, place) || isWithin(path, place))];
+  const own = users.filter((place) => isWithin(folder, place) || isWithin(path, place));
+  const unsaid = [folder, path, ...own, ...(own.length > 0 ? await otherNames(env, users[1]) : [])];
   return { runtime: { type, folder, executable: join(folder, "python.exe"), read, rest, unsaid } };
 }
 
@@ -390,7 +406,7 @@ const QUOTING = `(?:[!-/:-@[-\`{-~]|${QUOTE}){0,2}`;
 // they are, but for the quoting, or as any letter by number, since anything
 // would be too much there.
 function placePattern(path) {
-  const parts = path.normalize("NFC").slice(2).match(/[a-z0-9]+|[^a-z0-9]+/gi) ?? [];
+  const parts = path.slice(2).match(/[a-z0-9]+|[^a-z0-9]+/gi) ?? [];
   const pattern = parts.map((part, at) => {
     const [letters] = /[^\x00-\x7f]+/.exec(part) ?? [];
     if (/^[a-z0-9]/i.test(part)) {
@@ -399,7 +415,7 @@ function placePattern(path) {
     if (at === parts.length - 1) {
       return letters ? `${SIGN}*?(?:${[...letters].map((letter) => letter.replace(/[\u2018-\u201e]/, QUOTE)).join(QUOTING)}|${LETTER})` : "";
     }
-    return letters ? `[^]{0,${24 * part.length}}` : `${SIGN}${at === 0 ? "*" : "+"}`;
+    return letters ? `[^]{0,${48 * part.length}}` : `${SIGN}${at === 0 ? "*" : "+"}`;
   });
   // The drive is `C:\`, or `/c/` as in Git Bash. A name that goes on is that of
   // another place; but only with a letter or a digit of ASCII, since Japanese
@@ -407,10 +423,12 @@ function placePattern(path) {
   return new RegExp(`(?:${path[0]}${COLON}|${SLASH}${path[0]})${SLASH}${pattern.join("")}(?![_-]*[a-z0-9])`, "iu");
 }
 
-// Whether a text names one of the places that no answer may name.
+// Whether a text names one of the places that no answer may name. A letter with
+// an accent is one sign or two, and by number it stays what it was. So the
+// place is looked for in each form, in the text in that same form.
 export function namesRuntime(text, { unsaid }) {
-  const whole = String(text ?? "").normalize("NFC");
-  return unsaid.some((path) => placePattern(path).test(whole));
+  const forms = [(value) => value, (value) => value.normalize("NFC"), (value) => value.normalize("NFD")];
+  return forms.some((form) => unsaid.some((path) => placePattern(form(path)).test(form(String(text ?? "")))));
 }
 
 // Adds to a result of `check` whether the runtime set for `repository` can be
