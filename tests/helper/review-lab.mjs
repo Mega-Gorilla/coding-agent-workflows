@@ -70,6 +70,10 @@ function github(world) {
       if (query.includes("closingIssuesReferences")) {
         return { code: 0, stdout: JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { totalCount: 0, nodes: [] } } } } }), stderr: "" };
       }
+      if (query.includes("userContentEdits")) {
+        const { edits } = world.issue;
+        return { code: 0, stdout: JSON.stringify({ data: { repository: { issue: { userContentEdits: { totalCount: edits.length, nodes: edits } } } } }), stderr: "" };
+      }
       const nodes = variables.ids.map((id) => ({ id, lastEditedAt: world.edited.has(id) ? "2026-01-02T00:00:00Z" : null }));
       return { code: 0, stdout: JSON.stringify({ data: { nodes } }), stderr: "" };
     }
@@ -97,6 +101,10 @@ function github(world) {
       // As GitHub does, from the commits it holds.
       const mergeBase = world.mergeBaseOf(compared[1], compared[2]);
       return mergeBase ? ok({ status: "diverged", merge_base_commit: { sha: mergeBase } }) : { code: 1, stdout: "{}", stderr: "gh: Not Found (HTTP 404)" };
+    }
+    if (world.issue && path.startsWith(`${API}/issues/12`)) {
+      const { title, body, comments } = world.issue;
+      return path.endsWith("/12") ? ok({ html_url: "https://github.com/example/project/issues/12", state: "open", title, body }) : list(path.endsWith("/comments") ? comments : []);
     }
     switch (path) {
       case `${API}/issues/7`:
@@ -152,6 +160,10 @@ export async function lab(test) {
       visibility: "public",
       fork: false,
       isIssue: false,
+      // Issue #12, when a test needs one: { title, body, comments, edits }.
+      // As on GitHub, the newest edit comes first, and each holds the body as
+      // it was after it.
+      issue: null,
       poster: "maintainer",
       postFails: false,
       comments: [],

@@ -35,7 +35,8 @@ async function templates() {
       .replace("<workflow_id>", WF)
       .replace("<responds_to>", "issue_comment:12")
       .replace("<outside_decision>", "none")
-      .replace("<none か、引き継ぐ指摘の一覧>", "F7=issue_comment:9/F2"),
+      .replace("<none か、引き継ぐ指摘の一覧>", "F7=issue_comment:9/F2")
+      .replace("<none か、見直しで直した Issue>", `12@sha256:${"0".repeat(64)}/issue_comment:10`),
   );
 }
 
@@ -53,8 +54,8 @@ const answer = (template) =>
 test("the request templates have a header the helper accepts", async () => {
   const [code, check, ...more] = await templates();
   assert.deepEqual(more, []);
-  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, merge_base_sha: MERGE_BASE, previous_review: "issue_comment:8", workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
-  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, merge_base_sha: null, previous_review: "issue_comment:8", workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }] });
+  assert.deepEqual(parseRequest(code), { kind: "code", head_sha: HEAD, base_sha: null, merge_base_sha: MERGE_BASE, previous_review: "issue_comment:8", workflow_id: "new", responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }], issue_change: { issue: 12, version: `sha256:${"0".repeat(64)}`, event: "issue_comment:10" } });
+  assert.deepEqual(parseRequest(check), { kind: "consistency", head_sha: HEAD, base_sha: BASE, merge_base_sha: null, previous_review: "issue_comment:8", workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "none", carried: [{ id: "F7", event: "issue_comment:9", from: "F2" }], issue_change: { issue: 12, version: `sha256:${"0".repeat(64)}`, event: "issue_comment:10" } });
 });
 
 test("a request carries the findings status names, under IDs of its own", async () => {

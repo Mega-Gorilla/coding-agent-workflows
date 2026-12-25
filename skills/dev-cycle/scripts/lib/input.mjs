@@ -1,11 +1,13 @@
 // What one review run is given to read: a checkout of the pull request at a
 // fixed commit and, for a code review, the code diff cut into files. All of
 // it is made by the helper, in a folder of its own, from the commits that
-// GitHub names. Codex may read the folder and may not write to it. The
+// GitHub names, and what became of an Issue after a rework, from what the
+// helper read there. Codex may read the folder and may not write to it. The
 // working tree the implementer uses is never touched.
 //
 //   <root>/input/checkout    the repository at the head commit, with history
 //   <root>/input/diff        the diff files (code review only)
+//   <root>/input/issue       the files about a changed Issue, when a request names one
 //   <root>/input/gitconfig   an empty Git configuration for Codex to point at
 //   <root>/work              the only folder Codex may write to
 
@@ -38,7 +40,9 @@ const firstLine = (text) => String(text).trim().split(/\r?\n/)[0].slice(0, 300);
 // the pull request; the diff starts there too, once Git confirms it is a
 // merge base of the base tip and the head. Without it, the one Git gives is
 // used. A code review always gets the entire diff, including after cleanup.
-export async function prepareInput({ root, source, headSha, baseSha, mergeBase: expectedMergeBase = null, withDiff, token = randomBytes(8).toString("hex"), env = process.env, run = runProcess }) {
+// `issue` is { from, head, text(compare) }: what the files about a changed
+// Issue hold, with the versions they are between.
+export async function prepareInput({ root, source, headSha, baseSha, mergeBase: expectedMergeBase = null, withDiff, issue = null, token = randomBytes(8).toString("hex"), env = process.env, run = runProcess }) {
   for (const sha of [headSha, baseSha, ...(expectedMergeBase === null ? [] : [expectedMergeBase])]) {
     if (!SHA.test(sha)) {
       throw new InputError("invalid_commit", "a commit must be named by its complete SHA");
@@ -93,7 +97,24 @@ export async function prepareInput({ root, source, headSha, baseSha, mergeBase: 
   }
   await must("checkout_failed", ["-c", "core.autocrlf=false", "-c", "core.longpaths=true", "-c", "core.symlinks=false", "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", headSha]);
 
-  const prepared = { root, input, checkout, work, gitConfig, mergeBase: null, images: 0, full: null };
+  const prepared = { root, input, checkout, work, gitConfig, mergeBase: null, images: 0, full: null, issue: null };
+  if (issue !== null) {
+    // Every line of a text that changed, marked "-", "+" or " ". Git makes no
+    // output when nothing changed.
+    const blob = async (body) => (await must("diff_failed", ["hash-object", "-w", "--stdin"], { input: `${body}\n` })).trim();
+    const compareText = async (before, after) => {
+      const [from, to] = [await blob(before), await blob(after)];
+      const shown = await must("diff_failed", ["diff", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=1000000", from, to]);
+      const lines = shown.replace(/\n$/, "").split("\n");
+      return from === to ? after.split("\n").map((line) => ` ${line}`) : lines.slice(lines.findIndex((line) => line.startsWith("@@ ")) + 1);
+    };
+    const directory = join(input, "issue");
+    await mkdir(directory);
+    prepared.issue = buildParts({ name: "issue", token, from: issue.from, head: issue.head, text: await issue.text(compareText) }).map((part) => ({ ...part, path: join(directory, part.file) }));
+    for (const part of prepared.issue) {
+      await writeFile(part.path, part.text);
+    }
+  }
   if (!withDiff) {
     return prepared;
   }
@@ -203,7 +224,7 @@ export async function inputIntact(prepared) {
     if ((await readFile(prepared.gitConfig, "utf8")) !== "") {
       return false;
     }
-    for (const part of prepared.full ?? []) {
+    for (const part of [...(prepared.full ?? []), ...(prepared.issue ?? [])]) {
       if ((await readFile(part.path, "utf8")) !== part.text) {
         return false;
       }

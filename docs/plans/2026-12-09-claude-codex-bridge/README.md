@@ -275,6 +275,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 7d2a | [計画 PR #92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) に続き、[実装 PR #94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) を main にマージし、審査の投稿と参照元の記録を実装した（0.18.1）。#84・#89 の停止を維持する | [#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93) |
 | 7d3a（仮） | `dev-cycle` を、チャットでの言葉でも始められるようにし、親で受けた作業の指示を子に渡せるようにする（2026-12-25 にユーザーが決定。[10.5](chats-and-sessions.md#pr-1-件を専用のセッションで進める)）。7d の PR 3 の後に入れる | [#120](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/120) |
 | 7e | 初回のコードレビューの前に、Issue の追記・合意と、条件ごとの根拠を照合する（[5.2](flow.md#52-流れ)）。Skill と依頼文だけを変える。8 の前に行う | [#74](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/74) |
+| 7g | 見直しを Issue に反映した後のレビューで、ヘルパーが GitHub から取った変更前後の本文をレビュアーに渡す（[5.6](flow.md#56-承認までの見直し)）。7e の後、8 の前に行う | [#75](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/75) |
 | 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 10 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |

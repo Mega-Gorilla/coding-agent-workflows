@@ -468,6 +468,9 @@ export function statedValue(text, label) {
 // time was read.
 export const READ_RANGE = "読んだ差分";
 export const PULL_REQUEST_RANGE = "PR 全体の差分";
+// The line of a review that was given what became of an Issue after a rework:
+// which versions it compared, or that the change was not confirmed.
+export const ISSUE_CHANGE = "Issue の変更";
 
 const RANGE = /^([0-9a-f]{40})\.\.([0-9a-f]{40})$/;
 

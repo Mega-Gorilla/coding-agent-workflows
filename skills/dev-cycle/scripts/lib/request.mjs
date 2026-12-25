@@ -45,6 +45,20 @@ function carriedFindings(value) {
   return distinct((item) => item.id) && distinct((item) => `${item.event}/${item.from}`) ? list : null;
 }
 
+const ISSUE_CHANGE = /^([1-9][0-9]{0,9})@(sha256:[0-9a-f]{64})\/((?:issue_comment|pull_review|review_comment):[1-9][0-9]*)$/;
+
+// The Issue that a rework changed: "none", or the Issue, the version that the
+// proposal named, and the review that agreed, such as
+// "12@sha256:…/issue_comment:345". Returns { issue, version, event }, null
+// for "none", or undefined when the value is neither.
+function changedIssue(value) {
+  if (value === "none") {
+    return null;
+  }
+  const match = ISSUE_CHANGE.exec(value);
+  return match ? { issue: Number(match[1]), version: match[2], event: match[3] } : undefined;
+}
+
 const FIELDS = {
   kind: (value) => (value in KINDS ? null : `must be one of ${Object.keys(KINDS).join(", ")}`),
   head_sha: (value) => (SHA.test(value) ? null : "must be a complete 40-character lowercase SHA"),
@@ -55,6 +69,7 @@ const FIELDS = {
   responds_to: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
   outside_decision: (value) => (EVENT.test(value) ? null : "must be none or a typed REST event id"),
   carried_findings: (value) => (carriedFindings(value) ? null : "must be none or a list such as F7=issue_comment:123/F2, naming each ID and each finding once"),
+  issue_change: (value) => (changedIssue(value) !== undefined ? null : "must be none or the Issue, the agreed version and the review that agreed, such as 12@sha256:<64 hexadecimal digits>/issue_comment:123"),
 };
 
 // Which fields each kind has. A code review depends on the merge base as
@@ -68,8 +83,9 @@ const REQUIRED = {
   code: ["kind", "head_sha", "merge_base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
   consistency: ["kind", "head_sha", "base_sha", "previous_review", "workflow_id", "responds_to", "outside_decision"],
 };
-// Fields a request may leave out. Without `carried_findings`, it carries none.
-const OPTIONAL = ["carried_findings"];
+// Fields a request may leave out. Without `carried_findings`, it carries none,
+// and without `issue_change`, there is no change of an Issue to confirm.
+const OPTIONAL = ["carried_findings", "issue_change"];
 
 // A file saved by a Windows editor may start with a byte order mark.
 export const withoutByteOrderMark = (text) => (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -137,6 +153,7 @@ export function parseRequest(text) {
     responds_to: data.responds_to,
     outside_decision: data.outside_decision,
     carried: carriedFindings(data.carried_findings ?? "none"),
+    issue_change: changedIssue(data.issue_change ?? "none"),
   };
 }
 

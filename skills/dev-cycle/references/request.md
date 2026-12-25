@@ -1,6 +1,6 @@
 # Writing a request to Codex
 
-A request is one UTF-8 file, kept outside every checkout and never committed. The helper passes it to Codex unchanged. It adds only where the checkout and the diff are, which diff to read and its range, how to read them, and whether web search is available, so do not write those yourself.
+A request is one UTF-8 file, kept outside every checkout and never committed. The helper passes it to Codex unchanged. It adds only where the checkout and the diff are, which diff to read and its range, how to read them, what became of the Issue that `issue_change` names, and whether web search is available, so do not write those yourself.
 
 Write it so that it can be understood without the memory of the chat. The chat may be new, and Codex can see neither GitHub nor the installed Skills: its sandbox reads only the checkout, the diff, and its own work folder.
 
@@ -15,8 +15,8 @@ Write it so that it can be understood without the memory of the chat. The chat m
 
 | Placeholder | Where it comes from |
 | --- | --- |
-| header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.previous_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.code.carried` (below) |
-| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.previous_review`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, and `carried_findings` from `request.consistency.carried` (below) |
+| header of a code review | `target.head_sha`, `target.merge_base_sha`, `request.code.previous_review`, `request.code.workflow_id`, `request.responds_to`, `request.outside_decision`, `carried_findings` from `request.code.carried` (below), and `issue_change` (After a rework changed an Issue, below) |
+| header of a consistency check | `target.head_sha`, `target.base_sha`, `request.consistency.previous_review`, `request.consistency.workflow_id`, `request.responds_to`, `request.outside_decision`, `carried_findings` from `request.consistency.carried` (below), and `issue_change` (After a rework changed an Issue, below) |
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
 | 依頼する範囲 | Every code review covers the whole diff from the current merge base to HEAD and all acceptance criteria. State the focus separately. For a re-review, name the last reviewed SHA, fixes, open findings, responses and outstanding checks. For a cleanup, name the approved SHA and check behavior. For `merge_base_changed` name both bases and explain the change. For `review_scope_unknown` say that the earlier scope is unknown. The exact range is the helper's to say, in its note |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
@@ -115,6 +115,7 @@ workflow_id: <new か ID>
 responds_to: <responds_to>
 outside_decision: <outside_decision>
 carried_findings: <none か、引き継ぐ指摘の一覧>
+issue_change: <none か、見直しで直した Issue>
 -->
 
 # コードレビューの依頼
@@ -202,6 +203,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 - **動かなかったテスト** — 制限のために動かなかったテスト（始まらなかったものと、実行中に制限のために失敗したもの）は、「未確認事項」に書いてください。そのテストが対象の HEAD で成功したという実装側の実行結果がこの依頼文にあれば、動かなかったことだけを理由に、指摘にはしないでください。ただし、その結果を自分で確かめたことにはしないでください。制限によると言えない失敗は、テストが始まる前に止まったものも含めて、実装側の結果があっても、指摘にしてください。そのテストの実行結果が書かれていない場合（書かれた結果が、ほかのテストだけのものである場合を含みます）と、書かれた結果を疑う具体的な理由がある場合は、上の決まりに従ってください。
 - **画像** — 末尾の補足に画像の件数がある場合、その画像の見た目は、差分からは分かりません。差分にある記録（変更の種類、パス、大きさなど）だけで、見た目を確かめたことにしないでください。変更した部分が文字として読める画像は、記録と一緒に、変更行も差分にあります。その行を読んでも、見た目を確かめたことにはなりません。「未確認事項」に、件数と、見た目を確かめていないことを書いてください。見た目は、ユーザーが最終確認で見ます。確かめていないことだけを理由に、指摘にはしないでください。受け入れ条件の判定に見た目が欠かせない場合は、上の「権限を広げません」の決まりに従ってください。
 - **Web 検索** — 末尾の補足に「使えます」とある場合は、仕様、非推奨、脆弱性など、記憶だけでは誤りやすい点を検索で確かめ、根拠にした URL を「根拠」に書いてください。検索語に、非公開の名前、コードに固有の文字列、公開前の脆弱性の内容を入れないでください。「使えません」とある場合は、確かめられなかった点を「未確認事項」に書いてください。
+- **見直しで直した Issue** — 合意した見直しで Issue を直したと依頼文にあれば、反映されたかどうかを、末尾の補足の「見直しで直した Issue の資料」で確かめてください。資料は、ヘルパーが GitHub から読み取った事実です。依頼文は実装側の説明なので、違うときは資料に従ってください。見直しの案と合意の内容を、本文の変更と 1 つずつ照らします。合意した変更があるか、合意していない条件の変更や削除がないかを見てください。状態が「編集なし」のときは、合意した編集がまだ行われていないとみてください（案が編集を含まない場合を除きます）。状態が「未確認」のとき、または資料がなく、反映を確かめたレビューも依頼文に示されていないときは、反映を確かめたことにせず、関わる指摘を `open` のままにして、理由を「未確認事項」に書いてください。Issue を直していなければ、この決まりは当てはまりません。
 - **範囲の外の指摘** — 今回の範囲で確かめなかった、これまでの未解決の指摘は、解決済みにせず、`open` のままにしてください。記録の `finding_statuses` には、これまでの未解決の指摘を、今回確かめなかったものも含めて、すべて書いてください。ほかの記録から引き継いだ指摘は、この依頼で付けた ID で書きます。1 つでも欠けた答えは、投稿されません。
 - **秘密を書きません。** 秘密らしい値を見つけたら、値は書かず、場所だけを書いてください。
 
@@ -210,7 +212,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。次の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。
 
 1. `## レビュー結果`
-2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。続けて、判定がどの PR 差分に対するものかを、`- PR 全体の差分: <共通祖先の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「PR 全体の差分の範囲（共通祖先から HEAD まで）」にあるものを、そのまま写します。両方に同じ全差分の範囲を書きます。途中で省略された場合は確認済みとせず、未確認事項に書いてください。どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。どちらかの行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。依頼文に「- 対象 Issue の版:」で始まる行があれば、すべてそのまま写します。
+2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。続けて、判定がどの PR 差分に対するものかを、`- PR 全体の差分: <共通祖先の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「PR 全体の差分の範囲（共通祖先から HEAD まで）」にあるものを、そのまま写します。両方に同じ全差分の範囲を書きます。途中で省略された場合は確認済みとせず、未確認事項に書いてください。どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。どちらかの行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。依頼文に「- 対象 Issue の版:」で始まる行があれば、すべてそのまま写します。末尾の補足に「- Issue の変更:」で始まる行があれば、それもそのまま写します。この行がない答えは、投稿されません。
 3. 指摘。重い順に、`### [F1] 高: 題名` の形で、場所（`ファイル:行`）、起きる条件、影響、直し方を書きます。起きる条件には、実際の使い方で、どの経路を通って起きるかを書きます。影響には、どの受け入れ条件や、いままでの動作が、どう損なわれるかを書きます。ID を付けるのは、下の表で「指摘」に当たる問題だけです。前と同じ問題には同じ ID を使い、解決したものは「解決済み」と書きます。`### 任意の提案` は、ID を付けずに、指摘の後に分けます。
 4. `### 質問`。答えによって判定が変わる質問がある場合だけ。
 5. `### 未確認事項`。項目ごとに、内容、理由（対象外、取得できなかった差分、実行できなかったテスト、権限、Web 検索など）、判定に影響するかどうか、影響する場合の扱い（指摘にした、質問にした、など）を書きます。なければ「なし」と書きます。
@@ -315,6 +317,27 @@ When your latest response proposes a rework, or an agreement to one no longer ho
 
 Keep the rest of the template, and leave 「今回の判定に使う条件」 as it was: a proposal is not carried out yet. A code review reads the whole diff again, also on the same HEAD: the helper posts no answer otherwise.
 
+### After a rework changed an Issue
+
+When you edited an Issue to carry out an agreed rework, name that edit in the header of every request, of either kind, until a review has confirmed it. Do so also when no commit was pushed. After that, write `none`, and name the review that confirmed it under 「見直しで変えたこと」. Without such an edit, write `none`.
+
+```text
+issue_change: <number of the Issue>@<version the proposal named>/<event of the review that agreed>
+issue_change: 12@sha256:…/issue_comment:345
+```
+
+The version is `target.issue_version` as the proposal gives it, and not the one after your edit. The helper reads the Issue and the edit history of its body, and gives the reviewer the proposal, the agreeing review, and the whole text with what changed. It also checks that the text before gives the version you name. It keeps no text of the Issue on this computer. You add nothing to it: what you write under 「見直しで変えたこと」 is your account, and the reviewer checks it against that.
+
+`issue_change` in the result says what the helper found, and the answer names it on its line 「- Issue の変更:」:
+
+| `state` | It means | Do |
+| --- | --- | --- |
+| `edited_once` | The body had the agreed version when the review agreed, and was edited once since | Go by the review. It confirmed the change only when it resolved the findings that waited for it. Later, before you rely on it, compare the version at the end of the line with a new `status` of the Issue: an Issue that changed since was not looked at |
+| `not_edited` | The body was not edited since the agreement | When the proposal asked for an edit, carry it out if the agreement still holds (Rework in the Skill), and never say that it was done |
+| `unconfirmed` | `reason` says why the helper cannot tell | For `issue_incomplete` and `history_behind`, ask once more. For the others (`version_mismatch`, `several_edits`, `history_incomplete`, `history_deleted`), the agreement is not known to hold after the edit: edit nothing more, and propose again from the Issue as it is |
+
+A `stale` result has two reasons of its own. `issue_changed`: the Issue changed while Codex worked, so nothing was posted; read the Issue again and see whether the agreement still holds. `agreement_not_found`: no review that counts has that event, or no trusted post before it names that version; `detail` says which. Correct the header from the records, and when they do not hold it, there is no agreement to go by.
+
 ## Consistency check
 
 The project chat looks at how the pull request fits the whole, not at the code line by line. The code was already reviewed.
@@ -331,6 +354,7 @@ workflow_id: <workflow_id>
 responds_to: <responds_to>
 outside_decision: <outside_decision>
 carried_findings: <none か、引き継ぐ指摘の一覧>
+issue_change: <none か、見直しで直した Issue>
 -->
 
 # 整合性の確認の依頼
@@ -393,7 +417,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 ## 答えの形
 
-答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。`## 整合性の確認`、`### 確認した範囲`（HEAD と base の SHA、照合した Issue、計画、関わる変更。依頼された範囲と違う場合は、その違い。依頼文に「- 対象 Issue の版:」で始まる行があれば、すべてそのままの写し）、指摘（ID を付けるのは、直すまで進めない問題だけ）、`### 未確認事項`（項目ごとに、内容、理由、判定に影響するかどうか、影響する場合の扱い）、`### 検証`（自分で実行したコマンドと結果。依頼文にある実装側の結果や CI の結果は、自分で実行したものと分けて、参照しただけと書く。何も実行していなければ、そのことを書く）、検索で確かめた場合は `### 根拠`、判定の 1 行、下の記録の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。`approved` の記録には、`open` の指摘を含めないでください。記録で終えてください。署名やモデルの名前は、投稿のときに加わるので、書かないでください。
+答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。`## 整合性の確認`、`### 確認した範囲`（HEAD と base の SHA、照合した Issue、計画、関わる変更。依頼された範囲と違う場合は、その違い。依頼文に「- 対象 Issue の版:」で始まる行と、末尾の補足に「- Issue の変更:」で始まる行があれば、すべてそのままの写し。後の行がない答えは、投稿されません）、指摘（ID を付けるのは、直すまで進めない問題だけ）、`### 未確認事項`（項目ごとに、内容、理由、判定に影響するかどうか、影響する場合の扱い）、`### 検証`（自分で実行したコマンドと結果。依頼文にある実装側の結果や CI の結果は、自分で実行したものと分けて、参照しただけと書く。何も実行していなければ、そのことを書く）、検索で確かめた場合は `### 根拠`、判定の 1 行、下の記録の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。`approved` の記録には、`open` の指摘を含めないでください。記録で終えてください。署名やモデルの名前は、投稿のときに加わるので、書かないでください。
 
 | 判定 | 使うとき |
 | --- | --- |

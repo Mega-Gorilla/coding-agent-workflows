@@ -2,16 +2,18 @@
 // CODING_AGENT_BRIDGE_CODEX. It keeps its chats in files beside itself, so
 // each test copies it into its own scratch folder. It never calls a model.
 //
-//   state.json     { chats: [ids], archived: [ids], behavior: { exec?, delete?, read?, shown?, tamper?, model?, moved?, outside?, on?, servers?, mute? }, answers: n, answer? }
+//   state.json     { chats: [ids], archived: [ids], behavior: { exec?, delete?, read?, issue?, shown?, tamper?, model?, moved?, outside?, on?, servers?, mute? }, answers: n, answer? }
 //   calls.jsonl    one line per start: arguments, variable names, input, cwd
 //   asked.jsonl    one line per question without a model: arguments, cwd
 //   hanging.jsonl  one line per program of a run that does not end (`exec: "hang"`)
 //
 // When the folder next to the working folder holds diff files (as in a
 // review run), it "reads" them: it prints one command event per file, as
-// `behavior.read` says. `answer` replaces the last message it writes; in it,
+// `behavior.read` says. It does the same with the files about a changed
+// Issue, unless `behavior.issue` is "none". `answer` replaces the last message it writes; in it,
 // `{diff_range}` stands for the range of the diff the request asks it to
-// read, `{pr_range}` for the whole diff of the pull request, `{chat_id}` for
+// read, `{pr_range}` for the whole diff of the pull request, `{issue_change}`
+// for the line on a changed Issue that it is told to copy, `{chat_id}` for
 // the id of the chat, and `{CHAT_ID}` for the same in capitals.
 //
 // Like Codex, it keeps a record of each chat under CODEX_HOME, with what the
@@ -41,7 +43,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = (name) => new URL(`./${name}`, import.meta.url);
@@ -188,19 +190,24 @@ function keepRecord(id, texts) {
   appendFileSync(file, entry({ type: "custom_tool_call_output", call_id: call, output: how === "plain" ? `Script completed\nOutput:\n${texts.join("")}` : JSON.stringify(items) }));
 }
 
-// One command event per diff file, with the output a shell would print.
-function readDiff(how, id) {
-  const directory = join(dirname(process.cwd()), "input", "diff");
-  if (!existsSync(directory) || how === "none") {
+// One command event per file to read, with the output a shell would print.
+function readFiles(how, id) {
+  // The project chat works in a folder of its own, so the place comes from
+  // the note of the helper.
+  const place = /^- レビュー用チェックアウト（[0-9a-f]{40} の内容）: (.+)[\\/]checkout$/m.exec(input)?.[1] ?? join(dirname(process.cwd()), "input");
+  const folders = ["diff", ...(state.behavior.issue === "none" ? [] : ["issue"])].map((name) => join(place, name)).filter((directory) => existsSync(directory));
+  const paths = folders.flatMap((directory) => readdirSync(directory).sort().map((file) => join(directory, file)));
+  if (paths.length === 0 || how === "none") {
     return;
   }
   const wanted = how === "full" || how === "since" ? how : null;
   const printed = [];
-  readdirSync(directory).sort().forEach((file, index) => {
+  paths.forEach((path, index) => {
+    const file = basename(path);
     if (wanted !== null && !file.startsWith(wanted)) {
       return;
     }
-    let lines = readFileSync(join(directory, file), "utf8").trimEnd().split("\n");
+    let lines = readFileSync(path, "utf8").trimEnd().split("\n");
     if (how === "head") {
       // Only the top of the file, as `Select-Object -First 3` would give.
       lines = lines.slice(0, 3);
@@ -225,8 +232,7 @@ function readDiff(how, id) {
     keepRecord(id, texts);
   }
   if (state.behavior.tamper) {
-    const first = readdirSync(directory).sort()[0];
-    writeFileSync(join(directory, first), "changed by the reviewer\n");
+    writeFileSync(paths.at(state.behavior.tamper === "last" ? -1 : 0), "changed by the reviewer\n");
   }
 }
 
@@ -305,7 +311,7 @@ if (args[0] === "exec") {
   if (state.behavior.moved) {
     console.log(JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "error", message: `model rerouted: ${option("model")} -> ${state.behavior.moved} (HighRiskCyberActivity)` } }));
   }
-  readDiff(state.behavior.read ?? "all", id);
+  readFiles(state.behavior.read ?? "all", id);
   if (behavior !== "no_end") {
     console.log(JSON.stringify({ type: "turn.completed" }));
   }
@@ -314,7 +320,8 @@ if (args[0] === "exec") {
     // template asks a reviewer to.
     const range = /判定の前に読む差分の範囲: ([0-9a-f]{40}\.\.[0-9a-f]{40})/.exec(input)?.[1] ?? "no-range-asked";
     const whole = /PR 全体の差分の範囲（共通祖先から HEAD まで）: ([0-9a-f]{40}\.\.[0-9a-f]{40})/.exec(input)?.[1] ?? "no-range-given";
-    writeFileSync(args[args.indexOf("-o") + 1], (state.answer ?? `answer ${state.answers}`).replaceAll("{diff_range}", range).replaceAll("{pr_range}", whole).replaceAll("{chat_id}", id).replaceAll("{CHAT_ID}", id.toUpperCase()));
+    const change = /^- Issue の変更: (.*)$/m.exec(input)?.[1] ?? "no-line-given";
+    writeFileSync(args[args.indexOf("-o") + 1], (state.answer ?? `answer ${state.answers}`).replaceAll("{diff_range}", range).replaceAll("{pr_range}", whole).replaceAll("{issue_change}", change).replaceAll("{chat_id}", id).replaceAll("{CHAT_ID}", id.toUpperCase()));
   }
   process.exit(0);
 }

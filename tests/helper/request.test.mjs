@@ -16,12 +16,12 @@ const code = { kind: "code", head_sha: HEAD, merge_base_sha: MERGE_BASE, previou
 const check = { kind: "consistency", head_sha: HEAD, base_sha: BASE, previous_review: "issue_comment:11", workflow_id: WF, responds_to: "issue_comment:12", outside_decision: "issue_comment:10" };
 
 test("reads the header of a request file", () => {
-  assert.deepEqual(parseRequest(header(code)), { ...code, base_sha: null, carried: [] });
-  assert.deepEqual(parseRequest(header(check)), { ...check, merge_base_sha: null, carried: [] });
+  assert.deepEqual(parseRequest(header(code)), { ...code, base_sha: null, carried: [], issue_change: null });
+  assert.deepEqual(parseRequest(header(check)), { ...check, merge_base_sha: null, carried: [], issue_change: null });
   assert.equal(parseRequest(header({ ...code, previous_review: "issue_comment:9" })).previous_review, "issue_comment:9");
   // Line endings and a byte order mark from a Windows editor do not matter.
-  assert.deepEqual(parseRequest(`${String.fromCharCode(0xfeff)}${header(code).replace(/\n/g, "\r\n")}`), { ...code, base_sha: null, carried: [] });
-  assert.deepEqual(parseRequest(`\n\n${header(code)}`), { ...code, base_sha: null, carried: [] });
+  assert.deepEqual(parseRequest(`${String.fromCharCode(0xfeff)}${header(code).replace(/\n/g, "\r\n")}`), { ...code, base_sha: null, carried: [], issue_change: null });
+  assert.deepEqual(parseRequest(`\n\n${header(code)}`), { ...code, base_sha: null, carried: [], issue_change: null });
 });
 
 test("reads the findings a request carries from other records", () => {
@@ -34,6 +34,18 @@ test("reads the findings a request carries from other records", () => {
   assert.deepEqual(parseRequest(header({ ...check, carried_findings: "F3=issue_comment:5/F3" })).carried, [{ id: "F3", event: "issue_comment:5", from: "F3" }]);
   for (const value of ["", "F7", "F7=issue_comment:123", "F7=123/F2", "F0=issue_comment:1/F2", "F7=issue_comment:1/F2,F7=issue_comment:1/F3", "F7=issue_comment:1/F2,F8=issue_comment:1/F2", "F7=issue_comment:1/F2, F8=issue_comment:1/F3"]) {
     assert.throws(() => parseRequest(header({ ...code, carried_findings: value })), UsageError, value);
+  }
+});
+
+test("reads the Issue that an agreed rework changed", () => {
+  const version = `sha256:${"0".repeat(64)}`;
+  const changed = (fields, value) => parseRequest(header({ ...fields, issue_change: value })).issue_change;
+  assert.equal(changed(code, "none"), null);
+  for (const fields of [code, check]) {
+    assert.deepEqual(changed(fields, `12@${version}/issue_comment:345`), { issue: 12, version, event: "issue_comment:345" });
+  }
+  for (const value of ["", "12", `12@${version}`, `#12@${version}/issue_comment:345`, `0@${version}/issue_comment:345`, "12@sha256:00/issue_comment:345", `12@${version}/none`, `12@${version}/issue_comment:345,13@${version}/issue_comment:345`]) {
+    assert.throws(() => changed(code, value), UsageError, value);
   }
 });
 

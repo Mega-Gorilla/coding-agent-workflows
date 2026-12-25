@@ -159,6 +159,31 @@ export async function closingIssueReferences(gh, owner, name, number) {
   return references.nodes.map((node) => ({ number: node.number, repository: node.repository.nameWithOwner }));
 }
 
+// Enough to find the body from before one edit. With more edits than this
+// after it, the change is not one edit anyway.
+const EDITS_QUERY =
+  "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { userContentEdits(first: 20) { totalCount nodes { editedAt deletedAt editor { login } diff } } } } }";
+
+// The newest edits of the body of an Issue: { total, items: [{ at, by, body }] }.
+// Despite its name, `diff` holds the whole body as it was after the edit, and
+// the oldest entry holds the body the Issue was opened with. `body` is null
+// when the text was removed from the history.
+export async function issueEdits(gh, owner, name, number) {
+  const body = JSON.stringify({ query: EDITS_QUERY, variables: { owner, name, number } });
+  const result = await gh(["api", "graphql", "--input", "-"], { input: body });
+  if (result.code !== 0) {
+    throw failure(result, "GraphQL issue edit lookup");
+  }
+  const edits = parse(result.stdout, "GraphQL issue edit lookup")?.data?.repository?.issue?.userContentEdits;
+  if (!Number.isInteger(edits?.totalCount) || !Array.isArray(edits.nodes) || !edits.nodes.every((node) => typeof node?.editedAt === "string")) {
+    throw new GhError("GraphQL issue edit lookup returned no edits");
+  }
+  return {
+    total: edits.totalCount,
+    items: edits.nodes.map((node) => ({ at: node.editedAt, by: node.editor?.login ?? null, body: typeof node.diff === "string" && !node.deletedAt ? node.diff : null })),
+  };
+}
+
 // The repository selected for the working directory (GH_REPO, the gh default,
 // or one unambiguous remote), as "owner/name".
 export async function currentRepository(gh) {
