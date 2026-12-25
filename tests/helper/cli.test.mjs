@@ -712,7 +712,8 @@ test("the new commands reject arguments they do not take", async () => {
   const write = (text) => printed.push(JSON.parse(text));
   for (const argv of [
     ["check", "7"],
-    ["check", "--repo", "example/project"],
+    ["check", "--repo", "example"],
+    ["cleanup", "--repo", "example/project"],
     ["project-chat", "chat-1"],
     ["project-chat", CHAT, CHAT],
     ["project-chat", "--force"],

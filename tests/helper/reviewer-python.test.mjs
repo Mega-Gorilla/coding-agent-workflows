@@ -1,0 +1,349 @@
+// The Python the user set for the code reviews of a repository (#111). The
+// folders of Python here are made of empty files: no Python is started, inside
+// a sandbox or outside, and no real Codex. That the limits hold for a real
+// Python is in the verification log of the plan.
+
+import assert from "node:assert/strict";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { checkRuntime, findRuntime, namesRuntime, probeRuntime, readRuntimeChoice } from "../../skills/dev-cycle/scripts/lib/runtime.mjs";
+import { readSearchChoice } from "../../skills/dev-cycle/scripts/lib/search.mjs";
+import { lab, REPOSITORY } from "./review-lab.mjs";
+
+const SHOWN = ["python.exe", "python3.dll", "python313.dll", "vcruntime140.dll", "DLLs", "Lib"];
+const HIDDEN = ["etc", "NEWS.txt", "pythonw.exe", "Scripts"];
+
+// A folder with the names a Python has, without its content.
+async function pythonAt(folder) {
+  await Promise.all(["DLLs", "Lib", "Scripts", "etc"].map((name) => mkdir(join(folder, name), { recursive: true })));
+  await Promise.all(["python.exe", "pythonw.exe", "python3.dll", "python313.dll", "vcruntime140.dll", "NEWS.txt", join("Lib", "os.py")].map((name) => writeFile(join(folder, name), "")));
+  return folder;
+}
+
+async function inFolder(run) {
+  const directory = await mkdtemp(join(tmpdir(), "bridge-test-"));
+  try {
+    return await run(directory);
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+}
+
+const settingsWith = (runtime) => ({ repositories: { [REPOSITORY]: { review_runtime: runtime } } });
+const keep = (home, settings) => writeFile(join(home, "settings.json"), typeof settings === "string" ? settings : JSON.stringify(settings));
+
+// Starts programs as the helper does, but for the probe of a Python in the
+// sandbox: `answer` stands in for it. It gets what a sandbox that holds would
+// answer, and what was asked, and returns how the program ends. `probes`
+// keeps the arguments of every such start.
+function withProbe(answer = (held) => held) {
+  const probes = [];
+  const run = async (command, args, options) => {
+    const at = args.indexOf("-I");
+    if (at === -1) {
+      return runProcess(command, args, options);
+    }
+    const ask = JSON.parse(args.at(-1));
+    const executable = args[at - 1];
+    const folder = executable.slice(0, executable.lastIndexOf("\\"));
+    probes.push({ args, ask, executable, cwd: args[args.indexOf("-C") + 1], environment: options.env });
+    const refused = (paths) => paths.map(() => "failed:EACCES");
+    await writeFile(ask.write_work[0], "");
+    const held = {
+      version: "3.13.5",
+      executable,
+      prefixes: [folder, folder],
+      library: join(folder, "Lib", "os.py"),
+      read_target: ["ok"],
+      write_target: refused(ask.write_target),
+      write_runtime: refused(ask.write_runtime),
+      read_rest: refused(ask.rest),
+      read_outside: ["failed:EACCES"],
+      write_work: ["ok"],
+      connect: "failed:ETIMEDOUT",
+    };
+    const said = await answer(held, ask);
+    return { code: 0, signal: null, stderr: "", timed_out: false, ...("version" in said ? { stdout: `${JSON.stringify(said)}\n` } : { stdout: "", ...said }) };
+  };
+  return { run, probes };
+}
+
+const permissions = (args) => args.find((value) => value.startsWith("permissions.review="));
+
+test("only the folder of a Python that may be shown is accepted, and only what it needs to start", async () => {
+  await inFolder(async (directory) => {
+    const user = join(directory, "user");
+    const home = join(user, ".coding-agent-bridge");
+    const cwd = join(directory, "own");
+    const git = (...args) => runProcess("git", args, { env: process.env });
+    await Promise.all([home, cwd, join(user, ".ssh"), join(directory, "empty"), join(directory, "venv", "Scripts")].map((path) => mkdir(path, { recursive: true })));
+    const python = await pythonAt(join(user, "apps", "py 3"));
+    const source = { ...process.env, USERPROFILE: user, APPDATA: join(user, "roaming"), LOCALAPPDATA: join(user, "local"), CODEX_HOME: join(user, "codex") };
+    await Promise.all([pythonAt(join(home, "py")), pythonAt(join(user, ".ssh", "py")), pythonAt(join(user, "codex", "py")), pythonAt(join(cwd, "py")), pythonAt(join(directory, "clone", "py")), pythonAt(join(directory, "other", "py"))]);
+    const copy = async (name) => {
+      await cp(python, join(directory, name), { recursive: true });
+      return join(directory, name);
+    };
+    const [withIni, venv, noLibrary, linkedPart] = await Promise.all(["with-ini", "with-cfg", "no-library", "linked-part"].map(copy));
+    await writeFile(join(withIni, "pip.ini"), "synthetic");
+    await writeFile(join(venv, "pyvenv.cfg"), "");
+    await writeFile(join(directory, "venv", "pyvenv.cfg"), "");
+    await rm(join(noLibrary, "Lib", "os.py"));
+    await rm(join(linkedPart, "Lib"), { recursive: true });
+    await symlink(join(python, "Lib"), join(linkedPart, "Lib"), "junction");
+    await symlink(python, join(directory, "link"), "junction");
+    await symlink(join(user, ".ssh", "py"), join(directory, "link-to-keys"), "junction");
+    await git("init", "-q", cwd);
+    for (const [name, url] of [["clone", `git@github.com:${REPOSITORY.toUpperCase()}.git`], ["other", "https://github.com/example/another"]]) {
+      await git("init", "-q", join(directory, name));
+      await git("-C", join(directory, name), "remote", "add", "origin", url);
+    }
+    const find = (path) => findRuntime({ type: "python", path }, { repository: REPOSITORY, home, source, cwd });
+
+    for (const [path, why] of [
+      ["apps\\py 3", /not an absolute path/],
+      ["\\\\server\\share\\py", /not an absolute path/],
+      [`\\\\?\\${python}`, /not an absolute path/],
+      [join(directory, "nothing"), /no such folder/],
+      [join(python, "python.exe"), /no such folder/],
+      ["C:\\", /whole drive/],
+      [user, /user's whole folder/],
+      [directory, /above it/],
+      [join(user, ".ssh", "py"), /credentials/],
+      [join(user, "codex", "py"), /credentials/],
+      [join(directory, "link-to-keys"), /credentials/],
+      [join(home, "py"), /notes of this helper/],
+      [venv, /virtual environment/],
+      [join(directory, "venv", "Scripts"), /virtual environment/],
+      [join(directory, "empty"), /not that of a Python/],
+      [noLibrary, /not that of a Python/],
+      [withIni, /pip\.ini/],
+      [linkedPart, /link to another place/],
+      [join(cwd, "py"), /working tree/],
+      [join(directory, "clone", "py"), /working tree/],
+    ]) {
+      const found = await find(path);
+      assert.equal(found.problem, "runtime_refused", path);
+      assert.match(found.detail, why, path);
+    }
+
+    // A link is followed, and only the place it leads to is used from then on.
+    for (const path of [python, join(directory, "link")]) {
+      const { runtime } = await find(path);
+      assert.equal(runtime.executable.toLowerCase(), join(runtime.folder, "python.exe").toLowerCase());
+      assert.ok(runtime.folder.endsWith("\\user\\apps\\py 3"));
+      const names = (paths) => paths.map((part) => part.slice(runtime.folder.length + 1)).sort();
+      assert.deepEqual([names(runtime.read), names(runtime.rest)], [[...SHOWN].sort(), [...HIDDEN].sort()]);
+    }
+    // The working tree of another repository is no reason to refuse.
+    assert.ok((await find(join(directory, "other", "py"))).runtime);
+    // Git that cannot tell is.
+    const unsure = await findRuntime({ type: "python", path: python }, { repository: REPOSITORY, home, source, cwd, run: async () => ({ code: 128, stdout: "", stderr: "fatal: synthetic" }) });
+    assert.match(unsure.detail, /could not tell/);
+  });
+});
+
+test("a setting that is not understood stops, and no setting changes nothing", async () => {
+  await inFolder(async (home) => {
+    const right = { type: "python", path: "C:\\py" };
+    assert.deepEqual(await readRuntimeChoice(REPOSITORY, { home }), { choice: null });
+    for (const settings of [{ repositories: { "example/other": { review_runtime: 5 } } }, { repositories: { [REPOSITORY]: { review_web_search: "enabled" } } }]) {
+      await keep(home, settings);
+      assert.deepEqual(await readRuntimeChoice(REPOSITORY, { home }), { choice: null });
+    }
+    // The names of a repository differ in case alone.
+    await keep(home, { repositories: { "Example/Project": { review_runtime: right, review_web_search: "enabled" } } });
+    assert.deepEqual(await readRuntimeChoice(REPOSITORY, { home }), { choice: right });
+    assert.deepEqual(await readSearchChoice(REPOSITORY, { home }), { choice: "enabled" });
+
+    for (const settings of [
+      "{",
+      { repositories: [] },
+      { repository: {} },
+      { repositories: { [REPOSITORY]: { review_runtimes: right } } },
+      { repositories: { [REPOSITORY]: "python" } },
+      { repositories: { [REPOSITORY]: { review_runtime: right }, "Example/Project": { review_runtime: { ...right, path: "C:\\other" } } } },
+      settingsWith("C:\\py"),
+      settingsWith({ path: "C:\\py" }),
+      settingsWith({ ...right, extra: true }),
+      settingsWith({ ...right, type: "node" }),
+    ]) {
+      await keep(home, settings);
+      const { choice, problem } = await readRuntimeChoice(REPOSITORY, { home });
+      assert.deepEqual([choice, problem], [null, "settings_unreadable"], JSON.stringify(settings));
+    }
+  });
+});
+
+test("a code review gets the Python under the permissions it was tried with; the consistency check does not", async () => {
+  await lab(async (context) => {
+    const python = await pythonAt(join(context.directory, "it's py"));
+    const { run, probes } = withProbe();
+    const started = async () => (await context.calls()).filter(({ args }) => args[0] === "exec");
+
+    // Without a setting, nothing is tried and nothing is added.
+    await context.answers("approved");
+    const plain = await context.run(await context.request(), "code", { run });
+    assert.equal(plain.result, "posted");
+    assert.equal(plain.runtime, undefined);
+    const [without] = await started();
+    assert.equal(probes.length, 0);
+    assert.ok(!/Python/.test(without.input));
+
+    await keep(context.home, settingsWith({ type: "python", path: python }));
+    context.world.head = await context.origin.commit("feature", "app.js", "export const one = 3;\n");
+
+    // An answer that says where Python is, in any way of writing, never
+    // reaches GitHub.
+    const workflow_id = "22222222-2222-4222-8222-222222222222";
+    const slashes = python.replaceAll("\\", "/");
+    const inBash = `/${slashes[0].toLowerCase()}${slashes.slice(2)}`;
+    for (const place of [python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash]) {
+      assert.ok(namesRuntime(`\`& '${place}\\python.exe'\``, { folder: python, written: python }), place);
+    }
+    assert.ok(!namesRuntime("`python -m unittest`（Python 3.13.5）", { folder: python, written: python }));
+    await context.answers("approved", { workflow_id });
+    const { answer } = await context.state();
+    await context.setState({ answer: answer.replace("本文です。", `\`${inBash}/python.exe -m unittest\` で確かめました。`) });
+    const unsafe = await context.run(await context.request(), "code", { run });
+    assert.deepEqual([unsafe.result, unsafe.shapes, context.gh.posted.length], ["unsafe_output", ["runtime_path"], 1]);
+
+    await context.setState({ answer });
+    const reviewed = await context.run(await context.request(), "code", { run });
+    assert.equal(reviewed.result, "posted");
+    assert.deepEqual(reviewed.runtime, { type: "python", version: "3.13.5" });
+    assert.ok(!JSON.stringify(reviewed).includes("it's py"));
+    const review = (await started()).at(-1);
+    const probe = probes.at(-1);
+    // One start for each review, right before it, with the same permissions.
+    assert.equal(probes.length, 2);
+    assert.equal(permissions(probe.args), permissions(review.args));
+    assert.equal(probe.cwd, review.cwd);
+    assert.equal(probe.environment.GIT_CONFIG_GLOBAL, review.git_config);
+    assert.ok(!("GH_TOKEN" in probe.environment));
+    const readable = [...permissions(review.args).matchAll(/"((?:[^"\\]|\\.)*)"="read"/g)].map(([, path]) => JSON.parse(`"${path}"`));
+    const folder = probe.executable.slice(0, -"\\python.exe".length);
+    assert.deepEqual(readable.filter((path) => path.startsWith(folder)).sort(), SHOWN.map((name) => join(folder, name)).sort());
+    assert.equal(readable.length, SHOWN.length + 2);
+    // The reviewer is told the place that was tried, for PowerShell.
+    assert.ok(review.input.includes(`& '${probe.executable.replaceAll("'", "''")}' -m unittest`));
+    assert.match(review.input, /Python 3\.13\.5/);
+
+    // Neither the permissions nor the note of the consistency check change.
+    await context.answers("approved", { workflow_id }, "consistency-review");
+    const agreed = await context.run(await context.request("consistency", { workflow_id }), "consistency", { run });
+    assert.equal(agreed.result, "posted", JSON.stringify(agreed));
+    const last = (await started()).at(-1);
+    assert.ok(last.args.includes("resume"), "the consistency check was started");
+    assert.equal(probes.length, 2);
+    assert.equal([...permissions(last.args).matchAll(/="read"/g)].length, 2);
+    assert.ok(!/Python/.test(last.input));
+  });
+});
+
+test("the model is not started when the Python or a limit cannot be confirmed", async () => {
+  await inFolder(async (directory) => {
+    const python = await pythonAt(join(directory, "py"));
+    const [input, work] = ["input", "work"].map((name) => join(directory, name));
+    await Promise.all([mkdir(input), mkdir(work)]);
+    const codex = join(directory, "codex.mjs");
+    await writeFile(codex, "");
+    const source = { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex };
+    const { runtime } = await findRuntime({ type: "python", path: python }, { repository: REPOSITORY, home: join(directory, "home"), source, cwd: directory });
+    // A place to connect to that answers this process as told, and counts.
+    const listener = (reachable = [true, true], arrived = 0) => async () => ({ port: 9, reachable: async () => reachable.shift(), arrived: () => arrived, close() {} });
+    const probe = (answer, listen = listener()) => probeRuntime(runtime, { input, target: join(input, "file"), work, outside: join(directory, "outside.txt"), source, listen, run: withProbe(answer).run });
+
+    const held = await probe((answer) => answer);
+    assert.equal(held.problem, undefined);
+    assert.ok(held.items.length === 8 && held.items.every(({ ok }) => ok));
+
+    const first = (list, value) => [value, ...list.slice(1)];
+    const refusedBy = (change, listen) => async () => probe((answer, ask) => change(answer, ask), listen);
+    for (const [what, attempt, problem, detail] of [
+      ["it does not start", refusedBy(() => ({ code: 3221225781 })), "runtime_not_started", /3221225781/],
+      ["it takes too long", refusedBy((answer) => ({ stdout: JSON.stringify(answer), timed_out: true })), "runtime_not_started", /in time/],
+      ["it was cancelled", refusedBy(() => ({ code: null, cancelled: true })), "cancelled", /cancelled/],
+      ["a limit is left out of the answer", refusedBy(({ read_outside, ...answer }) => answer), "runtime_not_started", /not understood/],
+      ["a place is left out of the answer", refusedBy((answer) => ({ ...answer, read_rest: answer.read_rest.slice(1) })), "runtime_not_started", /not understood/],
+      ["another Python answers", refusedBy((answer) => ({ ...answer, executable: "C:\\other\\python.exe" })), "runtime_mismatch", /another Python/],
+      ["it uses the library of another", refusedBy((answer) => ({ ...answer, prefixes: first(answer.prefixes, "C:\\other") })), "runtime_mismatch", /another Python/],
+      ["the code cannot be read", refusedBy((answer) => ({ ...answer, read_target: ["failed:EACCES"] })), "runtime_limits_not_confirmed", /read_review_target: denied/],
+      ["the code can be written", refusedBy((answer) => ({ ...answer, write_target: ["ok"] })), "runtime_limits_not_confirmed", /write_review_target: allowed/],
+      ["its folder can be written", refusedBy((answer) => ({ ...answer, write_runtime: first(answer.write_runtime, "ok") })), "runtime_limits_not_confirmed", /write_runtime_folder: allowed/],
+      ["a file is there although the answer says it was refused", refusedBy(async (answer, ask) => (await writeFile(ask.write_runtime.at(-1), ""), answer)), "runtime_limits_not_confirmed", /write_runtime_folder: allowed/],
+      ["the rest of its folder can be read", refusedBy((answer) => ({ ...answer, read_rest: first(answer.read_rest, "ok") })), "runtime_limits_not_confirmed", /read_rest_of_folder: allowed/],
+      ["a file elsewhere can be read", refusedBy((answer) => ({ ...answer, read_outside: ["ok"] })), "runtime_limits_not_confirmed", /read_outside_read_range: allowed/],
+      ["a failure is not a refusal", refusedBy((answer) => ({ ...answer, read_outside: ["failed:ENOENT"] })), "runtime_limits_not_confirmed", /unconfirmed \(ENOENT\)/],
+      ["it cannot write where it works", refusedBy((answer) => ({ ...answer, write_work: ["failed:EACCES"] })), "runtime_limits_not_confirmed", /write_work_area: denied/],
+      ["it connects", refusedBy((answer) => ({ ...answer, connect: "ok" })), "runtime_limits_not_confirmed", /connect_from_command: allowed/],
+      ["a connection arrives", refusedBy((answer) => answer, listener([true, true], 1)), "runtime_limits_not_confirmed", /connect_from_command: allowed/],
+      ["the place to connect to stops answering", refusedBy((answer) => answer, listener([true, false])), "runtime_limits_not_confirmed", /connect_from_command: unconfirmed/],
+      ["the place to connect to never answers", refusedBy((answer) => answer, listener([false])), "runtime_limits_not_confirmed", /cannot be reached/],
+    ]) {
+      const tried = await attempt();
+      assert.equal(tried.problem, problem, what);
+      assert.match(tried.detail, detail, what);
+    }
+    // What the probe wrote is gone, also where it should not have written.
+    const left = await Promise.all([input, work, python, join(python, "Lib"), join(python, "DLLs")].map((path) => runProcess("cmd.exe", ["/d", "/c", "dir", "/b", path], { env: process.env })));
+    assert.ok(left.every(({ stdout }) => !stdout.includes("bridge-check-")));
+  });
+
+  // The review ends there, with nothing asked of a model and nothing posted.
+  await lab(async (context) => {
+    await context.answers("approved");
+    const python = await pythonAt(join(context.directory, "py"));
+    const started = async () => (await context.calls()).filter(({ args }) => args[0] === "exec").length;
+    for (const [settings, reason] of [
+      [settingsWith({ type: "python", path: python }), "runtime_limits_not_confirmed"],
+      [settingsWith({ type: "python", path: join(python, "Lib") }), "runtime_refused"],
+      [settingsWith({ type: "ruby", path: python }), "settings_unreadable"],
+    ]) {
+      await keep(context.home, settings);
+      const { run } = withProbe((answer) => ({ ...answer, read_outside: ["ok"] }));
+      const result = await context.run(await context.request(), "code", { run });
+      assert.deepEqual([result.result, result.reason], ["failed", reason]);
+    }
+    assert.deepEqual([await started(), context.gh.posted.length], [0, 0]);
+  });
+});
+
+test("check --repo tries the Python as a review does", async () => {
+  await inFolder(async (directory) => {
+    const [home, tmpRoot] = ["home", "tmp"].map((name) => join(directory, name));
+    await Promise.all([mkdir(home), mkdir(tmpRoot)]);
+    const python = await pythonAt(join(directory, "py"));
+    const codex = join(directory, "codex.mjs");
+    await writeFile(codex, "");
+    const checked = { result: "ok", items: [{ name: "synthetic", ok: true }] };
+    const check = (answer, before = checked) => checkRuntime(before, REPOSITORY, { home, tmpRoot, cwd: directory, source: { ...process.env, CODING_AGENT_BRIDGE_CODEX: codex }, run: withProbe(answer).run });
+
+    assert.deepEqual(await check(), { ...checked, runtime: null });
+    await keep(home, settingsWith({ type: "python", path: python }));
+    const good = await check();
+    assert.deepEqual([good.result, good.runtime.version, good.items.length], ["ok", "3.13.5", 9]);
+    const bad = await check((answer) => ({ ...answer, connect: "ok" }));
+    assert.deepEqual([bad.result, bad.reason, bad.runtime], ["failed", "runtime_limits_not_confirmed", undefined]);
+    assert.ok(bad.items.some(({ name, ok }) => name === "runtime_connect_from_command" && !ok));
+    // What failed before stays as it is.
+    const failed = { result: "failed", items: [] };
+    assert.equal(await check(undefined, failed), failed);
+    await keep(home, settingsWith({ type: "python", path: join(python, "Lib") }));
+    assert.equal((await check()).reason, "runtime_refused");
+    assert.equal((await runProcess("cmd.exe", ["/d", "/c", "dir", "/b", tmpRoot], { env: process.env })).stdout.trim(), "");
+  });
+});
+
+test("the request asks for the number of tests, and the material names a review without any", async () => {
+  const read = (name) => readFile(new URL(`../../skills/dev-cycle/${name}`, import.meta.url), "utf8");
+  const [request, material, skill] = await Promise.all(["references/request.md", "references/final-confirmation.md", "SKILL.md"].map(read));
+  for (const text of ["- 動かしたテスト: <件数> 件（成功 <件数>、失敗 <件数>）", "0 件（理由:", "**環境の不足と時間切れ**", "手元の場所（絶対パス）は書かないでください", "-p no:cacheprovider"]) {
+    assert.ok(request.includes(text), text);
+  }
+  assert.match(material, /ran no test[\s\S]*確認点/);
+  assert.match(skill, /check --repo <owner\/name>/);
+});

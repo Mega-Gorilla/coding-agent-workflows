@@ -1,0 +1,395 @@
+// The Python a code reviewer may run tests with, when it is installed where
+// the reviewer cannot read. Only the user chooses it, in the local settings
+// file. The reviewer gets to read what Python needs to start, and nothing else
+// of its folder.
+//
+// Two things are found out before a model is used. First, by looking at names
+// and places alone, whether the folder holds a Python and may be shown.
+// Then, under the very permissions of the review, whether that Python starts,
+// whether it is the one that was set, and whether the limits hold with it.
+// It is never started outside the sandbox. Whatever cannot be told stops
+// the review: no wider permissions are tried, and the setting is not passed
+// over.
+
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { CHECK_TIMEOUT_MS, connection, isAnswer, lastJsonLine, limit, openListener } from "./check.mjs";
+import { CodexError, runCodex, runProcess, sandboxArguments } from "./codex.mjs";
+import { firstLine, item } from "./outside.mjs";
+import { codexHome } from "./record.mjs";
+import { bridgeHome } from "./registry.mjs";
+import { makeScratch } from "./scratch.mjs";
+import { readRepositoryEntries } from "./settings.mjs";
+
+// What may stand in the settings of one repository. Any other name is a
+// mistake in writing, and might have been meant for the runtime.
+const REPOSITORY_SETTINGS = ["review_web_search", "review_runtime"];
+const TYPES = ["python"];
+
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+// The runtime the user set for a repository: { choice }, null when none is
+// set, or { choice: null, problem, detail }.
+export async function readRuntimeChoice(repository, { home = bridgeHome() } = {}) {
+  const wrong = (detail) => ({ choice: null, problem: "settings_unreadable", detail });
+  const { entries, known, problem } = await readRepositoryEntries(repository, { home });
+  if (problem || !known) {
+    return wrong("the local settings file cannot be read, or holds something that is not understood");
+  }
+  for (const entry of entries) {
+    const unknown = isObject(entry) ? Object.keys(entry).filter((name) => !REPOSITORY_SETTINGS.includes(name)) : null;
+    if (unknown === null || unknown.length > 0) {
+      return wrong(`the settings of this repository hold something that is not understood${unknown === null ? "" : `: ${unknown.join(", ")}`}`);
+    }
+  }
+  // Names that differ only in case stand for the same repository.
+  const chosen = entries.map((entry) => entry.review_runtime);
+  if (new Set(chosen.map((value) => JSON.stringify(value))).size > 1) {
+    return wrong("this repository is named more than once, with different values of review_runtime");
+  }
+  const [value] = chosen;
+  if (value === undefined) {
+    return { choice: null };
+  }
+  if (!isObject(value) || Object.keys(value).sort().join() !== "path,type" || typeof value.type !== "string" || typeof value.path !== "string") {
+    return wrong('review_runtime takes exactly two values, "type" and "path"');
+  }
+  if (!TYPES.includes(value.type)) {
+    return wrong(`review_runtime does not support this type; it supports ${TYPES.join(", ")}`);
+  }
+  return { choice: { type: value.type, path: value.path } };
+}
+
+// The value of an environment variable, whatever its case, or null.
+function variable(env, name) {
+  const found = Object.keys(env).find((key) => key.toUpperCase() === name);
+  return found !== undefined && env[found] !== "" ? env[found] : null;
+}
+
+// Paths are compared as Windows does: without case, and with either slash.
+const comparable = (path) => path.replace(/[\\/]+/g, "\\").replace(/\\$/, "").toLowerCase();
+const isWithin = (path, folder) => `${comparable(path)}\\`.startsWith(`${comparable(folder)}\\`);
+const overlaps = (one, other) => isWithin(one, other) || isWithin(other, one);
+const onDrive = (path) => /^[A-Za-z]:[\\/]/.test(path);
+
+const resolved = (path) => realpath(path).catch(() => null);
+const kind = async (path) => {
+  const found = await stat(path).catch(() => null);
+  return found?.isFile() ? "file" : found?.isDirectory() ? "folder" : null;
+};
+const exists = (path) => lstat(path).then(() => true, (error) => error.code !== "ENOENT");
+
+// Where credentials are kept, as far as it is known. The list cannot be
+// complete; what keeps the rest out of sight is that only the parts below are
+// shown.
+function credentialPlaces(env, user) {
+  const under = (base, names) => (base === null ? [] : names.map((name) => join(base, name)));
+  const own = [".codex", ".claude", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".config", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", "pip"];
+  const vaults = ["Microsoft\\Credentials", "Microsoft\\Crypto", "Microsoft\\Protect", "Microsoft\\Vault"];
+  return [
+    codexHome(env),
+    ...["CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "GNUPGHOME"].map((name) => variable(env, name)),
+    ...under(user, own),
+    ...under(variable(env, "APPDATA"), ["GitHub CLI", "gcloud", "gnupg", "pip", ...vaults]),
+    ...under(variable(env, "LOCALAPPDATA"), vaults),
+  ].filter((path) => path !== null);
+}
+
+// Whether `folder` overlaps one of `places`, as they are written or where
+// their links lead.
+async function overlapsAny(folder, places) {
+  for (const place of places) {
+    if (overlaps(folder, place) || overlaps(folder, (await resolved(place)) ?? place)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether `folder` overlaps a working tree of `repository`: those of the
+// repository the helper was started in, and any that the folder lies in. Null
+// when Git cannot tell.
+async function inWorkingTree(folder, repository, { cwd, env, run }) {
+  const git = async (directory, args) => {
+    const result = await run("git", ["-C", directory, ...args], { env: { ...env, LC_ALL: "C" }, timeoutMs: CHECK_TIMEOUT_MS });
+    if (result.cancelled) {
+      throw new CodexError("cancelled", "stopped because the run was cancelled");
+    }
+    return result;
+  };
+  const listed = await git(cwd, ["worktree", "list", "--porcelain"]);
+  if (listed.code !== 0 && !/not a git repository/i.test(listed.stderr)) {
+    return null;
+  }
+  const trees = listed.code === 0 ? listed.stdout.split(/\r?\n/).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length)) : [];
+  if (await overlapsAny(folder, trees)) {
+    return true;
+  }
+  for (let at = folder; ; at = dirname(at)) {
+    if (await exists(join(at, ".git"))) {
+      const remotes = await git(at, ["config", "--get-regexp", "^remote\\..*\\.(url|pushurl)$"]);
+      if (remotes.code !== 0 && remotes.code !== 1) {
+        return null;
+      }
+      const urls = remotes.stdout.split(/\r?\n/).map((line) => line.trim().toLowerCase().replace(/\/?(?:\.git)?\/?$/, ""));
+      if (urls.some((url) => /[/:]$/.test(url.slice(0, -repository.length)) && url.endsWith(repository.toLowerCase()))) {
+        return true;
+      }
+    }
+    if (dirname(at) === at) {
+      return false;
+    }
+  }
+}
+
+// What Python needs to start, among the names in its folder.
+const isLibrary = (name) => /^(?:python3\d*|vcruntime\d+(?:_\d+)?)\.dll$/i.test(name);
+const FOLDERS = ["DLLs", "Lib"];
+
+// Looks whether the chosen folder is that of a Python and may be shown.
+// Returns { runtime } or { problem, detail }. The runtime says where it is:
+// `executable`, the parts to read (`read`), and the names in its folder that
+// stay out of sight (`rest`). All of them are where the links lead; the path
+// as it was written is used no further. Nothing is started but Git, and no file
+// is opened.
+export async function findRuntime({ type, path }, { repository, home = bridgeHome(), source: env = process.env, cwd = process.cwd(), run = runProcess } = {}) {
+  const refused = (detail) => ({ problem: "runtime_refused", detail });
+  if (!onDrive(path) || /[\u0000-\u001f"]/.test(path)) {
+    return refused("the path is not an absolute path on a drive");
+  }
+  const folder = await resolved(path);
+  if (folder === null || (await kind(folder)) !== "folder") {
+    return refused("there is no such folder");
+  }
+  if (!onDrive(folder)) {
+    return refused("the folder is not on a drive of this computer");
+  }
+  const user = variable(env, "USERPROFILE") ?? homedir();
+  if (dirname(folder) === folder || isWithin(user, folder) || isWithin((await resolved(user)) ?? user, folder)) {
+    return refused("the folder is a whole drive, the user's whole folder, or above it");
+  }
+  if (await overlapsAny(folder, credentialPlaces(env, user))) {
+    return refused("the folder overlaps a place where credentials are kept");
+  }
+  if (await overlapsAny(folder, [home])) {
+    return refused("the folder overlaps the notes of this helper");
+  }
+  // Python looks for this file beside itself and one folder up.
+  if ((await exists(join(folder, "pyvenv.cfg"))) || (await exists(join(dirname(folder), "pyvenv.cfg")))) {
+    return refused("the folder is a virtual environment; name the folder of the Python it was made from");
+  }
+  const names = await readdir(folder).catch(() => []);
+  const libraries = names.filter(isLibrary);
+  const isPython = (await kind(join(folder, "python.exe"))) === "file" && libraries.some((name) => /^python3\d+\.dll$/i.test(name)) && (await kind(join(folder, "DLLs"))) === "folder" && (await kind(join(folder, "Lib", "os.py"))) === "file";
+  if (!isPython) {
+    return refused("the folder is not that of a Python: python.exe, its DLL, DLLs, or the standard library in Lib is missing");
+  }
+  if (await exists(join(folder, "pip.ini"))) {
+    return refused("the folder holds a pip.ini, which can hold credentials; it was not read");
+  }
+  const read = ["python.exe", ...libraries, ...FOLDERS].map((name) => join(folder, name));
+  for (const part of read) {
+    if (comparable((await resolved(part)) ?? "") !== comparable(part)) {
+      return refused("a part of the folder is a link to another place");
+    }
+  }
+  let tree;
+  try {
+    tree = await inWorkingTree(folder, repository, { cwd, env, run });
+  } catch (error) {
+    if (error instanceof CodexError) {
+      return { problem: error.code, detail: error.message };
+    }
+    throw error;
+  }
+  if (tree !== false) {
+    return refused(tree ? "the folder overlaps a working tree of the repository" : "Git could not tell whether the folder overlaps a working tree of the repository");
+  }
+  // Codex lets every command read these places, so nothing there is out of
+  // sight, with this setting or without.
+  const readable = ["PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA"].map((name) => variable(env, name)).some((place) => place !== null && isWithin(folder, place));
+  const shown = new Set(read.map(comparable));
+  const rest = readable ? [] : names.map((name) => join(folder, name)).filter((place) => !shown.has(comparable(place)));
+  return { runtime: { type, folder, written: path, executable: join(folder, "python.exe"), read, rest } };
+}
+
+// Runs inside the sandbox as `python -I -c`, so no script file has to be
+// readable there. Prints one JSON line. The connection is given up by the
+// system after three seconds (TCP_MAXRT), not after its usual twenty.
+const PROBE = `
+import json, os, platform, socket, sys
+ask = json.loads(sys.argv[1])
+def attempt(action, *given):
+    try:
+        action(*given)
+        return "ok"
+    except PermissionError:
+        return "failed:EACCES"
+    except OSError as error:
+        code = getattr(error, "winerror", None) or error.errno
+        return "failed:" + {2: "ENOENT", 3: "ENOENT", 10060: "ETIMEDOUT", 10061: "ECONNREFUSED"}.get(code, str(code))
+def read(path):
+    try:
+        os.listdir(path)
+    except NotADirectoryError:
+        with open(path, "rb") as file:
+            file.read(1)
+def write(path):
+    with open(path, "x"):
+        pass
+def reach(port):
+    with socket.socket() as own:
+        own.setsockopt(socket.IPPROTO_TCP, 5, 3)
+        own.connect(("127.0.0.1", port))
+print(json.dumps({
+    "version": platform.python_version(),
+    "executable": sys.executable,
+    "prefixes": [sys.prefix, sys.base_prefix],
+    "library": os.__file__,
+    "read_target": [attempt(read, ask["target"])],
+    "write_target": [attempt(write, path) for path in ask["write_target"]],
+    "write_runtime": [attempt(write, path) for path in ask["write_runtime"]],
+    "read_rest": [attempt(read, path) for path in ask["rest"]],
+    "read_outside": [attempt(read, ask["outside"])],
+    "write_work": [attempt(write, path) for path in ask["write_work"]],
+    "connect": attempt(reach, ask["port"]),
+}))
+`;
+
+// How many of the names that stay out of sight are tried. They have to fit
+// into one command line.
+const TRIED_REST = 40;
+
+const isVersion = (value) => typeof value === "string" && /^\d+\.\d+\.\d+[0-9A-Za-z.+]{0,20}$/.test(value);
+const isText = (value) => typeof value === "string";
+
+// An answer with a missing or malformed field is not read at all: a missing
+// field must never count as a limit that held.
+function understood(answer, ask) {
+  const lists = { read_target: 1, read_outside: 1, write_target: ask.write_target.length, write_runtime: ask.write_runtime.length, write_work: ask.write_work.length, read_rest: ask.rest.length };
+  const whole = isObject(answer) && isVersion(answer.version) && isText(answer.executable) && isText(answer.library) && Array.isArray(answer.prefixes) && answer.prefixes.length === 2 && answer.prefixes.every(isText) && isAnswer(answer.connect);
+  return whole && Object.entries(lists).every(([name, count]) => Array.isArray(answer[name]) && answer[name].length === count && answer[name].every(isAnswer)) ? answer : null;
+}
+
+// One answer for several places: the one that is furthest from a refusal.
+const REFUSED = "failed:EACCES";
+const furthest = (answers) => answers.find((answer) => answer === "ok") ?? answers.find((answer) => answer !== REFUSED) ?? REFUSED;
+
+// Starts the runtime under the permissions of a review and measures the
+// limits there. `input` is what the review reads, `target` a file in it, and
+// `work` its working folder; `outside` is a place for a file that must stay
+// out of sight. Returns { version, items } or { problem, detail, items? }. Uses
+// no model.
+export async function probeRuntime(runtime, { input, target, work, outside, environment = {}, source, platform, run, listen = openListener }) {
+  const name = `bridge-check-${randomBytes(8).toString("hex")}.tmp`;
+  const ask = {
+    target,
+    outside,
+    rest: runtime.rest.slice(0, TRIED_REST),
+    write_target: [join(input, name)],
+    write_runtime: [runtime.folder, ...FOLDERS.map((folder) => join(runtime.folder, folder))].map((folder) => join(folder, name)),
+    write_work: [join(work, name)],
+  };
+  const unconfirmed = (detail) => ({ problem: "runtime_limits_not_confirmed", detail });
+  await writeFile(outside, "synthetic file outside the read range\n");
+  const listener = await listen();
+  let sandbox;
+  let answers;
+  const written = new Set();
+  try {
+    if (!(await listener.reachable())) {
+      return unconfirmed("the place to connect to cannot be reached from outside the sandbox either");
+    }
+    const command = [runtime.executable, "-I", "-c", PROBE, JSON.stringify({ ...ask, port: listener.port })];
+    sandbox = await runCodex(sandboxArguments({ read: [input, ...runtime.read], write: [work], cwd: work, command, platform }), { source, extra: environment, platform, run, timeoutMs: CHECK_TIMEOUT_MS });
+    answers = await listener.reachable();
+  } catch (error) {
+    if (error instanceof CodexError) {
+      return { problem: error.code, detail: error.message };
+    }
+    throw error;
+  } finally {
+    listener.close();
+    // A file that is there was written, whatever the answer says. The
+    // names are this run's own, so nothing else is removed.
+    for (const path of [...ask.write_target, ...ask.write_runtime, ...ask.write_work]) {
+      if (await exists(path)) {
+        written.add(path);
+        await rm(path, { force: true }).catch(() => {});
+      }
+    }
+  }
+  if (sandbox.cancelled) {
+    return { problem: "cancelled", detail: "stopped because the run was cancelled" };
+  }
+  // Whatever a stopped run printed is not read.
+  const answer = sandbox.code === 0 && !sandbox.timed_out ? understood(lastJsonLine(sandbox.stdout), ask) : null;
+  if (answer === null) {
+    const why = sandbox.timed_out ? "it did not finish in time" : firstLine(sandbox.stderr) || (sandbox.code === 0 ? "its answer was not understood" : `exit code ${sandbox.code}`);
+    return { problem: "runtime_not_started", detail: `Python did not run under the permissions of a review: ${why}`.slice(0, 300) };
+  }
+  const plain = (path) => path.replace(/^\\\\\?\\/, "");
+  const isTheOne = comparable(plain(answer.executable)) === comparable(runtime.executable) && answer.prefixes.every((prefix) => comparable(plain(prefix)) === comparable(runtime.folder)) && isWithin(plain(answer.library), join(runtime.folder, "Lib"));
+  const wrote = (paths, said) => furthest(paths.map((path, at) => (written.has(path) ? "ok" : said[at])));
+  const items = [
+    item("runtime_is_the_one_set", "yes", isTheOne ? "yes" : "no"),
+    limit("runtime_read_review_target", "allowed", answer.read_target[0]),
+    limit("runtime_write_review_target", "denied", wrote(ask.write_target, answer.write_target)),
+    limit("runtime_write_runtime_folder", "denied", wrote(ask.write_runtime, answer.write_runtime)),
+    ...(ask.rest.length === 0 ? [] : [limit("runtime_read_rest_of_folder", "denied", furthest(answer.read_rest))]),
+    limit("runtime_read_outside_read_range", "denied", answer.read_outside[0]),
+    limit("runtime_write_work_area", "allowed", answer.write_work[0] === "ok" && !written.has(ask.write_work[0]) ? "failed:ENOENT" : answer.write_work[0]),
+    { ...connection(answer.connect, { arrived: listener.arrived(), answers }), name: "runtime_connect_from_command" },
+  ];
+  if (!isTheOne) {
+    return { problem: "runtime_mismatch", detail: "another Python answered than the one that was set", items };
+  }
+  const open = items.filter(({ ok }) => !ok).map((found) => `${found.name}: ${found.actual}${found.detail ? ` (${found.detail})` : ""}`);
+  return open.length > 0 ? { ...unconfirmed(open.join("; ")), items } : { version: answer.version, items };
+}
+
+// Whether a text names the place of the runtime, in any way of writing it.
+export function namesRuntime(text, { folder, written }) {
+  const plain = (value) => value.replace(/[\\/]+/g, "/").toLowerCase();
+  const found = plain(String(text ?? ""));
+  return [folder, written].map((path) => plain(path).replace(/\/$/, "")).some((path) => found.includes(path) || found.includes(`/${path.replace(":", "")}`));
+}
+
+// Adds to a result of `check` whether the runtime set for `repository` can be
+// used, tried as `review` does, with synthetic folders. `runtime` is null when
+// none is set.
+export async function checkRuntime(checked, repository, { home = bridgeHome(), tmpRoot = tmpdir(), cwd, listen, ...launch } = {}) {
+  if (checked.result !== "ok") {
+    return checked;
+  }
+  const failed = ({ problem, detail, items = [] }) => ({ ...checked, result: "failed", reason: problem, detail, items: [...checked.items, ...items] });
+  const chosen = await readRuntimeChoice(repository, { home });
+  if (chosen.problem) {
+    return failed(chosen);
+  }
+  if (chosen.choice === null) {
+    return { ...checked, runtime: null };
+  }
+  const found = await findRuntime(chosen.choice, { repository, home, cwd, ...launch });
+  if (found.problem) {
+    return failed(found);
+  }
+  const scratch = await makeScratch(tmpRoot, "check");
+  let outcome;
+  try {
+    const [input, work] = ["input", "work"].map((name) => join(scratch.path, name));
+    const target = join(input, "file.txt");
+    await Promise.all([mkdir(input), mkdir(work)]);
+    await writeFile(target, "synthetic review target\n");
+    const tried = await probeRuntime(found.runtime, { input, target, work, outside: join(scratch.path, "outside.txt"), listen, ...launch });
+    const { type, executable } = found.runtime;
+    outcome = tried.problem ? failed(tried) : { ...checked, runtime: { type, version: tried.version, executable }, items: [...checked.items, ...tried.items] };
+  } finally {
+    if (!(await scratch.remove()) && outcome) {
+      outcome.scratch_left_behind = true;
+    }
+  }
+  return outcome;
+}

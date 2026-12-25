@@ -5,7 +5,12 @@
 //
 //   {
 //     "codex": { "model": "<model name>", "reasoning_effort": "<level>" },
-//     "repositories": { "owner/name": { "review_web_search": "enabled" } }
+//     "repositories": {
+//       "owner/name": {
+//         "review_web_search": "enabled",
+//         "review_runtime": { "type": "python", "path": "<folder of Python>" }
+//       }
+//     }
 //   }
 
 import { readFile } from "node:fs/promises";
@@ -47,6 +52,26 @@ export async function readSettings({ home = bridgeHome() } = {}) {
   }
 }
 
+const hasKnownParts = (settings) => Object.keys(settings).every((name) => PARTS.includes(name));
+
+// What the user wrote for one repository: { entries, known, problem? }. GitHub
+// does not tell names apart by case, so there can be more than one entry.
+// `known` says whether every part of the file is known. With `problem`, the
+// file cannot be read or has another form.
+export async function readRepositoryEntries(repository, { home = bridgeHome() } = {}) {
+  const { settings, problem } = await readSettings({ home });
+  if (problem) {
+    return { entries: [], problem };
+  }
+  const { repositories = {} } = settings;
+  if (!isObject(repositories)) {
+    return { entries: [], problem: "settings_unreadable" };
+  }
+  const wanted = repository.toLowerCase();
+  const names = Object.keys(repositories).filter((name) => name.toLowerCase() === wanted);
+  return { entries: names.map((name) => repositories[name]), known: hasKnownParts(settings) };
+}
+
 // The model and the reasoning effort Codex is started with:
 // { model, reasoning_effort, problem? }. A value the user did not set is
 // null, and Codex then uses its own default. Anything that cannot be
@@ -58,7 +83,7 @@ export async function readModelChoice({ home = bridgeHome() } = {}) {
   if (problem) {
     return { ...none, problem };
   }
-  if (!Object.keys(settings).every((name) => PARTS.includes(name))) {
+  if (!hasKnownParts(settings)) {
     return { ...none, problem: "settings_unreadable" };
   }
   const chosen = settings.codex;
