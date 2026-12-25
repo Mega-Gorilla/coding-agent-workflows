@@ -769,7 +769,7 @@ test("an Issue as the target goes on only with the one pull request linked to it
   assert.ok(readme.includes("ほかに結び付いたPRがあっても、どれもマージ済みで、Issueの一部だけを実装したもの（`scope: partial`）なら、同じように続けます"));
   assert.ok(readme.includes("マージ済みのPRは、作った後に本文が編集されていても、止まる理由にしません（編集されていることは伝えます）"));
   assert.ok(readme.includes("開いているPRが2件以上あるとき、閉じた未マージのPRや、Issueの全体を実装したマージ済みのPRがほかにあるとき"));
-  assert.ok(readme.includes("作った後に本文が編集されたPRは、本文を確かめてから、`/dev-cycle <PRの番号>`とPRを指定すれば続けられます"));
+  assert.ok(readme.includes("作った後に本文が編集されたPRは、本文を確かめてから、`/dev-cycle <PRの番号>`のようにPRを指定すれば続けられます"));
   for (const next of ["pull_request", "start", "user", "none"]) {
     assert.match(part, new RegExp(`^\\| \`${next}\` \\|`, "m"), next);
   }
