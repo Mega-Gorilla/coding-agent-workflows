@@ -1507,8 +1507,9 @@ test("a code review is posted only when the answer names the diff it was asked t
       assert.equal(names(answer(...[scope].flat())), false, String(scope));
     }
     assert.equal(names(answer(right)), true);
-    // The whole way through: without either line, and with the wrong range.
-    for (const scope of ["", [right, "読みました。", ""], wrong]) {
+    // The whole way through: each line missing, and each with a wrong range.
+    const pr = (range) => [right, "読みました。", range && `- PR 全体の差分: ${range}`];
+    for (const scope of ["", wrong, pr(""), pr(since), pr(`${context.origin.base}..${context.origin.previous}`)]) {
       await context.setState({ answer: answer(...[scope].flat()) });
       const refused = await context.run(file);
       assert.deepEqual([refused.result, refused.reason, refused.diff], ["invalid_output", "diff_range_not_stated", firstDiff(context)], String(scope));

@@ -424,7 +424,9 @@ async function agreedOnA(context, setting, before = nothing) {
 }
 
 // Keeps the state there is now, and returns what puts it back: the records on
-// GitHub, the Issue, the branch, both checkouts, and what was counted.
+// GitHub, the Issue, the branch, both checkouts, and what was counted. It does
+// not put back `context.gh.posted`, the state of the stand-in for Codex, or
+// what a checkout knows of the remote, so a case that runs a review comes last.
 function keep(context, setting) {
   const { world } = context;
   const { git, remote, checkouts, issueStatus } = setting;

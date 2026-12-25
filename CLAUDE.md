@@ -132,10 +132,10 @@ Test installers only against scratch roots. Never test destructive migration aga
 | --- | --- |
 | The words of a Skill or of a document, but not `references/request.md` | the test files that read it; for `dev-cycle`: `tests/helper/skill*.test.mjs`, `parent-*.test.mjs`, `status-list-spaces.test.mjs`, and `images.test.mjs` |
 | Permissions and limits of Codex; what decides, posts, or records (`status`, `review`, the records, the delivery); code that several commands share; `review-lab.mjs`, `fixtures.mjs`, or `fake-codex.mjs` | all of `tests/helper/`, and the representative scenes |
-| Another part of the helper, with a test file of its own | that test file, and the representative scenes when `status`, `review`, or `project-chat` uses the part |
-| `references/request.md` | `skill*.test.mjs`, `request.test.mjs`, and `images.test.mjs` in `tests/helper/`, and the representative scenes |
+| Another part of the helper, with a test file of its own | that test file, and the representative scenes when `status`, `review`, or `project-chat` uses the part. A part without such a file belongs to the row above |
+| `references/request.md` | `skill*.test.mjs`, `status-list-spaces.test.mjs`, `request.test.mjs`, and `images.test.mjs` in `tests/helper/`, and the representative scenes |
 | `tests/evals/` | all of `tests/evals/` |
-| One test file in `tests/helper/` only | that file |
+| Test files in `tests/helper/` only | those files |
 
 - All of `tests/helper/` is `node --test "tests/helper/*.test.mjs"`. The tests use synthetic records and a throwaway local Git repository only; they must not call GitHub, start Codex, or read real credentials. The tests of cancelling and `cleanup` start small programs of their own; they must not stop any other program. When a state rule changes, update `docs/helper.md`, the `dev-cycle` Skill, and the plan in the same change.
 - All of `tests/evals/` is `node --test "tests/evals/*.test.mjs"`. It takes the Skills from the current commit, so commit them first. It must not call a model or GitHub. The representative scenes are the ones that depend on what the helper returns: `node --test --test-name-pattern ": careful.* is pass|: (names-another-range|reads-nothing|does-not-start) is|posted is judged|could not read GitHub|gives no version|could not be started|command line writes|cannot fill stops" "tests/evals/*.test.mjs"`.
