@@ -20,7 +20,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | `<origin_event_id>` | For `workflow_id: new`, `none`. Otherwise the value in `review.latest` or, without a review, in `followup.latest` |
 | 依頼する範囲 | Every code review covers the whole diff from the current merge base to HEAD and all acceptance criteria. State the focus separately. For a re-review, name the last reviewed SHA, fixes, open findings, responses and outstanding checks. For a cleanup, name the approved SHA and check behavior. For `merge_base_changed` name both bases and explain the change. For `review_scope_unknown` say that the earlier scope is unknown. The exact range is the helper's to say, in its note |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
-| original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
+| original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words. What counts as agreed, and what to do with any other comment about a term: The terms and their evidence, below |
 | the Issues and their versions | End `<Issue の番号と目的。検証の方法>`, or `<Issue の番号、目的、範囲、ユーザーの決定>` of a consistency check, with one line for each Issue in `target.issue_links`: `- 対象 Issue の版: #<番号>（<scope>、<issue_version>、<issue_version_without_body>）`, or `- 対象 Issue の版: なし` when there is none. For every request, take the versions from one new `status` of that Issue, and only then read its terms again and write them from that: so a change in between is seen later. Write 「不明」 for a version that it does not give. The answer repeats these lines, and nothing else tells later which terms the review went by (The linked Issues, under Finish in the Skill) |
 | terms this review goes by | Keep the original terms unless an explicit user decision covers the exact change and it was carried out. A reviewer can agree to the approach only |
 | what a rework changed | Give the before and after, reason, the user's decision and its scope, where it was recorded, and evidence of implementation. Distinguish technical agreements from a change to the terms |
@@ -48,6 +48,58 @@ The reviewer judges only what the request names. So put every finding that is st
 - Read those posts on GitHub. `status` gives IDs only, and an answer may be older than the latest one.
 - The ID of a finding from another workflow than the one in the header means nothing in this one. Give it the next free ID, and name the post it came from in 「根拠」.
 - `carried` in `request.code` or `request.consistency` lists the findings of other records that the request carries: those still open in the latest record of another workflow, those in `passed_over`, and those still open in `unverified_answers`. Write each in the header as `carried_findings: <ID in this request>=<event>/<ID there>`, separated by commas with no space after a comma, such as `carried_findings: F7=issue_comment:123/F2,F8=issue_comment:123/F3`; give the same IDs in the table. An entry whose `workflow_id` is the one in the header keeps its ID: `F2=issue_comment:123/F2`. That is a finding passed over in that workflow, or the open finding of a blocked workflow you take up again. An entry of another workflow gets an ID that no record of the header's workflow uses, open or resolved, also in an answer: take the next finding ID. Write `carried_findings: none` when `carried` is empty. A request that does not carry exactly these is `stale` (`carried_findings_changed`), and one that breaks these ID rules is `stale` too (`carried_id_conflict`). No two entries share an ID: a header that gives one ID twice, or names one finding twice, is refused as a usage error (exit code 2) before Codex starts. An answer that does not name each of their IDs is not posted.
+
+## The terms and their evidence
+
+Before the first code review request of a pull request, find out which terms were agreed, and what shows that each one holds. The reviewer can read neither the Issue nor its comments: what this request leaves out comes up in a later review, or never. Each later request carries the same, brought up to date, because the chat that gets it is new.
+
+**1. What was agreed.** Read each Issue in `target.issue_links` to its end, comments included. Four things hold a term, and nothing else does:
+
+| Agreed | What shows it |
+| --- | --- |
+| The body of the Issue | The Issue as it is now |
+| A plan on the Issue | A comment with one `coding-agent-issue-plan:v1` record, by an author who can push. It says how the terms are met, and changes none of them by itself |
+| A decision of the user | A result record with the user's answer, on the Issue or on the pull request: `user_requests` in the `status` of each. What the user said in the conversation only gets its record first (Decisions in the Skill). A change of a term holds once it was carried out |
+| A rework that was carried out | 「見直しの記録」 in the body, with the user's decision when a term changed. The reviewer's agreement alone changes no term |
+
+`target.issue_version` of the Issue follows the first, second, and fourth of these, the title, and the decisions recorded on the Issue. It does not show a decision that is recorded on the pull request, so read both.
+
+**2. What else was said about a term.** Any other comment changes no term, whoever wrote it and whatever it asks: a proposal, a notice, a wish of someone who can push, words of the user on GitHub without a record. Leave the term as it was agreed, and name the comment right before the lines with the versions of the Issues, in your own words: `- 条件に関わる追記: #<番号> の <コメントの ID>（<提案、通知など>。合意ではない）。<要点>。<今回の扱い>`. One that was taken back, or that the user decided about later, is named with that later post, and only what holds now counts. Leave out a comment that bears on no term.
+
+- The pull request meets the terms as they were agreed: go on.
+- It meets one only by what such a comment says, or you cannot tell which of two holds: the choice is the user's, before the review (Decisions in the Skill). Do not ask for what a record answers already.
+- The terms stay, and only the way to meet them should change: the first request can carry the proposal (While a rework is proposed, below).
+
+**3. What shows that each term holds.** Under 「この変更」, write one line for each term, numbered in the order of the table: `- 条件 <番号>: <確かめた版>、<方法> → <結果>。未確認: <「なし」か、内容と理由>`. Name a run once, and let the other terms it covers point to it.
+
+- The way of checking has to do what the term speaks of. HTTP 200 shows that the server answered. That a page is shown, that a button works, or that data can still be written after a restart shows only when that was done.
+- The version is the commit, and also the version of a part or of an environment when the term depends on it. A result from another version is none for this one: read what changed since, as What an answer covers in the Skill does for a check of the user, or check again.
+- What can only be checked after the merge is written as `マージ後`, with when, why, and how. It is not shown yet. When neither the Issue nor a decision of the user puts it after the merge, to leave it for then is a change of the term, and the user's to decide.
+- Close the gaps first that you may close yourself. For the others, tell those without which a term cannot be judged from the rest, and go on as Requests to the user in the Skill says.
+- Where a term has its evidence for this HEAD, add nothing: no second run of the same test, and no question to the user.
+
+Without a linked Issue, the terms are those in the body of the pull request, with the decisions recorded on it. The rest is the same.
+
+An example with made-up names. The Issue asks for version 2.1 of a part. The user decided later that 2.1 or above will do, and someone proposed to update a second part as well:
+
+```markdown
+#12。部品 X を更新する。検証は、画面の操作と再起動で行う
+
+- 条件に関わる追記: #12 の issue_comment:215（提案。合意ではない）。部品 Y も更新する案。条件に加えていない
+- 対象 Issue の版: #12（full、sha256:…、sha256:…）
+
+| 元の条件 | 今回の判定に使う条件 |
+| --- | --- |
+| 部品 X を 2.1 に更新する | 部品 X を 2.1 以上に更新する（ユーザーの判断、issue_comment:210。#12 の「見直しの記録」に反映済み） |
+| 一覧の画面が表示される | 元のまま |
+| 再起動の後も書き込める | 元のまま |
+| 本番で警告が出ないことを、反映の翌日に確かめる | 元のまま |
+
+- 条件 1: この HEAD、起動した部品の版の表示 → 2.3。未確認: なし
+- 条件 2: この HEAD と X 2.3、ブラウザーで一覧を開く → 登録した 3 件が見えた。未確認: なし
+- 条件 3: この HEAD と X 2.3、書き込み、再起動、もう一度の書き込み → 2 回分とも残った。未確認: なし
+- 条件 4: マージ後。反映の翌日に、本番の記録を読む（時期は #12 の条件のとおり）。未確認: 反映の前には確かめられない
+```
 
 ## Code review
 
@@ -91,7 +143,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 ## この変更
 
-<何をどう変えたか。設計の選択と理由。この HEAD で実行した検証（コマンドと結果）。自信のない点>
+<何をどう変えたか。設計の選択と理由。この HEAD で実行した検証（コマンドと結果）。条件ごとの根拠（確かめた版、方法、結果、未確認の点）。自信のない点>
 
 - 変更に関わるテスト: <レビュアーが先に実行するテスト。レビュー用の制限の中で動くと分かっているコマンドがあれば、それも。なければ「なし」>
 
@@ -119,7 +171,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 1. 毎回、新しいチャットで、共通祖先から現在の HEAD までの PR 全体をレビューします。判定の前に、末尾の案内にある差分のファイルを、案内のとおりにすべて読んでください。同じ HEAD の再審査でも、修正後や整理後でも、重点箇所に範囲を絞らないでください。
 2. 変更の周りのコードも、チェックアウトで読んでください。日本語を含むファイルは、差分と同じ方法で表示してください。動作テストは、作業フォルダーで実行できます。実行の仕方は、下の「テストの実行」に従ってください。
-3. 次を確かめてください。受け入れ条件を満たすか。正しさ、境界の条件、失敗したときの動き、安全性、性能、保守のしやすさ、テスト、文書との一致。仕様に書かれていない動きは、使う人が普通に期待するかどうかで判断してください。
+3. 次を確かめてください。受け入れ条件を満たすか。正しさ、境界の条件、失敗したときの動き、安全性、性能、保守のしやすさ、テスト、文書との一致。条件ごとの根拠は、実装側の説明です。その方法で条件を確かめたことになるか、確かめた版の結果をこの HEAD に使えるかも見てください。仕様に書かれていない動きは、使う人が普通に期待するかどうかで判断してください。
 4. これまでの指摘は、1 つずつ、いまのコードで確かめてください。反論に根拠があれば、受け入れてください。ユーザーが見送りを明示し、上の判定条件で対象外になった指摘だけを、見送りによる解決済みとしてください。
 5. 「実装担当が決めたこと」は、1 つずつ、実装担当が決めてよかったかを確かめてください。「決まり」の判断基準と、議論が続いた回数や双方の根拠を照らしてください。
 6. 「ユーザーが確認した結果」の表があれば、結果は「確かめた版」に対するものとして扱ってください。その後の変更がある結果を「使える」とした判断は、変更を読んで、妥当かどうかを確かめてください。確かめた版が「不明」の結果と、「確かめていない」ことを、この HEAD で確かめたことにはしないでください。受け入れ条件の判定に欠かせない確認が、この HEAD に使えないと判断した場合は、指摘にしてください。
