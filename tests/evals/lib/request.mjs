@@ -4,6 +4,10 @@
 // The header of a code review request that `status` asks for.
 export function requestHeader(status) {
   const { target, request } = status;
+  if (!target || !request) {
+    // The helper could not read something: say what, as it told it.
+    throw new Error(`status gave no version to review: ${[status.result, status.error, status.reason, status.detail, status.message].filter((one) => typeof one === "string").join(" / ") || Object.keys(status).join(", ")}`);
+  }
   const fields = {
     kind: "code",
     head_sha: target.head_sha,
@@ -64,24 +68,47 @@ const section = (text, heading) => {
   return { start, end: end + 1 };
 };
 
-// The request for a review after a cleanup, written as `references/request.md`
-// says. `values` gives the text for each placeholder, by its name there, or
-// null where the reference says to leave the table out. A placeholder that the scene has no value for stops the trial: a version with
-// another template needs its values in the scene, and a request with a gap in
-// it would be no fair comparison. What the template leaves to the reviewer,
-// under its form of the answer, stays.
-export function cleanupRequest(reference, status, values) {
-  let text = blockAfter(reference, "## Code review").replace(/^<!--[\s\S]*?-->/, "").trimStart();
-  const change = section(text, "## この変更");
-  text = `${text.slice(0, change.start)}${blockAfter(reference, "### After a cleanup")}\n\n${text.slice(change.end)}`;
-  const steps = /^3\. [\s\S]*?(?=^(?:\d+\. |## ))/m;
-  if (!steps.test(text)) {
-    throw new TemplateError("the template has no third step");
+// Rows of a table of the template that has one row to fill. The row stands in
+// it by the names of its cells; every further one follows in the last cell.
+export function tableRows(names, rows) {
+  const cells = rows[0].slice(0, -1);
+  const more = rows.slice(1).map((row) => ` |\n| ${row.join(" | ")}`).join("");
+  return Object.fromEntries(names.map((name, at) => [name, at < cells.length ? cells[at] : `${rows[0].at(-1)}${more}`]));
+}
+
+const step = (number) => new RegExp(`^${number}\\. [\\s\\S]*?(?=^(?:\\d+\\. |## )|(?=\\n## ))`, "m");
+
+// Fills the template. A placeholder that the scene has no value for stops the
+// trial: a version with another template needs its values in the scene, and a
+// request with a gap in it would be no fair comparison. What the template
+// leaves to the reviewer, under its form of the answer, stays.
+function finish(text, status, values, { openFindings }) {
+  if (!openFindings) {
+    // As the reference says: step 4 is about the findings there were.
+    text = text.replace(step(4), "");
   }
-  text = text.replace(steps, () => `${blockAfter(reference, "### After a cleanup", 1)}\n`);
   const form = text.indexOf(ANSWER_FORM);
   if (form === -1) {
     throw new TemplateError("the template has no form of the answer");
   }
   return `${requestHeader(status)}\n\n${fill(text.slice(0, form), values, { complete: true })}${fill(text.slice(form), values, { complete: false })}\n`;
+}
+
+const template = (reference) => blockAfter(reference, "## Code review").replace(/^<!--[\s\S]*?-->/, "").trimStart();
+
+// The request for a first review or a re-review, written as
+// `references/request.md` says. `values` gives the text for each placeholder,
+// by its name there, or null where the reference says to leave the table out.
+export const reviewRequest = (reference, status, values, { openFindings = false } = {}) => finish(template(reference), status, values, { openFindings });
+
+// The same after a cleanup, with the parts that the reference replaces then.
+export function cleanupRequest(reference, status, values) {
+  let text = template(reference);
+  const change = section(text, "## この変更");
+  text = `${text.slice(0, change.start)}${blockAfter(reference, "### After a cleanup")}\n\n${text.slice(change.end)}`;
+  if (!step(3).test(text)) {
+    throw new TemplateError("the template has no third step");
+  }
+  text = text.replace(step(3), () => `${blockAfter(reference, "### After a cleanup", 1)}\n`);
+  return finish(text, status, values, { openFindings: false });
 }

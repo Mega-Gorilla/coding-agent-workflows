@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { VARY } from "./lib/arms.mjs";
+import { TRIAL_BUDGET_USD } from "./lib/claude.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { evaluate, newRunId, planRun } from "./lib/evaluate.mjs";
 import { writeReport } from "./lib/report.mjs";
@@ -24,17 +25,23 @@ const USAGE = `usage: node tests/evals/run.mjs --baseline <version> --candidate 
 
   --baseline, --candidate <version>  commits, tags, or branches of this repository
   --vary <${Object.keys(VARY).join("|")}>  what is taken from the candidate (dev-cycle)
-  --case <scene>                     a scene; may be given more than once (all)
+  --side <baseline|candidate>        only this side, for a first trial (both)
+  --case <scene>                     a scene; may be given more than once (all that the driver can play)
   --trials <n>                       trials for each scene and side (3)
   --driver <${Object.keys(DRIVERS).join("|")}>  what plays the agent (fixed)
   --response <name>                  the fixed response to play (careful)
-  --max-cost-usd <n>                 the limit; needed for a driver that uses a model
+  --max-cost-usd <n>                 the limit of the run; needed for claude-cli
+  --max-trial-cost-usd <n>           the limit of one trial of claude-cli (${TRIAL_BUDGET_USD})
+  --max-tokens <n>                   the limit of the run; needed for codex-cli
+  --model <name>                     the model of claude-cli (its default)
+  --codex-model, --codex-effort <name>  the model of codex-cli and its reasoning effort (its default)
   --out <folder>                     where the results go (.coding-agent-evals in the home folder)
   --list                             names the scenes and starts nothing`;
 
 class UsageError extends Error {}
 
-const VALUES = ["baseline", "candidate", "vary", "case", "trials", "driver", "response", "max-cost-usd", "out"];
+const VALUES = ["baseline", "candidate", "vary", "side", "case", "trials", "driver", "response", "max-cost-usd", "max-trial-cost-usd", "max-tokens", "model", "codex-model", "codex-effort", "out"];
+const SIDES = { baseline: ["baseline"], candidate: ["candidate"], both: ["baseline", "candidate"] };
 
 function parse(argv) {
   const given = {};
@@ -69,6 +76,27 @@ function choose(given, name, known, otherwise) {
   return value;
 }
 
+// A number above 0, or null when it was not given.
+function amount(given, name, { whole = false } = {}) {
+  if (!given[name]) {
+    return null;
+  }
+  const value = Number(given[name][0]);
+  if (!(Number.isFinite(value) && value > 0) || (whole && !Number.isInteger(value))) {
+    throw new UsageError(`--${name} must be a ${whole ? "whole " : ""}number above 0`);
+  }
+  return value;
+}
+
+// The name of a model or an effort: nothing that could be read as an option.
+function named(given, name) {
+  const value = given[name]?.[0] ?? null;
+  if (value !== null && !/^[A-Za-z0-9][\w.:[\]-]*$/.test(value)) {
+    throw new UsageError(`--${name} is not a name`);
+  }
+  return value;
+}
+
 // The results may hold what an agent wrote, so they never go into a
 // repository, where they could be committed by mistake.
 async function outsideOfRepositories(path) {
@@ -83,7 +111,7 @@ async function outsideOfRepositories(path) {
   }
 }
 
-async function understand(argv) {
+async function understand(argv, drivers) {
   const given = parse(argv);
   const all = await loadScenes();
   if (given.list) {
@@ -94,23 +122,31 @@ async function understand(argv) {
       throw new UsageError(`--${name} is missing`);
     }
   }
-  const scenes = given.case ? all.filter((scene) => given.case.includes(scene.id)) : all;
+  const driver = choose(given, "driver", drivers, "fixed");
+  const plays = (scene) => drivers[driver].roles.includes(scene.role);
+  const scenes = all.filter((scene) => (given.case ? given.case.includes(scene.id) : plays(scene)));
   const unknown = (given.case ?? []).filter((id) => !all.some((scene) => scene.id === id));
   if (unknown.length > 0) {
     throw new UsageError(`unknown scene: ${unknown.join(", ")}`);
+  }
+  const others = scenes.filter((scene) => !plays(scene));
+  if (others.length > 0) {
+    throw new UsageError(`--driver ${driver} cannot play: ${others.map((scene) => scene.id).join(", ")}`);
   }
   const trials = Number(given.trials?.[0] ?? 3);
   if (!Number.isInteger(trials) || trials < 1 || trials > 100) {
     throw new UsageError("--trials must be a number from 1 to 100");
   }
-  const driver = choose(given, "driver", DRIVERS, "fixed");
-  const limit = given["max-cost-usd"] ? Number(given["max-cost-usd"][0]) : null;
-  if (limit !== null && !(Number.isFinite(limit) && limit > 0)) {
-    throw new UsageError("--max-cost-usd must be a number above 0");
+  const maxCostUsd = amount(given, "max-cost-usd");
+  const maxTokens = amount(given, "max-tokens", { whole: true });
+  const trialBudgetUsd = amount(given, "max-trial-cost-usd");
+  if (drivers[driver].uses_model) {
+    const [limit, option] = drivers[driver].unit === "tokens" ? [maxTokens, "--max-tokens"] : [maxCostUsd, "--max-cost-usd"];
+    if (limit === null) {
+      throw new UsageError(`--driver ${driver} uses a model: give the limit with ${option}`);
+    }
   }
-  if (DRIVERS[driver].uses_model && limit === null) {
-    throw new UsageError(`--driver ${driver} uses a model: give the limit with --max-cost-usd`);
-  }
+  const options = { model: named(given, "model"), trialBudgetUsd, codexModel: named(given, "codex-model"), codexEffort: named(given, "codex-effort") };
   return {
     baseline: given.baseline[0],
     candidate: given.candidate[0],
@@ -119,15 +155,22 @@ async function understand(argv) {
     trials,
     driver,
     response: given.response?.[0] ?? "careful",
-    maxCostUsd: limit,
+    sides: choose(given, "side", SIDES, "both") === "both" ? SIDES.both : SIDES[given.side[0]],
+    maxCostUsd,
+    maxTokens,
+    options,
     out: await outsideOfRepositories(given.out?.[0] ?? join(homedir(), ".coding-agent-evals")),
   };
 }
 
-export async function main(argv, { say = (text) => console.log(text), stopper = createStopper(), ...more } = {}) {
+// What the plan reckons with, and the limit, in the unit of the driver.
+const reckoning = (plan, { maxCostUsd, maxTokens }) => (plan.unit === "tokens" ? `トークンの見積もりは ${plan.estimated_tokens ?? "不明"}、上限は ${maxTokens ?? "なし"}` : `費用の見積もりは ${plan.estimated_cost_usd ?? "不明"} USD、上限は ${maxCostUsd ?? "なし"}`);
+
+export async function main(argv, { say = (text) => console.log(text), stopper = createStopper(), drivers = DRIVERS, ...more } = {}) {
+  Object.values(drivers).forEach((driver) => driver.prepare?.());
   let chosen;
   try {
-    chosen = await understand(argv);
+    chosen = await understand(argv, drivers);
   } catch (error) {
     if (error instanceof UsageError) {
       say(`${error.message}\n\n${USAGE}`);
@@ -140,8 +183,14 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
     return 0;
   }
   const { out, ...options } = chosen;
-  const plan = planRun(options);
-  say(`予定: 場面 ${plan.scenes.length}、比べる側 2、各 ${plan.trials_each} 回で、試行は ${plan.trials} 回。起動役は ${plan.driver}。費用の見積もりは ${plan.estimated_cost_usd ?? "不明"} USD、上限は ${options.maxCostUsd ?? "なし"}。`);
+  const plan = planRun({ ...options, drivers });
+  say(`予定: 場面 ${plan.scenes.length}、比べる側 ${plan.sides.length}、各 ${plan.trials_each} 回で、試行は ${plan.trials} 回。起動役は ${plan.driver}。${reckoning(plan, options)}。`);
+  // What the user has to prepare. Found before anything is made.
+  const missing = drivers[options.driver].missing?.() ?? null;
+  if (missing !== null) {
+    say(`始められません: ${missing}。準備は docs/evals.md にあります。`);
+    return 1;
+  }
   for (const path of await leftBehind()) {
     say(`前の実行が残したらしい一時フォルダーがあります。自動では消しません: ${path}`);
   }
@@ -153,8 +202,8 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
   try {
     const id = newRunId();
     const directory = join(out, id);
-    const result = await evaluate({ id, repository: REPOSITORY, keep: join(directory, "private"), stopper, onTrial: (trial) => say(`${trial.scene} ${trial.side} ${trial.trial}: ${trial.verdict}${trial.reason ? `（${trial.reason}）` : ""}`), ...options, ...more });
-    const files = await writeReport(result, { directory, places: [REPOSITORY, out] });
+    const result = await evaluate({ id, repository: REPOSITORY, keep: join(directory, "private"), stopper, drivers, onTrial: (trial) => say(`${trial.scene} ${trial.side} ${trial.trial}: ${trial.verdict}${trial.reason ? `（${trial.reason}）` : ""}`), ...options, ...more });
+    const files = await writeReport(result, { directory });
     say(`結果: ${files.join("\n      ")}`);
     if (!result.leftovers_removed) {
       say("一時フォルダーを消せませんでした。次の実行の初めに、場所を表示します。");
