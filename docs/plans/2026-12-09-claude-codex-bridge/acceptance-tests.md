@@ -158,7 +158,7 @@
 
 113 は、コードレビューでレビュアーがテストを実行できるようにしたときに加えた（[#67](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/67)）。指定で動く件数、動かない理由、始まらなくなる条件は、コードレビューと同じ権限と置き方で、モデルを使わずに確かめた（[検証の記録](verification-log.md#コードレビューの置き方でのテストの実行2026-12-15)）。依頼文のひな型の文は、ヘルパーのテストで照合した。レビュアーが実際に実行して結果を書くところと、実行の記録にあるコマンド、終了コード、件数が投稿と合うことは、実際の Codex のレビューで確かめる。
 
-140 も第 1 段階の試験で、レビュアーが標準の場所の外の Python を使えるようにしたときに加えた（[#111](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/111)）。断る場所、設定の書き間違い、起動しない場合、制限が効いていない場合は、ヘルパーのテストに入れた。ヘルパーのテストは、Python も Codex も起動しない。実際の Python と制限は、モデルを使わずに確かめた（[検証の記録](verification-log.md#レビューの権限での-python-の確認2026-12-25)）。レビュアーが件数を書くことは、実際の Codex のレビューで確かめる。
+140 も第 1 段階の試験で、レビュアーが標準の場所の外の Python を使えるようにしたときに加えた（[#111](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/111)）。断る場所、設定の書き間違い、起動しない場合、制限が効いていない場合は、ヘルパーのテストに入れた。ヘルパーのテストは、Python も Codex も起動しない。実際の Python と制限は、モデルを使わずに確かめた（[検証の記録](verification-log.md#レビューの権限での-python-の確認2026-12-25)）。レビュアーが件数と版を書き、足りないライブラリを分けることは、実際の Codex のレビュー 1 回で確かめた（[検証の記録](verification-log.md#実際のコードレビュー2026-12-26)）。
 
 114〜117 は、ユーザーの回答が効く範囲を記録するようにしたときに加えた（[#71](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/71)）。114〜116 は、合成した記録でヘルパーのテストに入れた（`tests/helper/answer-scope.test.mjs`）。116 の古いヘルパーは、このリポジトリの履歴から取り出した 0.15.3 で確かめる。117 は、Skill と参照ファイルの文をテストで照合した。実際のモデルでの判断（聞き直すかどうか、説明の分かりやすさ）は、確かめていない（[#56](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/56) の仕組みで扱う）。
 
