@@ -64,7 +64,7 @@ revision_event: <revision_event>
 ### 目的
 
 <Issue と目的。判定に使った条件>
-- 対象 Issue の版: <紐づく Issue ごとに 1 行で、番号と scope（target.issue_links のとおり。PR の本文に結び付きの記録がなければ「記録なし」）、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。紐づきがなければ「なし」>
+- 対象 Issue の版: <PR の Issue ごとに 1 行で、番号と scope（target.issue_links のとおり。それが空の PR では、タイトルか本文が実装対象として示す Issue を挙げ、scope は「記録なし」）、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。Issue がなければ「なし」>
 
 ### 実装内容
 

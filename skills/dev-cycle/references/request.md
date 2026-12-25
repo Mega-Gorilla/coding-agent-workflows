@@ -21,6 +21,7 @@ Write it so that it can be understood without the memory of the chat. The chat m
 | 依頼する範囲 | Every code review covers the whole diff from the current merge base to HEAD and all acceptance criteria. State the focus separately. For a re-review, name the last reviewed SHA, fixes, open findings, responses and outstanding checks. For a cleanup, name the approved SHA and check behavior. For `merge_base_changed` name both bases and explain the change. For `review_scope_unknown` say that the earlier scope is unknown. The exact range is the helper's to say, in its note |
 | next finding ID | One above the highest ID ever used in that workflow, including the ones you give to findings of another workflow. `F1` for a new one |
 | original terms | The acceptance criteria in the linked Issue and the decisions recorded there, as they were before any rework. The reviewer cannot read them on GitHub, so give the original words |
+| the Issues and their versions | End `<Issue の番号と目的。検証の方法>`, or `<Issue の番号、目的、範囲、ユーザーの決定>` of a consistency check, with one line for each Issue of the pull request: `- 対象 Issue の版: #<番号>（<scope か「記録なし」>、<issue_version>、<issue_version_without_body>）`, or `- 対象 Issue の版: なし` when there is none. Make the list as Finish in the Skill says (The linked Issues). For every request, take the versions from one new `status` of that Issue, and only then read its terms again and write them from that: so a change in between is seen later. Write 「不明」 for a version that it does not give. The answer repeats these lines: a later session tells from them which terms the review went by |
 | terms this review goes by | Keep the original terms unless an explicit user decision covers the exact change and it was carried out. A reviewer can agree to the approach only |
 | what a rework changed | Give the before and after, reason, the user's decision and its scope, where it was recorded, and evidence of implementation. Distinguish technical agreements from a change to the terms |
 | 直す Issue | The Issue that your proposal names, with the version it names: `target.issue_version` and `target.issue_version_without_body` from the `status` of that Issue, as you read them for the proposal (Rework in the Skill). Never a date or the ID of a comment: a version follows the title, the body, the plans, and the decisions of the user recorded on the Issue. 「なし」 when the proposal names none |
@@ -157,7 +158,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。次の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。
 
 1. `## レビュー結果`
-2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。続けて、判定がどの PR 差分に対するものかを、`- PR 全体の差分: <共通祖先の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「PR 全体の差分の範囲（共通祖先から HEAD まで）」にあるものを、そのまま写します。両方に同じ全差分の範囲を書きます。途中で省略された場合は確認済みとせず、未確認事項に書いてください。どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。どちらかの行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。
+2. `### 確認した範囲`。依頼された範囲と、実際に確かめた範囲を、分けて書きます。実際に読んだ差分は、`- 読んだ差分: <比較元の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「判定の前に読む差分の範囲」にあるものを、そのまま写します。続けて、判定がどの PR 差分に対するものかを、`- PR 全体の差分: <共通祖先の SHA>..<HEAD の SHA>` の形の 1 行で書きます。範囲は、末尾の補足の「PR 全体の差分の範囲（共通祖先から HEAD まで）」にあるものを、そのまま写します。両方に同じ全差分の範囲を書きます。途中で省略された場合は確認済みとせず、未確認事項に書いてください。どちらの形の行も、答え全体で 1 つだけにし、この見出しの下に書きます。HTML コメントとコードブロックの中の行は、数えません。どちらかの行がない答えと、範囲が違う答えは、投稿されません。全体の差分を読んだ理由が補足にあれば、それも書きます。照合した受け入れ条件と、これまでの指摘も書きます。依頼文に「- 対象 Issue の版:」で始まる行があれば、すべてそのまま写します。
 3. 指摘。重い順に、`### [F1] 高: 題名` の形で、場所（`ファイル:行`）、起きる条件、影響、直し方を書きます。起きる条件には、実際の使い方で、どの経路を通って起きるかを書きます。影響には、どの受け入れ条件や、いままでの動作が、どう損なわれるかを書きます。ID を付けるのは、下の表で「指摘」に当たる問題だけです。前と同じ問題には同じ ID を使い、解決したものは「解決済み」と書きます。`### 任意の提案` は、ID を付けずに、指摘の後に分けます。
 4. `### 質問`。答えによって判定が変わる質問がある場合だけ。
 5. `### 未確認事項`。項目ごとに、内容、理由（対象外、取得できなかった差分、実行できなかったテスト、権限、Web 検索など）、判定に影響するかどうか、影響する場合の扱い（指摘にした、質問にした、など）を書きます。なければ「なし」と書きます。
@@ -340,7 +341,7 @@ carried_findings: <none か、引き継ぐ指摘の一覧>
 
 ## 答えの形
 
-答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。`## 整合性の確認`、`### 確認した範囲`（HEAD と base の SHA、照合した Issue、計画、関わる変更。依頼された範囲と違う場合は、その違い）、指摘（ID を付けるのは、直すまで進めない問題だけ）、`### 未確認事項`（項目ごとに、内容、理由、判定に影響するかどうか、影響する場合の扱い）、`### 検証`（自分で実行したコマンドと結果。依頼文にある実装側の結果や CI の結果は、自分で実行したものと分けて、参照しただけと書く。何も実行していなければ、そのことを書く）、検索で確かめた場合は `### 根拠`、判定の 1 行、下の記録の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。`approved` の記録には、`open` の指摘を含めないでください。記録で終えてください。署名やモデルの名前は、投稿のときに加わるので、書かないでください。
+答えは、コメントの本文だけにします。前置きを付けず、全体をコードブロックで囲まないでください。`## 整合性の確認`、`### 確認した範囲`（HEAD と base の SHA、照合した Issue、計画、関わる変更。依頼された範囲と違う場合は、その違い。依頼文に「- 対象 Issue の版:」で始まる行があれば、すべてそのままの写し）、指摘（ID を付けるのは、直すまで進めない問題だけ）、`### 未確認事項`（項目ごとに、内容、理由、判定に影響するかどうか、影響する場合の扱い）、`### 検証`（自分で実行したコマンドと結果。依頼文にある実装側の結果や CI の結果は、自分で実行したものと分けて、参照しただけと書く。何も実行していなければ、そのことを書く）、検索で確かめた場合は `### 根拠`、判定の 1 行、下の記録の順に書きます。`### 確認した範囲`、`### 未確認事項`、`### 検証` の 3 つの見出しは、書くことがなくても、この形のまま必ず書きます。どれかがない答えは、投稿されません。`approved` の記録には、`open` の指摘を含めないでください。記録で終えてください。署名やモデルの名前は、投稿のときに加わるので、書かないでください。
 
 | 判定 | 使うとき |
 | --- | --- |
