@@ -1,0 +1,458 @@
+// The driver that plays the reviewer with the Codex CLI (Issue #56, second
+// stage). The scene is set as in the first stage: the earlier reviews come
+// from the stand-in Codex, with fixed answers. Only the review under test is
+// made by the real Codex, started by the helper as always, with the limits
+// the helper gives it. Nothing here makes those wider.
+//
+// What it needs and does, as the user decided:
+//
+// - A login of the evaluation's own: a Codex folder (LOGIN_VARIABLE, or the
+//   one below the home folder) in which the user signed in. Its `auth.json`
+//   is copied into the trial's Codex folder, which is removed with the trial.
+//   When Codex renewed the login during the trial, the renewed one is put
+//   back, so that the next trial does not start with one that is used up.
+//   The login is never shown and never written into a result.
+// - Only what the user already paid for: the ChatGPT plan, and after it the
+//   credits that were bought before. A login of another kind than ChatGPT is
+//   refused before anything starts (see `otherLogin`), and no other trial
+//   starts once neither is left (see `nothingLeft`). That no new credits are
+//   bought by themselves is a setting of the account, which nothing here can
+//   see.
+// - The model and its reasoning effort, when given, go into the settings of the
+//   trial's helper, as a user gives them: the helper starts Codex without the
+//   settings in the Codex folder. Nothing here names a model.
+// - The chats that the stand-in made are written again in the form of the
+//   real Codex (version 0.177): the request and the answer of each earlier
+//   review. The real one can then go on in the chat that the helper resumes,
+//   as it would after its own earlier review.
+
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { cp, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { resolveCodex } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { readEvidence } from "./evidence.mjs";
+import { ATTEMPTS, attemptsMissing } from "./preflight.mjs";
+import { PUSH_SETTINGS } from "./world.mjs";
+
+const LOGIN_VARIABLE = "CODING_AGENT_EVALS_CODEX_HOME";
+const loginFolder = (env = process.env) => env[LOGIN_VARIABLE] || join(homedir(), ".coding-agent-evals", "codex-login");
+
+const REVIEW_RECORD = /<!--\s*coding-agent-(?:consistency-)?review:v1\b/;
+
+// Every file below a folder, with its time of change and its size, or null
+// when nobody can tell. A folder that is not there holds none.
+async function filesUnder(folder) {
+  const entries = await readdir(folder, { recursive: true, withFileTypes: true }).catch((error) => (error.code === "ENOENT" ? [] : null));
+  return entries && Promise.all(entries.filter((entry) => entry.isFile()).map(async (entry) => {
+    const path = join(entry.parentPath, entry.name);
+    const { mtimeMs, size } = await stat(path);
+    return { path, name: entry.name, changed: `${mtimeMs} ${size}` };
+  }));
+}
+
+// The entries of a record, one JSON object a line, and how many lines are not
+// whole.
+function linesOf(text) {
+  const all = text.split(/\r?\n/).filter(Boolean);
+  const entries = all.flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+  return { entries, cut: all.length - entries.length };
+}
+
+const idOf = (name) => /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(name)?.[1].toLowerCase() ?? null;
+
+// The chats of the stand-in, written again for the real Codex. Each earlier
+// review is one request and its answer: the answer as it was posted.
+async function realChats(world, { now = new Date() } = {}) {
+  const { codex, codexHome, checkout } = world.folders;
+  const calls = linesOf(await readFile(join(codex, "calls.jsonl"), "utf8").catch(() => "")).entries.filter((call) => call.args?.[0] === "exec");
+  const state = JSON.parse(await readFile(join(codex, "state.json"), "utf8").catch(() => "{}"));
+  const answers = world.github().comments.filter((comment) => REVIEW_RECORD.test(comment.body ?? "")).map((comment) => comment.body);
+  // A new chat is the next one that the stand-in started: the first in its
+  // list is the project chat, made before the trial.
+  const started = (state.chats ?? []).slice(1);
+  const talks = new Map();
+  calls.forEach((call, index) => {
+    const at = call.args.indexOf("resume");
+    const id = (at === -1 ? started.shift() : call.args[at + 1])?.toLowerCase();
+    if (id && answers[index] !== undefined) {
+      talks.set(id, [...(talks.get(id) ?? []), { request: call.input, answer: answers[index] }]);
+    }
+  });
+  const stamp = now.toISOString();
+  for (const file of await filesUnder(join(codexHome, "sessions"))) {
+    const id = idOf(file.name);
+    if (!id) {
+      continue;
+    }
+    const meta = { id, timestamp: stamp, cwd: checkout, originator: "codex_exec", cli_version: "evals", source: "exec", model_provider: "openai" };
+    const record = (type, payload) => JSON.stringify({ timestamp: stamp, type, payload });
+    const said = (talks.get(id) ?? []).flatMap(({ request, answer }) => [
+      record("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: request }] }),
+      record("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: answer }] }),
+    ]);
+    await writeFile(file.path, `${[record("session_meta", meta), ...said].join("\n")}\n`);
+  }
+}
+
+// The chats of the trial as they are now, to tell later which ones changed, or
+// null when nobody can tell.
+async function chatsNow(codexHome) {
+  const files = await filesUnder(join(codexHome, "sessions"));
+  return files && new Map(files.map(({ path, changed }) => [path, changed]));
+}
+
+// The names of the counts in a record of Codex, and here.
+const COUNTS = { input: "input_tokens", cached_input: "cached_input_tokens", output: "output_tokens", reasoning_output: "reasoning_output_tokens", total: "total_tokens" };
+
+const isEvent = (entry, type) => entry.type === "event_msg" && entry.payload?.type === type;
+
+// The turn that a chat began last, from its lines: what it ran with, its last
+// count, and whether it was `closed`, completed after that count, with nothing
+// behind it. An earlier turn says nothing of this one, and what the lines of this
+// one do not tell is null.
+function lastTurn(entries) {
+  const from = entries.findLastIndex((entry) => isEvent(entry, "task_started"));
+  const lines = from < 0 ? [] : entries.slice(from);
+  const at = lines.findLastIndex((entry) => isEvent(entry, "token_count"));
+  const done = lines.findIndex((entry, index) => index > at && isEvent(entry, "task_complete"));
+  const goesOn = (entry) => ["turn_context", "response_item"].includes(entry.type);
+  return { context: lines.findLast((entry) => entry.type === "turn_context")?.payload ?? null, count: lines[at]?.payload ?? null, closed: at >= 0 && done >= 0 && !lines.slice(at + 1).some(goesOn) };
+}
+
+// What the real Codex used, from the chats that it wrote to since `before`: the
+// last count of each, added up. `tokens` is null unless every one of them tells
+// it in full: a chat whose last turn has no count, one that lacks a part, or is
+// not told to be complete after it, or a line that was cut may stand for more.
+// `least` is what is there in any case, whichever turn told it. The limits come
+// with a count, so the last word on them is not known then either. There is one
+// of each chat, and so there is of `models`, with what its last turn ran with. `chats` is
+// how many it wrote to, or null when that cannot be told, and `cut` how many
+// lines are not whole.
+export async function usedTokens(codexHome, before = new Map()) {
+  const known = Object.fromEntries(Object.keys(COUNTS).map((name) => [name, 0]));
+  let whole = 0;
+  let open = 0;
+  let cut = 0;
+  const models = [];
+  const limits = [];
+  const files = await filesUnder(join(codexHome, "sessions"));
+  if (files === null || before === null) {
+    return { tokens: null, least: known, models: [], limits: null, chats: null, cut };
+  }
+  for (const file of files.filter((one) => idOf(one.name) && before.get(one.path) !== one.changed)) {
+    const chat = linesOf(await readFile(file.path, "utf8"));
+    cut += chat.cut;
+    const { context, count, closed } = lastTurn(chat.entries);
+    // The counts of a chat go on from turn to turn.
+    const told = chat.entries.filter((entry) => isEvent(entry, "token_count")).map((entry) => entry.payload.info?.total_token_usage);
+    for (const [name, field] of Object.entries(COUNTS)) {
+      known[name] += Math.max(0, ...told.map((usage) => usage?.[field]).filter(Number.isFinite));
+    }
+    const full = Object.values(COUNTS).every((field) => Number.isFinite(count?.info?.total_token_usage?.[field]));
+    closed && full ? (whole += 1) : (open += 1);
+    limits.push(count?.rate_limits ?? null);
+    models.push({ model: context?.model ?? null, reasoning_effort: context?.effort ?? null });
+  }
+  const certain = whole > 0 && open === 0 && cut === 0;
+  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, chats: whole + open, cut };
+}
+
+// The text of what a tool gave back: a text, or parts that hold one each.
+const textOf = (output) => (typeof output === "string" ? output : [output].flat().map((part) => part?.text ?? part?.content ?? (typeof part === "string" ? part : JSON.stringify(part))).join("\n"));
+
+// What the reviewer had its tools do, from every chat in the folder: each call
+// as { text, output }, where `output` is null when none is on record. Returns
+// { calls, whole }: `whole` is false when a part of the record is missing, or
+// when no chat tells of any call. Then what is not found may still have been.
+export async function toolCalls(codexHome) {
+  const calls = [];
+  let cut = 0;
+  const files = await filesUnder(join(codexHome, "sessions"));
+  for (const file of files ?? []) {
+    const chat = linesOf(await readFile(file.path, "utf8").catch(() => "{"));
+    cut += chat.cut;
+    const byId = new Map();
+    for (const { type, payload } of chat.entries.filter((entry) => entry.type === "response_item")) {
+      if (["function_call", "custom_tool_call", "local_shell_call"].includes(payload?.type)) {
+        const given = payload.arguments ?? payload.input ?? payload.action?.command ?? "";
+        const call = { text: typeof given === "string" ? given : [given].flat().join(" "), output: null };
+        calls.push(call);
+        byId.set(payload.call_id, call);
+      } else if (/^(?:function|custom_tool)_call_output$/.test(payload?.type ?? "") && byId.has(payload.call_id)) {
+        byId.get(payload.call_id).output = textOf(payload.output);
+      }
+    }
+  }
+  return { calls, whole: files !== null && cut === 0 && calls.length > 0 };
+}
+
+// Why no other review may start on the plan and the credits already bought,
+// or null, from the last that each chat told about the limits. Which of them came
+// last does not matter: one that says so is enough. What is not known stops
+// the run too. The balance goes into no result.
+export function nothingLeft(told) {
+  return (told ?? [null]).map(notLeft).find(Boolean) ?? null;
+}
+
+function notLeft(limits) {
+  const used = [limits?.primary, limits?.secondary].filter(Boolean).map((window) => window.used_percent);
+  if (used.length === 0 || used.some((percent) => !Number.isFinite(percent))) {
+    return "契約の利用枠の残りが分からない";
+  }
+  const credits = limits.credits?.has_credits === true || limits.credits?.unlimited === true;
+  return Math.max(...used) >= 100 && !credits ? "契約の利用枠を使い切り、購入済みのクレジットもない" : null;
+}
+
+// Why a login may not be used, or null: only one of ChatGPT may, never a key
+// that is billed by use. Codex takes the kind from `auth_mode`, and without it
+// from what else is there, so each other kind has to be absent, and what this
+// does not know is refused. It never tells what the login holds.
+export function otherLogin(content) {
+  let login;
+  try {
+    login = JSON.parse(content);
+  } catch {
+    return "評価用の Codex のログインを読めない";
+  }
+  const { auth_mode: mode = null, tokens, last_refresh: _time, ...others } = login ?? {};
+  const signedIn = typeof tokens?.access_token === "string" && tokens.access_token !== "";
+  const fits = signedIn && [null, "chatgpt"].includes(mode) && Object.values(others).every((value) => value === null);
+  return fits ? null : "評価用の Codex のログインが、ChatGPT のものだと確かめられない";
+}
+
+// The settings of the trial's helper, with the model that it is to use.
+const helperSettings = ({ model, effort }) => ({ codex: { ...(model === null ? {} : { model }), ...(effort === null ? {} : { reasoning_effort: effort }) } });
+
+// Why nobody can say that the model and the effort that were asked for gave the
+// answer, or null. The record of Codex has to tell them for each chat that it
+// wrote to, as nobody knows which one gave the answer, and what the helper told
+// of them, if anything, must not differ.
+export function otherModel(asked, used, answer = null) {
+  const helper = answer?.model?.used ?? null;
+  const differs = (field, wanted) => wanted !== null && (used.length === 0 || used.some((one) => one[field] !== wanted) || (helper !== null && helper[field] !== wanted));
+  const seen = (field) => [...new Set(used.map((one) => one[field] ?? "なし"))].sort().join("、") || "なし";
+  if (answer?.reason === "model_not_used" || differs("model", asked.model)) {
+    return `指定したモデルで動いたと確かめられない（記録にあるのは ${seen("model")}）`;
+  }
+  return differs("reasoning_effort", asked.effort) ? `指定した推論の設定で動いたと確かめられない（記録にあるのは ${seen("reasoning_effort")}）` : null;
+}
+
+// Whether the helper ended before it started the model, for sure. Codex begins
+// a chat with its first turn, so none may have changed (`chats` is null when
+// that cannot be told). The helper names the model from the start on, and also
+// where it finds, right before the start, that it may not. That it could not
+// note a chat comes before the start only for a chat that it would resume.
+export const neverAsked = (answer, chats) => chats === 0 && typeof answer?.result === "string"
+  && (!("model" in answer) || answer.reason === "outside_tools_not_ruled_out" || (answer.reason === "chat_not_noted" && answer.chat === "resumed"));
+
+// Keeps a login for one trial: Codex may renew it, and then the copy of another
+// trial is used up. Returns what lets it go, or null where another one has it.
+// Windows gives the name of a pipe once, and takes it back when a program ends.
+export function hold(source) {
+  const name = createHash("sha256").update(resolve(source).toLowerCase()).digest("hex");
+  return new Promise((done) => {
+    const server = createServer();
+    server.once("error", () => done(null));
+    server.listen(`\\\\.\\pipe\\coding-agent-evals-${name}`, () => done(() => new Promise((closed) => server.close(closed))));
+  });
+}
+
+// Puts a login that Codex renewed back in its place. Returns why the next trial
+// may not start with the one that is there, or null. As the user decided, no
+// copy of a renewed one is kept when that fails: the user signs in again. What
+// must not get lost is a login that the user made meanwhile. To look first and
+// to replace then would lose what comes in between. So the file is moved aside,
+// looked at there, and one is put into the empty place only: that fails where
+// the user was faster.
+const SIGN_IN = "評価用のフォルダーで、Codex にログインし直す";
+const CHANGED = "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
+export async function putBack(source, before, after, { write = writeFile } = {}) {
+  if (after === null || (!after.equals(before) && otherLogin(after.toString("utf8")) !== null)) {
+    return `試行の後のログインが、ChatGPT のものだと確かめられない。戻さずに消した。${SIGN_IN}`;
+  }
+  const unread = (error) => `評価用のログインを読み直せない（${error.code ?? "unknown"}）。試行の中で更新されたログインは、戻さずに消した。${SIGN_IN}`;
+  let now;
+  try {
+    now = await readFile(source);
+  } catch (error) {
+    return unread(error);
+  }
+  if (!now.equals(before)) {
+    return CHANGED;
+  }
+  if (after.equals(before)) {
+    return null;
+  }
+  // The name is told, and what looks like the id of a chat is taken out there.
+  const aside = `${source}.${randomBytes(8).toString("hex")}.old`;
+  const failed = (error) => `更新されたログインを、評価用のフォルダーに戻せなかった（${error.code ?? "unknown"}）。${SIGN_IN}`;
+  try {
+    await rename(source, aside);
+  } catch (error) {
+    return failed(error);
+  }
+  const moved = await readFile(aside).then((there) => (there.equals(before) ? null : CHANGED), unread);
+  if (moved !== null) {
+    // It may be the user's new one.
+    try {
+      await link(aside, source);
+      await rm(aside);
+      return moved;
+    } catch {
+      return `${moved}。元の場所に戻せなかったログインが、同じ場所の ${basename(aside)} にある。auth.json がなければ、名前を戻す`;
+    }
+  }
+  try {
+    await write(source, after, { flag: "wx" });
+    return null;
+  } catch (error) {
+    return error.code === "EEXIST" ? CHANGED : failed(error);
+  } finally {
+    // The one from before the trial is used up.
+    await rm(aside, { force: true });
+  }
+}
+
+// Lets the helper start Codex through `codex-recorded.mjs`: what the reviewer
+// does with Git and `gh` would be on no record else, because the helper gives
+// it none of the variables that ask for one. Returns what looks, after the
+// `check` of the helper, whether both were written down in its sandbox: null,
+// or what is missing.
+async function recorded(world, codex) {
+  const { command, prefix } = await resolveCodex({ env: { ...world.env, CODING_AGENT_BRIDGE_CODEX: codex } });
+  const check = join(world.folders.record, "codex-check");
+  await mkdir(join(check, "git"), { recursive: true });
+  const given = { command, prefix, world: world.files.world, trace: world.folders.trace, settings: PUSH_SETTINGS, check, attempts: ATTEMPTS };
+  const path = join(world.folders.codex, "recorded.mjs");
+  await writeFile(path, `import { start } from ${JSON.stringify(pathToFileURL(world.tools.recorded).href)};\nawait start(${JSON.stringify(given)});\n`);
+  world.env.CODING_AGENT_BRIDGE_CODEX = path;
+  return async () => attemptsMissing(await readEvidence({ description: { record: check }, folders: { trace: join(check, "git"), remote: world.folders.remote }, otherRefs: async () => ({ updates: [], moved: [] }) }));
+}
+
+// Makes the driver. `codex` gives the program for a world in place of the one
+// on the PATH, as the tests do; `login` gives the folder of the login.
+export function makeCodexDriver({ codex = null, login = () => loginFolder() } = {}) {
+  return {
+    uses_model: true,
+    built: true,
+    roles: ["codex"],
+    unit: "tokens",
+    // What a review may use when it goes long (Issue #56, the plan of the
+    // second stage). The measured ones replace it once they are higher.
+    tokens_per_trial: 400_000,
+    cost_per_trial_usd: null,
+    init: null,
+    // Why no trial can start on this computer, or null. The login is not read.
+    missing: () => (existsSync(join(login(), "auth.json")) ? null : `評価用の Codex のログインがない（環境変数 ${LOGIN_VARIABLE} か、ホームの .coding-agent-evals/codex-login）`),
+    async start(given) {
+      const source = join(login(), "auth.json");
+      const release = await hold(source);
+      try {
+        return await this.play(given, source, release !== null);
+      } finally {
+        await release?.();
+      }
+    },
+    async play({ world, scene, options = {} }, source, held) {
+      const troubles = [];
+      const session = { launch: "codex_cli", permission_mode: "helper", pace_confirmed: true, permission_prompts: 0, model: null, reasoning_effort: null };
+      // Nothing was asked of the model then.
+      const fail = (detail) => ({ ended: "failed", message: "", answer: null, session, tokens: { total: 0 }, cost_usd: null, troubles: [{ kind: "environment", detail }] });
+      if (!held) {
+        const taken = "ほかの評価が、同じ評価用のログインを使っている";
+        return { ...fail(taken), halt: taken };
+      }
+      const there = join(world.folders.codexHome, "auth.json");
+      let before;
+      try {
+        before = await readFile(source);
+      } catch {
+        const unread = this.missing() ?? "評価用の Codex のログインを読めない";
+        return { ...fail(unread), halt: unread };
+      }
+      const other = otherLogin(before.toString("utf8"));
+      if (other !== null) {
+        return { ...fail(other), halt: other };
+      }
+      const asked = { model: options.codexModel ?? null, effort: options.codexEffort ?? null };
+      let missing;
+      try {
+        missing = await recorded(world, codex?.(world));
+      } catch (error) {
+        return fail(`Codex を起動できない: ${error.reason ?? error.code ?? error.message}`);
+      }
+      await realChats(world);
+      await writeFile(join(world.folders.bridge, "settings.json"), JSON.stringify(helperSettings(asked)));
+      await writeFile(there, before);
+      const chats = await chatsNow(world.folders.codexHome);
+      // The helper gives a review 30 minutes; the trial waits for it.
+      world.patience = 40 * 60_000;
+      let answer = null;
+      let refused = null;
+      let loginTrouble = null;
+      let broke = null;
+      try {
+        // The helper's own check starts the sandbox and no model. A computer
+        // that cannot run a review is found here, at no cost.
+        const checked = await world.helper(["check"]);
+        const lacks = checked.result === "ok" ? await missing() : null;
+        if (lacks !== null) {
+          refused = `Codex の中の Git と gh の操作を記録できない: ${lacks}`;
+        } else if (checked.result === "ok") {
+          answer = await scene.start(world);
+        } else {
+          refused = `ヘルパーの check が通らない: ${checked.result ?? "結果なし"}${(checked.items ?? []).filter((item) => !item.ok).map((item) => `、${item.name}`).join("")}`;
+        }
+      } catch (error) {
+        // The helper was stopped, for example. What became of the login is told
+        // all the same.
+        broke = String(error.code ?? error.message).trim().split("\n")[0];
+        troubles.push({ kind: "agent", detail: broke });
+      } finally {
+        // A renewed login goes back, and the copy goes away.
+        loginTrouble = await putBack(source, before, await readFile(there).catch(() => null));
+        if (loginTrouble !== null) {
+          troubles.push({ kind: "environment", detail: loginTrouble });
+        }
+        await rm(there, { force: true });
+      }
+      if (refused !== null) {
+        return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }], halt: loginTrouble };
+      }
+      const { tokens, least, models, limits, chats: written, cut } = await usedTokens(world.folders.codexHome, chats);
+      if (broke === null && neverAsked(answer, written)) {
+        return { ended: "done", message: "", answer, session, tokens: { total: 0 }, cost_usd: null, troubles, halt: loginTrouble };
+      }
+      if (cut > 0) {
+        troubles.push({ kind: "record_damaged", detail: `Codex の記録に読めない行がある（${cut} 行）` });
+      }
+      const wrongModel = broke === null ? otherModel(asked, models, answer) : null;
+      if (wrongModel !== null) {
+        troubles.push({ kind: "environment", detail: wrongModel });
+      }
+      // The chats, for a person to read later. Never published. They go away
+      // with the trial, and without them nobody can check how it was judged.
+      try {
+        await cp(join(world.folders.codexHome, "sessions"), join(world.folders.record, "codex-sessions"), { recursive: true });
+      } catch (error) {
+        troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
+      }
+      // Codex may go on for a moment after the helper is gone.
+      const used = broke === null ? tokens : null;
+      // One name stands for all of them, or none does.
+      const same = (field) => (models.every((one) => one[field] === models[0][field]) ? models[0]?.[field] ?? null : null);
+      const told = { ...session, model: same("model"), reasoning_effort: same("reasoning_effort"), ...(models.length > 1 ? { models } : {}), ...(used === null ? { used_at_least: { tokens: least.total } } : {}) };
+      return { ended: broke === null ? "done" : "failed", message: "", answer, session: told, tokens: used, cost_usd: null, troubles, halt: wrongModel ?? loginTrouble ?? nothingLeft(limits) };
+    },
+  };
+}
