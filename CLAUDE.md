@@ -8,7 +8,16 @@ This repository packages GitHub-centric agent workflows for Claude Code and Code
 
 Judgment stays in the Skills and the agents. PR resolution, polling, deadlines, review decisions, follow-up decisions, and convergence control of the existing Skills are described in `SKILL.md` and `references/` and executed with existing `gh` and `git` tools.
 
-Deterministic code is allowed in two places only:
+## Dev Loop and CAW
+
+On the `dev-loop` line, [Dev Loop](docs/dev-loop/implementation.md) has its own
+TypeScript package, lockfile, build, SQL migrations and tests under `dev-loop/`.
+Keep those dependencies and databases separate from CAW. The comparison under
+`tests/dev-loop-db/` stays a standalone experiment. Follow the
+[implementation stages](docs/dev-loop/design/testing.md) for Dev Loop.
+
+The following constraints apply to the existing CAW distribution.
+Deterministic code in CAW is allowed in two places only:
 
 - The installers, for file backup, migration, hashing, manifests, and restoration safety.
 - The bridge helper in `skills/dev-cycle/scripts/`, for the workflow between the implementer (currently Claude Code) and independent Codex reviewers planned in `docs/plans/2026-12-09-claude-codex-bridge/` (Issue #16). It exists because re-reading GitHub records, checking trust, edits, and SHAs, starting Codex with fixed permissions, and posting exactly once must behave the same way every time.
