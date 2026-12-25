@@ -346,6 +346,9 @@ test("the request asks for the number of tests, and the material names a review 
   for (const text of ["- 動かしたテスト: <件数> 件（成功 <件数>、失敗 <件数>）", "0 件（理由:", "**環境の不足と時間切れ**", "手元の場所（絶対パス）は書かないでください", "-p no:cacheprovider"]) {
     assert.ok(request.includes(text), text);
   }
+  // `<…>` is for the implementer to fill, and here there is nothing to fill.
+  const own = request.split("\n").filter((line) => /^(?:- \*\*(?:Python\*\* —|環境の不足)| {2}- (?:要るライブラリ|テストが時間内))/.test(line));
+  assert.deepEqual([own.length, own.filter((line) => line.includes("<"))], [4, []]);
   assert.match(material, /ran no test[\s\S]*確認点/);
   assert.match(skill, /check --repo <owner\/name>/);
 });
