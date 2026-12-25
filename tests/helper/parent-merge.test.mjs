@@ -98,7 +98,7 @@ test("the starting session checks, shows, and asks in this order, and changes no
   has(line(steps, "   - **The work stands still.**"), ["it is idle", "No review of the pull request runs", "its worktree holds no work left behind", "merge nothing, show it to the user, and ask how to go on, once for the same work. When the user leaves it to the dedicated session, send it the message of step 7"]);
   has(line(steps, "3. "), ["check everything that step 3 of Finish checks, and compare the material with what GitHub shows now, the linked Issues first, as Finish does with material that is there already", "When it is a version of a linked Issue that cannot be read, stop as Finish says, and send nothing.", "`final_reports.current` names one comment and no other", "ask for no approval: go to step 7"]);
   // What would send the work back again and again for nothing.
-  has(steps, ["Two things alone are no reason to send the work back:", "A post in `later_feedback` that asks for nothing, such as thanks, or that is settled (Loop, in the Skill)", "Read each one, also one that is older than the material", "One that asks for something and is not settled, or that you cannot judge, takes you to step 7, unless the dedicated session named it as one that asks for nothing.", "When you show the material, give the links of such a post, of one that was settled after the material, and of the comment that settled it,", "A check that is still running: ask, and say so. Wait for the end of a required one before the merge, and for that of any other as well, unless the user, told that it still runs, says to merge without it. When the material gives it as running, that is a fact that changed then, also when the check passed: go to step 7."]);
+  has(steps, ["Two things alone are no reason to send the work back:", "A post in `later_feedback` that asks for nothing, such as thanks, or that is settled (Loop, in the Skill)", "Read each one, also one that is older than the material", "One that asks for something and is not settled takes you to step 7, also when the dedicated session named it as one that asks for nothing. One that you cannot judge does too, unless that session named it so. When you show the material, give the links of a post that you could not judge, of one that was settled after the material, and of the comment that settled it,", "A check that is still running: ask, and say so. Wait for the end of a required one before the merge, and for that of any other as well, unless the user, told that it still runs, says to merge without it. When the material gives it as running, that is a fact that changed then, also when the check passed: go to step 7."]);
   has(line(steps, "4. "), ["what stands under 概要 and under 確認点 as it stands there", "the full `head_sha` and `base_sha`", "Rewrite none of it, shorten none of it, and fill in nothing.", "a change of what that Issue asks for needs the user's word on whether the Issue may be edited, which can be given at once"]);
   has(steps, ["Ask about one pull request at a time, and name it in the question.", "An answer that does not tell which question it means, while more than one is open, approves nothing: ask which one. That holds for the merge of another pull request, and for a request that waits next to this question"]);
   has(line(steps, "5. "), ["from the records on GitHub", "Delete a private page only with the user's confirmation.", "Run a test only in a checkout of this repository where `HEAD` is the approved SHA and nothing is uncommitted."]);
@@ -757,7 +757,7 @@ test("the work goes back for the same reason twice at most, and the record is ne
     "as for a head that someone else moved, a project chat, or the next row at the step-by-step pace, send nothing: say for what, and link that chat. When it waits for the message of a result that is recorded, send that message again (Answers in the starting session), and not this one. Otherwise begin with step 1 again.",
     "Send the work back for the same reason at most twice",
     "as when that session ended before it read the message, or found nothing to do",
-    "or you cannot tell how often you did, stop, and show the user what is there",
+    "or you cannot tell how often you did, stop, and show the user what is there: for a post that the two sessions read differently, its link and both readings. Go by what the user then says of it: a change that the user wants is step 6.",
   ]);
 });
 
@@ -778,6 +778,44 @@ test("a question that was answered after the material does not send the work bac
     "A post is settled once a later trusted comment, which ends with an `Implementer` line, answers it or says what was done about it: do nothing more for it.",
   ]);
   has(line(section(skill, "Finish"), "3. Run `status` again."), ["holds nothing that is unread, or that asks for something and is not settled (Loop)"]);
+});
+
+test("a post that the starting session takes for a request is never passed over because the dedicated one reads it otherwise", () => {
+  // `status` offers the same material, with the post before it or after it.
+  const post = "旧設定でも使えるようにしてほしいです。";
+  for (const [comments, material] of [[[...settled, post, finalReport()], "issue_comment:104"], [[...shown, post], MATERIAL]]) {
+    const found = state(comments);
+    assert.deepEqual([mergeable(found, material), found.later_feedback.length], [true, 1]);
+  }
+  // How each session reads the post, and where that ends. The dedicated one
+  // settles what it reads as a request, and names what asks for nothing.
+  const end = (starting, own) => {
+    let [named, settledNow, back] = [false, false, 0];
+    for (;;) {
+      if (settledNow || starting === "nothing" || (starting === "cannot tell" && named)) return ["shown", back];
+      if (back === 2) return ["the user", back];
+      back += 1;
+      [named, settledNow] = [own === "nothing", own === "a request"];
+    }
+  };
+  const ends = Object.fromEntries(["nothing", "a request", "cannot tell"].flatMap((starting) => ["nothing", "a request"].map((own) => [`${starting} / ${own}`, end(starting, own)])));
+  assert.deepEqual(ends, {
+    "nothing / nothing": ["shown", 0],
+    "nothing / a request": ["shown", 0],
+    "a request / nothing": ["the user", 2],
+    "a request / a request": ["shown", 1],
+    "cannot tell / nothing": ["shown", 1],
+    "cannot tell / a request": ["shown", 1],
+  });
+  // The only exception is for a post that the starting session cannot judge,
+  // so that Finish, which it goes by as well, holds in both sessions.
+  const rule = line(section(dedicated, "The final confirmation in the starting session"), "   - A post in `later_feedback` that asks for nothing,");
+  assert.deepEqual(rule.match(/(?<=\. )One that .*?\.(?= )/g), [
+    "One that asks for something and is not settled takes you to step 7, also when the dedicated session named it as one that asks for nothing.",
+    "One that you cannot judge does too, unless that session named it so.",
+  ]);
+  assert.equal(rule.split("unless").length, 2);
+  has(back(), ["name the posts that you settled, and those that ask for nothing"]);
 });
 
 test("material that is gone is made again, and material in use is not", () => {
@@ -1251,11 +1289,11 @@ test("a review counts for the material only when it went by the terms there are 
   };
   const last = 8;
   const seen = { hidden: 0, stands: 0, both: 0, "left out once": 0, stopped: 0, "while the material was made": 0, "sent back": 0, "sent back after a line was left out": 0 };
-  // None of the lines, or one that gives another `scope`.
-  const copies = [() => "### 確認した範囲", (list) => `### 確認した範囲\n\n${list.replace(/（(partial|full)、/, "（plan、")}`];
-  const run = ([[first, when], [second, then]], lost, linked, left, wrong, shows) => {
-    const about = () => JSON.stringify({ first, when, second, then, lost, linked, left, wrong: wrong === copies[1], shows });
-    let world = { linked, scope: "partial", body: "b", added: false, moved: false };
+  // None of the lines, one that gives another `scope`, or the first one alone.
+  const copies = [() => "### 確認した範囲", (list) => `### 確認した範囲\n\n${list.replace(/（(partial|full)、/, "（plan、")}`, (list) => `### 確認した範囲\n\n${list.split("\n")[0]}`];
+  const run = ([[first, when], [second, then]], lost, linked, left, wrong, shows, two) => {
+    const about = () => JSON.stringify({ first, when, second, then, lost, linked, left, wrong: copies.indexOf(wrong), shows, two });
+    let world = { linked, scope: "partial", body: "b", added: two, moved: false };
     let [clock, asked, stops] = [0, 0, 0];
     let again = {};
     const tick = () => {
@@ -1348,8 +1386,8 @@ test("a review counts for the material only when it went by the terms there are 
         for (let then = 1; then <= (second === "nothing" ? 1 : last); then += 1) {
           // Before a review is made again, there is nothing to lose.
           for (const lost of [0, 5, 6, 7, 8]) {
-            for (const [linked, code, consistency, wrong] of [[true, 0, 0, 0], [true, 1, 0, 0], [true, 0, 1, 0], [true, 1, 1, 0], [true, 2, 0, 0], [true, 0, 1, 1], [true, 0, 2, 1], [false, 0, 0, 0], [false, 2, 1, 0]]) {
-              for (const shows of [true, false]) run([[first, when], [second, then]], lost, linked, { code, consistency }, copies[wrong], shows);
+            for (const [linked, code, consistency, wrong, two = false] of [[true, 0, 0, 0], [true, 1, 0, 0], [true, 0, 1, 0], [true, 1, 1, 0], [true, 2, 0, 0], [true, 0, 1, 1], [true, 0, 2, 1], [true, 1, 0, 2, true], [true, 0, 2, 2, true], [false, 0, 0, 0], [false, 2, 1, 0]]) {
+              for (const shows of [true, false]) run([[first, when], [second, then]], lost, linked, { code, consistency }, copies[wrong], shows, two);
             }
           }
         }
