@@ -5,12 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { main, projectChat } from "../../skills/dev-cycle/scripts/bridge.mjs";
-import { askProjectChat, chatFolder, searchNotice } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
+import { askProjectChat, chatFolder } from "../../skills/dev-cycle/scripts/lib/chats.mjs";
 import { close } from "../../skills/dev-cycle/scripts/lib/close.mjs";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { commandOutputs } from "../../skills/dev-cycle/scripts/lib/diff.mjs";
 import { GhError } from "../../skills/dev-cycle/scripts/lib/gh.mjs";
-import { PULL_REQUEST_RANGE, READ_RANGE, statedValue } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { isChatId, isRevision, noteAsking, readProjectChat, readProjectChatId, readPullRequestChat, stopChat, writeProjectChat } from "../../skills/dev-cycle/scripts/lib/registry.mjs";
 import { postedRequestId, requestIdLine } from "../../skills/dev-cycle/scripts/lib/request.mjs";
 import { carriedConflicts, idsInWorkflow, REVIEW_SCHEMA, showCommand } from "../../skills/dev-cycle/scripts/lib/review.mjs";
@@ -275,14 +274,14 @@ test("a review that continues a workflow must carry its id, and a new one must n
 
 test("a space or a CR that is the only change must reach the model, also where a long line is cut", async () => {
   await lab(async (context) => {
-    // With the '+' in the diff, the inserted space of the first file is byte
-    // 7,999, the last one before the cut. The others are at a real line end,
-    // on the interpreter line, and at the end of a file with no final LF.
+    // A CR on the interpreter line and at the end of a file with no final LF,
+    // and a space at a real line end and where a long line is cut: with the
+    // '+' in the diff, that one is byte 7,999, the last one before the cut.
     const long = "a".repeat(7993);
     const changes = [
-      ["1-cut.js", `${long}LEFT`, " ", "RIGHT\n"],
-      ["2-line-end.js", "const value = `LEFT", " ", "\nRIGHT`;\n"],
-      ["3-interpreter.sh", "#!/bin/sh", "\r", "\necho ok\n"],
+      ["1-interpreter.sh", "#!/bin/sh", "\r", "\necho ok\n"],
+      ["2-cut.js", `${long}LEFT`, " ", "RIGHT\n"],
+      ["3-line-end.js", "const value = `LEFT", " ", "\nRIGHT`;\n"],
       ["4-last.js", "LEFT", "\r", ""],
     ];
     for (const [file, left, , right] of changes) {
@@ -294,12 +293,13 @@ test("a space or a CR that is the only change must reach the model, also where a
     await context.answers();
     const file = await context.request();
     // One lost character is enough, on the way to the model or in what the
-    // command printed.
-    for (const loss of ["trim", "omit_cr"]) {
-      for (const [behavior, reason] of [[{ shown: loss }, "diff_not_delivered"], [{ read: loss }, "diff_not_read"]]) {
+    // command printed. Each of the two that a loss takes is in another file
+    // of the diff, so that one of them never hides that the other was missed.
+    for (const [loss, files] of [["trim", ["full-004-of-005.txt", "full-005-of-005.txt"]], ["omit_cr", ["full-001-of-005.txt", "full-005-of-005.txt"]]]) {
+      for (const [behavior, reason, list] of [[{ shown: loss }, "diff_not_delivered", "undelivered"], [{ read: loss }, "diff_not_read", "unread"]]) {
         await context.setState({ behavior });
         const result = await context.run(file);
-        assert.deepEqual([result.result, result.reason], ["invalid_output", reason], loss);
+        assert.deepEqual([result.result, result.reason, result.diff[list]], ["invalid_output", reason, files], loss);
         assert.deepEqual(context.gh.posted, []);
       }
     }
@@ -348,10 +348,13 @@ test("a code review is posted only when the whole diff was printed, and given to
       assert.ok(events.includes(` full ${at}/3 end]`), `the log holds the end of file ${at}`);
     }
     assert.ok(!events.includes("tokens truncated"));
-    // All files in one output, of which only the first is incomplete.
-    await context.setState({ behavior: { shown: "together_cut" } });
-    const together = await context.run(file);
-    assert.deepEqual([together.result, together.reason, together.diff], ["invalid_output", "diff_not_delivered", firstDiff(context, { undelivered: all.slice(0, 1) })]);
+    // All files in one output, of which only the first is incomplete, and
+    // files that only two outputs hold together.
+    for (const [shown, undelivered] of [["together_cut", all.slice(0, 1)], ["apart", all]]) {
+      await context.setState({ behavior: { shown } });
+      const partly = await context.run(file);
+      assert.deepEqual([partly.result, partly.reason, partly.diff], ["invalid_output", "diff_not_delivered", firstDiff(context, { undelivered })], shown);
+    }
     assert.deepEqual(context.gh.posted, []);
     assert.deepEqual(await leftovers(context), []);
 
@@ -375,7 +378,8 @@ test("a later review starts fresh, carries F1 and requires the complete PR diff,
       await context.setState({ behavior: { read: "since" } });
       const partly = await context.run(file);
       assert.deepEqual([partly.result, partly.reason, partly.diff.required], ["invalid_output", "diff_not_read", "full"]);
-      assert.ok(!(await starts(context)).at(-1).input.includes("前回レビューした版からの差分"));
+      const { input } = (await starts(context)).at(-1);
+      assert.ok(input.includes("「コードの差分」のファイルをすべて読んでください") && !input.includes("前回レビューした版からの差分"));
       await context.setState({ behavior: { read: "full" } });
     };
 
@@ -727,9 +731,9 @@ test("an answer that names its own chat is neither posted nor registered, and no
     const capitals = (record) => `{CHAT_ID} で確かめました。\n\n${record}\n`;
     const malformed = (record) => `${record.replace("\n", "\n{chat_id}\n")}\n`;
     const runsOn = (record) => `記録 aaaaaaaa-bbbb-4ccc-8ddd-eeee{chat_id} を見ました。\n\n${record}\n`;
-    const hides = async (result, id, what) => {
+    const hides = async (result, id, answer, what) => {
       const logged = await readFile(join(result.log, "last-message.md"), "utf8");
-      assert.ok(logged.includes("<chat>"), what);
+      assert.equal(logged, answer.replace(/\{chat_id\}/i, "<chat>"), what);
       for (const text of [JSON.stringify(result), logged, await readFile(join(result.log, "result.json"), "utf8")]) {
         assert.ok(!text.includes(id) && !text.includes(id.toUpperCase()), what);
       }
@@ -737,10 +741,11 @@ test("an answer that names its own chat is neither posted nor registered, and no
 
     // A code review, each in a new temporary chat.
     for (const [what, answer] of Object.entries({ plain, malformed, runsOn })) {
-      await context.setState({ answer: answer(reviewRecord(context)) });
+      const text = answer(reviewRecord(context));
+      await context.setState({ answer: text });
       const code = await context.run(await context.request());
       assert.deepEqual([code.result, code.reason, code.shapes, code.chat], ["unsafe_output", "secret_like_text", ["chat_id"], "new"], what);
-      await hides(code, (await context.state()).chats.at(-1), what);
+      await hides(code, (await context.state()).chats.at(-1), text, what);
     }
 
     // A consistency check, in the registered project chat it resumes, and in
@@ -750,12 +755,12 @@ test("an answer that names its own chat is neither posted nor registered, and no
     await context.setState({ answer: malformed(record) });
     const resumed = await context.run(await context.request("consistency"), "consistency");
     assert.deepEqual([resumed.result, resumed.shapes, resumed.chat], ["unsafe_output", ["chat_id"], "project"]);
-    await hides(resumed, PROJECT_CHAT, "project");
+    await hides(resumed, PROJECT_CHAT, malformed(record), "project");
     await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
     await context.setState({ answer: capitals(record) });
     const check = await context.run(await context.request("consistency"), "consistency");
     assert.deepEqual([check.result, check.shapes, check.chat, check.project_chat_registered], ["unsafe_output", ["chat_id"], "project_new", false]);
-    await hides(check, (await context.state()).chats.at(-1), "project_new");
+    await hides(check, (await context.state()).chats.at(-1), capitals(record), "project_new");
     assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
     assert.deepEqual(context.gh.posted, []);
   });
@@ -1177,7 +1182,7 @@ test("Codex is started with the search setting there is for the pull request, an
       assert.deepEqual([result.result, result.web_search], ["posted", { setting, reasons: [reason] }], what);
       const call = (await starts(context)).at(-1);
       assert.deepEqual(call.args.filter((value) => value.startsWith("web_search=")), [`web_search="${setting}"`], what);
-      assert.ok(call.input.endsWith(`\n${searchNotice(setting)}\n`), what);
+      assert.ok(call.input.endsWith(setting === "live" ? "では、Web 検索を使えます。\n" : "では、Web 検索を使えません。\n"), what);
       // Commands never reach the network, also while Codex may search.
       assert.ok(call.args.find((value) => value.startsWith("permissions.review=")).includes("network={enabled=false}"), what);
     }
@@ -1477,8 +1482,6 @@ test("a code review is posted only when the answer names the diff it was asked t
     const whole = `- PR 全体の差分: ${context.origin.base}..${context.origin.head}`;
     const answer = (scope, checked = "読みました。", pr = whole) =>
       `## レビュー結果\n\n### 確認した範囲\n\n${pr}\n${scope}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n${checked}\n\n${reviewRecord(context, { workflow_id: WORKFLOW, finding_statuses: "F1=resolved" })}\n`;
-    // Every way to write the two lines, read as the review reads them.
-    const names = (text) => [READ_RANGE, PULL_REQUEST_RANGE].every((label) => statedValue(text, label) === `${context.origin.base}..${context.origin.head}`);
     for (const scope of [
       "",
       wrong,
@@ -1494,7 +1497,7 @@ test("a code review is posted only when the answer names the diff it was asked t
       // A line under another heading that says something else.
       [right, wrong],
       // A comment that is not closed hides the headings after it too.
-      [`<!-- ${right}`],
+      [`<!-- ${right}`, "読みました。", whole, "section_missing"],
       // The whole diff missing, or named from another commit, to another
       // head, twice, or only in an example.
       [right, "読みました。", ""],
@@ -1504,15 +1507,11 @@ test("a code review is posted only when the answer names the diff it was asked t
       [right, "読みました。", "```text\n" + whole + "\n```"],
       [right, whole, ""],
     ]) {
-      assert.equal(names(answer(...[scope].flat())), false, String(scope));
-    }
-    assert.equal(names(answer(right)), true);
-    // The whole way through: each line missing, and each with a wrong range.
-    const pr = (range) => [right, "読みました。", range && `- PR 全体の差分: ${range}`];
-    for (const scope of ["", wrong, pr(""), pr(since), pr(`${context.origin.base}..${context.origin.previous}`)]) {
-      await context.setState({ answer: answer(...[scope].flat()) });
+      const [stated, checked, pr, reason = "diff_range_not_stated"] = [scope].flat();
+      await context.setState({ answer: answer(stated, checked, pr) });
       const refused = await context.run(file);
-      assert.deepEqual([refused.result, refused.reason, refused.diff], ["invalid_output", "diff_range_not_stated", firstDiff(context)], String(scope));
+      // A fault in the form is found before the diff is looked at.
+      assert.deepEqual([refused.result, refused.reason, refused.diff], ["invalid_output", reason, reason === "section_missing" ? undefined : firstDiff(context)], String(scope));
     }
     assert.equal(context.gh.posted.length, 1);
     assert.ok(rangeLine((await starts(context)).at(-1).input).includes(`${context.origin.base}..${context.origin.head}`));

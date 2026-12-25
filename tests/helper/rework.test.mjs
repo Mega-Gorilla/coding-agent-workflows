@@ -693,6 +693,9 @@ test("83: the rework starts only while the Issue is as the proposal named it, an
     setting.rewrite(planned, plan("変えた方針"));
     assert.notEqual(await setting.issueVersion(), named);
     await stops("plan");
+    // Changed after the first check, right before the Issue is edited.
+    back();
+    await stops("title, after the first check", { meanwhile: async () => setting.elsewhere("title", changes.title) });
 
     // The same version, but the Issue is closed, or a required request to
     // the user waits or was turned down.

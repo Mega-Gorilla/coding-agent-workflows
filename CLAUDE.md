@@ -146,6 +146,7 @@ Test installers only against scratch roots. Never test destructive migration aga
 
 - One finding of a review gets one test as a rule, or better one more case in a test that is there. Say in the pull request why, when it needs more.
 - Do not add a test that only checks how a sentence is worded. The exception is a sentence that holds a condition for safety: who may allow a step, what may be posted or merged, when to stop, what must stay secret, and what must not be deleted.
-- Check the variants of a rule where it is decided, in a small test of that function, and the way through a command once.
-- Prepare a scene once and use it for several cases, when the cases can be put back to the same start.
+- Check the variants of a rule where it is decided, in a small test of that function, and the way through a command once. When the command itself decides, run the variants through it.
+- Write out what a test expects. A copy of the program's own comparison, or a value taken from the function under test, finds no fault there.
+- Prepare a scene once and use it for several cases, when the cases can be put back to the same start. When one run holds several faults at once, check that each of them was found: one that is found hides another that was missed.
 - Before a test is removed or merged, name the test that still finds the same fault, and show it with that fault put into a throwaway copy.
