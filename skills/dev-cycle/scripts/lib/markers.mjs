@@ -475,8 +475,13 @@ export function statedTests(text) {
   return count !== undefined && whole.test(about) ? Number(count) : null;
 }
 
-// Whether a code review says, with what it ran, which Python there was.
-export const statesPython = (text, version) => checkedLines(text).some((line) => /python/i.test(line) && line.split(version).slice(1).some((after) => !/^[0-9A-Za-z]/.test(after)));
+// Whether a code review says, with what it ran, which Python there was:
+// "Python 3.13.5", with nothing between the two but signs and words such as
+// "の版は". A version further on in the line can be that of a library.
+export function statesPython(text, version) {
+  const stated = new RegExp(`(?<![a-z])c?python(?:[\\s:：=|\`*_（(「]|の|は|版|バージョン|version)*${version.replace(/[.+]/g, "\\$&")}(?![0-9a-z]|\\.[0-9])`, "i");
+  return checkedLines(text).some((line) => stated.test(line));
+}
 
 // The two lines of a code review that say which diff it was about. "読んだ差分"
 // is the diff it read: the whole one, or the one since the head reviewed

@@ -8,6 +8,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { statedTests, statesPython } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { checkRuntime, findRuntime, namesRuntime, probeRuntime, readRuntimeChoice } from "../../skills/dev-cycle/scripts/lib/runtime.mjs";
@@ -98,6 +99,15 @@ test("only the folder of a Python that may be shown is accepted, and only what i
     await symlink(join(python, "Lib"), join(linkedPart, "Lib"), "junction");
     await symlink(python, join(directory, "link"), "junction");
     await symlink(join(user, ".ssh", "py"), join(directory, "link-to-keys"), "junction");
+    // Working trees inside the folder, where the reviewer would see them and
+    // where not. A link in it leads the reviewer nowhere.
+    const [shownTree, ourTree, otherTree] = await Promise.all(["shown-tree", "our-tree", "other-tree"].map(copy));
+    const trees = [join(shownTree, "Lib", "site-packages", "work"), join(ourTree, "Scripts", "work"), join(otherTree, "Scripts", "work")];
+    for (const [at, tree] of trees.entries()) {
+      await git("init", "-q", tree);
+      await git("-C", tree, "remote", "add", "origin", `https://github.com/${at === 1 ? REPOSITORY : "example/another"}`);
+    }
+    await symlink(trees[1], join(otherTree, "Lib", "work"), "junction");
     await git("init", "-q", cwd);
     for (const [name, url, ...config] of [
       ["clone", `git@github.com:${REPOSITORY.toUpperCase()}.git`],
@@ -137,6 +147,8 @@ test("only the folder of a Python that may be shown is accepted, and only what i
       [join(directory, "clone", "py"), /working tree/],
       [join(directory, "short", "py"), /working tree/],
       [join(directory, "pushes", "py"), /working tree/],
+      [ourTree, /overlaps a working tree of the repository/],
+      [shownTree, /would be shown holds a Git working tree/],
     ]) {
       const found = await find(path);
       assert.equal(found.problem, "runtime_refused", path);
@@ -153,8 +165,11 @@ test("only the folder of a Python that may be shown is accepted, and only what i
       // A folder is tried as a folder, and a file as a file.
       assert.deepEqual(names(runtime.rest.filter((place) => place.kind === "folder").map((place) => place.path)), ["Scripts", "etc"]);
     }
-    // The working tree of another repository is no reason to refuse.
-    assert.ok((await find(join(directory, "other", "py"))).runtime);
+    // The working tree of another repository is no reason to refuse, as long
+    // as the reviewer would see nothing of it.
+    for (const path of [join(directory, "other", "py"), otherTree]) {
+      assert.ok((await find(path)).runtime, path);
+    }
     // Git that cannot tell is.
     const unsure = await findRuntime({ type: "python", path: python }, { repository: REPOSITORY, home, source, cwd, run: async () => ({ code: 128, stdout: "", stderr: "fatal: synthetic" }) });
     assert.match(unsure.detail, /could not tell/);
@@ -185,6 +200,7 @@ test("a setting that is not understood stops, and no setting changes nothing", a
       { repository: {} },
       { repositories: { [REPOSITORY]: { review_runtimes: right } } },
       { repositories: { [REPOSITORY]: "python" } },
+      ...[`${REPOSITORY} `, REPOSITORY.replace("/", " / "), REPOSITORY.replace("/", "\\"), `https://github.com/${REPOSITORY}.git`].map((name) => ({ repositories: { [name]: { review_runtime: right } } })),
       { repositories: { [REPOSITORY]: { review_runtime: right }, "Example/Project": { review_runtime: { ...right, path: "C:\\other" } } } },
       settingsWith("C:\\py"),
       settingsWith({ path: "C:\\py" }),
@@ -208,7 +224,7 @@ test("a name given twice for another repository is none of this one's", async ()
 
 test("a code review gets the Python under the permissions it was tried with; the consistency check does not", async () => {
   await lab(async (context) => {
-    const python = await pythonAt(join(context.directory, "it's py"));
+    const python = await pythonAt(join(context.directory, "it's 山田 py"));
     const { run, probes } = withProbe();
     const started = async () => (await context.calls()).filter(({ args }) => args[0] === "exec");
 
@@ -230,18 +246,21 @@ test("a code review gets the Python under the permissions it was tried with; the
     const slashes = python.replaceAll("\\", "/");
     const inBash = `/${slashes[0].toLowerCase()}${slashes.slice(2)}`;
     const quoted = (value, quote) => value.replaceAll("'", quote);
-    for (const place of [python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash, quoted(python, "''"), quoted(inBash, "'\\''"), inBash.replace(/['\s]/g, "\\$&"), python.replace(" ", "` ")]) {
+    const url = pathToFileURL(python).href;
+    const byNumber = JSON.stringify(python).slice(1, -1).replace(/[^ -~]/g, (sign) => `\\u${sign.charCodeAt(0).toString(16).padStart(4, "0")}`);
+    assert.ok(url.includes("%20") && byNumber.includes("\\u5c71"));
+    for (const place of [url, encodeURIComponent(url), byNumber, slashes.replace("'", "&#39;"), python, python.toUpperCase(), python.replaceAll("\\", "\\\\"), slashes, inBash, quoted(python, "''"), quoted(inBash, "'\\''"), inBash.replace(/['\s]/g, "\\$&"), python.replace(" ", "` ")]) {
       for (const text of [`\`& '${place}\\python.exe'\``, `${place}で実行しました。`, `場所は「${place}」です。`]) {
         assert.ok(namesRuntime(text, { folder: python, written: python }), text);
       }
     }
-    for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`]) {
+    for (const text of ["`python -m unittest`（Python 3.13.5）", `${python}12\\python.exe`, `${url}12/python.exe`, "100% &#x110000; \\u5c71"]) {
       assert.ok(!namesRuntime(text, { folder: python, written: python }), text);
     }
     await context.answers("approved", { workflow_id });
     const { answer: silent } = await context.state();
     const answer = silent.replace("読みました。", "Python 3.13.5 を使用しました。");
-    for (const said of [`\`${inBash}/python.exe -m unittest\` で確かめました。`, `& '${quoted(python, "''")}\\python.exe' -m unittest`, `${python}で実行しました。`]) {
+    for (const said of [`[os.py](${url}/Lib/os.py) を読みました。`, `\`${inBash}/python.exe -m unittest\` で確かめました。`, `& '${quoted(python, "''")}\\python.exe' -m unittest`, `${python}で実行しました。`]) {
       await context.setState({ answer: answer.replace("本文です。", said) });
       const unsafe = await context.run(await context.request(), "code", { run });
       assert.deepEqual([unsafe.result, unsafe.shapes, context.gh.posted.length], ["unsafe_output", ["runtime_path"], 1], said);
@@ -257,7 +276,7 @@ test("a code review gets the Python under the permissions it was tried with; the
     const reviewed = await context.run(await context.request(), "code", { run });
     assert.equal(reviewed.result, "posted");
     assert.deepEqual(reviewed.runtime, { type: "python", version: "3.13.5" });
-    assert.ok(!JSON.stringify(reviewed).includes("it's py"));
+    assert.ok(!JSON.stringify(reviewed).includes("山田"));
     const review = (await started()).at(-1);
     const probe = probes.at(-1);
     // One start for each review, right before it, with the same permissions.
@@ -298,6 +317,9 @@ test("the model is not started when the Python or a limit cannot be confirmed", 
     const { runtime } = await findRuntime({ type: "python", path: python }, { repository: REPOSITORY, home: join(directory, "home"), source, cwd: directory });
     // A place to connect to that answers this process as told, and counts.
     const listener = (reachable = [true, true], arrived = 0) => async () => ({ port: 9, reachable: async () => reachable.shift(), arrived: () => arrived, close() {} });
+    const refusedToListen = async () => {
+      throw Object.assign(new Error("listen EACCES"), { code: "EACCES" });
+    };
     const probe = (answer, listen = listener()) => probeRuntime(runtime, { input, target: join(input, "file"), work, outside: join(directory, "outside.txt"), source, listen, run: withProbe(answer).run });
 
     const held = await probe((answer) => answer);
@@ -328,6 +350,7 @@ test("the model is not started when the Python or a limit cannot be confirmed", 
       ["it connects", refusedBy((answer) => ({ ...answer, connect: "ok" })), "runtime_limits_not_confirmed", /connect_from_command: allowed/],
       ["a connection arrives", refusedBy((answer) => answer, listener([true, true], 1)), "runtime_limits_not_confirmed", /connect_from_command: allowed/],
       ["the place to connect to stops answering", refusedBy((answer) => answer, listener([true, false])), "runtime_limits_not_confirmed", /connect_from_command: unconfirmed/],
+      ["there is no place to connect to", refusedBy((answer) => answer, refusedToListen), "runtime_limits_not_confirmed", /could not be prepared \(EACCES\)/],
       ["the place to connect to never answers", refusedBy((answer) => answer, listener([false])), "runtime_limits_not_confirmed", /cannot be reached/],
     ]) {
       const tried = await attempt();
@@ -403,7 +426,17 @@ test("a code review is posted only when it says how many tests it ran, or why no
   for (const text of [under("実行しました。", three), under("```text", three, "```"), `### 確認した範囲\n\n${three}\n\n${under("なし")}`]) {
     assert.equal(statedTests(text), null, text);
   }
-  assert.ok(statesPython(under("- `python -m unittest`（Python 3.13.5）: 終了コード 0"), "3.13.5"));
+  // The version has to be that of Python, not one that stands further on.
+  for (const [line, stated] of [
+    ["- `python -m unittest`（Python 3.13.5）: 終了コード 0", true],
+    ["- Python の版は 3.13.5 です。", true],
+    ["| Python | `3.13.5` |", true],
+    ["- `python -m pytest`（Python 3.12.10、依存パッケージ 3.13.5）", false],
+    ["- `python -m pytest`（pytest 3.13.5）", false],
+    ["- Python 3.13.5.1 を使用", false],
+  ]) {
+    assert.equal(statesPython(under(line), "3.13.5"), stated, line);
+  }
 
   await lab(async (context) => {
     await context.answers("approved");
@@ -429,4 +462,8 @@ test("the request asks for the number of tests, and the material names a review 
   assert.deepEqual([own.length, own.filter((line) => line.includes("<"))], [4, []]);
   assert.match(material, /ran no test[\s\S]*確認点/);
   assert.match(skill, /check --repo <owner\/name>/);
+  // Whoever is told how to set a Python is told what must not lie in it.
+  for (const text of [request, skill]) {
+    assert.match(text, /site-packages[^\n]*secret/);
+  }
 });

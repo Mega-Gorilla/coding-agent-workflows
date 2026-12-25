@@ -93,7 +93,7 @@ function locationNote({ kind, prepared, headSha, scope = null, runtime = null })
     lines.push(
       `- Python のテストには、次の場所の Python ${runtime.version} だけを使ってください（例: & '${runtime.executable.replaceAll("'", "''")}' -m unittest）。この権限で起動することは、ヘルパーが確かめました。\`py\`、\`python\`、\`pytest\` などの名前では、別の版が起動することがあります。読めるのは、起動に要る部分と、その中に入っているライブラリだけです。`,
       `- 答えには、この Python の場所を書かないでください。版（Python ${runtime.version}）だけを書き、コマンドの中の場所は \`python\` に置き換えます。場所を含む答えは、投稿されません。`,
-      `- 「検証」に、この版を必ず書いてください（例: Python ${runtime.version} を使用）。Python のテストを動かさなかった場合も書きます。版のない答えは、投稿されません。`,
+      `- 「検証」に、この版を「Python ${runtime.version}」の形で必ず書いてください（例: Python ${runtime.version} を使用）。Python のテストを動かさなかった場合も書きます。この形の版がない答えは、投稿されません。`,
     );
   }
   const range = (parts) => (parts.length === 1 ? `${parts[0].path}（1 個）` : `${parts[0].path} から ${parts.at(-1).file} まで（${parts.length} 個）`);

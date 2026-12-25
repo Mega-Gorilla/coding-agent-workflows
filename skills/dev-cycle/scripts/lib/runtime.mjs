@@ -34,12 +34,15 @@ const isObject = (value) => value !== null && typeof value === "object" && !Arra
 // set, or { choice: null, problem, detail }.
 export async function readRuntimeChoice(repository, { home = bridgeHome() } = {}) {
   const wrong = (detail) => ({ choice: null, problem: "settings_unreadable", detail });
-  const { entries, known, repeated, problem } = await readRepositoryEntries(repository, { home });
+  const { entries, known, repeated, misspelled, problem } = await readRepositoryEntries(repository, { home });
   if (problem || !known) {
     return wrong("the local settings file cannot be read, or holds something that is not understood");
   }
   if (repeated) {
     return wrong("a name is given twice in the settings of this repository, or above them, so that one of the two values is lost");
+  }
+  if (misspelled.length > 0) {
+    return wrong(`a name in "repositories" seems to mean this repository and is not written as owner/name: ${misspelled.map((name) => JSON.stringify(name)).join(", ")}`);
   }
   for (const entry of entries) {
     const unknown = isObject(entry) ? Object.keys(entry).filter((name) => !REPOSITORY_SETTINGS.includes(name)) : null;
@@ -111,10 +114,32 @@ async function overlapsAny(folder, places) {
   return false;
 }
 
-// Whether `folder` overlaps a working tree of `repository`: those of the
-// repository the helper was started in, and any that the folder lies in. Null
-// when Git cannot tell.
-async function inWorkingTree(folder, repository, { cwd, env, run }) {
+// The folders in `folder`, itself included, that are the top of a Git working
+// tree. Links are not followed. Throws when a folder cannot be listed.
+async function treesWithin(folder) {
+  const found = [];
+  const open = [folder];
+  while (open.length > 0) {
+    const at = open.pop();
+    for (const entry of await readdir(at, { withFileTypes: true })) {
+      if (entry.name.toLowerCase() === ".git") {
+        found.push(at);
+      } else if (entry.isDirectory()) {
+        open.push(join(at, entry.name));
+      }
+    }
+  }
+  return found;
+}
+
+// Why a working tree keeps `folder` from being used, or null. One of
+// `repository` must not overlap it: those of the repository the helper was
+// started in, those the folder lies in, and those that lie in the folder. In
+// the parts that would be shown (`shown`) there must be none at all, since
+// all of it could be read, whosever it is.
+async function treeInTheWay(folder, shown, repository, { cwd, env, run }) {
+  const unsure = "Git or the file system could not tell whether the folder overlaps a working tree of the repository";
+  const overlap = "the folder overlaps a working tree of the repository";
   const git = async (directory, args) => {
     const result = await run("git", ["-C", directory, ...args], { env: { ...env, LC_ALL: "C" }, timeoutMs: CHECK_TIMEOUT_MS });
     if (result.cancelled) {
@@ -125,33 +150,42 @@ async function inWorkingTree(folder, repository, { cwd, env, run }) {
   const linesOf = ({ stdout }) => stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line !== "");
   const listed = await git(cwd, ["worktree", "list", "--porcelain"]);
   if (listed.code !== 0 && !/not a git repository/i.test(listed.stderr)) {
-    return null;
+    return unsure;
   }
   const trees = listed.code === 0 ? linesOf(listed).filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length)) : [];
   if (await overlapsAny(folder, trees)) {
-    return true;
+    return overlap;
   }
-  for (let at = folder; ; at = dirname(at)) {
+  const near = await treesWithin(folder).catch(() => null);
+  if (near === null) {
+    return unsure;
+  }
+  if (near.some((tree) => shown.some((part) => isWithin(tree, part)))) {
+    return "a part of the folder that would be shown holds a Git working tree";
+  }
+  for (let at = folder; dirname(at) !== at; ) {
+    at = dirname(at);
     if (await exists(join(at, ".git"))) {
-      // Git says where each remote leads, for the fetch and for the push:
-      // the settings can hold a short form of it (`url.<base>.insteadOf`).
-      const remotes = await git(at, ["remote"]);
-      const asked = [remotes];
-      for (const remote of remotes.code === 0 ? linesOf(remotes) : []) {
-        asked.push(await git(at, ["remote", "get-url", "--all", "--", remote]), await git(at, ["remote", "get-url", "--push", "--all", "--", remote]));
-      }
-      if (asked.some(({ code }) => code !== 0)) {
-        return null;
-      }
-      const urls = asked.slice(1).flatMap(linesOf).map((line) => line.toLowerCase().replace(/\/?(?:\.git)?\/?$/, ""));
-      if (urls.some((url) => /[/:]$/.test(url.slice(0, -repository.length)) && url.endsWith(repository.toLowerCase()))) {
-        return true;
-      }
-    }
-    if (dirname(at) === at) {
-      return false;
+      near.push(at);
     }
   }
+  for (const at of near) {
+    // Git says where each remote leads, for the fetch and for the push: the
+    // settings can hold a short form of it (`url.<base>.insteadOf`).
+    const remotes = await git(at, ["remote"]);
+    const asked = [remotes];
+    for (const remote of remotes.code === 0 ? linesOf(remotes) : []) {
+      asked.push(await git(at, ["remote", "get-url", "--all", "--", remote]), await git(at, ["remote", "get-url", "--push", "--all", "--", remote]));
+    }
+    if (asked.some(({ code }) => code !== 0)) {
+      return unsure;
+    }
+    const urls = asked.slice(1).flatMap(linesOf).map((line) => line.toLowerCase().replace(/\/?(?:\.git)?\/?$/, ""));
+    if (urls.some((url) => /[/:]$/.test(url.slice(0, -repository.length)) && url.endsWith(repository.toLowerCase()))) {
+      return overlap;
+    }
+  }
+  return null;
 }
 
 // What Python needs to start, among the names in its folder.
@@ -212,15 +246,15 @@ export async function findRuntime({ type, path }, { repository, home = bridgeHom
   }
   let tree;
   try {
-    tree = await inWorkingTree(folder, repository, { cwd, env, run });
+    tree = await treeInTheWay(folder, read, repository, { cwd, env, run });
   } catch (error) {
     if (error instanceof CodexError) {
       return { problem: error.code, detail: error.message };
     }
     throw error;
   }
-  if (tree !== false) {
-    return refused(tree ? "the folder overlaps a working tree of the repository" : "Git could not tell whether the folder overlaps a working tree of the repository");
+  if (tree !== null) {
+    return refused(tree);
   }
   // Codex lets every command read these places, so nothing there is out of
   // sight, with this setting or without.
@@ -321,8 +355,13 @@ export async function probeRuntime(runtime, { input, target, work, outside, envi
     write_work: [join(work, name)],
   };
   const unconfirmed = (detail) => ({ problem: "runtime_limits_not_confirmed", detail });
-  await writeFile(outside, "synthetic file outside the read range\n");
-  const listener = await listen();
+  let listener;
+  try {
+    await writeFile(outside, "synthetic file outside the read range\n");
+    listener = await listen();
+  } catch (error) {
+    return unconfirmed(`the check of the limits could not be prepared (${error.code ?? error.name})`);
+  }
   let sandbox;
   let answers;
   const written = new Set();
@@ -384,15 +423,32 @@ export async function probeRuntime(runtime, { input, target, work, outside, envi
 const asWritten = (path) =>
   path.replace(/[\\/]+|'|[^\p{L}\p{N}]/gu, (sign) => (/[\\/]/.test(sign) ? "[\\\\/]+" : sign === "'" ? "\\\\?'(?:\\\\?'){0,2}" : `[\\\\\`]?\\u{${sign.codePointAt(0).toString(16)}}`));
 
+// A text with the signs that it gives by number put in: as a URL has them
+// (`%20`), as a program prints them (`\u5c71`, `\xe5`), and as HTML does.
+const NAMED = { amp: "&", apos: "'", nbsp: " " };
+const withSigns = (text) =>
+  text
+    .replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(amp|apos|nbsp));/gi, (whole, decimal, hex, name) => {
+      const code = decimal === undefined ? parseInt(hex, 16) : Number(decimal);
+      return name ? NAMED[name.toLowerCase()] : code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    })
+    .replace(/\\u([\da-f]{4})/gi, (whole, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/(?:(?:%|\\x)[\da-f]{2})+/gi, (bytes) => Buffer.from(bytes.replace(/%|\\x/gi, ""), "hex").toString("utf8"));
+
 // Whether a text names the place of the runtime, in any case, also as Git Bash
-// writes a drive (`/c/…`). A longer name, such as that of another version
-// beside it, is another place; but only a letter, a digit, "_", or "-" of
-// ASCII makes a name longer, since Japanese text follows without a space.
+// writes a drive (`/c/…`), and with signs given by number, once or more than
+// once over. A longer name, such as that of another version beside it, is
+// another place; but only a letter, a digit, "_", or "-" of ASCII makes a name
+// longer, since Japanese text follows without a space.
 export function namesRuntime(text, { folder, written }) {
-  return [folder, written].some((path) => {
-    const rest = asWritten(path.slice(2).replace(/[\\/]+$/, ""));
-    return new RegExp(`(?:${path[0]}:|[\\\\/]${path[0]})${rest}(?![A-Za-z0-9_-])`, "iu").test(String(text ?? ""));
-  });
+  const places = [folder, written].map((path) => new RegExp(`(?:${path[0]}:|[\\\\/]${path[0]})${asWritten(path.slice(2).replace(/[\\/]+$/, ""))}(?![A-Za-z0-9_-])`, "iu"));
+  // Every step makes the text shorter, or is the last one.
+  for (let now = String(text ?? ""), before = null; now !== before; [before, now] = [now, withSigns(now)]) {
+    if (places.some((place) => place.test(now))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Adds to a result of `check` whether the runtime set for `repository` can be
