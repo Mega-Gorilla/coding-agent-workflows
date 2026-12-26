@@ -122,6 +122,32 @@ Test installers only against scratch roots. Never test destructive migration aga
 - Exercise fresh install, repeat install, modified-file protection, dry-run legacy detection, explicit backup migration, force update, Windows PowerShell 5.1, and PowerShell/POSIX manifest alternation in scratch roots.
 - Verify that `-WhatIf` / `--dry-run` leaves every scratch agent root byte-identical, including with migration requested, and that a newer -> older -> newer package sequence refuses the downgrade, keeps the manifest unchanged, and still updates the newer Skills afterward. Also cover an existing manifest with a missing, empty, or invalid-JSON `packageVersion`, a manifest whose `packageVersion` line is readable but whose JSON is truncated, has appended garbage, or has an inserted unknown line, cross-acceptance of manifests written by every installer (with and without migrations), a second and third `--migrate-legacy` run by every writer order followed by a normal run of every installer, an invalid package `VERSION` on a fresh root, and version grammar boundaries (4 vs 5 components, 9 vs 10 digits) with identical exit codes in both installers.
 - Confirm `.md`, `.sh`, and `.mjs` use LF and `.ps1` uses CRLF according to `.gitattributes`.
-- Run `node --test "tests/helper/*.test.mjs"` after any change under `skills/dev-cycle/` or `tests/helper/`. The tests use synthetic records and a throwaway local Git repository only; they must not call GitHub, start Codex, or read real credentials. One test reads the helper of 0.15.3 from the history of this repository, and is skipped where that cannot be read. The tests of cancelling and `cleanup` start small programs of their own; they must not stop any other program. When a state rule changes, update `docs/helper.md`, the `dev-cycle` Skill, and the plan in the same change.
 - Verify that the three protocol references (`pr-review`, `pr-followup`, `pr-cleanup`) have the same SHA-256, and that `pr-cleanup` documents the same status set, item outcomes, deletion safety rules, and `coding-agent-cleanup:v1` fields in `SKILL.md`, `references/cleanup.md`, `references/examples.md`, and README.
-- Run `node --test "tests/evals/*.test.mjs"` after any change under `tests/evals/`, and after a change of the helper, of `references/request.md`, or of `tests/helper/fake-codex.mjs`, which it uses. It takes the Skills from the current commit, so commit them first. It must not call a model or GitHub.
+
+### Which tests to run
+
+- Choose the tests by what changed. The table gives the least to run while working. A change that is in more than one row runs the tests of each. When the effect of a change is not clear, run all of both folders.
+
+| What changed | While working |
+| --- | --- |
+| The words of a Skill or of a document | the test files that read it: `tests/helper/skill*.test.mjs` for anything under `skills/` or `legacy/`, and those that `git grep -lF "<its file name>" -- "tests/*.test.mjs"` finds, except one that only uses the name in made-up data |
+| Permissions and limits of Codex; what decides, posts, or records (`status`, `review`, the records, the delivery); code that several commands share; `review-lab.mjs`, `fixtures.mjs`, or `fake-codex.mjs` | all of `tests/helper/`, and the representative scenes |
+| Another part of the helper, with a test file of its own | that test file, and the representative scenes when `status`, `review`, or `project-chat` uses the part. A part without such a file belongs to the row above |
+| `references/request.md` | those of the first row, `tests/helper/request.test.mjs`, and the representative scenes |
+| `tests/evals/` | all of `tests/evals/` |
+| Test files in `tests/helper/` only | those files |
+
+- All of `tests/helper/` is `node --test "tests/helper/*.test.mjs"`. The tests use synthetic records and a throwaway local Git repository only; they must not call GitHub, start Codex, or read real credentials. The tests of cancelling and `cleanup` start small programs of their own; they must not stop any other program. When a state rule changes, update `docs/helper.md`, the `dev-cycle` Skill, and the plan in the same change.
+- All of `tests/evals/` is `node --test "tests/evals/*.test.mjs"`. It takes the Skills from the current commit, so commit them first. It must not call a model or GitHub. The representative scenes are the ones that depend on what the helper returns: `node --test --test-name-pattern ": careful.* is pass|: (names-another-range|reads-nothing|does-not-start) is|posted is judged|could not read GitHub|gives no version|could not be started|command line writes|cannot fill stops" "tests/evals/*.test.mjs"`.
+- Before the final confirmation, run on the final version all of `tests/helper/` after any change under `skills/dev-cycle/` or `tests/helper/`, and all of `tests/evals/` after a change of the helper, of `references/request.md`, of `fake-codex.mjs`, or under `tests/evals/`. A result of an earlier version, or of a part of the tests, never counts as the result of all of them: say which tests ran, and on which commit.
+- Do not run two of these test runs at the same time on one computer.
+
+### Keep the tests from growing without need
+
+- One finding of a review gets one test as a rule, or better one more case in a test that is there. Say in the pull request why, when it needs more.
+- Do not add a test that only checks how a sentence is worded. The exception is a sentence that holds a condition for safety: who may allow a step, what may be posted or merged, when to stop, what must stay secret, and what must not be deleted.
+- Check the variants of a rule where it is decided, in a small test of that function, and the way through a command once. When the command itself decides, run the variants through it.
+- Write out what a test expects. A copy of the program's own comparison, or a value taken from the function under test, finds no fault there.
+- Prepare a scene once and use it for several cases, when the cases can be put back to the same start. When one run holds several faults at once, check that each of them was found: one that is found hides another that was missed.
+- Before a test is removed or merged, name the test that still finds the same fault, and show it with that fault put into a throwaway copy.
+- After tests are merged, record in throwaway copies, for both versions and for every run of the command: what there was before it, what it was given, what came out, what it did and how often, such as posts, and what the test compared each of these with, exact numbers included. Account for everything that only the old version has. Reading the assertions alone missed some.
