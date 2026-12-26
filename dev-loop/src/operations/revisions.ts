@@ -111,7 +111,8 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
     const known = issues.get(Number(key))!.condition_version
     if (known === next) continue
     // A peer can already have applied a prefix of the verified observation chain.
-    if (known !== basis.snapshot.requirements[key] &&
+    const linked = links[key] === 'requirement' && change.issue_before?.[key] === known
+    if (!linked && known !== basis.snapshot.requirements[key] &&
         !observations.some(({ snapshot }) => snapshot.requirements[key] === known)) conflict()
     versions.set(Number(key), next)
   }

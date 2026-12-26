@@ -182,22 +182,30 @@ test('PR-scoped records', async t => {
       assert.deepEqual(await roles(), [[16, 'requirement'], [18, 'reference']])
       // Restoring a link cannot silently re-bind an orphaned test.
       const orphan = await peer.status()
-      fixture.state.snapshot.requirements = { 116: 'v2' }
-      const restore = fixture.amend(17, orphan, [], undefined, { 116: 'requirement' })
-      assert.equal((await peer.post('targets/sync', { ...restore, target_epoch: 2 })).target_epoch, 3)
+      fixture.state.snapshot.requirements = { 116: 'v3' }
+      const restore = (from?: string) => {
+        const link = fixture.amend(17, orphan, [], undefined, { 116: 'requirement' })
+        if (from) fixture.changes.get(link.change_ref)!.issue_before = { 116: from }
+        return { ...link, target_epoch: 2 }
+      }
+      // Only the adapter can prove the v2 -> v3 change while the link was absent.
+      await peer.post('targets/sync', restore(), 409)
+      await peer.post('targets/sync', restore('v1'), 409)
+      assert.deepEqual(await roles(), [[16, 'requirement'], [18, 'reference']])
+      assert.equal((await peer.post('targets/sync', restore('v2'))).target_epoch, 3)
       const restored = await peer.status()
       assert.ok(restored.blockers.some(b => b.code === 'issue_changed'))
       await peer.post('measurements/start', { ...item, request_id: req.request_id, target_epoch: 3 }, 409)
       const change = { ...item, request_id: req.request_id!, expected_seq: restored.requests[0].expected_seq,
         proposal_ref: randomUUID(), definition: one.definition, version: one.version, conditions: one.conditions,
-        issue: 116, condition_version: 'v2' }
+        issue: 116, condition_version: 'v3' }
       const decision_ref = fixture.register({ ...change, action: 'revise', repo_id: repo, pr: 17, target_epoch: 3 })
       const rebind = fixture.amend(17, restored, [{ ...change, decision_ref }])
       await peer.post('targets/sync', { ...rebind, target_epoch: 3 })
       await peer.post('measurements/start', { ...item, request_id: req.request_id, target_epoch: 3, item_epoch: 2 })
       fixture.state.snapshot.requirements = {}
       const prior = await ref.status()
-      fixture.state.snapshot.requirements = { 116: 'v2' }
+      fixture.state.snapshot.requirements = { 116: 'v3' }
       const promote = fixture.amend(18, prior, [], undefined, { 116: 'requirement' })
       assert.equal((await ref.post('targets/sync', promote)).target_epoch, 2)
       await ref.post('requests', { ...dependent, target_epoch: 2 })
