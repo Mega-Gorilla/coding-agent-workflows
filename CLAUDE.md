@@ -150,3 +150,4 @@ Test installers only against scratch roots. Never test destructive migration aga
 - Write out what a test expects. A copy of the program's own comparison, or a value taken from the function under test, finds no fault there.
 - Prepare a scene once and use it for several cases, when the cases can be put back to the same start. When one run holds several faults at once, check that each of them was found: one that is found hides another that was missed.
 - Before a test is removed or merged, name the test that still finds the same fault, and show it with that fault put into a throwaway copy.
+- After tests are merged, record in throwaway copies, for both versions and for every run of the command: what there was before it, what it was given, what came out, what it did and how often, such as posts, and which of that the test checked. Account for everything that only the old version has. Reading the assertions alone missed some.

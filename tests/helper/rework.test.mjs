@@ -225,8 +225,8 @@ const record = (head, findings) => marker("review", { workflow_id: WORKFLOW, ori
 // What every answer has besides its findings.
 const SECTIONS = "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n- PR 全体の差分: {pr_range}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n差分を読んだ。\n\n";
 const asksForChanges = (findings) => (head) => `## レビュー結果\n\n### [F1] 中: 直す\n\n内容です。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, findings)}\n`;
-const agrees = (head) =>
-  `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, "F1=open")}\n`;
+const agrees = (head, findings = "F1=open") =>
+  `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, findings)}\n`;
 
 // The implementer's answer that proposes a rework, naming the Issue and the
 // version that one `status` of it gives as the proposal is written: the
@@ -477,9 +477,9 @@ async function asksForReviewOf(context, b) {
   const now = await context.status();
   assert.deepEqual([now.next, now.target.head_sha, now.review.for_current_head], ["review", b, false]);
 }
-async function reviewsBNext(context, setting, b) {
+async function reviewsBNext(context, setting, b, findings = "F1=open") {
   await asksForReviewOf(context, b);
-  const next = await reviewNow(context, setting, asksForChanges("F1=open"));
+  const next = await reviewNow(context, setting, asksForChanges(findings));
   assert.deepEqual([next.result, next.target.head_sha], ["posted", b]);
   assert.ok(context.gh.posted.at(-1).body.includes(`head_sha: ${b}`));
 }
@@ -586,16 +586,27 @@ test("83: with the head still A, or with the agreement given again on B, the rew
     // nothing: nothing is written.
     back();
     const b = await pushB(setting);
-    await reviewsBNext(context, setting, b);
+    await reviewsBNext(context, setting, b, "F1=open,F2=open");
     const now = await context.status();
     assert.deepEqual([now.next, now.review.for_current_head], ["followup", true]);
-    setting.git(setting.checkouts.one, "pull", "-q", "--ff-only", "origin", "feature");
+    const one = setting.checkouts.one;
+    setting.git(one, "pull", "-q", "--ff-only", "origin", "feature");
     await carry();
     assert.deepEqual(operations(setting), NONE);
+    // Its finding is fixed on top of what the branch holds, and pushed.
+    const reviewed = keep(context, setting);
+    const c = await setting.commit(one, "fix.js", "export const fixed = true;\n");
+    assert.equal(setting.push(one), true);
+    assert.deepEqual([context.world.head, setting.git(setting.remote, "rev-parse", `${c}~1`)], [c, b]);
+    assert.ok(setting.holds(c, "other.js"));
+    context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "applied", reviewed_head_sha: b, result_head_sha: c, finding_statuses: "F1=not_applied,F2=applied" })}\n`);
+    assert.equal((await context.status()).next, "review");
+    assert.deepEqual(operations(setting), NONE);
+    reviewed();
     // The proposal is made again for B, about the Issue as it is now, and
     // the rework goes on top of B.
     const again = await propose(context, setting, b);
-    const yes = await reviewNow(context, setting, agrees);
+    const yes = await reviewNow(context, setting, (head) => agrees(head, "F1=open,F2=open"));
     assert.deepEqual([yes.result, yes.target.head_sha], ["posted", b]);
     await carry({ named: again });
     assert.deepEqual(operations(setting), ONCE);
@@ -752,7 +763,10 @@ test("83: the rework starts only while the Issue is as the proposal named it, an
 const plans = async (setting) => {
   setting.issue.comment(plan("同僚の方針"), by("colleague"));
   setting.issue.comment(plan("権限のない人の方針"), by("newcomer"));
-  return { planned: setting.issue.comment(plan("元の方針")).id };
+  const planned = setting.issue.comment(plan("元の方針")).id;
+  // Answered for the version that the proposal names.
+  asksUser(setting, await setting.issueVersion(), "answered", { request_id: "44444444-4444-4444-8444-444444444444" });
+  return { planned };
 };
 
 test("83: the version after the edit of this run is held to only when nothing but that edit changed it", async () => {
@@ -814,10 +828,16 @@ test("83: the version after the edit of this run is held to only when nothing bu
       assert.equal(context.world.head, a, what);
     }
 
-    // The same scene without any of it goes through.
+    // The same scene without any of it goes through. The edit of the body
+    // alone makes `for_current_version` of the decision false; it is the
+    // same decision.
     back();
+    const decision = async () => (await setting.issueStatus()).user_requests.map((request) => [request.state, request.result_event, request.for_current_version]);
+    const [[state, event, current], ...more] = await decision();
+    assert.deepEqual([state, current, more], ["answered", true, []]);
     await carry();
     assert.deepEqual(operations(setting), ONCE);
+    assert.deepEqual(await decision(), [["answered", event, false]]);
   }, plans);
 });
 

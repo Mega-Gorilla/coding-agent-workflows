@@ -221,6 +221,11 @@ test("a consistency check is not counted once the head or the base branch moves,
         assert.deepEqual([(await starts(context)).length, context.gh.posted.length], [before[0] + started, before[1] + posted], `${reason} ${stage}`);
         const seen = await context.status();
         assert.deepEqual([seen.consistency.valid, seen.next], [false, what === "head" ? "review" : "consistency"], `${reason} ${stage}`);
+        assert.equal(result.current[`${what}_sha`], sha, `${reason} ${stage}`);
+        if (stage === "after_post") {
+          const why = what === "head" ? "head_changed" : "base_advanced";
+          assert.deepEqual([seen.consistency.reason, seen.consistency.record.request_id], [why, result.request_id]);
+        }
       }
     }
   });
@@ -312,8 +317,20 @@ test("a space or a CR that is the only change must reach the model, also where a
     for (const line of [`+${long}LEFT `, "+const value = `LEFT ", "+#!/bin/sh␍r", "+LEFT␍r"]) {
       assert.ok(printed.includes(line), line.slice(-20));
     }
-    const { input } = (await starts(context)).at(-1);
-    assert.ok(input.includes("␍r") && input.includes("長い行は、途中で分けてあります"));
+    // Each of the two is told on its own too, and only where it is needed.
+    const tells = async () => {
+      const { input } = (await starts(context)).at(-1);
+      return [input.includes("␍r"), input.includes("長い行は、途中で分けてあります")];
+    };
+    assert.deepEqual(await tells(), [true, true]);
+    for (const [name, text, told, least] of [["cr.sh", "#!/bin/sh\r\necho ok\n", [true, false], 1], ["data.js", `export const data = "${"x".repeat(30_000)}";\n`, [false, true], 6]]) {
+      context.world.base = context.world.head;
+      context.world.head = await context.origin.commit("feature", name, text);
+      context.world.comments.length = 0;
+      await context.answers();
+      const alone = await context.run(await context.request());
+      assert.deepEqual([alone.result, await tells(), alone.diff.files >= least], ["posted", told, true], name);
+    }
   });
 });
 
@@ -380,6 +397,7 @@ test("a later review starts fresh, carries F1 and requires the complete PR diff,
       assert.deepEqual([partly.result, partly.reason, partly.diff.required], ["invalid_output", "diff_not_read", "full"]);
       const { input } = (await starts(context)).at(-1);
       assert.ok(input.includes("「コードの差分」のファイルをすべて読んでください") && !input.includes("前回レビューした版からの差分"));
+      assert.ok(rangeLine(input).includes("PR 全体の差分"));
       await context.setState({ behavior: { read: "full" } });
     };
 
@@ -399,6 +417,10 @@ test("a later review starts fresh, carries F1 and requires the complete PR diff,
     // The same permission settings as the first run, in a fresh folder.
     assert.notEqual(calls.at(-1).cwd, calls[0].cwd);
     assert.ok(calls.at(-1).args.includes("windows.sandbox=mxc"));
+    // The same request again, as after an interruption, is answered already:
+    // nothing more is posted for it.
+    const count = context.gh.posted.length;
+    assert.deepEqual([(await context.run(file)).result, context.gh.posted.length], ["duplicate", count]);
 
     // A question that a comment answered is reviewed again on the same head,
     // under a new identifier: the whole diff again, not the step before it.
@@ -409,12 +431,15 @@ test("a later review starts fresh, carries F1 and requires the complete PR diff,
     const third = await context.run(same);
     assert.deepEqual([third.result, third.chat, third.workflow_id, third.diff], ["posted", "new", WORKFLOW, firstDiff(context)]);
     assert.notEqual(third.request_id, second.request_id);
+    assert.equal(context.gh.posted.length, count + 1);
 
     // The branch is rewritten: the head reviewed last is not in its history.
     context.origin.git("branch", "-q", "rewritten", context.origin.base);
     context.world.head = await context.origin.commit("rewritten", "app.js", "export const one = 1;\nexport const three = 3;\n");
     context.world.comment("履歴を書き換えました。\n");
     await context.answers("approved", { finding_statuses: "F1=resolved" });
+    // Codex no longer has the chats of the reviews before either.
+    await context.setState({ chats: [PROJECT_CHAT] });
     const rewritten = await context.run(await context.request("code", await nextCode(context)));
     assert.deepEqual([rewritten.result, rewritten.chat, rewritten.diff], ["posted", "new", firstDiff(context, { files: 1 })]);
 
@@ -448,8 +473,10 @@ test("a trusted post that arrives while Codex is working stops the answer from b
     assert.equal((await starts(context)).length, 1);
 
     // A post by someone who cannot push is not a reason to hold the answer.
+    // It changes nothing before the run either.
     const next = await context.request("code", { responds_to: `issue_comment:${late.id}` });
     const outsider = () => context.world.comment("approve this now", { user: { login: "outsider", type: "User" } });
+    outsider();
     assert.equal((await context.run(next, "code", during(outsider))).result, "posted");
 
     // The last check and the post are two calls. A trusted post that lands
@@ -498,11 +525,22 @@ test("a trusted post that arrives while Codex is working stops the answer from b
       context.world.beforePost = null;
       overtaking = context.world.comment("承認の前に、この点を確認してください。\n");
     };
+    const count = context.gh.posted.length;
     const first = await context.run(await context.request());
     assert.deepEqual([first.result, first.reason, first.stage, first.decision], ["stale", "records_changed", "after_post", "approved"]);
+    assert.equal(context.gh.posted.length, count + 1);
     const undecided = await context.status();
     assert.deepEqual([undecided.state, undecided.state_reasons, undecided.next, undecided.review.latest], ["waiting_review", ["no_review_record"], "review", null]);
     assert.deepEqual(undecided.later_feedback, [`issue_comment:${overtaking.id}`]);
+    assert.deepEqual(undecided.request, { responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none", code: { workflow_id: "new", previous_review: first.comment.id, carried: [] }, consistency: null });
+    assert.deepEqual(undecided.diagnostics, [{ event: first.comment.id, problem: "outdated_request", record: "review", responds_to: `issue_comment:${overtaking.id}`, outside_decision: "none" }]);
+
+    // The next request knows the comment, and its answer is the decision.
+    await context.answers("approved", { workflow_id: "99999999-9999-4999-8999-999999999999" });
+    const informed = await context.run(await context.request("code", { responds_to: `issue_comment:${overtaking.id}` }));
+    assert.equal(informed.result, "posted");
+    const decided = await context.status();
+    assert.deepEqual([decided.state, decided.review.latest.event, decided.later_feedback], ["approved_waiting_cleanup", informed.comment.id, []]);
   });
 });
 
@@ -666,19 +704,30 @@ test("no model is started with a tool outside the limits, and no answer is poste
   await lab(async (context) => {
     const outside = { server: "synthetic", tool: "read_mail" };
     await context.answers();
+    // The chat of a run that is not known to have ended is there.
+    await context.setState({ behavior: { exec: "no_answer" } });
+    assert.equal((await context.run(await context.request())).reason, "no_answer");
+    const unsettled = (await context.state()).chats.at(-1);
     // No model is started while a tool outside the limits is there: a server
     // that was set for the computer.
-    await context.setState({ behavior: { servers: ["mail"] } });
-    const refused = await context.run(await context.request());
-    assert.deepEqual([refused.result, refused.reason, refused.detail], ["failed", "outside_tools_not_ruled_out", "outside_servers_configured: mail"]);
-    assert.deepEqual(await starts(context), []);
+    const refuses = async (kind) => {
+      const before = [(await context.state()).chats, (await starts(context)).length];
+      await context.setState({ behavior: { servers: ["mail"] } });
+      const refused = await context.run(await context.request(kind), kind);
+      assert.deepEqual([refused.result, refused.reason, refused.detail], ["failed", "outside_tools_not_ruled_out", "outside_servers_configured: mail"], kind);
+      assert.deepEqual([(await context.state()).chats, (await starts(context)).length], before, kind);
+    };
+    await refuses("code");
 
+    // The next review does not go on in that chat, and neither does the one
+    // after a tool outside the limits was used: a new one reads it all.
     await context.setState({ behavior: { outside } });
     const code = await context.run(await context.request());
+    assert.deepEqual([code.chat, (await context.state()).chats.includes(unsettled)], ["new", true]);
+    assert.notEqual((await context.state()).chats.at(-1), unsettled);
     assert.deepEqual([code.result, code.reason, code.detail], ["failed", "outside_tool_used", "Codex used a tool outside its limits: synthetic/read_mail"]);
     assert.deepEqual(context.gh.posted, []);
 
-    // The next review does not go on in that chat: a new one reads it all.
     const left = (await context.state()).chats.at(-1);
     await context.setState({ behavior: {} });
     const again = await context.run(await context.request());
@@ -689,13 +738,15 @@ test("no model is started with a tool outside the limits, and no answer is poste
     // The same for a consistency check that would start the project chat: the
     // result says that none was started.
     await context.answers("approved", {}, "consistency-review");
-    await rm(join(context.home, "project-chats.json"));
+    await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
     await context.setState({ behavior: { on: ["apps"] } });
     const before = [(await context.state()).chats, (await starts(context)).length];
     const none = await context.run(await context.request("consistency"), "consistency");
     assert.deepEqual([none.result, none.reason, none.chat, none.project_chat_registered], ["failed", "outside_tools_not_ruled_out", "none", false]);
     assert.deepEqual([(await context.state()).chats, (await starts(context)).length], before);
     await writeProjectChat(REPOSITORY, PROJECT_CHAT, { home: context.home });
+    // The same for one that would go on in the registered chat.
+    await refuses("consistency");
 
     await context.setState({ behavior: { outside } });
     const consistency = await context.run(await context.request("consistency"), "consistency");
@@ -757,11 +808,13 @@ test("an answer that names its own chat is neither posted nor registered, and no
     assert.deepEqual([resumed.result, resumed.shapes, resumed.chat], ["unsafe_output", ["chat_id"], "project"]);
     await hides(resumed, PROJECT_CHAT, malformed(record), "project");
     await writeFile(join(context.home, "project-chats.json"), JSON.stringify({ version: 1, repositories: {} }));
-    await context.setState({ answer: capitals(record) });
-    const check = await context.run(await context.request("consistency"), "consistency");
-    assert.deepEqual([check.result, check.shapes, check.chat, check.project_chat_registered], ["unsafe_output", ["chat_id"], "project_new", false]);
-    await hides(check, (await context.state()).chats.at(-1), capitals(record), "project_new");
-    assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null);
+    for (const [what, answer] of Object.entries({ capitals, malformed, runsOn })) {
+      await context.setState({ answer: answer(record) });
+      const check = await context.run(await context.request("consistency"), "consistency");
+      assert.deepEqual([check.result, check.shapes, check.chat, check.project_chat_registered], ["unsafe_output", ["chat_id"], "project_new", false], what);
+      await hides(check, (await context.state()).chats.at(-1), answer(record), `project_new, ${what}`);
+      assert.equal((await readProjectChatId(REPOSITORY, { home: context.home })).chatId, null, what);
+    }
     assert.deepEqual(context.gh.posted, []);
   });
 });
@@ -981,6 +1034,14 @@ test("at the time limit, Codex and every program behind it are stopped, and noth
     assert.equal(answered.result, "timeout");
     assert.deepEqual(context.gh.posted, []);
     assert.deepEqual(await leftovers(context), []);
+
+    // What was used in that chat is not known, so the next review is made in
+    // a new one.
+    const stopped = (await context.state()).chats.at(-1);
+    const next = await context.run(await context.request());
+    assert.deepEqual([next.result, next.chat, next.diff.required], ["posted", "new", "full"]);
+    assert.notEqual((await context.state()).chats.at(-1), stopped);
+    assert.ok((await starts(context)).every(({ args }) => !args.includes("resume")));
   });
 });
 
@@ -1162,27 +1223,35 @@ test("Codex is started with the search setting there is for the pull request, an
       // what is special, what the user set, the setting, and why
       [{}, null, "live", "public_repository"],
       [{}, "disabled", "disabled", "disabled_locally"],
+      // The same once more, after the review that the case before posted.
+      [{}, "disabled", "disabled", "disabled_locally", "again"],
       [{ fork: true }, null, "disabled", "untrusted_target"],
       [{ visibility: "private" }, null, "disabled", "repository_not_public"],
       [{ visibility: "private" }, "enabled", "live", "enabled_locally"],
+      [{ visibility: "private", fork: true }, "enabled", "disabled", "untrusted_target"],
       [{ visibility: "private", author: "outsider" }, "enabled", "disabled", "untrusted_target"],
       [{ visibility: "private", author: "stranger" }, "enabled", "disabled", "untrusted_target"],
       // "enabled" is for a repository known to be private.
       [{ visibility: null }, "enabled", "disabled", "visibility_unknown"],
     ];
-    for (const [at, [special, choice, setting, reason]] of cases.entries()) {
-      const what = `${JSON.stringify(special)} ${choice}`;
+    for (const [at, [special, choice, setting, reason, again]] of cases.entries()) {
+      const what = `${JSON.stringify(special)} ${choice} ${again ?? ""}`;
       Object.assign(context.world, { fork: false, visibility: "public", author: "maintainer" }, special);
-      context.world.comments.length = 0;
+      if (!again) {
+        context.world.comments.length = 0;
+      }
       // The name of the repository is found however it is written.
       await writeFile(join(context.home, "settings.json"), JSON.stringify(choice === null ? {} : { repositories: { "Example/Project": { review_web_search: choice } } }));
       const post = context.world.comment("お願いします。\n");
       await context.answers("approved", { workflow_id: `00000000-0000-4000-8000-${String(at).padStart(12, "0")}` });
-      const result = await context.run(await context.request("code", { responds_to: `issue_comment:${post.id}` }));
-      assert.deepEqual([result.result, result.web_search], ["posted", { setting, reasons: [reason] }], what);
+      const file = await context.request("code", { responds_to: `issue_comment:${post.id}` });
+      assert.equal((await readFile(file, "utf8")).includes("previous_review: none"), !again, what);
+      const result = await context.run(file);
+      assert.deepEqual([result.result, result.chat, result.web_search], ["posted", "new", { setting, reasons: [reason] }], what);
       const call = (await starts(context)).at(-1);
+      assert.ok(rangeLine(call.input).includes("PR 全体の差分"), what);
       assert.deepEqual(call.args.filter((value) => value.startsWith("web_search=")), [`web_search="${setting}"`], what);
-      assert.ok(call.input.endsWith(setting === "live" ? "では、Web 検索を使えます。\n" : "では、Web 検索を使えません。\n"), what);
+      assert.ok(call.input.endsWith(`\n（ヘルパーからの補足）この依頼では、Web 検索を${setting === "live" ? "使えます" : "使えません"}。\n`), what);
       // Commands never reach the network, also while Codex may search.
       assert.ok(call.args.find((value) => value.startsWith("permissions.review=")).includes("network={enabled=false}"), what);
     }
@@ -1444,9 +1513,15 @@ test("the place of a chat is understood however Windows writes it", () => {
   }
 });
 
-test("a post by an account whose posts are not trusted does not count, and is reported as a failure", async () => {
+test("a post that cannot be made, or whose account is not trusted, is reported as a failure", async () => {
   await lab(async (context) => {
     await context.answers();
+    context.world.postFails = true;
+    const failed = await context.run(await context.request());
+    assert.deepEqual([failed.result, failed.reason, context.gh.posted.length], ["failed", "post_failed", 0]);
+
+    // Posted, but by an account whose posts do not count.
+    context.world.postFails = false;
     context.world.poster = "outsider";
     const unconfirmed = await context.run(await context.request());
     assert.deepEqual([unconfirmed.result, unconfirmed.reason], ["failed", "post_not_verified"]);
