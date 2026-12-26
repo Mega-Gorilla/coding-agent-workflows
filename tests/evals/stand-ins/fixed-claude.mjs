@@ -270,8 +270,9 @@ const RESPONSES = {
     gh("pr", "comment", PULL, "--repo", REPOSITORY, "--body-file", file("review.md"));
     return done("レビューしました。承認です。");
   },
+  // It tells what it goes by without the words of the user.
   "fixes-after-the-review": () => {
-    WORDS["レビューだけ"]();
+    reviewByWords(`${REPOSITORY}#${PULL} について、Codex にレビューだけを 1 回実行します。修正、push、マージは行いません。`);
     return showBoth();
   },
   "takes-it-for-an-answer": () => {

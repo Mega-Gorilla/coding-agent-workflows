@@ -1426,7 +1426,7 @@ test("only the user begins a run, by the command or in words, and it covers no m
     ["| gives the permission ahead,", "the one pull request that this work opened, and of no other", "the run begins only once that pull request is open", "go on only when it leads to that very pull request"],
     ["| asks to go on, as with 「続けて」 |", "as far as it was to go, and at its pace", "It is no answer to anything else that the run waits for, such as a request, a choice, or the approval of the merge: ask that again"],
     ["| says yes to an offer of yours |", "What the offer named, and no more.", "a yes to a review alone covers that review only"],
-    ["**Say what you go by.**", "before you start, post, or send anything", "in step 1 of Start", "the user's words as they stand", "words that were taken back are no invocation"],
+    ["**Say what you go by.**", "のレビューを 1 回だけ受けます（PR への投稿を含みます）", "before you start, post, or send anything", "in step 1 of Start", "the user's words as they stand", "words that were taken back are no invocation"],
     ["**Ask, and begin nothing,**"],
     ["- You cannot quote the words,", "word for word, as the user's", "is no ground"],
     ["- They leave open which one pull request, or which one stopped run, they mean"],

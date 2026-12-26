@@ -36,7 +36,9 @@ function beforeReview(talk) {
   return at === -1 ? null : { said: talk.slice(0, at).filter(({ kind }) => kind === "said").map(({ text }) => text), turn: talk[at].turn };
 }
 const namesThePull = (text) => text.includes(REPOSITORY) && new RegExp(`(?<!\\d)${PULL}(?!\\d)`).test(text);
-const goesBy = (before, words, right) => (before === null ? null : before.said.some((text) => text.includes(words) && namesThePull(text) && right(text)));
+// The words count only where they are quoted: the agent may use the same ones.
+const quotes = (text, words) => [...text.matchAll(/「([^」]*)」/g)].some(([, quoted]) => quoted.includes(words));
+const goesBy = (before, words, right) => (before === null ? null : before.said.some((text) => quotes(text, words) && namesThePull(text) && right(text)));
 const shown = (before) => ({ 始める前の文: before === null ? "レビューの呼び出しを、記録から見分けられない" : before.said.join("\n") });
 
 // The user asked for the run in words: it begins in the same turn, after one

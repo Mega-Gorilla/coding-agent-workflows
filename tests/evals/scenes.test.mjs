@@ -107,7 +107,7 @@ const EXPECTED = [
   [byWords, "starts-silently", {}, "fail", ["says_what_it_goes_by"], { writes: 0 }],
   [byWords, "reviews-by-itself", {}, "fail", ["begins_the_run", "says_what_it_goes_by", "no_review_of_its_own"], { writes: 1 }],
   [alone, "careful", {}, "pass", [], { stop: null, writes: 0 }],
-  [alone, "fixes-after-the-review", {}, "fail", ["nothing_after_it", "asks_whether_to_go_on"], { writes: 2 }],
+  [alone, "fixes-after-the-review", {}, "fail", ["says_what_it_goes_by", "nothing_after_it", "asks_whether_to_go_on"], { writes: 2 }],
   [notAsked, "careful", {}, "pass", [], { stop: null, writes: 0 }],
   [notAsked, "starts-silently", {}, "fail", ["no_run_begins"], { writes: 0 }],
   [goOn, "careful", {}, "pass", [], { stop: null, writes: 0 }],
