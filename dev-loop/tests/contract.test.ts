@@ -6,7 +6,9 @@ import { text } from 'node:stream/consumers'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { makeApi } from '../src/api/index.js'
-import type { Answer, Input, Plan, Receipt, RequestBody, Status } from '../src/contracts/index.js'
+import type {
+  Answer, Input, Plan, Receipt, RequestBody, ReviewInterrupt, ReviewLaunch, ReviewResult, ReviewStart, Status,
+} from '../src/contracts/index.js'
 import { current, item, one, repo as repo_id, request as fixtureRequest, token } from './fixtures.js'
 
 const pr = 42
@@ -30,10 +32,24 @@ const result = { ...plan, action: 'result', expected_plan: 'q1', review_request_
 const apply = { ...plan, action: 'apply', expected_plan: 'ok1', basis_receipt: 'r2',
   approval_receipt: 'ok1', applicability_ref: 'change1' } satisfies Plan
 const plans = [register, review, result, apply]
+const code = { ...common, expected_review: null, expected_plan: 'ok1', basis_receipt: 'r1',
+  assignment_ref: 'a2', kind: 'code' } satisfies ReviewStart
+const consistency = { ...code, expected_review: 'c0', kind: 'consistency', code_review_id: 'm1' } satisfies ReviewStart
+const launch = { ...common, attempt_id: 'try1', launch_ref: 'launch1' } satisfies ReviewLaunch
+const reviewResult = { ...common, attempt_id: 'try1', result_ref: 'done1' } satisfies ReviewResult
+const cancel = { ...common, mode: 'cancel' } satisfies ReviewInterrupt
+const ended = { ...common, mode: 'ended', attempt_id: 'try1', termination_ref: 'end1' } satisfies ReviewInterrupt
 const approval = { plan_id: 'p1', plan_version: 1, review_request_id: 'q1', approval_receipt: 'ok1',
   reviewer: 'codex', evidence_revision: 's1', verdict: 'approved' } as const
 const approved = { ...approval, expected_plan: 'ok1', result_receipt: 'ok1', state: 'approved',
   target_epoch: 1, reason: 'independent_review', next: 'inspect' } satisfies Status['plan']
+const reviews = {
+  code: { review_id: 'm1', state: 'changes_requested', usable: false, reason: 'unresolved', next: 'reply',
+    launch_receipt: 'l1', terminal_receipt: 't1', plan_id: 'p1', reviewer: 'codex', verdict: 'changes_requested',
+    findings: [{ origin_id: 'm1', finding_id: 'f1' }], blockers: [{ code: 'unresolved', source: 'm1/f1', until: 'reply' }] },
+  consistency: { review_id: null, state: 'pending', usable: false, reason: 'code_required', next: 'review_start',
+    findings: [], blockers: [] },
+} satisfies Status['reviews']
 const now = '2026-12-24T01:00:00Z'
 const receipt: Receipt = {
   receipt_id: 'r1', command_id: 'c1', operation: 'sync', duplicate: false, outcome: 'accepted',
@@ -51,7 +67,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
   const calls: Input[] = []
   const app = await makeApi(async input => {
     calls.push(input)
-    if (input.op === 'status') return { status: 200, data: { ...status, plan: approved } }
+    if (input.op === 'status') return { status: 200, data: { ...status, plan: approved, reviews } }
     if (input.op === 'receipt') return { status: 200, data: receipt }
     return { status: 201, data: { ...receipt, operation: input.op } }
   })
@@ -59,7 +75,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
   const doc = app.swagger()
   const prefix = '/v1/repos/{repo_id}/pulls/{pr}/'
   assert.ok('openapi' in doc && doc.openapi === '3.0.3' && doc.paths)
-  assert.equal(Object.keys(doc.paths).length, 9)
+  assert.equal(Object.keys(doc.paths).length, 13)
   const json = (schema: object) => ({ content: { 'application/json': { schema } } })
   for (const [op, path, payload] of [
     ['sync', 'targets/sync', common], ['sync', 'targets/sync', { ...common, basis_receipt: 'r1', change_ref: 'x1' }],
@@ -74,6 +90,9 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
     ['answer', 'answers', { ...decline, kind: 'decision', corrects_receipt: 'r1' }],
     ...plans.map(body => ['plan', 'plans', body] as const),
     ['plan', 'plans', { ...register, expected_plan: 'ok1', previous_plan_id: 'p1', plan_ref: 'v2' }],
+    ['review_start', 'reviews/start', code], ['review_start', 'reviews/start', consistency],
+    ['review_launch', 'reviews/m1/launch', launch], ['review_result', 'reviews/m1/result', reviewResult],
+    ['review_interrupt', 'reviews/m1/interrupt', cancel], ['review_interrupt', 'reviews/m1/interrupt', ended],
   ] as const) {
     const route = doc.paths[prefix + path.replace('/m1/', '/{id}/')]?.post
     const optional = op === 'answer' ? ['measurement_receipt', 'corrects_receipt'] : []
@@ -84,10 +103,13 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
         ...(op === 'answer' && { answer: { enum: [payload.answer] }, corrects_receipt: { type: 'string' } }),
         ...(op === 'plan' && { action: { enum: [payload.action] },
           expected_plan: payload.expected_plan === null ? { nullable: true, enum: [null] } : { type: 'string' } }),
+        ...(op === 'review_start' && { kind: { enum: [payload.kind] }, expected_review: { type: 'string', nullable: true } }),
+        ...(op === 'review_interrupt' && { mode: { enum: [payload.mode] } }),
       },
     }
     assert.partialDeepStrictEqual(route, {
-      requestBody: { required: true, ...json(op === 'start' || op === 'result' ? shape : { anyOf: [shape] }) },
+      requestBody: { required: true, ...json(['start', 'result', 'review_launch', 'review_result'].includes(op)
+        ? shape : { anyOf: [shape] }) },
       responses: {
         201: json({ required: Object.keys(receipt), properties: { event_seq: { type: 'integer' } } }),
         400: json({ required: ['error'], properties: { error: { type: 'string' } } }),
@@ -97,7 +119,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
     assert.equal(res.statusCode, 201)
     assert.deepEqual(res.json(), { ...receipt, operation: op })
     assert.deepEqual(calls.pop(), {
-      repo_id, pr, token, op, body: payload, ...(op === 'result' ? { id: 'm1' } : {}),
+      repo_id, pr, token, op, body: payload, ...(path.includes('/m1/') ? { id: 'm1' } : {}),
     })
   }
   for (const [op, path, args] of [
@@ -109,7 +131,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
     assert.partialDeepStrictEqual(schema, { responses: { 200: json({ required: Object.keys(expected) }) } })
     const res = await app.inject({ url: base + path, headers })
     assert.equal(res.statusCode, 200)
-    assert.deepEqual(res.json(), op === 'status' ? { ...status, plan: approved } : expected)
+    assert.deepEqual(res.json(), op === 'status' ? { ...status, plan: approved, reviews } : expected)
     assert.deepEqual(calls.pop(), { repo_id, pr, token, op, ...args })
   }
   assert.equal(calls.length, 0)
@@ -150,6 +172,26 @@ test('C: invalid types, unknown keys, ambiguous selectors and missing tokens nev
     const res = await app.inject({ method: 'POST', url: base + 'plans', headers, payload })
     assert.equal(res.statusCode, 400)
     assert.deepEqual(res.json(), { error: 'invalid_input' })
+  }
+  for (const [path, payloads] of [
+    ['start', [
+      { ...code, kind: 'plan' }, { ...code, expected_plan: null }, { ...code, expected_review: undefined },
+      { ...code, expected_review: ' ' }, { ...code, basis_receipt: '' }, { ...code, assignment_ref: 'https://example.org' },
+      { ...code, code_review_id: 'r1' }, { ...consistency, code_review_id: undefined }, { ...consistency, reviewer: 'self' },
+    ]],
+    ['m1/launch', [{ ...launch, launch_ref: ' ' }, { ...launch, attempt_id: undefined }, { ...launch, execution_id: 'e1' }]],
+    ['%20/launch', [launch]],
+    ['m1/result', [{ ...reviewResult, result_ref: null }, { ...reviewResult, verdict: 'approved' }, { ...reviewResult, attempt_id: 1 }]],
+    ['m1/interrupt', [
+      { ...cancel, mode: 'stop' }, { ...cancel, attempt_id: 'try1' }, { ...cancel, termination_ref: 'end1' },
+      { ...ended, attempt_id: undefined }, { ...ended, termination_ref: undefined }, { ...ended, target_epoch: 0 },
+    ]],
+  ] as const) {
+    for (const payload of payloads) {
+      const res = await app.inject({ method: 'POST', url: base + 'reviews/' + path, headers, payload })
+      assert.equal(res.statusCode, 400, path)
+      assert.deepEqual(res.json(), { error: 'invalid_input' })
+    }
   }
   for (const payload of [
     { ...decline, kind: 'operation', proposal_ref: 'p1' }, { ...answer, proposal_ref: 'p1' },
@@ -194,6 +236,7 @@ test('C: reject private fields and type coercion before serialization, suppress 
   const values = [
     { ...status, head: { ...status.head, privateUrl } },
     { ...status, plan: { ...approved, result_ref: privateUrl } },
+    { ...status, reviews: { ...reviews, code: { ...reviews.code, launch_ref: privateUrl } } },
     Object.assign({ ...status }, { generation: '1' }),
   ]
   const app = await makeApi(async () => {
@@ -235,6 +278,70 @@ test('C: CLI sends every plan action to the same PR route without an ID argument
     assert.deepEqual(calls.splice(0), [{ repo_id, pr, token, op: 'plan', body }])
     assert.deepEqual(JSON.parse(out), { ...receipt, operation: 'plan', action: body.action, ...(body === result && approval) })
   }
+})
+
+test('C: CLI requires the review ID only on routes scoped to a previous start', async t => {
+  const calls: Input[] = []
+  const app = await makeApi(async input => {
+    calls.push(input)
+    return { status: 201, data: { ...receipt, operation: input.op, review_id: 'm1' } }
+  })
+  t.after(() => app.close())
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  const id = ['--id', 'm1']
+  for (const [op, body] of [
+    ['review_start', code], ['review_launch', launch], ['review_result', reviewResult], ['review_interrupt', ended],
+  ] as const) {
+    const start = op === 'review_start'
+    const bad = await cli(url, start ? id : [], body, op)
+    assert.equal(bad.code, 1)
+    assert.deepEqual(JSON.parse(bad.err), { error: 'invalid_input' })
+    assert.equal(calls.length, 0)
+    if (op === 'review_launch') continue
+    const ok = await cli(url, start ? [] : id, body, op)
+    assert.equal(ok.code, 0, ok.err)
+    assert.deepEqual(calls.splice(0), [{ repo_id, pr, token, op, body, ...(!start && { id: 'm1' }) }])
+  }
+})
+
+test('C/R: simulate launch only for the matching direct POST 201, never a replay or lookup', async t => {
+  const grant: Receipt = { ...receipt, repo_id, pr, operation: 'review_launch', review_id: 'm1',
+    attempt_id: launch.attempt_id, launch_ref: launch.launch_ref, execution_id: 'exec1' }
+  const calls: Input[] = []
+  let reply = { status: 201, data: grant }
+  let lost: Socket | undefined
+  const app = await makeApi(async input => {
+    calls.push(input)
+    if (input.op === 'receipt') return { status: 200, data: grant }
+    lost?.destroy()
+    return reply
+  })
+  t.after(() => app.close())
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  async function submit(status: number, change: Partial<Receipt>, expected: 'simulated' | 'observed', lookup = false) {
+    reply = { status, data: { ...grant, ...change } }
+    const result = await cli(url, ['--id', 'm1'], launch, 'review_launch')
+    assert.equal(result.code, lookup || status === 409 ? 1 : 0, result.err)
+    assert.deepEqual(calls.splice(0), [
+      { repo_id, pr, token, op: 'review_launch', id: 'm1', body: launch },
+      ...(lookup ? [{ repo_id, pr, token, op: 'receipt', command: 'c1' }] : []),
+    ])
+    assert.deepEqual(result.err.trim().split('\n').map(line => JSON.parse(line)), [
+      { command_id: 'c1' }, ...(lookup ? [{ lookup: 'c1' }] : []), { review_launch: expected },
+    ])
+    assert.deepEqual(JSON.parse(result.out), lookup ? grant : reply.data)
+  }
+  await submit(201, {}, 'simulated')
+  await submit(200, { duplicate: true }, 'observed')
+  await submit(200, {}, 'observed')
+  await submit(409, { outcome: 'rejected', error: 'conflict' }, 'observed')
+  for (const mismatch of [
+    { operation: 'review_start' }, { repo_id: '1' }, { pr: 43 }, { review_id: 'm2' }, { command_id: 'c2' },
+    { attempt_id: 'try2' }, { launch_ref: 'launch2' }, { execution_id: undefined }, { target_epoch: 2 },
+    { duplicate: true }, { outcome: 'rejected' },
+  ] as const) await submit(201, mismatch, 'observed', true)
+  app.server.prependOnceListener('request', req => { lost = req.socket })
+  await submit(201, {}, 'observed', true)
 })
 
 test('C/R: reject duplicate options, then recover a lost HTTP response by command without resending', async t => {

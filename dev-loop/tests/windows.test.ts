@@ -1,16 +1,50 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile, fork } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { createServer, request as forward } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import type { ClientConfig } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import { cluster } from './postgres.js'
+import type { Status } from '../src/contracts/index.js'
 import type { Decision, Snapshot, UserDecision } from '../src/rules/sources.js'
 import { Fixtures, repo, current, answer, request, one, two, token } from './fixtures.js'
 import { examplePlan, assignment, completion, apply } from './plan-fixtures.js'
+import { round } from './review-fixtures.js'
 
 const env = { SystemRoot: process.env.SystemRoot, TEMP: process.env.DL_TMP, TMP: process.env.DL_TMP }
+
+function evidence({ plans, launchers, reviews, state }: Fixtures) {
+  return { plans, launchers, reviews, owner: state.owner }
+}
+
+// Drop the reply after the real API has committed, then pass the CLI's lookup through.
+async function dropReply(url: string) {
+  const responses: string[] = []
+  const proxy = createServer((req, res) => {
+    const upstream = forward(url + req.url, { method: req.method, headers: req.headers }, reply => {
+      responses.push(req.method + ' ' + reply.statusCode)
+      if (req.method === 'POST') {
+        reply.resume()
+        res.destroy()
+      } else {
+        res.writeHead(reply.statusCode!, reply.headers)
+        reply.pipe(res)
+      }
+    })
+    upstream.on('error', () => res.destroy())
+    req.pipe(upstream)
+  })
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  const address = proxy.address()
+  assert.ok(address && typeof address === 'object')
+  return { url: 'http://127.0.0.1:' + address.port, responses,
+    close: () => new Promise<void>(resolve => proxy.close(() => resolve())) }
+}
+
 async function launch(db: ClientConfig, target: Snapshot, decisions: [string, UserDecision][] = []) {
   const child = fork(new URL('./server.js', import.meta.url), [], { env, execArgv: [], serialization: 'advanced' })
   const ended = once(child, 'exit')
@@ -28,11 +62,13 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Us
       if (child.connected) child.send({ stop: true })
       assert.deepEqual(await ended, [0, null])
     },
-    async cli(op: string, body?: object, extra: string[] = [], ok = true, credential = token) {
+    async cli(op: string, body?: object, extra: string[] = [], ok = true, credential = token,
+              expectedLaunch?: 'simulated' | 'observed' | 'lost') {
       const cmd = fileURLToPath(new URL('../src/cli/index.js', import.meta.url))
+      const proxy = expectedLaunch === 'lost' ? await dropReply(url) : undefined
       return new Promise<Record<string, any>>((resolve, reject) => {
         const proc = execFile(process.execPath, [cmd, '--repo', repo, '--pr', '42', '--op', op, ...extra],
-          { timeout: 15000, windowsHide: true, env: { ...env, DL_URL: url, DL_TOKEN: credential } },
+          { timeout: 15000, windowsHide: true, env: { ...env, DL_URL: proxy?.url ?? url, DL_TOKEN: credential } },
           (error, stdout, stderr) => {
             try {
               for (const secret of [credential, token, String(db.password), String(db.user)]) {
@@ -40,12 +76,19 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Us
               }
               assert.equal(error?.code ?? 0, ok ? 0 : 1, op + ': ' + stdout)
               const data = JSON.parse(stdout)
-              if (body && ok) assert.equal(JSON.parse(stderr).command_id, data.command_id)
+              if (proxy) assert.deepEqual(proxy.responses, ['POST 201', 'GET 200'])
+              if (expectedLaunch) {
+                assert.deepEqual(stderr.trim().split('\n').map(line => JSON.parse(line)), [
+                  { command_id: data.command_id }, ...(proxy ? [{ lookup: data.command_id }] : []),
+                  { review_launch: proxy ? 'observed' : expectedLaunch },
+                ])
+              } else if (body && ok) assert.equal(JSON.parse(stderr).command_id, data.command_id)
+              else assert.equal(stderr.includes('review_launch'), false)
               resolve(data)
             } catch (e) { reject(e) }
           })
         proc.stdin!.end(body ? JSON.stringify(body) : '')
-      })
+      }).finally(() => proxy?.close())
     },
   }
 }
@@ -149,7 +192,7 @@ test('W: separate CLI and API, explicit reuse, decline and plan approval survive
   assert.deepEqual(await running.cli('sync', { ...change, command_id: revised.command_id }), { ...revised, duplicate: true })
 
   // Supply the trusted evidence over test IPC only, after the API assigns each ID.
-  const sources = { plans: upstream.plans, launchers: upstream.launchers }
+  const sources = evidence(upstream)
   const planServer = running
   async function submitPlan(body: object, credential = token) {
     await planServer.send(sources)
@@ -198,4 +241,82 @@ test('W: separate CLI and API, explicit reuse, decline and plan approval survive
   assert.equal(held.answers.length, 0)
   assert.equal(held.blockers[0].code, 'target_changed')
   assert.partialDeepStrictEqual(held.plan, { state: 'held', reason: 'target_changed' })
+})
+
+test('W: a lost launch response never triggers execution, and verified reviews survive a cold restart', async t => {
+  const pg = await cluster()
+  let running: Awaited<ReturnType<typeof launch>> | undefined
+  t.after(async () => {
+    try { await running?.close() } finally { await pg.close() }
+  })
+  await migrate(pg.migrator)
+  const upstream = new Fixtures()
+  const { access } = await upstream.resolve(token, repo, 42)
+  const sources = evidence(upstream)
+  async function restart() {
+    await running?.close()
+    running = undefined
+    running = await launch(pg.app, access.snapshot)
+    await running.send(sources)
+    return running
+  }
+  let api = await restart()
+  const sync = await api.cli('sync', { ...current, target_epoch: 0 })
+  async function plan(body: object, credential = token) {
+    await api.send(sources)
+    return api.cli('plan', body, [], true, credential)
+  }
+  const { plan_id } = await plan(examplePlan(upstream, 42, sync.receipt_id))
+  const assigned = assignment(upstream, 42, plan_id)
+  const { review_request_id } = await plan(assigned)
+  const approval = completion(upstream, assigned.assignment_ref, review_request_id)
+  await plan(approval.body, approval.credential)
+
+  async function begin(kind: 'code' | 'consistency') {
+    const review = round(upstream, await api.cli('status') as Status, kind)
+    await api.send(sources)
+    const started = await api.cli('review_start', review.start)
+    const bound = review.bind(started.receipt_id)
+    await api.send(sources)
+    return { ...bound, review, id: ['--id', started.receipt_id] }
+  }
+  const first = await begin('code')
+  // The caller supplied the command ID. Recovery reports a receipt but exits with failure.
+  const grant = await api.cli('review_launch', first.launch, first.id, false, first.launcher, 'lost')
+  assert.equal(grant.outcome, 'accepted')
+  const retry = { ...first.launch, command_id: randomUUID() }
+  const refused = await api.cli('review_launch', retry, first.id, false, first.launcher, 'observed')
+  assert.equal(refused.outcome, 'rejected')
+  api = await restart()
+  for (const [body, receipt, ok] of [[first.launch, grant, true], [retry, refused, false]] as const) {
+    for (const query of [['--id', receipt.receipt_id], ['--command', receipt.command_id]]) {
+      assert.deepEqual(await api.cli('receipt', undefined, query, ok, first.launcher), receipt)
+    }
+    const replay = await api.cli('review_launch', body, first.id, ok, first.launcher, 'observed')
+    assert.deepEqual(replay, { ...receipt, duplicate: true })
+  }
+  const pending = (await api.cli('status')).reviews.code
+  assert.equal(pending.launch_receipt, grant.receipt_id)
+  assert.equal(pending.terminal_receipt, undefined)
+  await api.cli('review_interrupt', first.ended, first.id, true, first.launcher)
+
+  for (const kind of ['code', 'consistency'] as const) {
+    const next = await begin(kind)
+    const direct = await api.cli('review_launch', next.launch, next.id, true, next.launcher, 'simulated')
+    assert.notEqual(direct.execution_id, grant.execution_id)
+    const verdict = await api.cli('review_result', next.result, next.id, true, next.reviewer)
+    assert.equal(verdict.verdict, 'approved')
+    assert.equal((await api.cli('status')).reviews[kind].usable, false)
+    next.review.verify(verdict.receipt_id)
+    await api.send(sources)
+    assert.equal((await api.cli('status')).reviews[kind].usable, true)
+  }
+  const before = (await api.cli('status')).reviews
+  assert.equal(before.consistency.code_review_id, before.code.review_id)
+  assert.notEqual(before.code.review_id, grant.review_id)
+  api = await restart()
+  assert.deepEqual((await api.cli('status')).reviews, before)
+  assert.partialDeepStrictEqual(await api.cli('receipt', undefined, ['--id', grant.receipt_id]), {
+    receipt_id: grant.receipt_id, command_id: grant.command_id, operation: 'review_launch', outcome: 'accepted',
+  })
 })

@@ -5,8 +5,8 @@ export type Identity = {
   device: string
   session: string
   expires: number
-  role: 'viewer' | 'implementer' | 'plan_return'
-  grant?: { pr: number, review_request_id: string, assignment_ref: string }
+  role: 'viewer' | 'implementer' | 'plan_return' | 'review_launcher' | 'review_return'
+  grant?: { pr: number, review_request_id: string, assignment_ref: string, attempt_id?: string }
   repo_id: string
   write: boolean
   restore_id: string
@@ -20,7 +20,7 @@ export function authenticate(who: Identity, repo: string) {
 
 export function authorize(who: Identity, repo: string, write: boolean) {
   authenticate(who, repo)
-  if (who.role === 'plan_return' || (write && (who.role !== 'implementer' || !who.write))) {
+  if (!['viewer', 'implementer'].includes(who.role) || (write && (who.role !== 'implementer' || !who.write))) {
     throw new Fault(403, 'forbidden')
   }
 }

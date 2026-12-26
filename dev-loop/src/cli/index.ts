@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 import type { TSchema } from 'typebox'
 import { Value } from 'typebox/value'
 import {
-  Id, PositiveInt, PrParam, RepoId, receiptResponses, statusResponses, updateResponses, updates,
+  Id, PositiveInt, PrParam, Receipt, RepoId, ReviewLaunch, receiptResponses, statusResponses, updateResponses, updates,
 } from '../contracts/index.js'
 
 class Unavailable extends Error {}
@@ -28,21 +28,27 @@ function options() {
       (command !== undefined && !Value.Check(Id, command))) {
     throw new Error()
   }
+  const update = updates.find(route => route.op === op)
   if (op === 'receipt') {
     if (Boolean(id) === Boolean(command)) throw new Error()
-  } else if (command || Boolean(id) !== (op === 'result')) throw new Error()
-  return { base: url + '/v1/repos/' + repo + '/pulls/' + pr + '/', token, op, id, command }
+  } else if (command || Boolean(id) !== Boolean(update?.path.includes(':id'))) throw new Error()
+  return { base: url + '/v1/repos/' + repo + '/pulls/' + pr + '/', repo, pr: Number(pr), token, op, id, command, update }
+}
+
+// The test launcher has no subprocess or posting capability.
+function simulateLaunch() {
+  writeSync(2, JSON.stringify({ review_launch: 'simulated' }) + '\n')
 }
 
 async function main() {
-  const { base, token, op, id, command } = options()
-  async function send(path: string, responses: Record<number, TSchema>, body?: string) {
+  const { base, repo, pr, token, op, id, command, update } = options()
+  async function send(path: string, responses: Record<number, TSchema>, body?: object) {
     const headers = new Headers({ authorization: 'Bearer ' + token })
     if (body) headers.set('content-type', 'application/json')
     let response: Response, data: unknown
     try {
       response = await fetch(base + path, {
-        method: body ? 'POST' : 'GET', headers, body, redirect: 'error',
+        method: body ? 'POST' : 'GET', headers, body: JSON.stringify(body), redirect: 'error',
         signal: AbortSignal.timeout(10_000),
       })
       data = await response.json()
@@ -53,6 +59,21 @@ async function main() {
     if (!response.ok || (typeof data === 'object' && data && 'outcome' in data && data.outcome === 'rejected')) {
       process.exitCode = 1
     }
+    if (op === 'review_launch') {
+      // A replay or lookup can describe a grant, but cannot exercise it.
+      if (body && response.status === 201) {
+        if (!Value.Check(ReviewLaunch, body) || !Value.Check(Receipt, data) ||
+            data.outcome !== 'accepted' || data.duplicate || data.operation !== op ||
+            data.repo_id !== repo || data.pr !== pr || data.review_id !== id ||
+            data.command_id !== body.command_id || data.target_epoch !== body.target_epoch ||
+            data.attempt_id !== body.attempt_id || data.launch_ref !== body.launch_ref || !data.execution_id) {
+          throw new Unavailable()
+        }
+        simulateLaunch()
+      } else {
+        writeSync(2, JSON.stringify({ review_launch: 'observed' }) + '\n')
+      }
+    }
     return data
   }
 
@@ -61,7 +82,6 @@ async function main() {
     return send(id ? 'receipts/' + id : 'receipts?command_id=' + command, receiptResponses)
   }
 
-  const update = updates.find(route => route.op === op)
   if (!update) throw new Error()
   const body: unknown = JSON.parse(await text(process.stdin))
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error()
@@ -72,7 +92,7 @@ async function main() {
   // Hand the caller the ID before any write can reach the API.
   writeSync(2, JSON.stringify({ command_id }) + '\n')
   try {
-    return await send(update.path.replace(':id', id ?? ''), updateResponses, JSON.stringify({ ...body, command_id }))
+    return await send(update.path.replace(':id', id ?? ''), updateResponses, { ...body, command_id })
   } catch (error) {
     if (!(error instanceof Unavailable)) throw error
     // A lookup cannot prove the original content of a caller-supplied ID.

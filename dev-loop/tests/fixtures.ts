@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Identity } from '../src/rules/access.js'
 import type { PlanSources } from '../src/rules/plans.js'
+import type { ReviewSources } from '../src/rules/reviews.js'
 import { Fault } from '../src/operations/common.js'
 import type { Access, Amendment, ChangeSet, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
 import type { Registration, Status } from '../src/contracts/index.js'
@@ -25,6 +26,7 @@ export function answer(choice: Decision, ref: string) {
 // Only the parent test process can register a decision. Values are captured
 // after IDs have been returned by the real API, never inferred from a request.
 export class Fixtures {
+  readonly reviews: ReviewSources = { records: new Map(), replies: new Map(), posts: new Map(), decisions: new Map() }
   readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map() }
   readonly launchers = new Map<string, Identity>()
   decisions = new Map<string, UserDecision>()
@@ -82,7 +84,7 @@ export class Fixtures {
     if (!this.reachable) throw new Fault(503, 'unavailable')
     if (!this.readable || repoId !== repo) throw new Fault(403, 'forbidden')
     this.observeTarget(pr)
-    const observe = () => ({ ...this.state, pr, plans: this.plans,
+    const observe = () => ({ ...this.state, pr, plans: this.plans, reviews: this.reviews,
       planOwnerAuthorized: this.state.identity.write && this.state.identity.role === 'implementer',
       identity: credential === token ? this.state.identity : this.launchers.get(credential)!,
       snapshot: { ...this.state.snapshot, source_revision: this.targets.get(pr)!.source_revision },
