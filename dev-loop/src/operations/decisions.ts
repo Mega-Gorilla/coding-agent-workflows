@@ -96,6 +96,7 @@ export async function decisions(db: PoolClient, access: Access, epoch: number) {
       FROM targets WHERE repo_id=$1 AND pr=$2 GROUP BY sync_receipt
     ) versions ON versions.sync_receipt=e.receipt_id
     WHERE e.repo_id=$1 AND e.pr=$2 AND e.status=201
+      AND e.operation IN ('sync', 'request', 'start', 'result', 'answer')
     ORDER BY e.event_seq`, [...scope])
 
   const active = new Map<string, Request>()

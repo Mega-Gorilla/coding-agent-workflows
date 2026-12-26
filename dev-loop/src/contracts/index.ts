@@ -46,6 +46,15 @@ export const Answer = Type.Union([
   strict({ ...reply, kind, answer: decline, reason_code: reason }),
   strict({ ...reply, kind: test, answer: decline, reason_code: reason, proposal_ref: Id }),
 ])
+const register = { ...common, action: Type.Literal('register'), basis_receipt: Id, plan_ref: Id }
+const plan = { ...common, expected_plan: Id, plan_id: Id }
+export const Plan = Type.Union([
+  strict({ ...register, expected_plan: Type.Null(), previous_plan_id: Type.Null() }),
+  strict({ ...register, expected_plan: Id, previous_plan_id: Id }),
+  strict({ ...plan, action: Type.Literal('request'), assignment_ref: Id }),
+  strict({ ...plan, action: Type.Literal('result'), review_request_id: Id, result_ref: Id }),
+  strict({ ...plan, action: Type.Literal('apply'), basis_receipt: Id, approval_receipt: Id, applicability_ref: Id }),
+])
 
 export type Sync = Static<typeof Sync>
 export type RequestBody = Static<typeof RequestBody>
@@ -53,9 +62,18 @@ export type Registration = Extract<RequestBody, { items: unknown }>
 export type Start = Static<typeof Start>
 export type Finish = Static<typeof Finish>
 export type Answer = Static<typeof Answer>
-export type Body = Sync | RequestBody | Start | Finish | Answer
+export type Plan = Static<typeof Plan>
+export type Body = Sync | RequestBody | Start | Finish | Answer | Plan
 
 const action = Type.Union([Type.Literal('withdraw'), Type.Literal('reissue')])
+const receiptAction = Type.Union([
+  ...action.anyOf, Type.Literal('register'), Type.Literal('request'), Type.Literal('result'), Type.Literal('apply'),
+])
+const verdict = Type.Union([Type.Literal('approved'), Type.Literal('changes_requested'), Type.Literal('needs_user')])
+const review = {
+  review_request_id: Type.Optional(Id), approval_receipt: Type.Optional(Id), reviewer: Type.Optional(Id),
+  evidence_revision: Type.Optional(Id), verdict: Type.Optional(verdict),
+}
 export const Receipt = strict({
   receipt_id: Id, command_id: Id, operation: Id, duplicate: Type.Boolean(),
   outcome: Type.Union([Type.Literal('accepted'), Type.Literal('rejected')]),
@@ -69,8 +87,9 @@ export const Receipt = strict({
   basis_receipt: Type.Optional(Id), change_ref: Type.Optional(Id),
   kind: Type.Optional(kind), answer: Type.Optional(Type.Union([accepted, decline])),
   reason_code: Type.Optional(reason), corrects_receipt: Type.Optional(Id),
-  action: Type.Optional(action), previous_request: Type.Optional(Id), expected_seq: Type.Optional(PositiveInt),
+  action: Type.Optional(receiptAction), previous_request: Type.Optional(Id), expected_seq: Type.Optional(PositiveInt),
   items: Type.Optional(Type.Array(strict({ item_id: Id, item_epoch: PositiveInt }))),
+  plan_id: Type.Optional(Id), plan_version: Type.Optional(PositiveInt), ...review,
 })
 const ref = strict({ repo_id: RepoId, ref: text, sha })
 // Input from the trusted source only. Never accept a revision from the CLI.
@@ -87,6 +106,12 @@ export const Status = strict({
   repo_id: RepoId, pr: PositiveInt, target_epoch: PositiveInt, head: ref, base: ref, merge_base: sha,
   checked_at: text, generation, owner: text,
   basis_receipt: Id, basis_revision: Id, accepted_seq: PositiveInt,
+  plan: Type.Optional(strict({
+    expected_plan: Id, plan_id: Id, plan_version: PositiveInt, ...review,
+    state: Type.Union([Type.Literal('registered'), Type.Literal('pending'), ...verdict.anyOf, Type.Literal('held')]),
+    reason: Id, next: Id, result_receipt: Type.Optional(Id), applied_receipt: Type.Optional(Id),
+    target_epoch: Type.Optional(PositiveInt),
+  })),
   requests: Type.Array(strict({
     request_id: Id, kind, receipt_id: Id, expected_seq: PositiveInt,
     items: Type.Array(strict({ item_id: Id, item_epoch: PositiveInt, required: Type.Boolean(),
@@ -125,6 +150,7 @@ export const updates = [
   { op: 'start', path: 'measurements/start', body: Start },
   { op: 'result', path: 'measurements/:id/result', body: Finish },
   { op: 'answer', path: 'answers', body: Answer },
+  { op: 'plan', path: 'plans', body: Plan },
 ] as const
 export type Op = (typeof updates)[number]['op'] | 'receipt' | 'status'
 export type Input = {

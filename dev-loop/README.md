@@ -1,6 +1,6 @@
 # Dev Loop の記録 API と CLI
 
-[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A〜2B-2](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。
+[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A〜2B-3 ①](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画レビュー](#計画レビューを記録する)も、過去の承認と今の対象に適用できるかを分けて確認する。
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
 ```powershell
 Set-Location dev-loop
 $env:DL_PG_BIN = 'C:\Program Files\PostgreSQL\17\bin'
-$env:DL_TMP = (New-Item -ItemType Directory -Force -Path '../.local-work/tmp/pg-2b2').FullName
+$env:DL_TMP = (New-Item -ItemType Directory -Force -Path '../.local-work/tmp/pg-2b3-1').FullName
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm run build
@@ -47,6 +47,7 @@ npm test
 | `sync` → `request` | マージ先リポジトリ ID と PR 番号を指定。同期の照合時刻と対象版を記録し、依頼 ID と各項目の版を得る |
 | `start` → `result --id <measurement_id>` | 開始時の版と手順を参照して結果を一度だけ確定。成功だけでは未回答 |
 | `answer` | 利用先の依頼・項目・版、実測完了の受付、本人判断の参照を照合。すべて合った項目だけを回答済みにする |
+| `plan` | 計画の登録・レビュー依頼・判定の返却・承認の適用を `action` で指定。現在の扱いは `status.plan` で確認 |
 | `receipt --command <command_id>` または `receipt --id <receipt_id>` | その操作の結果を確認。照会と同一再送は HTTP 200。元が拒否なら `outcome: rejected` と拒否理由を維持 |
 | `status` | 回答から開始・完了・本人判断をたどり、未回答の項目、停止理由、次にできる操作を確認 |
 
@@ -75,10 +76,52 @@ npm test
 
 `status.requests` の `receipt_id` と `expected_seq` が現在の登録受付と依頼内の最終受理順。取得後に回答や測定が進んだ場合、古い順番を使った再発行・取り下げは 409 で拒否する。`status.closures` から旧依頼と後継をたどれる。閉鎖後も過去の受付はその時の内容で照会できる。旧形式の回答や不要な入力は 400、本人判断・測定元の不足は 422。保存済みの必要な出典を照合できなければ 503 で保留する。
 
+## 計画レビューを記録する
+
+段階 2B-3 ① では、初回同期済みの既存 PR ごとに計画を非公開で管理する。以下は `--op plan`（[POST /plans](../docs/dev-loop/design/api.md#計画レビューの受付)）に 1 件ずつ渡す JSON の例。短い ID は例示用。実際には API の受付 ID と、試験用の照合先が発行する参照を使う。資格・割当・返却の証拠・本人判断・外部の観測は試験側で用意し、モデルは起動しない。
+
+**登録**　現担当が同期の基準受付 `s1` と計画の参照を送る。初回だけ両方の履歴参照を `null` にする。改訂時は `expected_plan` に直前に成功した計画操作の受付 ID、`previous_plan_id` に直前の登録 ID を指定する。
+
+```json
+{
+  "action": "register", "command_id": "c1", "restore_id": "R1", "generation": 7, "target_epoch": 1,
+  "expected_plan": null, "basis_receipt": "s1", "plan_ref": "draft1", "previous_plan_id": null
+}
+```
+
+**依頼**　登録の受付 ID が `p1` なら、現担当が未使用の割当を指定して計画全体の確認を依頼する。
+
+```json
+{
+  "action": "request", "command_id": "c2", "restore_id": "R1", "generation": 7, "target_epoch": 1,
+  "expected_plan": "p1", "plan_id": "p1", "assignment_ref": "slot1"
+}
+```
+
+**判定の返却**　依頼の受付 ID が `r1` なら、登録済みの起動処理が返却専用資格で、独立した Codex の結果を示す参照を送る。現担当による代理入力や本文での承認指定はできない。
+
+```json
+{
+  "action": "result", "command_id": "c3", "restore_id": "R1", "generation": 7, "target_epoch": 1,
+  "expected_plan": "r1", "plan_id": "p1", "review_request_id": "r1", "result_ref": "result1"
+}
+```
+
+**承認の適用**　承認の受付 ID が `a1` で、予定した push を同期して対象版 2、基準受付 `s2` になったとする。現担当が変更内容を計画と照合し、計画内と判断した根拠を追記する。元の承認は変わらない。前提が変わった場合は新版を登録して再依頼する。
+
+```json
+{
+  "action": "apply", "command_id": "c4", "restore_id": "R1", "generation": 7, "target_epoch": 2,
+  "expected_plan": "a1", "basis_receipt": "s2", "plan_id": "p1",
+  "approval_receipt": "a1", "applicability_ref": "changes1"
+}
+```
+
 ## 移行と停止
 
 - [移行](src/adapters/migrations.ts)は `dl_migrator`、API は `dl_api`、保全用の読み取りは `dl_backup`。移行前に API と自動再起動を停止する。更新時は先に DB と配布版を保全する。空 DB または検証済みの途中版だけを移行する。
-- [004](migrations/004-revisions.sql) は 001〜003 の台帳、入力の照合値、受付 JSON を維持する。旧回答・辞退には改訂案がない。移行途中の失敗は一括で取り消し、原因を直して再試行する。確定後の切り戻しは書き込みを止め、差分を保全し、別 DB に復元する。整合性・復元 ID・未照合の操作を確認し、復元先に適合する配布版で再開する。
+- [004](migrations/004-revisions.sql) より前の回答・辞退には改訂案がない。[005](migrations/005-plans.sql) は 001〜004 の台帳、入力の照合値、受付 JSON を維持し、計画の履歴用に 4 表を追加する。
+- 移行途中の失敗は一括で取り消し、原因を直して再試行する。確定後の切り戻しは書き込みを止め、差分を保全し、別 DB に復元する。復元先は新しい `restore_id` で全体を保留し、旧資格を無効にする。整合性と未照合の操作を確認し、復元先に適合する配布版で再開する。
 - SQL、適用履歴、構造の照合を一括で確定する。競合や切断では別接続で最初から照合する。未知版や構造差は自動修復しない。互換性が不明な場合は書き込みを止め、原因修正か隔離復元を選ぶ。API は最新版の照合後に待ち受け、移行を防ぐ共有ロックの接続を失えば終了する。
 - SQL は UTF-8、BOM なし、LF。通常のビルドで[固定一覧](src/adapters/manifest.ts)を再生成しない。新しい連番の SQL を追加する保守時のみ、上記の試験環境で `node node_modules/typescript/bin/tsc`、`node dist/tools/manifest.js`、`npm run build` の順に実行し、既存の版が変わっていないことを差分で確認する。
 
@@ -86,13 +129,14 @@ npm test
 
 | 区分 | 試験 |
 | --- | --- |
-| [M](tests/migrations.test.ts) | 空 DB、2A の回答・2B-1 の辞退の移行と再送、移行中のエラーと接続終了、再実行、履歴・構造の不一致、権限、API と移行の排他 |
-| [C](tests/contract.test.ts) | HTTP 8 経路の OpenAPI、型・余分な項目の拒否、応答の制限、CLI の通信断 |
+| [M](tests/migrations.test.ts) | 空 DB と 004 から 005 への移行、2A の回答・2B-1 の辞退の移行と再送、移行中のエラーと接続終了、再実行、履歴・構造の不一致、権限、API と移行の排他 |
+| [C](tests/contract.test.ts) | HTTP 9 経路の OpenAPI、型・余分な項目の拒否、応答の制限、CLI の通信断 |
 | [A・R・P](tests/records.test.ts) | 実測と本人判断を個別に照合。並行再送、確定応答の消失、権限の失効、要件と参考の区別 |
 | [L](tests/history.test.ts) | Issue と PR の双方向照会、PR 前調査の関連付け、短い合成ログと成果物の実ファイルを照合。試験用の期限は 1 日 |
 | [試験 01〜03](tests/decisions.test.ts) | PR 単体・要件連携 PR・Issue 所属の 3 経路で実測元と改訂・再送を入れ替える。辞退と訂正、旧回答の有無、方針辞退後の別種の回答も比較 |
-| [W](tests/windows.test.ts) | 空 DB から API 再起動まで。1 実測・2 回答に加えて B の V2 が未回答から辞退に変わり、その出典も維持される |
+| [計画レビュー](tests/plans.test.ts) | 最新依頼への独立判定、所見・本人判断の引き継ぎ、再依頼と旧結果の競合、出典の変更と適用、返却資格の範囲 |
+| [W](tests/windows.test.ts) | 空 DB から API 再起動まで。1 実測・2 回答と B の V2 の辞退、計画の判定と適用先を再確認 |
 
 段階 2A の Windows 環境と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査履歴の操作は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、長大なログの処理、保全先からの復元、複数 PC、投稿・マージは未検証。
 
-2B-2 の[試験 01・02](../docs/dev-loop/verification.md#試験-01-と-02-の判定範囲)は実測・回答・辞退と出典まで。審査・整合性確認・最終資料の有効性は 2B-3 で扱う。2B-2 では `review`・`post`・`merge` を許可しない。
+2B-2 の[試験 01・02](../docs/dev-loop/verification.md#試験-01-と-02-の判定範囲)は実測・回答・辞退と出典まで。2B-3 ① の計画承認で編集や push の権限は得られず、`review`・`post`・`merge` も無効のまま。正式審査・整合性確認と最終資料の有効性は後続で扱う。

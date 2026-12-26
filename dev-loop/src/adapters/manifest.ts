@@ -23,5 +23,11 @@ export const manifest = [
     "name": "004-revisions.sql",
     "sha256": "0677f3e1ebea0b32bb141492cca18af7ef330412e57a245a0847542937fe9440",
     "structure": "6fef078aec816cf450f3cc9174f04f2bdad226291f8fdcd635c66e560cdccb76"
+  },
+  {
+    "version": 5,
+    "name": "005-plans.sql",
+    "sha256": "72e48a03883e6363666b2ffce972b5d82f5ed4020e2ba3fabbd2c24213946098",
+    "structure": "0b8316af7d7bdce4c1923457d8653b6dbeb82dce5c31819fed2f3fdccba4b1f5"
   }
 ]
