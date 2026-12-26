@@ -105,15 +105,16 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
   }
   const required = [...roles].filter(([, role]) => role === 'requirement').map(([key]) => key)
   if (!same(required.sort(), Object.keys(snapshot.requirements).sort())) conflict()
+  const trail = [basis.snapshot, ...observations.map(o => o.snapshot)]
   const versions = new Map<number, string>()
   for (const key of required) {
     const next = snapshot.requirements[key]
     const known = issues.get(Number(key))!.condition_version
     if (known === next) continue
-    // A peer can already have applied a prefix of the verified observation chain.
-    const linked = links[key] === 'requirement' && change.issue_before?.[key] === known
-    if (!linked && known !== basis.snapshot.requirements[key] &&
-        !observations.some(({ snapshot }) => snapshot.requirements[key] === known)) conflict()
+    // A role can disappear and return within one sync. Only an observed gap
+    // allows an independent issue history to supply the missing shared version.
+    if (!trail.some(s => s.requirements[key] === known) &&
+        !(trail.some(s => !s.requirements[key]) && change.issue_before?.[key] === known)) conflict()
     versions.set(Number(key), next)
   }
   const state = await decisions(db, access, epoch)
@@ -133,8 +134,9 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
       item.conditions === intent.conditions
     if (item.issue === (issue ?? null)) {
       if (!item.detached && sameSpec && item.condition_version === (condition_version ?? null)) conflict()
+      // An orphan still depends on its own version even after the PR relinks.
       if (issue && !sameSpec && (condition_version === item.condition_version ||
-          condition_version === basis.snapshot.requirements[issue])) conflict()
+          (!item.detached && condition_version === basis.snapshot.requirements[issue]))) conflict()
     }
     const declined = item.reply?.answer === 'decline' && item.reply.proposal_ref ? item.reply : undefined
     if (intent.corrects_receipt !== declined?.receipt_id ||

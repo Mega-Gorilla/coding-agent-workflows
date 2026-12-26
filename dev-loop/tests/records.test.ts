@@ -197,7 +197,7 @@ test('PR-scoped records', async t => {
       assert.ok(restored.blockers.some(b => b.code === 'issue_changed'))
       await peer.post('measurements/start', { ...item, request_id: req.request_id, target_epoch: 3 }, 409)
       const change = { ...item, request_id: req.request_id!, expected_seq: restored.requests[0].expected_seq,
-        proposal_ref: randomUUID(), definition: one.definition, version: one.version, conditions: one.conditions,
+        proposal_ref: randomUUID(), definition: one.definition, version: one.version, conditions: 'changed while unlinked',
         issue: 116, condition_version: 'v3' }
       const decision_ref = fixture.register({ ...change, action: 'revise', repo_id: repo, pr: 17, target_epoch: 3 })
       const rebind = fixture.amend(17, restored, [{ ...change, decision_ref }])
@@ -210,6 +210,20 @@ test('PR-scoped records', async t => {
       assert.equal((await ref.post('targets/sync', promote)).target_epoch, 2)
       await ref.post('requests', { ...dependent, target_epoch: 2 })
       assert.deepEqual(await roles(), [[16, 'requirement'], [17, 'requirement'], [18, 'requirement']])
+
+      // Writer saw the unlink, not v3. The net role is unchanged at sync.
+      fixture.state.snapshot.requirements = {}
+      fixture.state.removed_requirements = [116]
+      const pendingReturn = await writer.status()
+      const gap = fixture.targets.get(16)!
+      delete fixture.state.removed_requirements
+      fixture.state.snapshot.requirements = { 116: 'v4' }
+      await writer.status()
+      const trail = [gap, fixture.targets.get(16)!]
+      await writer.post('targets/sync', fixture.amend(16, pendingReturn, [], trail), 409)
+      const back = fixture.amend(16, pendingReturn, [], trail)
+      fixture.changes.get(back.change_ref)!.issue_before = { 116: 'v3' }
+      assert.equal((await writer.post('targets/sync', back)).target_epoch, 3)
     } finally {
       delete fixture.state.removed_requirements
       fixture.state.snapshot.requirements = {}

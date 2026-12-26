@@ -22,8 +22,8 @@ export type Amendment = Static<typeof Amendment>
 export type ChangeSet = Scope & {
   target_epoch: number, basis_receipt: string, expected_seq: number,
   observations: { before: string, snapshot: Snapshot }[], items: Amendment[], reason: string,
-  // For newly required issues, the adapter can attest a continuous change
-  // from this version to the final snapshot, even while the PR was unlinked.
+  // For issues absent during the observed path, the adapter can attest a change
+  // from this version through to the final snapshot, including any unlinked interval.
   issue_before?: Record<string, string>
   links: Record<string, 'requirement' | 'reference' | null>
 }
