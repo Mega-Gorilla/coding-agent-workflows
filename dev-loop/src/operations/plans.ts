@@ -5,10 +5,12 @@ import type { Plan, Receipt, Status } from '../contracts/index.js'
 import type { Access } from '../rules/sources.js'
 import { decisionCurrent, matches, maxIssues, ownerKey, point, refOf, type Point, type Proof, type ProofOf } from '../rules/plans.js'
 import { Fault } from './common.js'
+import { decisions } from './decisions.js'
 import type { revision } from './revisions.js'
 
 type Revision = Awaited<ReturnType<typeof revision>>
-type Row = { id: string, ref: string, version: number, proof: Proof }
+type Answers = Awaited<ReturnType<typeof decisions>>
+type Row = { id: string, ref: string, version: number, proof: Proof, answer_points: Point[] | null }
 type Finding = { request: string, id: string, question: boolean }
 type Position = NonNullable<Status['plan']>
 const key = (f: Pick<Finding, 'request' | 'id'>) => f.request + '/' + f.id
@@ -20,7 +22,8 @@ async function records(db: PoolClient, a: Access, id?: string) {
   const { rows } = await db.query<Row>(`
     SELECT e.receipt_id AS id, p.plan_version AS version,
       coalesce(p.plan_ref,q.assignment_ref,r.result_ref,x.applicability_ref) AS ref,
-      coalesce(p.proof,q.proof,r.proof,x.proof) AS proof
+      coalesce(p.proof,q.proof - 'answer_points',r.proof,x.proof) AS proof,
+      q.proof->'answer_points' AS answer_points
     FROM receipts e
     LEFT JOIN plans p USING (repo_id,pr,receipt_id)
     LEFT JOIN plan_requests q USING (repo_id,pr,receipt_id)
@@ -46,21 +49,32 @@ export async function checkPlanReceipt(db: PoolClient, a: Access, id: string) {
 function history(rows: Row[], a: Access) {
   let plan, request, result, applied
   let recorded: Point[] = []
+  const needed = new Set<Row>()
   const open = new Map<string, Finding>()
-  for (const [index, { proof: p, id, ref, version }] of rows.entries()) {
+  for (const [index, row] of rows.entries()) {
+    const { proof: p, id, ref, version, answer_points } = row
     if (!matches(a, p) || p.expected_plan !== (rows[index - 1]?.id ?? null)) unavailable()
     switch (p.kind) {
       case 'register':
-        plan = { id, ref, version, p, index }
+        plan = { id, ref, version, p }
+        needed.clear()
+        needed.add(row)
         recorded = [p.point]
         request = result = applied = undefined
         break
       case 'request':
-        request = { id, ref, p }
+        request = { id, ref, p, row }
+        if (answer_points) {
+          recorded.push(...answer_points)
+          needed.add(row)
+        }
         result = applied = undefined
         break
       case 'result':
-        result = { id, p }
+        result = { id, p, row }
+        if (p.findings.length || p.questions.length || p.checks.length) {
+          needed.add(request!.row).add(row)
+        }
         for (const check of p.checks) if (check.resolved) open.delete(key(check))
         for (const issue of [...p.findings, ...p.questions]) {
           const f = { request: p.review_request_id, id: issue.id, question: 'question' in issue }
@@ -68,12 +82,16 @@ function history(rows: Row[], a: Access) {
         }
         break
       case 'apply':
+        needed.add(request!.row).add(result!.row).add(row)
         applied = { id, p }
         recorded.push(...p.interval.slice(1))
         break
     }
   }
-  return { plan, request, result, applied, recorded, open, cursor: rows.at(-1)?.id ?? null }
+  // Superseded rounds without any contribution remain individually queryable.
+  if (request) needed.add(request.row)
+  if (result) needed.add(result.row)
+  return { plan, request, result, applied, recorded, open, needed, cursor: rows.at(-1)?.id ?? null }
 }
 
 type History = ReturnType<typeof history>
@@ -98,21 +116,35 @@ function checkResult(p: ProofOf<'result'>, a: Access, h: History) {
       (p.verdict === 'changes_requested' && !p.findings.length && p.checks.every(c => c.resolved))) invalid()
 }
 
-function answered(a: Access, p: ProofOf<'request'>) {
-  return p.responses.every(r => !r.decision || (key(r) === key(r.decision) &&
-    decisionCurrent(a, r.decision, p.target_epoch)))
+function answerState(a: Access, p: ProofOf<'request'>) {
+  for (const response of p.responses) {
+    const d = response.decision
+    if (!d) continue
+    if (!a.plans?.decisions.has(d.source)) return 'unavailable'
+    if (key(response) !== key(d) || !decisionCurrent(a, d, p.target_epoch)) return 'changed'
+  }
+  return 'confirmed'
 }
 
-async function dependencies(db: PoolClient, a: Access, current: Revision, point: Point) {
+// Before approval the only allowed advancement is adding answers to open
+// questions. Check every step, including changes that were later undone.
+function answersOnly(interval: Point[], open: History['open']) {
+  return interval.slice(1).every((next, i) => {
+    const prior = interval[i]
+    const added = next.decisions.slice(prior.decisions.length)
+    return added.length > 0 && same(next, { ...prior, evidence_revision: next.evidence_revision,
+      decisions: [...prior.decisions, ...added] }) &&
+      added.every(d => open.get(key(d))?.question) &&
+      new Set(next.decisions.map(key)).size === next.decisions.length
+  })
+}
+
+async function dependencies(db: PoolClient, a: Access, current: Revision, point: Point, answers?: Answers) {
   if (point.target_epoch !== current.epoch || !same(point.requirements, a.snapshot.requirements) ||
       point.decisions.some(d => !decisionCurrent(a, d, current.epoch))) return false
   if (!point.items.length) return true
-  const { rows } = await db.query(`
-    SELECT request_id,item_id,max(item_epoch) AS item_epoch FROM items i
-    WHERE repo_id=$1 AND pr=$2 AND NOT EXISTS (
-      SELECT FROM request_closures c WHERE (c.repo_id,c.pr,c.request_id)=(i.repo_id,i.pr,i.request_id))
-    GROUP BY request_id,item_id`, [a.identity.repo_id, a.pr])
-  return point.items.every(item => rows.some(row => same(item, row)))
+  const state = answers ?? await decisions(db, a, current.epoch)
+  return point.items.every(state.checkVersion)
 }
 
 // The resolver supplies an ordered history, including source-only changes.
@@ -124,7 +156,7 @@ function path(trail: Point[], recorded: Point[]) {
   return trail.slice(recorded.length - 1)
 }
 
-async function position(db: PoolClient, a: Access, current: Revision, rows: Row[], h: History): Promise<Position | undefined> {
+async function position(db: PoolClient, a: Access, current: Revision, h: History, answers?: Answers): Promise<Position | undefined> {
   const { plan, request, result, applied } = h
   if (!plan) return
   const base = { expected_plan: h.cursor!, plan_id: plan.id, plan_version: plan.version }
@@ -132,15 +164,17 @@ async function position(db: PoolClient, a: Access, current: Revision, rows: Row[
   if (current.changed || current.pending.size) return held('target_changed', 'sync')
   const trail = a.plans?.trails.get(plan.ref)
   const target = trail?.at(-1)
-  if (!trail || !target || !trail.every(p => Value.Check(point, p)) ||
-      !rows.slice(plan.index).every(row => readable(a, row)) ||
-      !await dependencies(db, a, current, target)) return held('plan_evidence', 'restore_source')
+  if (!trail || !target || !trail.every(p => Value.Check(point, p))) return held('plan_evidence', 'restore_source')
+  for (const row of h.needed) {
+    if (!readable(a, row)) return held('plan_evidence', 'restore_source')
+    if (row.proof.kind !== 'request') continue
+    const answer = answerState(a, row.proof)
+    if (answer === 'unavailable') return held('plan_evidence', 'restore_source')
+    if (answer === 'changed') return held('decision_changed', 'register')
+  }
+  if (!await dependencies(db, a, current, target, answers)) return held('plan_evidence', 'restore_source')
   if (request && (!a.planOwnerAuthorized || !same(request.p.owner, ownerKey(a)) || !(a.owner.expires > Date.now()))) {
     return held('assignment_changed', 'register')
-  }
-  // A later round cannot grant permission after a previously required answer disappears.
-  if (rows.slice(plan.index).some(({ proof }) => proof.kind === 'request' && !answered(a, proof))) {
-    return held('decision_missing', 'register')
   }
   const from = h.recorded.at(-1)!
   const interval = path(trail, h.recorded)
@@ -150,6 +184,9 @@ async function position(db: PoolClient, a: Access, current: Revision, rows: Row[
     ...(request && { review_request_id: request.id }),
     ...(result && { result_receipt: result.id, reviewer: result.p.reviewer, verdict: result.p.verdict }),
     ...(applied && { applied_receipt: applied.id }) }
+  if (interval.length > 1 && state === 'needs_user' && answersOnly(interval, h.open)) {
+    return { ...at, evidence_revision: target.evidence_revision, state, reason: state, next: 'request' }
+  }
   if (interval.length > 1) return { ...at, state: 'held' as const, reason: 'check_changes',
     next: state === 'approved' ? 'apply' : 'register' }
   const next = { registered: 'request', pending: 'await_result', approved: 'plan_confirmed',
@@ -157,9 +194,9 @@ async function position(db: PoolClient, a: Access, current: Revision, rows: Row[
   return { ...at, state, reason: state, next, ...(state === 'approved' && { approval_receipt: result!.id }) }
 }
 
-export async function planStatus(db: PoolClient, a: Access, current: Revision) {
+export async function planStatus(db: PoolClient, a: Access, current: Revision, answers: Answers) {
   const rows = await records(db, a)
-  return position(db, a, current, rows, history(rows, a))
+  return position(db, a, current, history(rows, a), answers)
 }
 
 export async function preparePlan(db: PoolClient, a: Access, current: Revision, body: Plan, id: string) {
@@ -174,10 +211,11 @@ export async function preparePlan(db: PoolClient, a: Access, current: Revision, 
       ('plan_id' in body && plan?.id !== body.plan_id)) conflict()
   if (!p || !matches(a, p) || p.kind !== body.action || p.target_epoch !== current.epoch ||
       p.expected_plan !== cursor) invalid()
-  const params = [p.repo_id, p.pr, id, p.target_epoch, p]
+  const params = [p.repo_id, p.pr, id, p.target_epoch]
+  let proof: Proof & { answer_points?: Point[] } = p
   const details: Partial<Receipt> = { action: p.kind }
   function change(sql: string, ...args: unknown[]) {
-    return { details, async save() { await db.query(sql, [...params, ...args]) } }
+    return { details, async save() { await db.query(sql, [...params, proof, ...args]) } }
   }
   if (p.kind === 'register' && body.action === 'register') {
     if ((plan?.id ?? null) !== body.previous_plan_id) conflict()
@@ -191,7 +229,7 @@ export async function preparePlan(db: PoolClient, a: Access, current: Revision, 
   }
 
   if (!plan || p.kind === 'register' || p.plan_id !== plan.id) invalid()
-  const at = await position(db, a, current, rows, h)
+  const at = await position(db, a, current, h)
   if (!at || at.reason === 'plan_evidence') unavailable()
   if (at.next === 'register' || (at.next === 'apply') !== (p.kind === 'apply')) conflict()
   const trail = a.plans!.trails.get(plan.ref)!
@@ -200,8 +238,15 @@ export async function preparePlan(db: PoolClient, a: Access, current: Revision, 
   if (p.kind === 'request') {
     if (!same(p.owner, ownerKey(a)) || p.reviewer === a.owner.actor ||
         p.reviewer === a.owner.session || p.launcher === a.owner.actor ||
-        p.reviewer === p.launcher || !complete(open, p.responses) || !answered(a, p) ||
+        p.reviewer === p.launcher || !complete(open, p.responses) || answerState(a, p) !== 'confirmed' ||
         p.responses.some(r => open.get(key(r))!.question !== Boolean(r.decision))) invalid()
+    const points = trail.slice(h.recorded.length)
+    if (points.length) {
+      const added = points.at(-1)!.decisions.slice(h.recorded.at(-1)!.decisions.length)
+      if (added.some(d => !p.responses.some(r => same(r.decision, d)))) invalid()
+      // Keep the verified interval private and separate from the immutable assignment.
+      proof = { ...p, answer_points: points }
+    }
     details.review_request_id = id
     return change('INSERT INTO plan_requests VALUES ($1,$2,$3,$4,$5,$6,$7)', plan.id, ref)
   }

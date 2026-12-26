@@ -6,7 +6,7 @@ import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Plan, Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, current, repo, token } from './fixtures.js'
+import { Fixtures, current, one, repo, request, token } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
 
@@ -32,7 +32,7 @@ test('Private plans on PostgreSQL', async t => {
     async function call(body?: object, code = body ? 201 : 200, credential = token, path = 'plans') {
       const res = await send(body, credential, path)
       assert.equal(res.statusCode, code, path + ' ' + res.body)
-      assert.ok(!res.body.includes('return_scope'))
+      assert.doesNotMatch(res.body, /return_scope|rejected_result/)
       return res.json<Receipt>()
     }
     const status = async () => (await send(undefined, token, 'status')).json<Status>()
@@ -48,6 +48,9 @@ test('Private plans on PostgreSQL', async t => {
   await t.test('A–G: only the assigned independent execution on the exact open request can return a verdict', async () => {
     const { call, status, plan, first, round, finish } = await start(11)
     const approved = completion(f, first.assignment_ref, round, { suggestions: ['optional'] })
+    const unknown = { ...approved.body, result_ref: randomUUID() }
+    const missing = await call(unknown, 422, approved.credential)
+    assert.deepEqual(await call(undefined, 200, approved.credential, 'receipts/' + missing.receipt_id), missing)
     await call(approved.body, 403)
     f.state.identity.write = false
     try { await finish(approved, 403) } finally { f.state.identity.write = true }
@@ -97,12 +100,27 @@ test('Private plans on PostgreSQL', async t => {
     await call({ ...approved.body, command_id: refusal.command_id }, 200, approved.credential)
     const original = f.plans.records.get(approved.body.result_ref)!
     assert.ok(original.kind === 'result')
+    f.plans.records.delete(approved.body.result_ref)
+    await call(undefined, 503, approved.credential, 'receipts/' + refusal.receipt_id)
+    await call(undefined, 503, approved.credential, 'receipts?command_id=' + refusal.command_id)
+    await call({ ...approved.body, command_id: refusal.command_id }, 503, approved.credential)
+    await call(undefined, 403, other.credential, 'receipts/' + refusal.receipt_id)
+    f.plans.records.set(approved.body.result_ref, { ...original, reason: 'changed' })
+    await call(undefined, 503, approved.credential, 'receipts/' + refusal.receipt_id)
+    f.plans.records.set(approved.body.result_ref, original)
+    assert.deepEqual(await call(undefined, 200, approved.credential, 'receipts/' + refusal.receipt_id), refusal)
     const reused = completion(f, later.assignment_ref, second, { execution_id: original.execution_id })
     const rejected = await finish(reused, 409)
     assert.equal(rejected.outcome, 'rejected')
     assert.deepEqual(await call(undefined, 200, reused.credential, 'receipts/' + rejected.receipt_id), rejected)
+    f.plans.records.delete(reused.body.result_ref)
+    await call(undefined, 503, reused.credential, 'receipts/' + rejected.receipt_id)
     await finish(other)
-    assert.equal((await status()).plan?.review_request_id, second)
+    f.plans.records.delete(approved.body.result_ref)
+    assert.partialDeepStrictEqual((await status()).plan, { review_request_id: second, state: 'approved' })
+    await call(undefined, 503, token, 'receipts/' + accepted.receipt_id)
+    f.plans.records.delete(other.body.result_ref)
+    assert.equal((await status()).plan?.state, 'held')
   })
 
   await t.test('A denied plan never falls back. Preserve F1 across a missing reference, new version and unfinished round', async () => {
@@ -137,9 +155,35 @@ test('Private plans on PostgreSQL', async t => {
     assert.equal((await status()).plan?.state, 'approved')
   })
 
-  await t.test('A user answer must match the question and remain available after independent confirmation', async () => {
-    const pr = 13
+  await t.test('Only the referenced item revision needs its original decision before acceptance', async () => {
+    const pr = 20
     const { call, status, finish, plan, first, round } = await start(pr)
+    const task = await call({ ...current, ...request() }, 201, token, 'requests')
+    const change = { request_id: task.request_id!, ...task.items![0], expected_seq: task.event_seq,
+      proposal_ref: 'revise', definition: one.definition, version: one.version, conditions: 'new' }
+    const choice = { repo_id: repo, pr, target_epoch: 1, action: 'revise', ...change } as const
+    const ref = f.register(choice)
+    const edit = f.amend(pr, await status(), [{ ...change, decision_ref: ref }])
+    const basis = await call({ ...current, ...edit }, 201, token, 'targets/sync')
+    f.decisions.delete(ref)
+    const prior = await finish(completion(f, first.assignment_ref, round))
+    f.decisions.set(ref, choice)
+    const input = examplePlan(f, pr, basis.receipt_id, plan, prior.receipt_id)
+    const proof = f.plans.records.get(input.plan_ref)!
+    assert.ok(proof.kind === 'register')
+    proof.point.items.push({ request_id: task.request_id!, item_id: one.item_id, item_epoch: 2 })
+    f.plans.trails.set(input.plan_ref, [proof.point])
+    const q = assignment(f, pr, (await call(input)).receipt_id)
+    const result = completion(f, q.assignment_ref, (await call(q)).receipt_id)
+    f.decisions.delete(ref)
+    await finish(result, 503)
+    f.decisions.set(ref, choice)
+    await finish(result)
+  })
+
+  await t.test('Only confirmed answers may advance evidence without revising a waiting plan', async () => {
+    const pr = 13
+    const { call, status, finish, plan, first, round, input } = await start(pr)
     const question = { id: 'Q1', request: round }
     const wait = await finish(completion(f, first.assignment_ref, round, {
       verdict: 'needs_user', questions: [{ id: 'Q1', question: 'confirm scope' }],
@@ -147,7 +191,8 @@ test('Private plans on PostgreSQL', async t => {
     assert.equal((await status()).plan?.state, 'needs_user')
     const decision = { ...question, repo_id: repo, pr, source: 'decision', target_epoch: 1,
       version: 'd1', conclusion: 'allow' as const }
-    const retry = () => assignment(f, pr, plan, wait.receipt_id, {
+    const retry = (evidence_revision = 'S1') => assignment(f, pr, plan, wait.receipt_id, {
+      evidence_revision,
       responses: [{ ...question, response: 'retain scope', decision }],
     })
     for (const other of [{ id: 'Q2' }, { request: 'unknown' }, { version: 'd2' }, { pr: 14 }, { conclusion: 'decline' }]) {
@@ -155,14 +200,30 @@ test('Private plans on PostgreSQL', async t => {
       await call(retry(), 422)
     }
     f.plans.decisions.set(decision.source, decision)
-    const again = retry()
+    const trail = f.plans.trails.get(input.plan_ref)!
+    const answer = { ...trail[0], evidence_revision: 'S2', decisions: [decision] }
+    trail.push({ ...answer, sources: [{ source: 'other', version: '2' }] })
+    await call(retry('S2'), 409)
+    trail[1] = answer
+    assert.equal((await status()).plan?.next, 'request')
+    await call(retry(), 409)
+    const again = retry('S2')
     const next = await call(again)
     const result = completion(f, again.assignment_ref, next.receipt_id, {
       checks: [{ ...question, resolved: true, evidence: 'same terms' }],
     })
-    const approved = await finish(result)
+    const delivery = { ...result.body, command_id: randomUUID() }
+    f.plans.decisions.set(decision.source, { ...decision, version: 'd2' })
+    assert.equal((await status()).plan?.next, 'register')
+    await finish(result, 409)
+    f.plans.decisions.delete(decision.source)
+    assert.equal((await status()).plan?.next, 'restore_source')
+    await call(delivery, 503, result.credential)
+    await call(undefined, 404, result.credential, 'receipts?command_id=' + delivery.command_id)
+    f.plans.decisions.set(decision.source, decision)
+    const approved = await call(delivery, 201, result.credential)
     assert.equal((await status()).plan?.state, 'approved')
-    const followup = assignment(f, pr, plan, approved.receipt_id)
+    const followup = assignment(f, pr, plan, approved.receipt_id, { evidence_revision: 'S2' })
     const reopened = await call(followup)
     await finish(completion(f, followup.assignment_ref, reopened.receipt_id))
     assert.equal((await status()).plan?.state, 'approved')

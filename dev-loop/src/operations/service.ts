@@ -10,14 +10,18 @@ import { checkReceipt, decisions, describe } from './decisions.js'
 import { applyChange, revision } from './revisions.js'
 import { prepare } from './records.js'
 
-type Details = Partial<Receipt> & { return_scope?: ReturnType<typeof returnScope> }
+type ReturnScope = NonNullable<ReturnType<typeof returnScope>>
+type Details = Partial<Receipt> & {
+  return_scope?: ReturnScope
+  rejected_result?: { ref: string, fingerprint: string } | null
+}
 type Stored = Omit<Receipt, 'duplicate' | 'outcome' | 'recorded_at'> & {
   recorded_at: Date, status: number, fingerprint: string, details: Details
 }
 
 function view(row: Stored, duplicate: boolean): Receipt {
   const { receipt_id, command_id, actor, operation, event_seq, target_epoch } = row
-  const { return_scope, ...details } = row.details
+  const { return_scope, rejected_result, ...details } = row.details
   return {
     receipt_id, command_id, actor, operation, event_seq, target_epoch, duplicate,
     recorded_at: row.recorded_at.toISOString(),
@@ -25,13 +29,25 @@ function view(row: Stored, duplicate: boolean): Receipt {
   }
 }
 
-function fingerprint(input: Input, access: Access) {
-  const { repo_id, pr, op, id, body } = input
-  const { actor, session, device } = access.identity
-  const ordered = JSON.stringify({ repo_id, pr, op, id, body, actor, session, device },
+function digest(value: object) {
+  const ordered = JSON.stringify(value,
     (_, v) => v && typeof v === 'object' && !Array.isArray(v)
       ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
   return createHash('sha256').update(ordered).digest('hex')
+}
+
+function fingerprint(input: Input, access: Access) {
+  const { repo_id, pr, op, id, body } = input
+  const { actor, session, device } = access.identity
+  return digest({ repo_id, pr, op, id, body, actor, session, device })
+}
+
+// Never let a rejected submission depend on a reference outside the caller's grant.
+function rejectedResult(access: Access, scope: ReturnScope, ref: string) {
+  const p = access.plans?.records.get(ref)
+  if (p?.kind !== 'result' || p.repo_id !== access.identity.repo_id || p.pr !== scope.pr || p.launcher !== scope.actor ||
+      p.assignment_ref !== scope.assignment_ref || p.review_request_id !== scope.review_request_id) return null
+  return { ref, fingerprint: digest(p) }
 }
 
 async function previous(db: PoolClient, input: Input, access: Access): Promise<Result | undefined> {
@@ -42,7 +58,13 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
     [repo_id, pr, body?.command_id ?? input.command, body ? null : input.id])
   if (!row) return
   const scope = returnScope(access)
-  if (scope && !isDeepStrictEqual(scope, row.details.return_scope)) throw new Fault(403, 'forbidden')
+  const { return_scope, rejected_result } = row.details
+  if (scope && !isDeepStrictEqual(scope, return_scope)) throw new Fault(403, 'forbidden')
+  // Only explicit null establishes that no scoped result was readable at rejection.
+  if (return_scope && row.status !== 201 && rejected_result !== null) {
+    const current = rejected_result && rejectedResult(access, return_scope, rejected_result.ref)
+    if (!current || !isDeepStrictEqual(current, rejected_result)) throw new Fault(503, 'unavailable')
+  }
   if (body && row.fingerprint !== fingerprint(input, access)) throw new Fault(409, 'conflict')
   if (row.status === 201) {
     if (row.operation === 'plan') await checkPlanReceipt(db, access, row.receipt_id)
@@ -57,8 +79,9 @@ async function status(db: PoolClient, input: Input, access: Access,
   if (!basis) throw new Fault(404, 'not_found')
   const { repo_id, pr } = input
   const { identity, owner, snapshot, checked_at } = access
-  const state = describe(await decisions(db, access, epoch), changed, pending)
-  const plan = await planStatus(db, access, current)
+  const answers = await decisions(db, access, epoch)
+  const state = describe(answers, changed, pending)
+  const plan = await planStatus(db, access, current, answers)
   const canSync = currentOwner(access) && identity.write && identity.role === 'implementer'
   const canWrite = canSync && !changed
   const writes = ['request', 'start', 'result', 'answer']
@@ -126,13 +149,18 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
     details = { error: error.code }
   }
   const scopeOfReturn = returnScope(access)
-  if (scopeOfReturn) details.return_scope = scopeOfReturn
+  const receiptDetails = () => {
+    if (!scopeOfReturn) return details
+    const rejected_result = code !== 201 && 'result_ref' in body
+      ? rejectedResult(access, scopeOfReturn, body.result_ref) : undefined
+    return { ...details, return_scope: scopeOfReturn, rejected_result }
+  }
   const insert = () => db.query<Stored>(`
     INSERT INTO receipts (repo_id, pr, receipt_id, command_id, event_seq, actor, operation,
       fingerprint, target_epoch, status, details)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
     [...scope, id, body.command_id, seq, identity.actor, op, fingerprint(input, access),
-     code === 201 ? acceptedEpoch : epoch, code, details])
+     code === 201 ? acceptedEpoch : epoch, code, receiptDetails()])
   // Global assignment and execution IDs can race under different PR locks.
   // Keep the losing command's authorized refusal, not an accepted receipt.
   const reserved = op === 'plan' && (details.action === 'request' || details.action === 'result')
@@ -147,7 +175,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
           .includes(String(error.constraint))) throw error
     await db.query('ROLLBACK TO SAVEPOINT plan_reservation')
     code = 409
-    details = { error: 'conflict', return_scope: scopeOfReturn }
+    details = { error: 'conflict' }
     row = (await insert()).rows[0]
   }
   await db.query('UPDATE pulls SET next_seq=next_seq+1 WHERE repo_id=$1 AND pr=$2', scope)
