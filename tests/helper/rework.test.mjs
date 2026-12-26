@@ -233,7 +233,7 @@ const agrees = (head, findings = "F1=open") =>
 // version, and the version without the body. When `status` gives none, it is
 // run once more; when there is still none, no change of the terms of that
 // Issue is proposed.
-async function propose(context, setting, head) {
+async function propose(context, setting, head, findings = "F1=not_applied") {
   let { target } = await setting.issueStatus();
   if (target.issue_version === null) {
     ({ target } = await setting.issueStatus());
@@ -243,7 +243,7 @@ async function propose(context, setting, head) {
   }
   setting.proposedAt = setting.issue.changes.length;
   setting.proposed = { version: target.issue_version, withoutBody: target.issue_version_without_body };
-  const proposal = marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "not_applied", reviewed_head_sha: head, result_head_sha: head, finding_statuses: "F1=not_applied" });
+  const proposal = marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "not_applied", reviewed_head_sha: head, result_head_sha: head, finding_statuses: findings });
   context.world.comment(`## 見直しの案\n\n直す Issue: #${ISSUE}（${target.issue_version}、本文を除いた版 ${target.issue_version_without_body}）\n\n${proposal}\n`);
   return target.issue_version;
 }
@@ -605,7 +605,7 @@ test("83: with the head still A, or with the agreement given again on B, the rew
     reviewed();
     // The proposal is made again for B, about the Issue as it is now, and
     // the rework goes on top of B.
-    const again = await propose(context, setting, b);
+    const again = await propose(context, setting, b, "F1=not_applied,F2=not_applied");
     const yes = await reviewNow(context, setting, (head) => agrees(head, "F1=open,F2=open"));
     assert.deepEqual([yes.result, yes.target.head_sha], ["posted", b]);
     await carry({ named: again });

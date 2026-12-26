@@ -130,10 +130,10 @@ Test installers only against scratch roots. Never test destructive migration aga
 
 | What changed | While working |
 | --- | --- |
-| The words of a Skill or of a document, but not `references/request.md` | the test files that read it; for `dev-cycle`: `tests/helper/skill*.test.mjs`, `parent-*.test.mjs`, `status-list-spaces.test.mjs`, and `images.test.mjs` |
+| The words of a Skill or of a document | the test files that read it: `tests/helper/skill*.test.mjs` for anything under `skills/` or `legacy/`, and those that `git grep -lF "<its file name>" -- "tests/*.test.mjs"` finds, except one that only uses the name in made-up data |
 | Permissions and limits of Codex; what decides, posts, or records (`status`, `review`, the records, the delivery); code that several commands share; `review-lab.mjs`, `fixtures.mjs`, or `fake-codex.mjs` | all of `tests/helper/`, and the representative scenes |
 | Another part of the helper, with a test file of its own | that test file, and the representative scenes when `status`, `review`, or `project-chat` uses the part. A part without such a file belongs to the row above |
-| `references/request.md` | the files that the first row names for `dev-cycle`, `tests/helper/request.test.mjs`, and the representative scenes |
+| `references/request.md` | those of the first row, `tests/helper/request.test.mjs`, and the representative scenes |
 | `tests/evals/` | all of `tests/evals/` |
 | Test files in `tests/helper/` only | those files |
 
