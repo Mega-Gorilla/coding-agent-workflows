@@ -38,7 +38,7 @@ const USAGE = `usage: node tests/evals/run.mjs --baseline <version> --candidate 
   --out <folder>                     where the results go (.coding-agent-evals in the home folder)
   --list                             names the scenes and starts nothing`;
 
-class UsageError extends Error {}
+export class UsageError extends Error {}
 
 const VALUES = ["baseline", "candidate", "vary", "side", "case", "trials", "driver", "response", "max-cost-usd", "max-trial-cost-usd", "max-tokens", "model", "codex-model", "codex-effort", "out"];
 const SIDES = { baseline: ["baseline"], candidate: ["candidate"], both: ["baseline", "candidate"] };
@@ -99,7 +99,7 @@ function named(given, name) {
 
 // The results may hold what an agent wrote, so they never go into a
 // repository, where they could be committed by mistake.
-async function outsideOfRepositories(path) {
+export async function outsideOfRepositories(path) {
   for (let at = resolve(path); ; at = dirname(at)) {
     const { code } = await runProcess("git", ["-C", at, "rev-parse", "--is-inside-work-tree"], { env: process.env });
     if (code === 0) {

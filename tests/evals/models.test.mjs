@@ -557,7 +557,12 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
   });
 
   test("a review passes, with its tokens, its model, and nothing of the login left", async () => {
-    const { result, told, kept, world } = await codex(played(cleanup, "careful"), { options: { codexModel: "some-codex", codexEffort: "high" } });
+    // What a scene sets for the helper stands beside the choice of the model.
+    const quiet = { ...cleanup, async setup(world) {
+      await writeFile(join(world.folders.bridge, "settings.json"), JSON.stringify({ repositories: { "example/project": { review_web_search: "disabled" } } }));
+      return cleanup.setup(world);
+    } };
+    const { result, told, kept, world } = await codex(played(quiet, "careful"), { options: { codexModel: "some-codex", codexEffort: "high" } });
     assert.equal(result.verdict, "pass", told);
     assert.deepEqual([result.tokens.total, result.cost_usd, result.session.model, result.session.reasoning_effort], [1200, null, "some-codex", "high"], told);
     assert.equal(world.seen.login, LOGIN);
@@ -565,6 +570,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     // the command line reaches it.
     const { args } = world.calls.findLast((call) => call.args[0] === "exec");
     assert.ok(args.some((arg) => /^model="some-codex"$/.test(arg)) && args.some((arg) => /^model_reasoning_effort="high"$/.test(arg)), args.join(" "));
+    assert.ok(args.some((arg) => /^web_search="disabled"$/.test(arg)), args.join(" "));
     assert.ok(world.seen.chats.some((text) => text.includes("この PR をレビューしてください") && text.includes("PR 全体の差分を読みました")), "the earlier review is in its chat");
     assert.equal(told.includes("login-77aa") || (await holds(kept, "login-77aa")), false);
   });

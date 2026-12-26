@@ -28,7 +28,7 @@ The helper is kept small by these rules. Changing them needs a plan update first
 - It posts an answer from Codex unchanged, and only after checking its record against the request and the current SHAs. Below the answer it adds two lines of its own, and nothing else: the `Reviewer:` line, which names the model that answered, and last the request identifier.
 - It targets native Windows only. Branches for other systems are not verified and carry no guarantee; do not add work to support them without a plan update.
 
-One narrow exception is for development only: the comparison of two versions of the Skills in `tests/evals/` (Issue #56). It stays outside of both places above, so these rules hold:
+One narrow exception is for development only: the comparison of two versions of the Skills, and the reviews of past pull requests, in `tests/evals/` (Issues #56 and #118). It stays outside of both places above, so these rules hold:
 
 - The installers never copy it, and no Skill, helper, or other test starts or needs it. It runs only when someone starts it by hand.
 - It calls no model without a limit for the cost that the user gave for that run. Its own tests never call one.
@@ -44,7 +44,7 @@ Do not add any other runtime, generated script, or committed state file.
 - `skills/dev-cycle/scripts/`: the bridge helper (`bridge.mjs`, `lib/`). The installers copy it with the Skill, so keep tests and development documents out of it.
 - `docs/helper.md`: how to use the helper, and every value it returns.
 - `tests/helper/`: tests of the helper, and of the parts of `dev-cycle` that must agree with it.
-- `tests/evals/`: the comparison of two versions of the Skills in fixed scenes; how to run it and read its results is in `docs/evals.md`.
+- `tests/evals/`: the comparison of two versions of the Skills in fixed scenes; how to run it and read its results is in `docs/evals.md`. `past.mjs` and `past/` have the reviewer review past pull requests again; see `docs/evals-past-prs.md`. What `past/pulls.mjs` holds was approved by the user, and changes only with a new approval.
 - `legacy/claude-commands/`: historical Claude Code command prompts; not installed normally.
 - `docs/migration.md`: migration and restore instructions.
 - `docs/plans/`: current plan documents, named `YYYY-MM-DD-<topic>.md`, or a folder `YYYY-MM-DD-<topic>/` with a `README.md` when a plan is split into several files. Child Issues are created from the plan.

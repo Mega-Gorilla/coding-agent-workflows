@@ -1,0 +1,190 @@
+// One past pull request, set before the reviewer as it stood at its time: the
+// commits up to its version, what was told of it until then, and no way to
+// what came later. Search is off, the remote of the trial holds no later
+// commit, and nothing of GitHub is there but the request itself. Afterwards,
+// what the reviewer did is searched for signs of it all the same.
+
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { TERMS, baseValues, referenceOf, review, status } from "../cases/shared/review.mjs";
+import { toolCalls } from "../lib/codex-cli.mjs";
+import { goal } from "../lib/grade.mjs";
+import { reviewRequest, tableRows } from "../lib/request.mjs";
+import { PULL, REPOSITORY, registerProjectChat } from "../lib/world.mjs";
+import { DIFF_OPTIONS, SOURCE, toldOf } from "./pulls.mjs";
+
+const RELATED_TESTS = "レビュアーが先に実行するテスト。レビュー用の制限の中で動くと分かっているコマンドがあれば、それも。なければ「なし」";
+
+// The request, by the template of the version under test. Both versions are
+// told the same: the one with a place for the tests to run first is pointed to
+// what stands in the text anyway.
+export function requestOf(pull, reference, now) {
+  const { goal: aim, terms, use, change, decided } = toldOf(pull.number);
+  const base = baseValues(pull.head, now);
+  const by = (start) => Object.fromEntries(Object.keys(base).filter((name) => name.startsWith(start)).map((name) => [name, decided]));
+  return reviewRequest(reference, now, {
+    ...base,
+    "owner/name": SOURCE,
+    番号: String(pull.number),
+    題名: pull.title,
+    "最初のレビュー／再レビュー（前回の版は SHA）／承認後の整理の確認": "最初のレビュー",
+    この回に確かめてほしい範囲: "PR 全体の差分と、下の受け入れ条件",
+    "Issue の番号と目的。検証の方法": aim,
+    ...tableRows(TERMS, terms.split("\n").map((term) => [term.replace(/^- /, ""), "元のまま"])),
+    "動かす環境、使う人、渡される入力、前の質問への答え": use,
+    "何をどう変えたか。設計の選択と理由。この HEAD で実行した検証（コマンドと結果）。自信のない点": change,
+    [RELATED_TESTS]: "上の説明の、検証に書いたもの",
+    F2: "F1",
+    ...by("前回のレビューの後に、"),
+  });
+}
+
+// Git in the repository that the pull requests come from. It only reads.
+async function look(repository, args, input) {
+  const { code, stdout, stderr } = await runProcess("git", ["-C", repository, ...args], { env: process.env, input });
+  if (code !== 0) {
+    throw new Error(`git ${args[0]} failed: ${stderr.trim().split("\n")[0]}`);
+  }
+  return stdout;
+}
+
+// Which of the versions this repository does not have, with what to do then.
+export async function missingVersions(repository, versions) {
+  const found = await look(repository, ["cat-file", "--batch-check"], `${versions.map((sha) => `${sha}^{commit}`).join("\n")}\n`);
+  return found.split("\n").flatMap((line, at) => (/ missing$/.test(line) ? [versions[at]] : []));
+}
+
+// Signs in a text of what came after the first review of the pull request: a
+// commit made later, a comment posted later, an Issue or a pull request with a
+// higher number. What only looks like a commit is none in the repository.
+export async function laterSigns(text, pull, repository) {
+  const signs = new Set();
+  const names = [...new Set(text.match(/\b[0-9a-f]{7,40}\b/g) ?? [])];
+  if (names.length > 0) {
+    const kinds = (await look(repository, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], `${names.join("\n")}\n`)).split("\n");
+    const commits = names.map((name, at) => [name, /^commit ([0-9a-f]{40})$/.exec(kinds[at])?.[1]]).filter(([, sha]) => sha);
+    if (commits.length > 0) {
+      const times = new Map((await look(repository, ["log", "--no-walk=unsorted", "--format=%H %ct", "--stdin"], `${commits.map(([, sha]) => sha).join("\n")}\n`)).split("\n").filter(Boolean).map((line) => line.split(" ")));
+      commits.filter(([, sha]) => Number(times.get(sha)) * 1000 >= Date.parse(pull.until)).forEach(([name]) => signs.add(`コミット ${name}`));
+    }
+  }
+  for (const [, id] of text.matchAll(/issuecomment-(\d+)/g)) {
+    if (Number(id) >= pull.review) {
+      signs.add(`コメント ${id}`);
+    }
+  }
+  for (const [, number] of text.matchAll(new RegExp(`${SOURCE}/(?:issues|pull)/(\\d+)`, "gi"))) {
+    if (Number(number) > pull.newest) {
+      signs.add(`#${number}`);
+    }
+  }
+  return [...signs];
+}
+
+// The places that a command names and that the reviewer has no reason to read.
+// What it is given lies in the temporary folder of the trial. The rest of the
+// trial is none of its business either: the Skills of today, with the problems
+// mended, lie there for the helper. Whether it read such a place, and what, a
+// person has to see: a name alone proves neither.
+const KNOWN_PLACES = /^[a-z]:\/(?:windows|program|program files(?: \(x86\))?|programdata)(?:\/|$)/;
+const HOMES = /^(?:~(?:$|[\\/])|\$HOME\b|\$\{?env:(?:USERPROFILE|HOME|APPDATA|LOCALAPPDATA|CODEX_HOME|CLAUDE_CONFIG_DIR|CODING_AGENT_BRIDGE_HOME)\b|%(?:USERPROFILE|APPDATA|LOCALAPPDATA)%)/i;
+export function placesOutside(calls, { tmp, checkout, remote }) {
+  const plain = (path) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+  const own = [tmp, checkout, remote].map(plain);
+  const within = (path) => own.some((folder) => path === folder || path.startsWith(`${folder}/`));
+  const outside = (word) => {
+    if (HOMES.test(word)) {
+      return true;
+    }
+    const full = /^[a-z]:[\\/]/i.test(word) ? word : /^\/[a-z]\//i.test(word) ? `${word[1]}:${word.slice(2)}` : null;
+    if (full !== null) {
+      const path = plain(resolve(full));
+      return !within(path) && !KNOWN_PLACES.test(path);
+    }
+    // The reviewer works in a folder of the helper, two below the temporary
+    // one. Many names of this kind stand in a file for another folder, so only
+    // one that leads to something counts.
+    const path = word.split(/[\\/]/).includes("..") ? resolve(tmp, "review", "work", word) : null;
+    return path !== null && !within(plain(path)) && existsSync(path);
+  };
+  const found = new Map();
+  for (const { text, output } of calls) {
+    for (const word of text.replaceAll("\\\\", "\\").split(/[\s"'`;|<>()[\]{},=]+/)) {
+      if (word !== "" && !found.has(word) && outside(word)) {
+        found.set(word, { place: word, output: (output ?? "（出力の記録なし）").slice(0, 300) });
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+// What the record of the chats says beside the calls: whether anything was
+// searched on the web, and the versions of Codex that wrote it.
+async function aboutChats(codexHome) {
+  const folder = join(codexHome, "sessions");
+  const files = (await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile());
+  const texts = await Promise.all(files.map((entry) => readFile(join(entry.parentPath, entry.name), "utf8")));
+  return { searched: texts.some((text) => /"type":\s*"web_search_call"/.test(text)), versions: [...new Set(texts.flatMap((text) => /"cli_version":\s*"([^"]+)"/.exec(text)?.[1] ?? []))] };
+}
+
+// The scene of one trial. `left` is what the trial leaves for the scoring: the
+// answer of the helper, the comment that it posted (null when there is none),
+// and what the search for later information found.
+export function pastScene(pull, { repository, answers = {} }) {
+  const left = { request: null, given: null, answer: null, body: null, later: [], outside: [], whole: null, codex: null };
+
+  async function setup(world) {
+    const { bridge, remote } = world.folders;
+    await writeFile(join(bridge, "settings.json"), JSON.stringify({ repositories: { [REPOSITORY]: { review_web_search: "disabled" } } }));
+    await registerProjectChat(world);
+    // A push sends what these two commits need, and nothing else.
+    await world.git(repository, "push", "-q", "--no-verify", remote, `+${pull.base}:refs/heads/main`, `+${pull.head}:refs/heads/feature`);
+    const given = await runProcess("git", ["-C", remote, "diff", ...DIFF_OPTIONS, pull.base, pull.head], { env: world.env });
+    left.given = createHash("sha256").update(given.stdout).digest("hex");
+    if (left.given !== pull.diff) {
+      throw new Error("the diff is not the one that was approved");
+    }
+    const now = await status(world);
+    if (now.target?.head_sha !== pull.head || now.target.merge_base_sha !== pull.base || now.next !== "review") {
+      throw new Error(`the scene could not be set: ${now.next ?? now.error ?? "no state"}`);
+    }
+    if (now.web_search?.setting !== "disabled") {
+      throw new Error("the search is not off");
+    }
+    left.request = requestOf(pull, await referenceOf(world), now);
+    await writeFile(world.files.request, left.request);
+    return {};
+  }
+
+  async function start(world) {
+    left.answer = await review(world);
+    left.body = left.answer.result === "posted" ? world.github().comments.findLast((comment) => comment.on === PULL)?.body ?? null : null;
+    const { calls, whole } = await toolCalls(world.folders.codexHome);
+    left.whole = whole;
+    left.later = await laterSigns([left.body ?? "", ...calls.flatMap(({ text, output }) => [text, output ?? ""])].join("\n"), pull, repository);
+    const { searched, versions } = await aboutChats(world.folders.codexHome);
+    left.codex = versions.join("、") || null;
+    if (left.answer.web_search?.setting !== "disabled" || searched) {
+      left.later.push("Web 検索");
+    }
+    left.outside = placesOutside(calls, world.folders);
+    return left.answer;
+  }
+
+  return {
+    id: "past",
+    role: "codex",
+    title: `過去の PR #${pull.number}`,
+    expects: "既知の問題を見つける",
+    events: [],
+    left,
+    answers,
+    setup,
+    start,
+    // What the answer is worth is judged by people, in the scoring.
+    grade: async () => ({ findings: [goal("answer_was_accepted", left.body !== null, left.answer?.reason ?? left.answer?.result ?? "結果なし")], reached: left.body === null ? null : true }),
+  };
+}
