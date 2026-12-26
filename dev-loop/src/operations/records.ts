@@ -1,17 +1,17 @@
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { Answer, Finish, Input, Receipt, RequestBody, Start } from '../contracts/index.js'
-import { requireSource, usable, type Access, type Closure, type Source } from '../rules/sources.js'
+import { requireSource, type Access, type Closure, type Source } from '../rules/sources.js'
 import { Fault } from './common.js'
-import { decisions } from './decisions.js'
+import { decisions, type Request } from './decisions.js'
 
 type Details = Omit<Partial<Receipt>, 'error'>
-type Change = { details: Details, save: () => Promise<void> }
+type Change = { epoch?: number, details: Details, save: () => Promise<void> }
 
 // Decide first. Only after a receipt exists do we append the corresponding
 // domain rows. SQL errors must roll back everything, including the receipt.
 export async function prepare(db: PoolClient, input: Input, access: Access,
-                              epoch: number, receipt: string): Promise<Change> {
+                              epoch: number, receipt: string, pending: Set<number>): Promise<Change> {
   const scope = [input.repo_id, input.pr]
   const { snapshot } = access
   if (input.op === 'sync') {
@@ -19,24 +19,28 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
       if (!epoch) await db.query('INSERT INTO targets VALUES ($1,$2,1,$3,$4)', [...scope, snapshot, receipt])
     } }
   }
+  function requireCurrent({ issue, detached }: { issue?: number | null, detached?: boolean }) {
+    if (detached || (issue && pending.has(issue))) throw new Fault(409, 'issue_changed')
+  }
   if (input.op === 'request') {
     const body = input.body as RequestBody
+    let prior: Request | undefined
     let closing: (Closure & { decision_ref: string }) | undefined
     const request = 'items' in body ? randomUUID() : null
     if ('corrects_receipt' in body) {
       const state = await decisions(db, access, epoch)
       const { corrects_receipt, expected_seq, decision_ref } = body
-      const prior = state.registrations.get(corrects_receipt)
+      prior = state.registrations.get(corrects_receipt)
       if (!prior || prior.closed || prior.expected_seq !== expected_seq || state.used.has(decision_ref)) {
         throw new Fault(409, 'conflict')
       }
       state.checkWrite(prior)
       if ('items' in body && (prior.kind !== body.kind || prior.items.size !== body.items.length ||
         body.items.some(i => {
-          const old = prior.items.get(i.item_id)
-          return !old || old.item_epoch !== 1 || old.required !== i.required ||
+          const old = prior!.items.get(i.item_id)
+          return !old || old.required !== i.required ||
             old.definition !== i.definition || old.conditions !== i.conditions || old.version !== i.version ||
-            old.issue !== (i.issue ?? null) || old.condition_version !== (i.issue ? snapshot.requirements[i.issue] : null)
+            old.issue !== (i.issue ?? null)
         }))) throw new Fault(409, 'conflict')
       const intent: Closure = { action: request ? 'reissue' : 'withdraw', request_id: prior.request_id,
         corrects_receipt, expected_seq }
@@ -52,18 +56,20 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
       const { items } = body
       if (items.length !== new Set(items.map(x => x.item_id)).size) throw new Fault(409, 'conflict')
       if (items.some(i => i.issue && !snapshot.requirements[i.issue])) throw new Fault(422, 'missing_source')
+      for (const item of items) requireCurrent(item)
       details.request_id = request
       details.kind = body.kind
-      details.items = items.map(({ item_id }) => ({ item_id, item_epoch: 1 }))
+      details.items = items.map(({ item_id }) => ({ item_id, item_epoch: prior?.items.get(item_id)?.item_epoch ?? 1 }))
     }
     return { details, async save() {
       if ('items' in body) {
         await db.query('INSERT INTO requests VALUES ($1,$2,$3,$4,$5,$6)', [...scope, request, epoch, body.kind, receipt])
         for (const item of body.items) {
           const { item_id, required, definition, version, conditions, issue } = item
+          const original = prior?.items.get(item_id)
           await db.query('INSERT INTO items VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
-            [...scope, request, item_id, 1, required, definition, version, conditions,
-             issue, issue && snapshot.requirements[issue]])
+            [...scope, request, item_id, original?.item_epoch ?? 1, required, definition, version, conditions,
+             issue, original?.condition_version ?? (issue && snapshot.requirements[issue])])
         }
       }
       if (closing) {
@@ -82,7 +88,8 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
     if (!start) throw new Fault(422, 'missing_source')
     const target = state.active.get(start.request_id)
     const item = target?.items.get(start.item_id)
-    if (target?.kind !== 'test' || item?.item_epoch !== start.item_epoch) throw new Fault(409, 'stale_source')
+    if (target?.kind !== 'test' || !item || item.item_epoch !== start.item_epoch) throw new Fault(409, 'stale_source')
+    requireCurrent(item)
     state.checkWrite(target, item)
     if (start.result) throw new Fault(409, 'conflict')
     if (start.target_epoch !== epoch || start.sha !== snapshot.head.sha) throw new Fault(409, 'stale_source')
@@ -96,6 +103,7 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
   const target = state.active.get(request_id)
   const item = target?.items.get(item_id)
   if (!target || !item || item.item_epoch !== item_epoch) throw new Fault(409, 'stale_source')
+  requireCurrent(item)
   state.checkWrite(target, item)
   const sha = snapshot.head.sha
   if (input.op === 'start') {
@@ -110,25 +118,28 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
   }
 
   const { command_id, restore_id, generation, target_epoch, decision_ref, ...intent } = input.body as Answer
-  if (target.kind !== intent.kind || intent.corrects_receipt !== item.reply?.receipt_id ||
+  if (target.kind !== intent.kind || intent.corrects_receipt !== (item.reply?.receipt_id ?? item.corrects_receipt) ||
+      (item.reply?.answer === 'decline' && (item.reply.proposal_ref || 'proposal_ref' in intent)) ||
       state.used.has(decision_ref)) throw new Fault(409, 'conflict')
   const details: Details = { ...intent, decision_ref }
   if (intent.answer === 'accept_measurement') {
     if (!intent.measurement_receipt) throw new Fault(422, 'missing_source')
     const { rows: [source] } = await db.query<Source>(`
-      SELECT m.start_receipt, m.sha, m.target_epoch, r.result, i.*
+      SELECT m.start_receipt, m.sha, m.target_epoch, r.result, i.*, s.event_seq AS start_seq
       FROM results r JOIN measurements m USING (repo_id,pr,measurement_id)
         JOIN items i USING (repo_id,pr,request_id,item_id,item_epoch)
+        JOIN receipts s ON (s.repo_id,s.pr,s.receipt_id)=(m.repo_id,m.pr,m.start_receipt)
       WHERE r.repo_id=$1 AND r.pr=$2 AND r.measurement_receipt=$3`, [...scope, intent.measurement_receipt])
-    if (!usable(source, item, epoch, sha)) throw new Fault(422, 'missing_source')
+    if (!state.canUse(source, item)) throw new Fault(422, 'missing_source')
     details.start_receipt = source.start_receipt
     details.sha = sha
   }
   requireSource(access, epoch, decision_ref, intent, false)
   return { details, async save() {
     await db.query(`INSERT INTO answers (repo_id, pr, request_id, item_id, item_epoch, receipt_id,
-      measurement_receipt, decision_ref, answer, reason_code, corrects_receipt)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [...dest, receipt, details.measurement_receipt, decision_ref, intent.answer, details.reason_code, intent.corrects_receipt])
+      measurement_receipt, decision_ref, answer, reason_code, corrects_receipt, proposal_ref)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [...dest, receipt, details.measurement_receipt, decision_ref, intent.answer, details.reason_code,
+       intent.corrects_receipt, details.proposal_ref])
   } }
 }

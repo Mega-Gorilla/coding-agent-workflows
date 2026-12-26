@@ -1,11 +1,13 @@
 import type { ClientConfig } from 'pg'
 import { listen } from '../src/api/server.js'
-import type { Decision, Snapshot } from '../src/rules/sources.js'
+import type { Amendment, UserDecision, Snapshot } from '../src/rules/sources.js'
+import type { Status } from '../src/contracts/index.js'
 import { Fixtures } from './fixtures.js'
 
 const sources = new Fixtures()
 let server: Awaited<ReturnType<typeof listen>> | undefined
-type Message = { db: ClientConfig, decisions: [string, Decision][], target: Snapshot } | { decision: Decision } | { stop: true }
+type Message = { db: ClientConfig, decisions: [string, UserDecision][], target: Snapshot }
+  | { decision: UserDecision } | { status: Status, item: Amendment } | { stop: true }
 process.on('message', async (message: Message) => {
   if ('db' in message) {
     const { source_revision, ...snapshot } = message.target
@@ -14,6 +16,8 @@ process.on('message', async (message: Message) => {
     sources.decisions = new Map(message.decisions)
     server = await listen(message.db, sources.resolve)
     process.send!(server.address)
+  } else if ('status' in message) {
+    process.send!(sources.amend(42, message.status, [message.item]).change_ref)
   } else if ('decision' in message) {
     process.send!(sources.register(message.decision))
   } else {

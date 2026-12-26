@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import type { Input, Receipt, Result, Service, Status } from '../contracts/index.js'
 import { authorize } from '../rules/access.js'
-import { checkOwner, checkTarget, currentOwner, type Access, type Observation, type Resolve, type Snapshot } from '../rules/sources.js'
+import { checkOwner, checkTarget, currentOwner, type Access, type Observation, type Resolve } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, Fault } from './common.js'
 import { checkReceipt, decisions, describe } from './decisions.js'
+import { applyChange, revision } from './revisions.js'
 import { prepare } from './records.js'
 
 type Stored = Omit<Receipt, 'duplicate' | 'outcome' | 'recorded_at'> & {
@@ -42,40 +42,21 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
   return { status: 200, data: view(row, Boolean(body)) }
 }
 
-async function revision(db: PoolClient, input: Input, snapshot: Snapshot) {
-  const scope = [input.repo_id, input.pr]
-  const { rows: [target] } = await db.query(`
-    SELECT target_epoch, snapshot FROM targets WHERE repo_id=$1 AND pr=$2
-    ORDER BY target_epoch DESC LIMIT 1`, scope)
-  const { rows } = await db.query(`
-    SELECT issue, condition_version FROM issue_pr JOIN issues USING(repo_id,issue)
-    WHERE repo_id=$1 AND pr=$2 AND role='requirement'`, scope)
-  const required = Object.fromEntries(rows.map(r => [r.issue, r.condition_version]))
-  const mismatch = !isDeepStrictEqual(required, snapshot.requirements)
-  if ((!target && mismatch) || rows.some(row => !snapshot.requirements[row.issue])) {
-    throw new Fault(503, 'unavailable')
-  }
-  // Once an intervening change is recorded, 2A cannot adjudicate a return
-  // to the original SHA. Leave it blocked for the revision logic in 2B.
-  const held = target && (await db.query(`
-    SELECT 1 FROM receipts WHERE repo_id=$1 AND pr=$2
-      AND details->>'error'='target_changed' LIMIT 1`, scope)).rowCount
-  return { epoch: Number(target?.target_epoch ?? 0),
-    changed: Boolean(target && (held || mismatch || !isDeepStrictEqual(target.snapshot, snapshot))) }
-}
-
 async function status(db: PoolClient, input: Input, access: Access,
-                      epoch: number, changed: boolean): Promise<Status> {
-  if (!epoch) throw new Fault(404, 'not_found')
+                      current: Awaited<ReturnType<typeof revision>>): Promise<Status> {
+  const { epoch, changed, basis, accepted, pending } = current
+  if (!basis) throw new Fault(404, 'not_found')
   const { repo_id, pr } = input
   const { identity, owner, snapshot, checked_at } = access
-  const state = describe(await decisions(db, access, epoch), changed)
-  const canWrite = !changed && currentOwner(access) && identity.write && identity.role === 'implementer'
+  const state = describe(await decisions(db, access, epoch), changed, pending)
+  const canSync = currentOwner(access) && identity.write && identity.role === 'implementer'
+  const canWrite = canSync && !changed
   const writes = ['request', 'start', 'result', 'answer']
   return { repo_id, pr, target_epoch: epoch, head: snapshot.head, base: snapshot.base,
+    basis_receipt: basis.receipt_id, basis_revision: basis.snapshot.source_revision, accepted_seq: accepted,
     merge_base: snapshot.merge_base, checked_at, generation: owner.generation, owner: owner.actor,
-    ...state, allowed: ['inspect', ...canWrite ? writes : []],
-    blocked: ['review', 'post', 'merge', ...canWrite ? [] : writes] }
+    ...state, allowed: ['inspect', ...canSync ? ['sync'] : [], ...canWrite ? writes : []],
+    blocked: ['review', 'post', 'merge', ...canSync ? [] : ['sync'], ...canWrite ? [] : writes] }
 }
 
 class ObservationChanged extends Error {}
@@ -83,7 +64,7 @@ class ObservationChanged extends Error {}
 async function execute(db: PoolClient, input: Input, observed: Observation, lookupOnly: boolean): Promise<Result> {
   const { access } = observed
   const { body, repo_id, pr, op } = input
-  const { identity, snapshot } = access
+  const { identity } = access
   const scope = [repo_id, pr]
   const read = !body || lookupOnly
   if (read) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
@@ -110,8 +91,10 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
     if (lookupOnly) throw new Fault(503, 'unavailable')
     if (op === 'receipt') throw new Fault(404, 'not_found')
   }
-  const { epoch, changed } = await revision(db, input, snapshot)
-  if (!body) return { status: 200, data: await status(db, input, access, epoch, changed) }
+  const current = await revision(db, input, access)
+  const { epoch, changed } = current
+  let acceptedEpoch = epoch || 1
+  if (!body) return { status: 200, data: await status(db, input, access, current) }
   authorize(identity, repo_id, true)
   checkOwner(access, body)
   const id = randomUUID()
@@ -119,9 +102,12 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   let details: Partial<Receipt>
   let save: (() => Promise<void>) | undefined
   try {
-    if (changed) throw new Fault(409, 'target_changed')
+    const update = op === 'sync' && 'change_ref' in body
+    if (changed && !update) throw new Fault(409, 'target_changed')
     if (body.target_epoch !== epoch || (!epoch && op !== 'sync')) throw new Fault(409, 'stale_source')
-    const change = await prepare(db, input, access, epoch, id)
+    const change = update ? await applyChange(db, access, current, body, id)
+      : await prepare(db, input, access, epoch, id, current.pending)
+    acceptedEpoch = change.epoch ?? acceptedEpoch
     details = change.details
     save = change.save
   } catch (error) {
@@ -134,7 +120,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
       fingerprint, target_epoch, status, details)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
     [...scope, id, body.command_id, seq, identity.actor, op, fingerprint(input, access),
-     code === 201 ? epoch || 1 : epoch, code, details])
+     code === 201 ? acceptedEpoch : epoch, code, details])
   await save?.()
   await db.query('UPDATE pulls SET next_seq=next_seq+1 WHERE repo_id=$1 AND pr=$2', scope)
   return { status: code, data: view(row, false) }

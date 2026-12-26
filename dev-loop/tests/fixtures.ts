@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { Fault } from '../src/operations/common.js'
-import type { Access, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
-import type { Registration } from '../src/contracts/index.js'
+import type { Access, Amendment, ChangeSet, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
+import type { Registration, Status } from '../src/contracts/index.js'
 
 export const repo = '9007199254740993'
 export const token = 'synthetic-session'
@@ -30,7 +30,7 @@ export class Fixtures {
   // Synthetic upstream history, separate from the API. Never reuse a revision
   // when the source is lost or when the same content comes back.
   readonly targets = new Map<number, Snapshot>()
-  readonly state: Omit<Access, 'decisions' | 'snapshot'> & { snapshot: Omit<Snapshot, 'source_revision'> } = {
+  readonly state: Omit<Access, 'decisions' | 'snapshot' | 'changes'> & { snapshot: Omit<Snapshot, 'source_revision'> } = {
     pr: 1,
     identity: { actor: 'dev', device: 'pc', session: 's', role: 'implementer', repo_id: repo,
       write: true, expires: Date.now() + 600_000, restore_id: 'initial' },
@@ -47,16 +47,40 @@ export class Fixtures {
     this.decisions.set(ref, structuredClone(value))
     return ref
   }
+  readonly changes = new Map<string, ChangeSet>()
+  private readonly previous = new Map<string, string>()
+
+  private observeTarget(pr: number) {
+    const prior = this.targets.get(pr)
+    if (!prior || !isDeepStrictEqual(prior, { ...this.state.snapshot, source_revision: prior.source_revision })) {
+      const source_revision = randomUUID()
+      if (prior) this.previous.set(source_revision, prior.source_revision)
+      this.targets.set(pr, { ...structuredClone(this.state.snapshot), source_revision })
+    }
+    return this.targets.get(pr)!
+  }
+
+  amend(pr: number, status: Status, items: Amendment[], trail?: Snapshot[], links: ChangeSet['links'] = {}) {
+    const { basis_receipt, target_epoch, accepted_seq: expected_seq } = status
+    const change_ref = randomUUID()
+    const latest = this.observeTarget(pr)
+    const observations = (trail ?? [latest]).map(snapshot => ({
+      before: snapshot.source_revision === status.basis_revision
+        ? status.basis_revision : this.previous.get(snapshot.source_revision) ?? '', snapshot,
+    }))
+    this.changes.set(change_ref, structuredClone({ repo_id: repo, pr, basis_receipt, target_epoch,
+      expected_seq, observations, items, links, reason: 'confirmed scope of change' }))
+    return { basis_receipt, change_ref }
+  }
+
   resolve: Resolve = async (credential, repoId, pr) => {
     if (credential !== token) throw new Fault(401, 'unauthorized')
     if (!this.reachable) throw new Fault(503, 'unavailable')
     if (!this.readable || repoId !== repo) throw new Fault(403, 'forbidden')
-    const prior = this.targets.get(pr)
-    if (!prior || !isDeepStrictEqual(prior, { ...this.state.snapshot, source_revision: prior.source_revision })) {
-      this.targets.set(pr, { ...structuredClone(this.state.snapshot), source_revision: randomUUID() })
-    }
+    this.observeTarget(pr)
     const observe = () => ({ ...this.state, pr,
       snapshot: { ...this.state.snapshot, source_revision: this.targets.get(pr)!.source_revision },
+      changes: new Map([...this.changes].filter(([, d]) => d.repo_id === repoId && d.pr === pr)),
       decisions: new Map([...this.decisions].filter(([, d]) => d.repo_id === repoId && d.pr === pr)) })
     const access = structuredClone(observe())
     return { access, stillCurrent: () => this.readable && this.reachable && isDeepStrictEqual(access, observe()) }

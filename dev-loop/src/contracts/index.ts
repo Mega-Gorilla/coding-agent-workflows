@@ -23,7 +23,8 @@ const common = { command_id: Id, restore_id: Id, generation, target_epoch: Posit
 const item = { request_id: Id, item_id: Id, item_epoch: PositiveInt }
 const nonBlank = Type.Intersect([text, Type.String({ pattern: '\\S' })])
 export const TestSpec = Type.Object({ definition: nonBlank, version: nonBlank, conditions: nonBlank })
-export const Sync = strict({ ...common, target_epoch: epoch })
+const sync = { ...common, target_epoch: epoch }
+export const Sync = Type.Union([strict(sync), strict({ ...sync, basis_receipt: Id, change_ref: Id })])
 const registration = {
   ...common, kind,
   items: Type.Array(strict({
@@ -43,6 +44,7 @@ export const Answer = Type.Union([
   strict({ ...reply, kind: Type.Literal('operation'), answer: Type.Literal('complete_operation') }),
   strict({ ...reply, kind: Type.Literal('decision'), answer: Type.Literal('acknowledge') }),
   strict({ ...reply, kind, answer: decline, reason_code: reason }),
+  strict({ ...reply, kind: test, answer: decline, reason_code: reason, proposal_ref: Id }),
 ])
 
 export type Sync = Static<typeof Sync>
@@ -63,7 +65,8 @@ export const Receipt = strict({
   start_receipt: Type.Optional(Id), measurement_receipt: Type.Optional(Id),
   result: Type.Optional(result), decision_ref: Type.Optional(Id), sha: Type.Optional(sha),
   definition: Type.Optional(text), version: Type.Optional(text), conditions: Type.Optional(text),
-  checked_at: Type.Optional(text),
+  checked_at: Type.Optional(text), proposal_ref: Type.Optional(Id),
+  basis_receipt: Type.Optional(Id), change_ref: Type.Optional(Id),
   kind: Type.Optional(kind), answer: Type.Optional(Type.Union([accepted, decline])),
   reason_code: Type.Optional(reason), corrects_receipt: Type.Optional(Id),
   action: Type.Optional(action), previous_request: Type.Optional(Id), expected_seq: Type.Optional(PositiveInt),
@@ -83,9 +86,11 @@ const currentAnswer = {
 export const Status = strict({
   repo_id: RepoId, pr: PositiveInt, target_epoch: PositiveInt, head: ref, base: ref, merge_base: sha,
   checked_at: text, generation, owner: text,
+  basis_receipt: Id, basis_revision: Id, accepted_seq: PositiveInt,
   requests: Type.Array(strict({
     request_id: Id, kind, receipt_id: Id, expected_seq: PositiveInt,
     items: Type.Array(strict({ item_id: Id, item_epoch: PositiveInt, required: Type.Boolean(),
+      corrects_receipt: Type.Optional(Id), revision_receipt: Type.Optional(Id),
       state: Type.Union([Type.Literal('unanswered'), Type.Literal('answered'), Type.Literal('declined')]) })),
   })),
   closures: Type.Array(strict({
@@ -97,7 +102,7 @@ export const Status = strict({
     strict({ ...currentAnswer, answer: Type.Union([Type.Literal('complete_operation'), Type.Literal('acknowledge')]) }),
   ])),
   declines: Type.Array(strict({
-    ...currentAnswer, answer: decline, reason_code: reason, origin_request: Id,
+    ...currentAnswer, answer: decline, reason_code: reason, origin_request: Id, proposal_ref: Type.Optional(Id),
   })),
   blockers: Type.Array(strict({ code: Id, source: text, until: text })),
   allowed: Type.Array(Id), blocked: Type.Array(Id),

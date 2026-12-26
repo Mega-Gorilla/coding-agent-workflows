@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url'
 import type { ClientConfig } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import { cluster } from './postgres.js'
-import type { Decision, Snapshot } from '../src/rules/sources.js'
+import type { Decision, Snapshot, UserDecision } from '../src/rules/sources.js'
 import { Fixtures, repo, current, answer, request, one, two, token } from './fixtures.js'
 
 const env = { SystemRoot: process.env.SystemRoot, TEMP: process.env.DL_TMP, TMP: process.env.DL_TMP }
-async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Decision][] = []) {
+async function launch(db: ClientConfig, target: Snapshot, decisions: [string, UserDecision][] = []) {
   const child = fork(new URL('./server.js', import.meta.url), [], { env, execArgv: [] })
   const ended = once(child, 'exit')
   async function send(message: object): Promise<string> {
@@ -73,7 +73,7 @@ test('W: separate CLI and API, explicit reuse and a decline survive a cold API r
   assert.equal(start.target_epoch, sync.target_epoch)
   assert.equal(start.version, one.version)
   const m = await cli('result', { ...target, result: 'pass' }, ['--id', start.measurement_id])
-  const decisions: [string, Decision][] = []
+  const decisions: [string, UserDecision][] = []
   const submit = async (choice: Decision) => {
     const ref = await server.send({ decision: choice })
     decisions.push([ref, choice])
@@ -126,6 +126,26 @@ test('W: separate CLI and API, explicit reuse and a decline survive a cold API r
   assert.deepEqual(await running.cli('receipt', undefined, ['--command', accepted.command_id]), accepted)
   assert.deepEqual(await running.cli('receipt', undefined, ['--id', declined.receipt_id]), declined)
   assert.deepEqual(await running.cli('receipt', undefined, ['--id', start.receipt_id]), start)
+
+  const revision = { request_id: b.request_id, ...b.items[0], expected_seq: declined.event_seq,
+    proposal_ref: 'windows', definition: one.definition, version: one.version, conditions: 'new' }
+  const choice = { repo_id: repo, pr: 42, target_epoch: 1, action: 'revise', ...revision } as const
+  const decision_ref = await running.send({ decision: choice })
+  decisions.push([decision_ref, choice])
+  const change_ref = await running.send({ status: after, item: { ...revision, decision_ref } })
+  const change = { ...target, basis_receipt: after.basis_receipt, change_ref }
+  const revised = await running.cli('sync', change)
+  await running.close()
+  running = undefined
+  running = await launch(pg.app, access.snapshot, decisions)
+  const latest = await running.cli('status')
+  assert.equal(latest.basis_receipt, revised.receipt_id)
+  assert.deepEqual(latest.declines, before.declines)
+  assert.equal(latest.answers.length, 1)
+  assert.equal(latest.answers[0].start_receipt, start.receipt_id)
+  assert.partialDeepStrictEqual(latest.requests[1].items[0],
+    { item_id: 'V1', state: 'unanswered', item_epoch: 2, revision_receipt: revised.receipt_id })
+  assert.deepEqual(await running.cli('sync', { ...change, command_id: revised.command_id }), { ...revised, duplicate: true })
 
   // A source that witnessed A -> B -> A must not resurrect the answers
   // when a fresh API process sees the same SHA again.

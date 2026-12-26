@@ -29,8 +29,9 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     await pg.close()
   })
   await admin.connect()
-  // Keep a pristine copy with the same role grants for the upgrade from 2A.
-  await admin.query('CREATE DATABASE prefix TEMPLATE postgres')
+  // Keep pristine copies with the same role grants for 2A and 2B-1.
+  await admin.query('CREATE DATABASE prefix2 TEMPLATE postgres')
+  await admin.query('CREATE DATABASE prefix3 TEMPLATE postgres')
   await api.connect()
   const start = () => listen(pg.app, new Fixtures().resolve)
   const upgrade = () => migrate(pg.migrator)
@@ -86,39 +87,49 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
   await t.test('retry starts clean, replay changes nothing, application privileges are limited', async () => {
     await upgrade()
     const installed = await history()
-    assert.deepEqual(installed.map(row => row.version), [1, 2, 3])
+    assert.deepEqual(installed.map(row => row.version), [1, 2, 3, 4])
     await upgrade()
     assert.deepEqual(await history(), installed)
     for (const statement of [
       'CREATE TABLE forbidden (n int)', 'ALTER TABLE receipts ADD COLUMN forbidden int',
-      'DELETE FROM dl_migrations', 'UPDATE dl_migrations SET version=4',
+      'DELETE FROM dl_migrations', 'UPDATE dl_migrations SET version=5',
       'DELETE FROM receipts', 'TRUNCATE work_receipts', 'DELETE FROM evidence_files',
       'DELETE FROM request_closures', 'UPDATE request_closures SET expected_seq=1',
       'DELETE FROM answers', 'UPDATE answers SET answer=answer',
+      'UPDATE answers SET proposal_ref=NULL',
     ]) await assert.rejects(api.query(statement), { code: '42501' })
+    for (const table of ['public.sync_changes', 'public.item_revisions']) {
+      const { rows } = await api.query(`
+        SELECT has_table_privilege($1::text, 'SELECT') AND has_table_privilege($1::text, 'INSERT') AS append,
+          has_table_privilege($1::text, 'DELETE, TRUNCATE, TRIGGER, MAINTAIN')
+          OR has_any_column_privilege($1::text, 'UPDATE, REFERENCES') AS other`, [table])
+      assert.deepEqual(rows, [{ append: true, other: false }], table)
+    }
   })
 
-  await t.test('verified prefixes cannot serve; 003 rollback and retry preserve 2A answers', async t => {
-    const config = { ...pg.migrator, database: 'prefix' }
-    const app = { ...pg.app, database: 'prefix' }
+  async function checkPrefix(t: TestContext, prefix: 2 | 3) {
+    const database = 'prefix' + prefix
+    const config = { ...pg.migrator, database }
+    const app = { ...pg.app, database }
     const db = new Client(config)
     t.after(() => db.end())
     await db.connect()
     await db.query(ledger)
     const fixture = new Fixtures()
-    for (const { version, name, sql, sha256 } of files.slice(0, 2)) {
+    for (const { version, name, sql, sha256 } of files.slice(0, prefix)) {
       await db.query(sql)
       await db.query('INSERT INTO dl_migrations(version,name,sha256) VALUES ($1,$2,$3)', [version, name, sha256])
       await assert.rejects(listen(app, fixture.resolve), /Migration required/)
     }
 
     // Generate a real request, measurement and user decision through the API.
-    // Restore only columns present in 002, with the original 2A receipt shape.
+    // Isolate the two cases on separate PRs in the source database.
+    const pr = prefix
     async function open(database: string) {
       const server = await listen({ ...pg.app, database }, fixture.resolve)
       t.after(server.stop)
       async function call<T = Receipt>(path: string, body?: object, code = body ? 201 : 200) {
-        const response = await fetch(server.address + '/v1/repos/' + repo + '/pulls/1/' + path, {
+        const response = await fetch(server.address + '/v1/repos/' + repo + '/pulls/' + pr + '/' + path, {
           method: body ? 'POST' : 'GET', body: JSON.stringify(body),
           headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
         })
@@ -133,15 +144,22 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     const start = await source.call('measurements/start', { ...current, command_id: 'start', request_id, ...item })
     const result = await source.call('measurements/' + start.measurement_id + '/result',
       { ...current, command_id: 'result', result: 'pass' })
-    const intent = decision(1, request_id!, result.receipt_id)
+    const decline = { ...item, request_id: request_id!, kind: 'test',
+      answer: 'decline', reason_code: 'user_declined' } as const
+    const intent = prefix === 2 ? decision(pr, request_id!, result.receipt_id)
+      : { ...decline, repo_id: repo, pr, target_epoch: 1 }
     const body = { command_id: 'answer', ...answer(intent, fixture.register(intent)) }
     const accepted = await source.call('answers', body)
     const asLegacy = ({ kind, answer, ...stored }: Partial<Receipt>) => stored
     await source.stop()
     for (const name of ['repositories', 'pulls', 'receipts', 'targets', 'requests', 'items',
                         'measurements', 'results', 'answers']) {
-      const { rows } = await admin.query('SELECT * FROM ' + name)
-      if (name === 'receipts') for (const row of rows) row.details = asLegacy(row.details)
+      const { rows } = name === 'repositories' ? await admin.query('SELECT * FROM repositories')
+        : await admin.query('SELECT * FROM ' + name + ' WHERE pr=$1', [pr])
+      if (name === 'receipts') for (const row of rows) {
+        if (row.operation === 'sync') row.details = { sha: row.details.sha, checked_at: row.details.checked_at }
+        else if (prefix === 2) row.details = asLegacy(row.details)
+      }
       await db.query(`INSERT INTO ${name} SELECT * FROM json_populate_recordset(NULL::${name},$1)`,
         [JSON.stringify(rows)])
     }
@@ -153,33 +171,41 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     })
     const before = await snapshot()
     assert.equal(before.answers.length, 1)
-    const fault = interrupt(t, files[2].sql, () => 'SELECT 1 / 0')
-    await assert.rejects(migrate(config), { code: '22012' })
-    fault.restore()
-    assert.deepEqual(await snapshot(), before)
-    await assert.rejects(listen(app, fixture.resolve), /Migration required/)
+    for (const file of files.slice(prefix)) {
+      const fault = interrupt(t, file.sql, () => 'SELECT 1 / 0')
+      await assert.rejects(migrate(config), { code: '22012' })
+      fault.restore()
+      assert.deepEqual(await snapshot(), before)
+      await assert.rejects(listen(app, fixture.resolve), /Migration required/)
+    }
 
     await migrate(config)
     const after = await snapshot()
-    assert.deepEqual(after.history.map(row => row.version), [1, 2, 3])
-    assert.deepEqual(after.history.slice(0, 2), before.history)
+    assert.deepEqual(after.history.map(row => row.version), [1, 2, 3, 4])
+    assert.deepEqual(after.history.slice(0, prefix), before.history)
     assert.deepEqual(after.receipts, before.receipts)
-    assert.deepEqual(after.answers, [{ ...before.answers[0], answer: 'accept_measurement',
-      reason_code: null, corrects_receipt: null }])
+    assert.deepEqual(after.answers, [{ ...before.answers[0], proposal_ref: null,
+      ...(prefix === 2 && { answer: 'accept_measurement', reason_code: null, corrects_receipt: null }) }])
     const upgraded = await open(app.database)
-    const legacy = asLegacy(accepted)
+    const legacy = prefix === 2 ? asLegacy(accepted) : accepted
     assert.deepEqual(await upgraded.call('receipts/' + accepted.receipt_id), legacy)
     assert.deepEqual(await upgraded.call('answers', body, 200), { ...legacy, duplicate: true })
     const state = await upgraded.call<Status>('status')
-    assert.deepEqual(state.answers, [{ ...item, request_id, origin_request: request_id, kind: 'test',
+    assert.deepEqual(state.answers, prefix === 2 ? [{ ...item, request_id, origin_request: request_id, kind: 'test',
       receipt_id: accepted.receipt_id, answer: 'accept_measurement', decision_ref: accepted.decision_ref,
-      measurement_receipt: result.receipt_id, start_receipt: start.receipt_id, sha: start.sha }])
+      measurement_receipt: result.receipt_id, start_receipt: start.receipt_id, sha: start.sha }] : [])
+    assert.deepEqual(state.declines, prefix === 3 ? [{ ...decline, origin_request: request_id,
+      receipt_id: accepted.receipt_id, decision_ref: accepted.decision_ref }] : [])
+    assert.deepEqual(state.blockers, prefix === 3 ? [{ source: request_id + '/V1',
+      code: 'declined', until: 'explicit_answer_or_withdraw' }] : [])
     fixture.decisions.delete(accepted.decision_ref!)
     await upgraded.call('receipts/' + accepted.receipt_id, undefined, 503)
     await upgraded.call('answers', body, 503)
     await upgraded.call('status', undefined, 503)
     assert.deepEqual(await snapshot(), after)
-  })
+  }
+  await t.test('003 and 004 rollback and retry preserve 2A answers', t => checkPrefix(t, 2))
+  await t.test('004 rollback and retry preserve 2B-1 declines', t => checkPrefix(t, 3))
 
   await t.test('neither a pending listener nor a running one permits migration', async t => {
     const release = await guard(pg.app, assert.fail)
@@ -203,9 +229,9 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
       await assert.rejects(start(), pattern)
       await assert.rejects(upgrade(), pattern)
     }
-    await admin.query("INSERT INTO dl_migrations VALUES (4, '004-future.sql', 'unknown')")
+    await admin.query("INSERT INTO dl_migrations VALUES (5, '005-future.sql', 'unknown')")
     await reject(/history mismatch/)
-    await admin.query("DELETE FROM dl_migrations WHERE version=4; UPDATE dl_migrations SET sha256='fork' WHERE version=1")
+    await admin.query("DELETE FROM dl_migrations WHERE version=5; UPDATE dl_migrations SET sha256='fork' WHERE version=1")
     await reject(/history mismatch/)
     await admin.query('UPDATE dl_migrations SET sha256=$1 WHERE version=1', [files[0].sha256])
     await admin.query('UPDATE dl_migrations SET version=7 WHERE version=1')
