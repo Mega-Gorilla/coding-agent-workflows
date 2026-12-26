@@ -3,7 +3,7 @@
 // Commands print one JSON object on standard output.
 //
 //   node bridge.mjs status <target> [--repo owner/name]
-//   node bridge.mjs check
+//   node bridge.mjs check [--repo owner/name]
 //   node bridge.mjs project-chat [<chat-id> | --unregister] [--repo owner/name]
 //   node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]
 //   node bridge.mjs close <pull-request> --report <file> [--repo owner/name]
@@ -28,6 +28,7 @@ import { readIssue, readPullRequest } from "./lib/read.mjs";
 import { bridgeHome, isChatId, isRevision, readProjectChat, RegistryError, removeProjectChat, writeProjectChat } from "./lib/registry.mjs";
 import { KINDS, RESERVED_KINDS } from "./lib/request.mjs";
 import { resultWithoutProjectChat, review } from "./lib/review.mjs";
+import { checkRuntime } from "./lib/runtime.mjs";
 import { makeScratch } from "./lib/scratch.mjs";
 import { readSearchChoice } from "./lib/search.mjs";
 import { readSkillVersion } from "./lib/skill.mjs";
@@ -38,7 +39,7 @@ export const PROJECT_CHAT_SCHEMA = "coding-agent-bridge/project-chat:v1";
 
 const USAGE = [
   "usage: node bridge.mjs status <target> [--repo owner/name]",
-  "       node bridge.mjs check",
+  "       node bridge.mjs check [--repo owner/name]",
   "       node bridge.mjs project-chat [<chat-id> | --unregister --revision <revision>] [--repo owner/name]",
   "       node bridge.mjs review <pull-request> --kind <code|consistency> --request <file> [--repo owner/name]",
   "       node bridge.mjs close <pull-request> --report <file> [--repo owner/name]",
@@ -133,10 +134,10 @@ function parseArguments(argv) {
     return { command, target: parseTarget(positional[0]), repository };
   }
   if (command === "check" || command === "cleanup") {
-    if (positional.length > 0 || repository) {
-      throw new UsageError(`${command} takes no arguments`);
+    if (positional.length > 0 || (repository && command === "cleanup")) {
+      throw new UsageError(`${command} takes no arguments${command === "check" ? " but --repo" : ""}`);
     }
-    return { command };
+    return { command, repository };
   }
   if (positional.length > 1) {
     throw new UsageError("only one chat id is accepted");
@@ -227,7 +228,9 @@ export async function status(gh, { target, repository }, { projectChat = readPro
 // them and starts no other.
 async function run(gh, parsed, launch) {
   if (parsed.command === "check") {
-    return withSkillVersion(await runCheck(launch));
+    const checked = await runCheck(launch);
+    const { repository } = parsed;
+    return withSkillVersion(repository ? await checkRuntime(checked, `${repository.owner}/${repository.repo}`, launch) : checked);
   }
   if (parsed.command === "cleanup") {
     return cleanup(launch);

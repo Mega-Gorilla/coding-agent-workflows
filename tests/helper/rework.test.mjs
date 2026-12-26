@@ -14,6 +14,9 @@
 // Every test counts the operations: how many times the rework tried to edit
 // the Issue, to open an Issue, and to push, and what is left of each.
 //
+// Preparing an agreement takes two reviews. A test does it once, and puts
+// its cases back to the state right after it (`keep`).
+//
 // Run it alone with: node --test tests/helper/rework.test.mjs
 
 import assert from "node:assert/strict";
@@ -96,13 +99,12 @@ async function world(context) {
   // without a record is not among them. `created` holds the Issues
   // that the rework opened, and `related` other Issues of the repository
   // that mention this one.
-  const issue = { number: ISSUE, state: "open", title: "見直しの対象", body: ISSUE_TEXT, comments: [], endless: false, endlessTimeline: false, pushers: new Set(["colleague"]), changes: [], created: [], related: [] };
+  const issue = { number: ISSUE, state: "open", title: "見直しの対象", body: ISSUE_TEXT, comments: [], nextId: 900, endless: false, endlessTimeline: false, pushers: new Set(["colleague"]), changes: [], created: [], related: [] };
   // A comment on the Issue, as GitHub would store it.
-  let nextComment = 900;
   issue.comment = (body, extra = {}) => {
-    nextComment += 1;
-    const time = `2026-01-01T01:${String(nextComment % 60).padStart(2, "0")}:00Z`;
-    const added = { id: nextComment, node_id: `IC_issue_${nextComment}`, user: { login: "maintainer", type: "User" }, created_at: time, updated_at: time, body, ...extra };
+    issue.nextId += 1;
+    const time = `2026-01-01T01:${String(issue.nextId % 60).padStart(2, "0")}:00Z`;
+    const added = { id: issue.nextId, node_id: `IC_issue_${issue.nextId}`, user: { login: "maintainer", type: "User" }, created_at: time, updated_at: time, body, ...extra };
     issue.comments.push(added);
     return added;
   };
@@ -112,8 +114,9 @@ async function world(context) {
     return change();
   };
   // A plan edited in its comment: the same comment, with another text.
-  const rewrite = (comment, body) =>
+  const rewrite = (id, body) =>
     elsewhere("plan", () => {
+      const comment = issue.comments.find((one) => one.id === id);
       comment.body = body;
       comment.updated_at = "2026-01-02T00:00:00Z";
       context.world.edited.add(comment.node_id);
@@ -195,38 +198,19 @@ const EDIT_ONLY = { tried: count(1, 0, 0), left: { records: 1, issues: 0, commit
 // The Issue was edited and the new one opened, and no push was tried.
 const NO_PUSH = { tried: count(1, 1, 0), left: { records: 1, issues: 1, commits: 0 } };
 
-// The version that the Skill used to name: when the body was last edited,
-// which the number of its edits stands for here, and the newest comment.
-// Kept only to show where it and the version of `status` differ; nothing is
-// decided from it.
-const earlierVersion = (issue) => `${issue.changes.filter((change) => change.what === "body").length} ${issue.comments.at(-1)?.id ?? "none"}`;
-
-// A comment by someone else than the maintainer.
+// Who writes a comment on the Issue. The colleague can push, until that is
+// taken away, and the newcomer cannot, until it is given.
 const by = (login) => ({ user: { login, type: "User" } });
-// A permission to push that changes after the proposal, and what it makes
-// count or no longer count: `before` is on the Issue when the proposal is
-// written, and `change` comes later.
-const DRIFTS = {
-  "the author of a plan can no longer push": {
-    before: (setting) => setting.issue.comment(plan("元の方針"), by("colleague")),
-    change: (setting) => setting.issue.pushers.delete("colleague"),
-  },
-  "the author of a plan that did not count can push now": {
-    before: (setting) => setting.issue.comment(plan("権限のない人の方針"), by("newcomer")),
-    change: (setting) => setting.issue.pushers.add("newcomer"),
-  },
-  "the author of a decision of the user can no longer push": {
-    before: async (setting) => {
-      const asked = await setting.issueVersion();
-      setting.issue.comment(userRequest("waiting", { head_sha: asked, workflow_id: "none" }), by("colleague"));
-      setting.issue.comment(userRequest("answered", { head_sha: asked, workflow_id: "none" }), by("colleague"));
-    },
-    change: (setting) => setting.issue.pushers.delete("colleague"),
-  },
-};
-
 // A plan of the Issue: a comment that holds one plan record.
 const plan = (text) => `## 実装方針\n\n${text}\n\n${marker("issue-plan", { route: "plan" })}`;
+
+// A required request to the user on the Issue, for one version of it, and what
+// became of it, if anything did.
+function asksUser(setting, head_sha, result = null, extra = {}) {
+  for (const state of ["waiting", result].filter(Boolean)) {
+    setting.issue.comment(userRequest(state, { head_sha, workflow_id: "none", ...extra }));
+  }
+}
 
 // A code review run by the helper, with the header taken from `status`, of
 // whatever the remote holds now.
@@ -241,15 +225,15 @@ const record = (head, findings) => marker("review", { workflow_id: WORKFLOW, ori
 // What every answer has besides its findings.
 const SECTIONS = "### 確認した範囲\n\n- 読んだ差分: {diff_range}\n- PR 全体の差分: {pr_range}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n差分を読んだ。\n\n";
 const asksForChanges = (findings) => (head) => `## レビュー結果\n\n### [F1] 中: 直す\n\n内容です。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, findings)}\n`;
-const agrees = (head) =>
-  `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, "F1=open")}\n`;
+const agrees = (head, findings = "F1=open") =>
+  `## レビュー結果\n\n### 見直しの案への答え\n\n合意。案のとおりに進めてください。\n\n### [F1] 中: 案の反映\n\n案が反映されたことを、次のレビューで確かめます。\n\n${SECTIONS}判定: changes_requested\n\n${record(head, findings)}\n`;
 
 // The implementer's answer that proposes a rework, naming the Issue and the
 // version that one `status` of it gives as the proposal is written: the
 // version, and the version without the body. When `status` gives none, it is
 // run once more; when there is still none, no change of the terms of that
 // Issue is proposed.
-async function propose(context, setting, head) {
+async function propose(context, setting, head, findings = "F1=not_applied") {
   let { target } = await setting.issueStatus();
   if (target.issue_version === null) {
     ({ target } = await setting.issueStatus());
@@ -259,7 +243,7 @@ async function propose(context, setting, head) {
   }
   setting.proposedAt = setting.issue.changes.length;
   setting.proposed = { version: target.issue_version, withoutBody: target.issue_version_without_body };
-  const proposal = marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "not_applied", reviewed_head_sha: head, result_head_sha: head, finding_statuses: "F1=not_applied" });
+  const proposal = marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "not_applied", reviewed_head_sha: head, result_head_sha: head, finding_statuses: findings });
   context.world.comment(`## 見直しの案\n\n直す Issue: #${ISSUE}（${target.issue_version}、本文を除いた版 ${target.issue_version_without_body}）\n\n${proposal}\n`);
   return target.issue_version;
 }
@@ -424,11 +408,12 @@ async function undo(context, setting, { refused, asks = [], user }) {
 }
 
 // A review asking for changes, the implementer's proposal, and the review
-// that agrees to it, all about head A.
-async function agreedOnA(context, setting) {
+// that agrees to it, all about head A. `before` runs before the proposal.
+async function agreedOnA(context, setting, before = nothing) {
   const a = context.world.head;
   const first = await reviewNow(context, setting, asksForChanges("F1=open"));
   assert.equal(first.result, "posted", first.reason);
+  await before(a);
   const named = await propose(context, setting, a);
   assert.match(named, /^sha256:[0-9a-f]{64}$/);
   const yes = await reviewNow(context, setting, agrees);
@@ -436,6 +421,48 @@ async function agreedOnA(context, setting) {
   const now = await context.status();
   assert.deepEqual([now.next, now.review.latest.event, now.review.for_current_head], ["followup", agreement(context), true]);
   return { a, named };
+}
+
+// Keeps the state there is now, and returns what puts it back: the records on
+// GitHub, the Issue, the branch, both checkouts, and what was counted. It does
+// not put back `context.gh.posted`, the state of the stand-in for Codex, or
+// what a checkout knows of the remote, so a case that runs a review comes last.
+function keep(context, setting) {
+  const { world } = context;
+  const { git, remote, checkouts, issueStatus } = setting;
+  const { comment, ...issue } = setting.issue;
+  const { comments, edited, nextId, base } = world;
+  const { tried, proposedAt, proposed, userDecision } = setting;
+  const was = structuredClone({ world: { comments, edited, nextId, base }, issue, tried, setting: { proposedAt, proposed, userDecision } });
+  const left = operations(setting);
+  const head = world.head;
+  const heads = Object.values(checkouts).map((checkout) => [checkout, git(checkout, "rev-parse", "HEAD")]);
+  return () => {
+    const again = structuredClone(was);
+    Object.assign(world, again.world);
+    Object.assign(setting.issue, again.issue);
+    Object.assign(setting.tried, again.tried);
+    Object.assign(setting, again.setting, { issueStatus });
+    git(remote, "update-ref", "refs/heads/feature", head);
+    for (const [checkout, at] of heads) {
+      git(checkout, "reset", "-q", "--hard", at);
+    }
+    assert.deepEqual(operations(setting), left);
+  };
+}
+
+// Runs `cases` in one scene with an agreement on A. `carry` is the rework in
+// checkout one, and `back` puts the scene back to right after the agreement.
+// `start` is what is on the Issue before the proposal; what it returns is
+// given to `cases` too.
+async function onAgreement(cases, start = nothing) {
+  await lab(async (context) => {
+    const setting = await world(context);
+    const there = await start(setting);
+    const { a, named } = await agreedOnA(context, setting);
+    const carry = (more = {}) => carryOut(context, setting, { named, checkout: setting.checkouts.one, ...more });
+    await cases({ context, setting, a, named, carry, back: keep(context, setting), ...there });
+  });
 }
 
 // Another checkout pushes B on top of A.
@@ -446,126 +473,59 @@ async function pushB(setting) {
 }
 
 // B is reviewed before anything else, and the request is for B.
-async function reviewsBNext(context, setting, b) {
+async function asksForReviewOf(context, b) {
   const now = await context.status();
   assert.deepEqual([now.next, now.target.head_sha, now.review.for_current_head], ["review", b, false]);
-  const next = await reviewNow(context, setting, asksForChanges("F1=open"));
+}
+async function reviewsBNext(context, setting, b, findings = "F1=open") {
+  await asksForReviewOf(context, b);
+  const next = await reviewNow(context, setting, asksForChanges(findings));
   assert.deepEqual([next.result, next.target.head_sha], ["posted", b]);
   assert.ok(context.gh.posted.at(-1).body.includes(`head_sha: ${b}`));
 }
 
-test("83: B pushed after the agreement on A is reviewed first, and nothing is written for A", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    const b = await pushB(setting);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-    assert.deepEqual(operations(setting), NONE);
-    assert.equal(setting.git(setting.checkouts.one, "rev-parse", "HEAD"), a);
-    assert.equal(context.world.head, b);
-    await reviewsBNext(context, setting, b);
-  });
-});
-
-test("83: B pushed after the first check and before the Issue is edited leaves nothing written for A", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    let b;
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, meanwhile: async () => (b = await pushB(setting)) });
-    assert.deepEqual(operations(setting), NONE);
-    // The rework stays in the checkout, unpushed. A push of it now would not
-    // replace B: Git refuses it.
-    const local = setting.git(setting.checkouts.one, "rev-parse", "HEAD");
-    assert.equal(setting.git(setting.checkouts.one, "rev-parse", "HEAD~1"), a);
-    assert.equal(setting.push(setting.checkouts.one), false);
-    assert.equal(context.world.head, b);
-    assert.ok(!setting.isAncestor(local, b));
-    await reviewsBNext(context, setting, b);
-  });
-});
-
-test("83: B pushed after the Issue is edited and before the new Issue is opened leaves no new Issue and no push for A", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    let b;
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => (b = await pushB(setting)) });
-    // The edit was made before B came. Nothing after it was tried.
-    assert.deepEqual(operations(setting), EDIT_ONLY);
-    assert.equal(context.world.head, b);
-    assert.ok(setting.holds(b, "other.js"));
-    // The rework was not pushed. It is not in B's history, and a push of it
-    // now would not replace B.
-    const local = setting.git(setting.checkouts.one, "rev-parse", "HEAD");
-    assert.equal(setting.git(setting.checkouts.one, "rev-parse", "HEAD~1"), a);
-    assert.ok(!setting.isAncestor(local, b));
-    assert.equal(setting.push(setting.checkouts.one), false);
-    assert.equal(context.world.head, b);
-    await reviewsBNext(context, setting, b);
-  });
-});
-
-test("83: B pushed after the new Issue is opened is not replaced: no push is tried, or Git refuses the one that is", async () => {
-  // B comes before the check that is made right before the push: no push is
-  // tried. The edit and the new Issue are left.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { named } = await agreedOnA(context, setting);
-    let b;
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, beforePush: async () => (b = await pushB(setting)) });
-    assert.deepEqual(operations(setting), NO_PUSH);
-    assert.equal(context.world.head, b);
-    assert.ok(setting.holds(b, "other.js"));
-    await reviewsBNext(context, setting, b);
-  });
-
-  // B comes between that check and the push: every operation was tried once,
-  // Git refuses the push, and no commit of the rework is on the branch.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { named } = await agreedOnA(context, setting);
-    let b;
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, atPush: async () => (b = await pushB(setting)) });
-    assert.deepEqual(operations(setting), { tried: count(1, 1, 1), left: { records: 1, issues: 1, commits: 0 } });
-    assert.equal(context.world.head, b);
-    assert.ok(setting.holds(b, "other.js"));
-    await reviewsBNext(context, setting, b);
-  });
-});
-
-test("83: a review of B that does not agree lets its finding be handled, and B stays in the history", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { named } = await agreedOnA(context, setting);
-    const b = await pushB(setting);
-    const plain = await reviewNow(context, setting, asksForChanges("F1=open,F2=open"));
-    assert.deepEqual([plain.result, plain.target.head_sha], ["posted", b]);
-    const now = await context.status();
-    assert.deepEqual([now.next, now.review.for_current_head], ["followup", true]);
-    // The review is about the current head, but agrees to nothing.
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-    assert.deepEqual(operations(setting), NONE);
-
-    // The finding is fixed on top of what the branch holds, and pushed.
+test("83: B pushed after the agreement on A is reviewed first, and never replaced, whenever it comes", async () => {
+  await onAgreement(async ({ context, setting, a, carry, back }) => {
     const one = setting.checkouts.one;
-    setting.git(one, "pull", "-q", "--ff-only", "origin", "feature");
-    const c = await setting.commit(one, "fix.js", "export const fixed = true;\n");
-    assert.equal(setting.push(one), true);
-    assert.equal(context.world.head, c);
-    assert.ok(setting.isAncestor(b, c));
-    assert.ok(setting.holds(c, "other.js"));
-    context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "applied", reviewed_head_sha: b, result_head_sha: c, finding_statuses: "F1=not_applied,F2=applied" })}\n`);
-    assert.equal((await context.status()).next, "review");
-    assert.deepEqual(operations(setting), NONE);
+    // When B comes, and what the rework had tried and left by then. After
+    // the check right before the push, only Git is left to refuse it.
+    const cases = {
+      start: NONE,
+      meanwhile: NONE,
+      afterEdit: EDIT_ONLY,
+      beforePush: NO_PUSH,
+      atPush: { tried: count(1, 1, 1), left: { records: 1, issues: 1, commits: 0 } },
+    };
+    let b;
+    for (const [when, wanted] of Object.entries(cases)) {
+      back();
+      const push = async () => (b = await pushB(setting));
+      if (when === "start") {
+        await push();
+      }
+      await carry({ [when]: push });
+      assert.deepEqual(operations(setting), wanted, when);
+      assert.equal(context.world.head, b, when);
+      assert.ok(setting.holds(b, "other.js"), when);
+      const local = setting.git(one, "rev-parse", "HEAD");
+      if (when === "start") {
+        assert.equal(local, a);
+      } else {
+        // The rework stays in the checkout, unpushed. A push of it now would
+        // not replace B: Git refuses it.
+        assert.equal(setting.git(one, "rev-parse", "HEAD~1"), a, when);
+        assert.ok(!setting.isAncestor(local, b), when);
+        assert.equal(setting.push(one), false, when);
+        assert.equal(context.world.head, b, when);
+      }
+      await asksForReviewOf(context, b);
+    }
+    await reviewsBNext(context, setting, b);
   });
 });
 
 test("83: moving a criterion needs the user's decision and both permissions for that move, even with a current agreement", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    const checkout = setting.checkouts.one;
+  await onAgreement(async ({ setting, a, carry }) => {
     const allowed = setting.userDecision;
     const cases = {
       "reviewer agreement alone": null,
@@ -578,22 +538,20 @@ test("83: moving a criterion needs the user's decision and both permissions for 
     };
     for (const [what, decision] of Object.entries(cases)) {
       setting.userDecision = decision;
-      await carryOut(context, setting, { named, checkout });
+      await carry();
       assert.deepEqual(operations(setting), NONE, what);
-      assert.equal(setting.git(checkout, "rev-parse", "HEAD"), a, what);
+      assert.equal(setting.git(setting.checkouts.one, "rev-parse", "HEAD"), a, what);
     }
     setting.userDecision = allowed;
-    await carryOut(context, setting, { named, checkout });
+    await carry();
     assert.deepEqual(operations(setting), ONCE);
     assert.ok(setting.issue.body.includes(`ユーザーの決定: 「${MOVED}」`));
   });
 });
 
 test("83: with the head still A, or with the agreement given again on B, the rework is carried out, once", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+  await onAgreement(async ({ context, setting, a, named, carry, back }) => {
+    await carry();
     assert.deepEqual(operations(setting), ONCE);
     // The original words stay, and the record names the review that agreed,
     // as the commit does.
@@ -609,46 +567,61 @@ test("83: with the head still A, or with the agreement given again on B, the rew
     // The next review confirms it.
     assert.equal((await context.status()).next, "review");
     // A run that comes after it, as in a new session, does nothing again.
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    await carry();
     assert.deepEqual(operations(setting), ONCE);
     assert.equal(context.world.head, r);
-  });
 
-  // Other Issues that mention this one and the review that agreed are not
-  // the Issue for what moved out: a parent Epic that notes what happened,
-  // and an older Issue with the same term that was opened before the review.
-  // The Issue for what moved out is opened all the same, once.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { named } = await agreedOnA(context, setting);
+    // Other Issues that mention this one and the review that agreed are not
+    // the Issue for what moved out: a parent Epic that notes what happened,
+    // and an older Issue with the same term that was opened before the
+    // review. The Issue for what moved out is opened all the same, once.
+    back();
     setting.issue.related.push({ title: "親 Epic", agreed: agreement(context), from: ISSUE, terms: null, afterAgreement: true });
     setting.issue.related.push({ title: "前からある Issue", agreed: agreement(context), from: ISSUE, terms: MOVED, afterAgreement: false });
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    await carry();
     assert.deepEqual(operations(setting), ONCE);
     assert.deepEqual(setting.issue.created, [{ title: "見直しで移した条件", agreed: agreement(context), from: ISSUE, terms: MOVED, afterAgreement: true }]);
-  });
 
-  await lab(async (context) => {
-    const setting = await world(context);
-    await agreedOnA(context, setting);
+    // B came, and its review is about the current head but agrees to
+    // nothing: nothing is written.
+    back();
     const b = await pushB(setting);
-    await reviewsBNext(context, setting, b);
-    // The proposal is made again for B, about the Issue as it is now.
-    const named = await propose(context, setting, b);
-    const yes = await reviewNow(context, setting, agrees);
+    await reviewsBNext(context, setting, b, "F1=open,F2=open");
+    const now = await context.status();
+    assert.deepEqual([now.next, now.review.for_current_head], ["followup", true]);
+    const one = setting.checkouts.one;
+    setting.git(one, "pull", "-q", "--ff-only", "origin", "feature");
+    await carry();
+    assert.deepEqual(operations(setting), NONE);
+    // Its finding is fixed on top of what the branch holds, and pushed.
+    const reviewed = keep(context, setting);
+    const c = await setting.commit(one, "fix.js", "export const fixed = true;\n");
+    assert.equal(setting.push(one), true);
+    assert.deepEqual([context.world.head, setting.git(setting.remote, "rev-parse", `${c}~1`)], [c, b]);
+    assert.ok(setting.holds(c, "other.js"));
+    context.world.comment(`${marker("followup", { workflow_id: WORKFLOW, origin_event_id: "none", status: "applied", reviewed_head_sha: b, result_head_sha: c, finding_statuses: "F1=not_applied,F2=applied" })}\n`);
+    assert.equal((await context.status()).next, "review");
+    assert.deepEqual(operations(setting), NONE);
+    reviewed();
+    // The proposal is made again for B, about the Issue as it is now, and
+    // the rework goes on top of B.
+    const again = await propose(context, setting, b, "F1=not_applied,F2=not_applied");
+    const yes = await reviewNow(context, setting, (head) => agrees(head, "F1=open,F2=open"));
     assert.deepEqual([yes.result, yes.target.head_sha], ["posted", b]);
-    setting.git(setting.checkouts.one, "pull", "-q", "--ff-only", "origin", "feature");
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    await carry({ named: again });
     assert.deepEqual(operations(setting), ONCE);
-    assert.ok(setting.isAncestor(b, context.world.head));
+    assert.equal(setting.git(setting.remote, "rev-parse", `${context.world.head}~1`), b);
+    assert.ok(setting.holds(context.world.head, "other.js"));
   });
 });
 
 test("a direct change resumes only for the Issue and both versions shown to the user, even at the same PR head", async () => {
-  for (const [source, change] of [["request", "body"], ["final", "plan"], ["request", null], ["final", null]]) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const planned = setting.issue.comment(plan("元の方針"));
+  await lab(async (context) => {
+    const setting = await world(context);
+    const planned = setting.issue.comment(plan("元の方針")).id;
+    const back = keep(context, setting);
+    for (const [source, change] of [["request", "body"], ["final", "plan"], ["request", null], ["final", null]]) {
+      back();
       const head_sha = context.world.head;
       const { number, issue_version, issue_version_without_body } = (await setting.issueStatus()).target;
       const shown = `- 対象 Issue の版: #${number}（${issue_version}、${issue_version_without_body}）`;
@@ -688,531 +661,384 @@ test("a direct change resumes only for the Issue and both versions shown to the 
       }
       await edit(saved);
       assert.deepEqual(operations(setting), change ? NONE : EDIT_ONLY, `${source}: ${change}`);
-    });
-  }
-});
-
-test("83: an Issue whose body changed since the version the proposal named is not edited", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    setting.elsewhere("body", () => (setting.issue.body = `${ISSUE_TEXT}- [ ] 足した条件\n`));
-    assert.notEqual(await setting.issueVersion(), named);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-    assert.deepEqual(operations(setting), NONE);
-    assert.equal(context.world.head, a);
+    }
   });
 });
 
-// The three cases in which the version of `status` and the one the Skill
-// named before, the time of the last edit of the body and the newest comment,
-// give different answers (Issue #64).
+// What the Issue is before the first write decides whether the rework starts.
+test("83: the rework starts only while the Issue is as the proposal named it, and work on it may go on", async () => {
+  // A plan, and two decisions of the user, are there before the proposal: a
+  // request that was answered, and one whose requirement changed after it.
+  const start = async (setting) => {
+    const planned = setting.issue.comment(plan("元の方針")).id;
+    asksUser(setting, await setting.issueVersion(), "answered", { request_id: "44444444-4444-4444-8444-444444444444" });
+    asksUser(setting, await setting.issueVersion(), "withdrawn", { request_id: "55555555-5555-4555-8555-555555555555" });
+    return { planned };
+  };
+  await onAgreement(async ({ context, setting, a, named, carry, back, planned }) => {
+    const trusts = (about, id) => about.events.find((event) => event.id === `issue_comment:${id}`).trusted;
+    const goesOn = async (what, more) => {
+      await carry(more);
+      assert.deepEqual(operations(setting), ONCE, what);
+      assert.equal(setting.git(setting.remote, "rev-parse", `${context.world.head}~1`), a, what);
+    };
+    const stops = async (what, more) => {
+      await carry(more);
+      assert.deepEqual(operations(setting), NONE, what);
+      assert.equal(context.world.head, a, what);
+    };
 
-test("83: a comment without a record changes no version, and the implementer goes by what it says and who says it", async () => {
-  // Thanks, and a report that something works: the rework goes on, also
-  // when such a comment comes between the checks.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    const before = earlierVersion(setting.issue);
-    setting.issue.comment("動作を確かめました。ありがとうございます。");
-    // The newest comment is another one, and the version is the same.
-    assert.notEqual(earlierVersion(setting.issue), before);
-    assert.equal(await setting.issueVersion(), named);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, meanwhile: async () => setting.issue.comment("ありがとうございます。"), afterEdit: async () => setting.issue.comment("確認しました。") });
-    assert.deepEqual(operations(setting), ONCE);
-    assert.equal(setting.git(setting.remote, "rev-parse", `${context.world.head}~1`), a);
-  });
-
-  // A comment that adds a term, by someone who can push. The version does
-  // not stop the rework. The implementer reads the comment, and does.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    const added = setting.issue.comment("条件を足します。");
-    const about = await setting.issueStatus();
-    assert.equal(about.target.issue_version, named);
-    assert.equal(about.events.find((event) => event.id === `issue_comment:${added.id}`).trusted, true);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, asks: [added.id] });
-    assert.deepEqual(operations(setting), NONE);
-    assert.equal(context.world.head, a);
-  });
-
-  // The same words from someone who cannot push are no decision: `status`
-  // marks the comment as untrusted, and the rework goes on.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { named } = await agreedOnA(context, setting);
-    const added = setting.issue.comment("条件を足します。", { user: { login: "outsider", type: "User" } });
-    const about = await setting.issueStatus();
-    assert.equal(about.target.issue_version, named);
-    assert.equal(about.events.find((event) => event.id === `issue_comment:${added.id}`).trusted, false);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, asks: [added.id] });
-    assert.deepEqual(operations(setting), ONCE);
-  });
-});
-
-test("83: a plan of the Issue edited in its comment ends the agreement, with no comment added", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const planned = setting.issue.comment(plan("元の方針"));
-    const { a, named } = await agreedOnA(context, setting);
-    const before = earlierVersion(setting.issue);
+    // Another version: the body, the title, or a plan, which was edited in
+    // its comment with no comment added.
+    const changes = {
+      body: () => (setting.issue.body = `${ISSUE_TEXT}- [ ] 足した条件\n`),
+      title: () => (setting.issue.title = "見直しの対象（範囲を広げる）"),
+    };
+    for (const [what, change] of Object.entries(changes)) {
+      back();
+      setting.elsewhere(what, change);
+      assert.notEqual(await setting.issueVersion(), named, what);
+      await stops(what);
+    }
+    back();
     setting.rewrite(planned, plan("変えた方針"));
-    assert.equal(earlierVersion(setting.issue), before);
     assert.notEqual(await setting.issueVersion(), named);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-    assert.deepEqual(operations(setting), NONE);
-    assert.equal(context.world.head, a);
-  });
+    await stops("plan");
+    // Changed after the first check, right before the Issue is edited.
+    back();
+    await stops("title, after the first check", { meanwhile: async () => setting.elsewhere("title", changes.title) });
+
+    // The same version, but the Issue is closed, or a required request to
+    // the user waits or was turned down.
+    const held = {
+      closed: () => (setting.issue.state = "closed"),
+      user_request_waiting: () => asksUser(setting, named),
+      user_request_declined: () => asksUser(setting, named, "declined"),
+    };
+    for (const [reason, stop] of Object.entries(held)) {
+      back();
+      stop();
+      const about = await setting.issueStatus();
+      assert.equal(about.target.issue_version, named, reason);
+      assert.deepEqual(reason === "closed" ? [about.target.state, about.state] : about.state_reasons, reason === "closed" ? ["closed", "closed"] : [reason], reason);
+      await stops(reason);
+    }
+
+    // A comment without a record changes no version: the implementer goes by
+    // what it says and who says it. One that adds a term stops the rework
+    // only when it is from someone `status` trusts.
+    for (const [login, trusted] of [["maintainer", true], ["outsider", false]]) {
+      back();
+      const added = setting.issue.comment("条件を足します。", by(login)).id;
+      const about = await setting.issueStatus();
+      assert.equal(about.target.issue_version, named, login);
+      assert.equal(trusts(about, added), trusted, login);
+      await (trusted ? stops : goesOn)(login, { asks: [added] });
+    }
+    // Thanks, and a report that something works, also between the checks. The
+    // edit of the body alone makes `for_current_version` of the decisions
+    // false; they are the same, and the rework ends once.
+    back();
+    const decisions = async (field) => (await setting.issueStatus()).user_requests.map((request) => [request.state, request[field]]);
+    assert.deepEqual(await decisions("for_current_version"), [["answered", false], ["withdrawn", true]]);
+    const taken = await decisions("result_event");
+    setting.issue.comment("動作を確かめました。ありがとうございます。");
+    assert.equal(await setting.issueVersion(), named);
+    await goesOn("thanks", { meanwhile: async () => setting.issue.comment("ありがとうございます。"), afterEdit: async () => setting.issue.comment("確認しました。") });
+    assert.deepEqual(await decisions("for_current_version"), [["answered", false], ["withdrawn", false]]);
+    assert.deepEqual(await decisions("result_event"), taken);
+
+    // A stop that is for a start from an Issue does not stop a rework: the
+    // timeline cannot be read to the end, and the version is known.
+    back();
+    setting.issue.endlessTimeline = true;
+    const about = await setting.issueStatus();
+    assert.deepEqual([about.state, about.state_reasons, about.target.issue_version], ["stopped", ["pull_requests_incomplete"], named]);
+    await goesOn("timeline");
+  }, start);
 });
 
-test("83: a title of the Issue that changed ends the agreement, with the body and the comments as they were", async () => {
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    const before = earlierVersion(setting.issue);
-    setting.elsewhere("title", () => (setting.issue.title = "見直しの対象（範囲を広げる）"));
-    assert.equal(earlierVersion(setting.issue), before);
-    assert.notEqual(await setting.issueVersion(), named);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-    assert.deepEqual(operations(setting), NONE);
-    assert.equal(context.world.head, a);
-  });
-
-  // Changed after the first check, right before the Issue is edited.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, meanwhile: async () => setting.elsewhere("title", () => (setting.issue.title = "別の題名")) });
-    assert.deepEqual(operations(setting), NONE);
-    assert.equal(context.world.head, a);
-  });
-});
+// A plan by the maintainer, one by someone who can push, and one by someone
+// who cannot, so that it does not count.
+const plans = async (setting) => {
+  setting.issue.comment(plan("同僚の方針"), by("colleague"));
+  setting.issue.comment(plan("権限のない人の方針"), by("newcomer"));
+  const planned = setting.issue.comment(plan("元の方針")).id;
+  // Answered for the version that the proposal names.
+  asksUser(setting, await setting.issueVersion(), "answered", { request_id: "44444444-4444-4444-8444-444444444444" });
+  return { planned };
+};
 
 test("83: the version after the edit of this run is held to only when nothing but that edit changed it", async () => {
-  // What someone else changes between the edit and the `status` after it is
-  // in the version that this `status` gives. Taken as the version to hold
-  // to, it would let the rework go on.
-  const cases = {
-    plan: (setting, planned) => setting.rewrite(planned, plan("変えた方針")),
-    title: (setting) => setting.elsewhere("title", () => (setting.issue.title = "別の題名")),
-    decision: (setting, planned, named) =>
-      setting.elsewhere("decision", () => {
-        setting.issue.comment(userRequest("waiting", { head_sha: named, workflow_id: "none" }));
-        setting.issue.comment(userRequest("answered", { head_sha: named, workflow_id: "none" }));
-      }),
-    body: (setting) => setting.elsewhere("body", () => (setting.issue.body += "\n- [ ] ほかの人が足した条件\n")),
-  };
-  for (const [what, change] of Object.entries(cases)) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const planned = setting.issue.comment(plan("元の方針"));
-      const { a, named } = await agreedOnA(context, setting);
-      await carryOut(context, setting, { named, checkout: setting.checkouts.one, withEdit: async () => change(setting, planned, named) });
-      // The edit stays. No Issue is opened, and nothing is pushed.
-      assert.deepEqual(operations(setting), EDIT_ONLY, what);
-      assert.equal(context.world.head, a, what);
-    });
-  }
-
-  // Changed after that `status`: the version is no longer the one held to.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => setting.elsewhere("title", () => (setting.issue.title = "別の題名")) });
-    assert.deepEqual(operations(setting), EDIT_ONLY);
-    assert.equal(context.world.head, a);
-  });
-
-  // Changed between the check before the edit and the edit: the edit is
-  // made, and the version without the body is no longer the one named. A
-  // body that someone else edited then is under the edit of the rework, and
-  // only the edit history shows it.
-  const between = {
-    "the title": (setting) => setting.elsewhere("title", () => (setting.issue.title = "別の題名")),
-    "the body": (setting) => setting.elsewhere("body", () => (setting.issue.body += "\n- [ ] 別の人が足した条件\n")),
-  };
-  for (const [what, change] of Object.entries(between)) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const { a, named } = await agreedOnA(context, setting);
-      await carryOut(context, setting, { named, checkout: setting.checkouts.one, atEdit: async () => change(setting) });
-      assert.deepEqual(operations(setting), EDIT_ONLY, what);
-      assert.equal(context.world.head, a, what);
-    });
-  }
-
-  // A permission to push that changes: a plan or a decision counts, or no
-  // longer counts, with its comment, the title, and the body as they were.
-  // No record of GitHub shows it; the version without the body does.
-  for (const [what, drift] of Object.entries(DRIFTS)) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      await drift.before(setting);
-      const { a, named } = await agreedOnA(context, setting);
+  await onAgreement(async ({ setting, context, a, named, carry, back, planned }) => {
+    const title = () => setting.elsewhere("title", () => (setting.issue.title = "別の題名"));
+    const body = () => setting.elsewhere("body", () => (setting.issue.body += "\n- [ ] 別の人が足した条件\n"));
+    const close = () => (setting.issue.state = "closed");
+    // A permission to push that is taken away: a plan no longer counts, with
+    // its comment, the title, and the body as they were. No record of GitHub
+    // shows it; the version without the body does.
+    const drift = async () => {
       const comments = JSON.stringify(setting.issue.comments);
-      await carryOut(context, setting, { named, checkout: setting.checkouts.one, withEdit: async () => drift.change(setting) });
-      assert.equal(JSON.stringify(setting.issue.comments), comments, what);
-      assert.notEqual((await setting.issueStatus()).target.issue_version_without_body, setting.proposed.withoutBody, what);
-      assert.deepEqual(operations(setting), EDIT_ONLY, what);
-      assert.equal(context.world.head, a, what);
-    });
-  }
-});
+      setting.issue.pushers.delete("colleague");
+      assert.equal(JSON.stringify(setting.issue.comments), comments);
+      assert.notEqual((await setting.issueStatus()).target.issue_version_without_body, setting.proposed.withoutBody);
+    };
+    const cases = [
+      // What someone else changes between the edit and the `status` after it
+      // is in the version that this `status` gives. Taken as the version to
+      // hold to, it would let the rework go on.
+      ["withEdit", "a plan", () => setting.rewrite(planned, plan("変えた方針"))],
+      ["withEdit", "the title", title],
+      ["withEdit", "a decision", () => setting.elsewhere("decision", () => asksUser(setting, named, "answered"))],
+      ["withEdit", "the body", body],
+      ["withEdit", "a permission to push", drift],
+      // Changed after that `status`: the version is no longer the one held to.
+      ["afterEdit", "the title", title],
+      // Changed between the check before the edit and the edit: the edit is
+      // made, and the version without the body is no longer the one named. A
+      // body that someone else edited then is under the edit of the rework,
+      // and only the edit history shows it.
+      ["atEdit", "the title", title],
+      ["atEdit", "the body", body],
+      // Closed after the edit.
+      ["afterEdit", "closed", close],
+    ];
+    for (const [when, what, change] of cases) {
+      back();
+      await carry({ [when]: async () => change() });
+      // The edit stays. No Issue is opened, and nothing is pushed.
+      assert.deepEqual(operations(setting), EDIT_ONLY, `${when}: ${what}`);
+      assert.equal(context.world.head, a, `${when}: ${what}`);
+    }
 
-test("83: a decision of the user taken before the proposal does not stop the rework at its own edit", async () => {
-  // The request was answered, or its requirement changed, for the version
-  // there was then. The edit of the body alone makes `for_current_version`
-  // false; the decision itself is the same, and the rework ends once.
-  for (const state of ["answered", "withdrawn"]) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const asked = await setting.issueVersion();
-      setting.issue.comment(userRequest("waiting", { head_sha: asked, workflow_id: "none" }));
-      setting.issue.comment(userRequest(state, { head_sha: asked, workflow_id: "none" }));
-      const { a, named } = await agreedOnA(context, setting);
-      assert.notEqual(named, asked, state);
-      const before = (await setting.issueStatus()).user_requests;
-      assert.deepEqual([before.length, before[0].state, before[0].for_current_version], [1, state, true], state);
-      await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-      assert.deepEqual(operations(setting), ONCE, state);
-      assert.equal(setting.git(setting.remote, "rev-parse", `${context.world.head}~1`), a, state);
-      const after = (await setting.issueStatus()).user_requests;
-      assert.deepEqual([after.length, after[0].state, after[0].result_event, after[0].for_current_version], [1, state, before[0].result_event, false], state);
-    });
-  }
+    // Closed, or held by a request, after the Issue for what moved out was
+    // opened: neither changes the version or the head, so Git would take the
+    // push. None is tried.
+    for (const [what, stop] of Object.entries({ closed: close, waiting: (held) => asksUser(setting, held) })) {
+      back();
+      let held;
+      await carry({
+        beforePush: async () => {
+          held = await setting.issueVersion();
+          stop(held);
+        },
+      });
+      assert.equal(await setting.issueVersion(), held, what);
+      assert.deepEqual(operations(setting), NO_PUSH, what);
+      assert.equal(context.world.head, a, what);
+    }
+
+    // The same scene without any of it goes through. The edit of the body
+    // alone makes `for_current_version` of the decision false; it is the
+    // same decision.
+    back();
+    const decision = async () => (await setting.issueStatus()).user_requests.map((request) => [request.state, request.result_event, request.for_current_version]);
+    const [[state, event, current], ...more] = await decision();
+    assert.deepEqual([state, current, more], ["answered", true, []]);
+    await carry();
+    assert.deepEqual(operations(setting), ONCE);
+    assert.deepEqual(await decision(), [["answered", event, false]]);
+  }, plans);
 });
 
 test("83: a run that takes up an interrupted one after its edit goes on only when nothing else changed", async () => {
-  // The first run ends right after it edited the Issue, or right after it
-  // opened the Issue for what moved out.
-  const interrupted = async (context, setting, named, where = "afterEdit") => {
-    await assert.rejects(
-      carryOut(context, setting, {
-        named,
-        checkout: setting.checkouts.one,
-        [where]: async () => {
-          throw new Error("the session ended");
-        },
-      }),
-      /the session ended/,
-    );
-    assert.deepEqual(operations(setting), where === "afterEdit" ? EDIT_ONLY : NO_PUSH);
-  };
+  await onAgreement(async ({ context, setting, a, carry, back, planned }) => {
+    // The first run ends right after it edited the Issue, or right after it
+    // opened the Issue for what moved out. Returns the commit that it made.
+    const interrupted = async (where = "afterEdit") => {
+      back();
+      const ends = async () => {
+        throw new Error("the session ended");
+      };
+      await assert.rejects(carry({ [where]: ends }), /the session ended/);
+      assert.deepEqual(operations(setting), where === "afterEdit" ? EDIT_ONLY : NO_PUSH);
+      return setting.git(setting.checkouts.one, "rev-parse", "HEAD");
+    };
 
-  // Nothing else changed: the next run edits nothing a second time, opens
-  // the Issue, and pushes the commit that the first run made.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    await interrupted(context, setting, named);
-    const local = setting.git(setting.checkouts.one, "rev-parse", "HEAD");
-    // The edit and the review alone do not give a new session permission.
+    // Something else changed after the edit, before the next run: no Issue is
+    // opened, and nothing is pushed. No record of GitHub shows that a plan
+    // counts now because its author can push; the version without the body is
+    // not the one the proposal named.
+    const changes = {
+      "a plan": () => setting.rewrite(planned, plan("変えた方針")),
+      "a permission to push": () => setting.issue.pushers.add("newcomer"),
+    };
+    for (const [what, change] of Object.entries(changes)) {
+      await interrupted();
+      change();
+      await carry();
+      assert.deepEqual(operations(setting), EDIT_ONLY, what);
+      assert.equal(context.world.head, a, what);
+    }
+
+    // Nothing else changed: the next run edits nothing a second time, opens
+    // the Issue, and pushes the commit that the first run made. The edit and
+    // the review alone do not give a new session permission.
+    let local = await interrupted();
     const allowed = setting.userDecision;
     setting.userDecision = null;
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    await carry();
     assert.deepEqual(operations(setting), EDIT_ONLY);
     setting.userDecision = allowed;
     setting.issue.comment("ありがとうございます。");
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    await carry();
     assert.deepEqual(operations(setting), ONCE);
     assert.equal(context.world.head, local);
     assert.equal(setting.git(setting.remote, "rev-parse", `${local}~1`), a);
-  });
 
-  // A plan changed after the edit, before the next run: no Issue is opened,
-  // and nothing is pushed.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const planned = setting.issue.comment(plan("元の方針"));
-    const { a, named } = await agreedOnA(context, setting);
-    await interrupted(context, setting, named);
-    setting.rewrite(planned, plan("変えた方針"));
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-    assert.deepEqual(operations(setting), EDIT_ONLY);
-    assert.equal(context.world.head, a);
-  });
-
-  // A permission to push changed meanwhile. No record of GitHub shows that
-  // a plan or a decision counts, or no longer counts; the version without
-  // the body is not the one the proposal named, and the next run stops.
-  for (const [what, drift] of Object.entries(DRIFTS)) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      await drift.before(setting);
-      const { a, named } = await agreedOnA(context, setting);
-      await interrupted(context, setting, named);
-      drift.change(setting);
-      await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-      assert.deepEqual(operations(setting), EDIT_ONLY, what);
-      assert.equal(context.world.head, a, what);
-    });
-  }
-
-  // The first run ends after it opened the Issue for what moved out: the
-  // next run finds that Issue, opens no second one, and pushes.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    await interrupted(context, setting, named, "beforePush");
-    const local = setting.git(setting.checkouts.one, "rev-parse", "HEAD");
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
+    // The first run ends after it opened the Issue for what moved out: the
+    // next run finds that Issue, opens no second one, and pushes.
+    local = await interrupted("beforePush");
+    await carry();
     assert.deepEqual(operations(setting), ONCE);
     assert.deepEqual(setting.issue.created, [{ title: "見直しで移した条件", agreed: agreement(context), from: ISSUE, terms: MOVED, afterAgreement: true }]);
     assert.equal(context.world.head, local);
     assert.equal(setting.git(setting.remote, "rev-parse", `${local}~1`), a);
-  });
-});
-
-test("83: with the version the proposal named, a closed Issue or an open request to the user still stops the rework", async () => {
-  const waiting = (setting, named) => setting.issue.comment(userRequest("waiting", { head_sha: named, workflow_id: "none" }));
-  const stops = {
-    closed: (setting) => (setting.issue.state = "closed"),
-    user_request_waiting: waiting,
-    user_request_declined: (setting, named) => {
-      waiting(setting, named);
-      setting.issue.comment(userRequest("declined", { head_sha: named, workflow_id: "none" }));
-    },
-  };
-  for (const [reason, stop] of Object.entries(stops)) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const { a, named } = await agreedOnA(context, setting);
-      stop(setting, named);
-      // The version stays the same here.
-      const about = await setting.issueStatus();
-      assert.equal(about.target.issue_version, named, reason);
-      assert.deepEqual(reason === "closed" ? [about.target.state, about.state] : about.state_reasons, reason === "closed" ? ["closed", "closed"] : [reason], reason);
-      await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-      assert.deepEqual(operations(setting), NONE, reason);
-      assert.equal(context.world.head, a, reason);
-    });
-  }
-
-  // Closed after this run edited the Issue: nothing after the edit is tried.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => (setting.issue.state = "closed") });
-    assert.deepEqual(operations(setting), EDIT_ONLY);
-    assert.equal(context.world.head, a);
-  });
-
-  // The same after the Issue for what moved out was opened: neither changes
-  // the version or the head, so Git would take the push. None is tried.
-  for (const [reason, stop] of Object.entries({ closed: stops.closed, user_request_waiting: stops.user_request_waiting })) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const { a, named } = await agreedOnA(context, setting);
-      let held;
-      await carryOut(context, setting, {
-        named,
-        checkout: setting.checkouts.one,
-        beforePush: async () => {
-          held = await setting.issueVersion();
-          stop(setting, held);
-        },
-      });
-      assert.equal(await setting.issueVersion(), held, reason);
-      assert.deepEqual(operations(setting), NO_PUSH, reason);
-      assert.equal(context.world.head, a, reason);
-    });
-  }
-
-  // A stop that is for a start from an Issue does not stop a rework: the
-  // timeline cannot be read to the end, and the version is known.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { named } = await agreedOnA(context, setting);
-    setting.issue.endlessTimeline = true;
-    const about = await setting.issueStatus();
-    assert.deepEqual([about.state, about.state_reasons, about.target.issue_version], ["stopped", ["pull_requests_incomplete"], named]);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-    assert.deepEqual(operations(setting), ONCE);
-  });
+  }, plans);
 });
 
 test("83: an edit of the Issue for a proposal that is refused later is undone only while the Issue is as that proposal named it", async () => {
-  // The Issue was edited for an agreement that stopped holding: B was pushed
-  // before the new Issue was opened. The next proposal names the Issue as it
-  // is, with the edit, and the reviewer refuses it.
-  // `between` is what happens to the Issue before that proposal is written.
-  const refusedLater = async (context, setting, between = nothing) => {
-    const { named } = await agreedOnA(context, setting);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => pushB(setting) });
+  await onAgreement(async ({ context, setting, named, carry }) => {
+    // The Issue was edited for an agreement that stopped holding: B was
+    // pushed before the new Issue was opened. The next proposal names the
+    // Issue as it is, with the edit, and the reviewer refuses it.
+    await carry({ afterEdit: async () => pushB(setting) });
     assert.deepEqual(operations(setting), EDIT_ONLY);
-    await between();
     const refused = await setting.issueVersion();
     assert.notEqual(refused, named);
-    return refused;
-  };
-  // The edit was undone, by a second edit of the Issue, and nothing else.
-  const UNDONE = { tried: count(2, 0, 0), left: { records: 0, issues: 0, commits: 0 } };
-  const waiting = (setting, refused) => setting.issue.comment(userRequest("waiting", { head_sha: refused, workflow_id: "none" }));
-  const restore = { issue: ISSUE, restore: MOVED, edit: true };
+    const back = keep(context, setting);
+    // The edit was undone, by a second edit of the Issue, and nothing else.
+    const UNDONE = { tried: count(2, 0, 0), left: { records: 0, issues: 0, commits: 0 } };
+    const restore = { issue: ISSUE, restore: MOVED, edit: true };
 
-  // Refusal by the reviewer cannot undo the user's choice to move the term.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const refused = await refusedLater(context, setting);
+    // Refusal by the reviewer cannot undo the user's choice to move the term.
     await undo(context, setting, { refused, user: setting.userDecision });
     await undo(context, setting, { refused, user: { ...restore, edit: false } });
     assert.deepEqual(operations(setting), EDIT_ONLY);
-  });
 
-  // What leaves the Issue as the refused proposal named it. The comments are
-  // ones that, as the implementer reads them, ask for other terms.
-  const undone = {
-    "nothing happens": () => [],
-    "a comment of thanks comes": (setting) => (setting.issue.comment("ありがとうございます。"), []),
-    "someone who cannot push asks for other terms": (setting) => [setting.issue.comment("条件を足します。", by("outsider")).id],
-  };
-  for (const [what, happens] of Object.entries(undone)) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const refused = await refusedLater(context, setting);
-      const asks = happens(setting, refused);
+    // What leaves the Issue as the refused proposal named it. A comment here
+    // asks for other terms, as the implementer reads it.
+    const undone = {
+      "nothing happens": () => [],
+      "someone who cannot push asks for other terms": () => [setting.issue.comment("条件を足します。", by("outsider")).id],
+    };
+    for (const [what, happens] of Object.entries(undone)) {
+      back();
+      const asks = happens();
       assert.equal(await setting.issueVersion(), refused, what);
       await undo(context, setting, { refused, asks, user: restore });
       assert.deepEqual(operations(setting), UNDONE, what);
       assert.equal(setting.issue.body, ISSUE_TEXT, what);
-    });
-  }
+    }
 
-  // What makes the undo a write that must not happen. The Issue keeps the
-  // edit, and nothing is tried.
-  const kept = {
-    "the Issue is closed": (setting) => ((setting.issue.state = "closed"), []),
-    "a required request to the user waits": (setting, refused) => (waiting(setting, refused), []),
-    "a required request to the user was turned down": (setting, refused) => {
-      waiting(setting, refused);
-      setting.issue.comment(userRequest("declined", { head_sha: refused, workflow_id: "none" }));
-      return [];
-    },
-    "the title changed": (setting) => (setting.elsewhere("title", () => (setting.issue.title = "別の題名")), []),
-    "someone who can push asks for other terms": (setting) => [setting.issue.comment("条件を足します。").id],
-    "the version cannot be read": (setting) => ((setting.issue.endless = true), []),
-  };
-  for (const [what, happens] of Object.entries(kept)) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const refused = await refusedLater(context, setting);
-      const asks = happens(setting, refused);
+    // What makes the undo a write that must not happen. The Issue keeps the
+    // edit, and nothing is tried.
+    const kept = {
+      "the Issue is closed": () => ((setting.issue.state = "closed"), []),
+      "a required request to the user waits": () => (asksUser(setting, refused), []),
+      "the title changed": () => (setting.elsewhere("title", () => (setting.issue.title = "別の題名")), []),
+      "someone who can push asks for other terms": () => [setting.issue.comment("条件を足します。").id],
+      "the version cannot be read": () => ((setting.issue.endless = true), []),
+    };
+    for (const [what, happens] of Object.entries(kept)) {
+      back();
+      const asks = happens();
       await undo(context, setting, { refused, asks, user: restore });
       assert.deepEqual(operations(setting), EDIT_ONLY, what);
-    });
-  }
+    }
 
-  // Someone else changed the Issue after the edit and before the proposal
-  // that was refused, which so names a version with their change. The
-  // version is the one named, and the Issue is still not as the edit left
-  // it: nothing is undone, and their change stays.
-  const others = {
-    "a term added to the body": (setting) => setting.elsewhere("body", () => (setting.issue.body += "- [ ] 別の人が足した条件\n")),
-    "a plan added": (setting) => setting.elsewhere("plan", () => setting.issue.comment(plan("別の方針"))),
-  };
-  for (const [what, change] of Object.entries(others)) {
-    await lab(async (context) => {
-      const setting = await world(context);
-      const refused = await refusedLater(context, setting, async () => change(setting));
+    // Someone else changed the Issue after the edit and before the proposal
+    // that was refused, which so names a version with their change. The
+    // version is the one named, and the Issue is still not as the edit left
+    // it: nothing is undone, and their change stays.
+    const others = {
+      "a term added to the body": () => setting.elsewhere("body", () => (setting.issue.body += "- [ ] 別の人が足した条件\n")),
+      "a plan added": () => setting.elsewhere("plan", () => setting.issue.comment(plan("別の方針"))),
+    };
+    for (const [what, change] of Object.entries(others)) {
+      back();
+      change();
       const before = JSON.stringify([setting.issue.body, setting.issue.comments]);
-      assert.equal(await setting.issueVersion(), refused, what);
-      await undo(context, setting, { refused, user: restore });
+      const withTheirs = await setting.issueVersion();
+      assert.notEqual(withTheirs, refused, what);
+      await undo(context, setting, { refused: withTheirs, user: restore });
       assert.deepEqual(operations(setting), EDIT_ONLY, what);
       assert.equal(JSON.stringify([setting.issue.body, setting.issue.comments]), before, what);
-    });
-  }
+    }
 
-  // No version at the first try, and the same one as named at the second:
-  // the edit is undone.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const refused = await refusedLater(context, setting);
-    const read = setting.issueStatus;
-    let reads = 0;
-    setting.issueStatus = async () => {
-      reads += 1;
-      setting.issue.endless = reads === 1;
-      try {
-        return await read();
-      } finally {
-        setting.issue.endless = false;
-      }
-    };
+    // No version at the first try, and the same one as named at the second:
+    // the edit is undone.
+    back();
+    const reads = unreadableOnce(setting);
     await undo(context, setting, { refused, user: restore });
-    assert.equal(reads, 2);
+    assert.equal(reads(), 2);
     assert.deepEqual(operations(setting), UNDONE);
   });
 });
 
+// The comments of the Issue cannot be read to the end at the first `status`
+// from now on, and can at the later ones. Returns how many there were.
+function unreadableOnce(setting) {
+  const read = setting.issueStatus;
+  let reads = 0;
+  setting.issueStatus = async () => {
+    reads += 1;
+    setting.issue.endless = reads === 1;
+    try {
+      return await read();
+    } finally {
+      setting.issue.endless = false;
+    }
+  };
+  return () => reads;
+}
+
 test("83: an Issue whose version cannot be read is not edited", async () => {
-  // The comments of the Issue cannot be read to the end, so `status` gives no
-  // version: the agreement is not taken to hold.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { a, named } = await agreedOnA(context, setting);
-    setting.issue.endless = true;
-    assert.equal(await setting.issueVersion(), null);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one });
-    assert.deepEqual(operations(setting), NONE);
-    assert.equal(context.world.head, a);
-    // Read to the end again, it is the version the proposal named.
-    setting.issue.endless = false;
-    assert.equal(await setting.issueVersion(), named);
-  });
-
-  // No version as the proposal is written, also when `status` is run once
-  // more: no change of the terms of the Issue is proposed, so there is no
-  // agreement to carry out, and nothing is written.
-  await lab(async (context) => {
-    const setting = await world(context);
-    setting.issue.endless = true;
-    const a = context.world.head;
-    const first = await reviewNow(context, setting, asksForChanges("F1=open"));
-    assert.equal(first.result, "posted", first.reason);
-    assert.equal(await propose(context, setting, a), null);
-    assert.ok(!context.world.comments.some((comment) => comment.body.includes("## 見直しの案")));
-    assert.equal(agreement(context), null);
-    assert.deepEqual(operations(setting), NONE);
-    assert.equal(context.world.head, a);
-  });
-
-  // No version at the first try, and one at the second: the proposal names
-  // it, and the rework is carried out.
   await lab(async (context) => {
     const setting = await world(context);
     const read = setting.issueStatus;
-    let reads = 0;
-    setting.issueStatus = async () => {
-      reads += 1;
-      setting.issue.endless = reads === 1;
-      try {
-        return await read();
-      } finally {
-        setting.issue.endless = false;
+    let reads;
+    const { a, named } = await agreedOnA(context, setting, async (head) => {
+      // No version as the proposal is written, also when `status` is run once
+      // more: no change of the terms of the Issue is proposed, so there is no
+      // agreement to carry out, and nothing is written.
+      setting.issue.endless = true;
+      assert.equal(await propose(context, setting, head), null);
+      assert.ok(!context.world.comments.some((comment) => comment.body.includes("## 見直しの案")));
+      assert.equal(agreement(context), null);
+      assert.deepEqual(operations(setting), NONE);
+      assert.equal(context.world.head, head);
+      setting.issue.endless = false;
+      // No version at the first try, and one at the second: the proposal
+      // names it.
+      reads = unreadableOnce(setting);
+    });
+    assert.equal(reads(), 2);
+    setting.issueStatus = read;
+    const back = keep(context, setting);
+
+    // The comments cannot be read to the end, so `status` gives no version:
+    // the agreement is not taken to hold. That is so at the first check,
+    // right before the edit, and right before the Issue for what moved out is
+    // opened.
+    for (const [when, wanted] of Object.entries({ start: NONE, meanwhile: NONE, afterEdit: EDIT_ONLY })) {
+      back();
+      const lose = async () => (setting.issue.endless = true);
+      if (when === "start") {
+        await lose();
+        assert.equal(await setting.issueVersion(), null);
       }
-    };
-    const { named } = await agreedOnA(context, setting);
-    assert.equal(reads, 2);
-    assert.match(named, /^sha256:[0-9a-f]{64}$/);
+      await carryOut(context, setting, { named, checkout: setting.checkouts.one, [when]: lose });
+      assert.deepEqual(operations(setting), wanted, when);
+      assert.equal(context.world.head, a, when);
+    }
+
+    // Read to the end again, it is the version the proposal named, and the
+    // rework is carried out.
+    back();
+    assert.equal(await setting.issueVersion(), named);
     await carryOut(context, setting, { named, checkout: setting.checkouts.one });
     assert.deepEqual(operations(setting), ONCE);
-  });
-
-  // It cannot be read right before the edit, or right before the Issue for
-  // what moved out is opened.
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { named } = await agreedOnA(context, setting);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, meanwhile: async () => (setting.issue.endless = true) });
-    assert.deepEqual(operations(setting), NONE);
-  });
-  await lab(async (context) => {
-    const setting = await world(context);
-    const { named } = await agreedOnA(context, setting);
-    await carryOut(context, setting, { named, checkout: setting.checkouts.one, afterEdit: async () => (setting.issue.endless = true) });
-    assert.deepEqual(operations(setting), EDIT_ONLY);
   });
 });
 

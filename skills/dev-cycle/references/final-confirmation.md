@@ -24,6 +24,8 @@ What the user checked holds for the version it was checked on. When that is anot
 
 A code review does not see the content of an image: the diff holds a record in its place. This holds also when the change of an image could be read as text: the record says so, and its lines show nobody what the image looks like. So when the pull request adds or changes an image, or deletes one, 確認点 says how many, that no review looked at their content, and where the user can see them, such as the changed files on GitHub. Take them from the changed files, not only from what the review lists under 「未確認事項」. Leave out one that has only a new name, and one that the user has looked at on this version, which goes under 検証. One that has a new mode stays, also when its content is the same as before: say so, and that the review did not look at it.
 
+How many tests the reviewer ran on this `head_sha` stands in the first line of `### 検証` of the code review. When it says 0, 確認点 begins with that: that the approval rests on reading alone, the reason the reviewer gave, and which tests only you ran. When the answer does not say how many, as one from before the number was asked for, 確認点 begins with that instead: that the number is not known, what the answer says it ran, and which tests only you ran. Never call that an approval without tests.
+
 ### Three depths
 
 A reader takes ten seconds, a minute or two, or as long as a question needs. Write for all three:

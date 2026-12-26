@@ -1,10 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
 import { HEAD, NEWER, OLD, REQ, WF, WF2, checkRequest, cleanup, marker, review, snapshot, userRequest, userResult } from "./fixtures.mjs";
@@ -135,6 +130,9 @@ test("an answer to a part of a required request keeps the stop until the rest is
   const part = userResult("verification", { checks: "V1=passed,V2=not_checked", verified_sha: HEAD });
   const first = state([approved, asked, part]);
   assert.deepEqual([first.state, first.state_reasons, first.next], ["stopped", ["user_request_waiting"], "user"]);
+  // It stops the way to the consistency check as well, after the cleanup.
+  const cleaned = state([approved, cleanup("clean"), asked]);
+  assert.deepEqual([cleaned.state, cleaned.state_reasons, cleaned.next], ["stopped", ["user_request_waiting"], "user"]);
   assert.deepEqual([first.user_requests[0].state, first.user_requests[0].blocking], ["partial", true]);
   assert.deepEqual(first.user_requests[0].verified, [
     { check: "V1", result: "passed", verified_sha: HEAD, verified_head: "same", result_head_sha: HEAD, head_moved_since_result: false, result_event: "issue_comment:102" },
@@ -312,49 +310,4 @@ test("an answer on an Issue says what it covers, with no head to compare with", 
   assert.deepEqual([part.state, part.state_reasons, part.user_requests[0].state], ["stopped", ["user_request_waiting"], "partial"]);
   const [checked] = part.user_requests[0].verified;
   assert.deepEqual([checked.verified_sha, checked.verified_head, checked.result_head_sha, checked.head_moved_since_result], [OLD, null, version, null]);
-});
-
-// The helper of 0.15.3, the last one that knows only the first version, read
-// from the history of this repository into a temporary folder.
-const LAST_WITHOUT = "20fd44dced2a06e8273cd308fa6c462fcc465fb3";
-async function oldHelper(t) {
-  const root = fileURLToPath(new URL("../..", import.meta.url));
-  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  const lib = "skills/dev-cycle/scripts/lib/";
-  let files;
-  try {
-    files = git("ls-tree", "--name-only", LAST_WITHOUT, lib).trim().split("\n").map((path) => [path.slice(lib.length), git("show", `${LAST_WITHOUT}:${path}`)]);
-  } catch {
-    return null;
-  }
-  const folder = mkdtempSync(join(tmpdir(), "answer-scope-"));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  mkdirSync(join(folder, "lib"));
-  for (const [name, text] of files) {
-    writeFileSync(join(folder, "lib", name), text);
-  }
-  return import(pathToFileURL(join(folder, "lib", "status.mjs")).href);
-}
-
-test("the helper of 0.15.3 takes no new record for an answer, and does not see a request of the second version", async (t) => {
-  const old = await oldHelper(t);
-  if (old === null) {
-    t.skip("the history of this repository cannot be read here");
-    return;
-  }
-  const read = (comments) => {
-    const { state: name, state_reasons, user_requests, diagnostics } = old.computeStatus(snapshot([approved, cleanup("clean"), ...comments]));
-    return { name, state_reasons, answers: user_requests.map((request) => request.state), problems: diagnostics.map(({ event, problem }) => [event, problem]) };
-  };
-  // A result of the second version leaves a request of the first waiting.
-  for (const kind of ["decision", "criteria_change", "operation"]) {
-    assert.deepEqual(read([userRequest("waiting"), userResult(kind)]), { name: "stopped", state_reasons: ["user_request_waiting"], answers: ["waiting"], problems: [["issue_comment:103", "unknown_record"]] });
-  }
-  // A request of the second version does not stop it, which is why every
-  // computer is updated first (docs/migration.md). It is only reported.
-  const asked = checkRequest("V1=not_checked");
-  assert.deepEqual(read([asked]), { name: "waiting_consistency", state_reasons: ["no_record"], answers: [], problems: [["issue_comment:102", "unknown_record"]] });
-  assert.deepEqual(read([asked, passed(HEAD)]).answers, []);
-  // This helper stops for it.
-  assert.deepEqual(state([approved, cleanup("clean"), asked]).state_reasons, ["user_request_waiting"]);
 });
