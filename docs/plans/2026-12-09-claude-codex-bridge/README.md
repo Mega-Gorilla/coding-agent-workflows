@@ -275,7 +275,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 7d2a | [計画 PR #92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) に続き、[実装 PR #94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) を main にマージし、審査の投稿と参照元の記録を実装した（0.18.1）。#84・#89 の停止を維持する | [#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93) |
 | 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
-| 9a | レビュアーが、標準の場所の外にある Python でも試験を動かせるようにする（[4.2](permissions.md#42-実現方法の案最初に実証する)）。10 の終わりの条件に、レビュアーが試験をどこまで動かせたかの記録があるので、その前に入れる（2026-12-23 にユーザーが方式を決定） | [#111](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/111) |
+| 9a | レビュアーが、標準の場所の外にある Python でも試験を動かせるようにする（[4.2](permissions.md#42-実現方法の案最初に実証する)）。10 の終わりの条件に、レビュアーが試験をどこまで動かせたかの記録があるので、その前に入れる（2026-12-23 にユーザーが方式を決定。package 0.20.0） | [#111](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/111) |
 | 10 | 子 D（条件 5）。別リポジトリの実 PR 1 件を、最後まで通す | [#24](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/24) |
 | 11 | Skill と依頼文を、実モデルで新旧比較する。第 1 段階（評価の土台）は、10 と並べてもよい。続けて、第 2 段階（初回の場面の新旧比較） | [#56](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/56) |
 | 12 | 子 C から引き継いだ受け入れ試験を、実モデルの評価で確かめる | [#63](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/63) |
