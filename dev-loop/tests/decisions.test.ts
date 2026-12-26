@@ -6,7 +6,7 @@ import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, current, one, repo, request, token, two } from './fixtures.js'
+import { Fixtures, answer, current, decision, item, one, repo, request, token, two } from './fixtures.js'
 import { cluster } from './postgres.js'
 
 type Route = 'pr' | 'linked' | 'issue'
@@ -213,6 +213,42 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
       }
     }
   }
+
+  await t.test('Shared measurements still require the original revision after withdrawal', async () => {
+    const { call, post, scope, status } = await setup('pr')
+    const a = await post('requests', request())
+    const conditions = 'windows offline'
+    const edit = { ...item, request_id: a.request_id!, expected_seq: a.event_seq, proposal_ref: randomUUID(),
+      definition: one.definition, version: one.version, conditions }
+    const proof = { ...scope, action: 'revise', ...edit } as const
+    const decision_ref = fixtures.register(proof)
+    await post('targets/sync', fixtures.amend(scope.pr, await status(), [{ ...edit, decision_ref }]))
+    const start = await post('measurements/start', { ...item, request_id: a.request_id, item_epoch: 2 })
+    const result = await post('measurements/' + start.measurement_id + '/result', { result: 'pass' })
+
+    const b = await post('requests', request([{ ...one, conditions }]))
+    const c = await post('requests', request([{ ...one, conditions }]))
+    const close = { action: 'withdraw', corrects_receipt: a.receipt_id, expected_seq: result.event_seq } as const
+    const withdrawal = fixtures.register({ ...scope, ...close, request_id: a.request_id! })
+    await post('requests', { ...close, decision_ref: withdrawal })
+
+    function adopt(dest: Receipt) {
+      const choice = decision(scope.pr, dest.request_id!, result.receipt_id)
+      return answer(choice, fixtures.register(choice))
+    }
+    const accepted = await post('answers', adopt(b))
+    const pending = adopt(c)
+    fixtures.decisions.delete(decision_ref)
+    await call('status', undefined, 503)
+    await post('answers', pending, 503)
+    await post('requests', request([two]))
+
+    fixtures.decisions.set(decision_ref, proof)
+    assert.deepEqual((await status()).answers.map(r => r.receipt_id), [accepted.receipt_id])
+    const next = await post('answers', pending)
+    const answers = (await status()).answers.map(r => r.receipt_id)
+    assert.deepEqual(new Set(answers), new Set([accepted.receipt_id, next.receipt_id]))
+  })
 
   await t.test('An ordinary decline survives a revision and requires its own correction', async () => {
     const { post, scope, status } = await setup('pr')

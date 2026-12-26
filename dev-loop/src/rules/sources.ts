@@ -32,6 +32,8 @@ export type Access = {
   owner: Pick<Identity, 'actor' | 'session' | 'device' | 'expires' | 'restore_id'> & { generation: number }
   pr: number
   snapshot: Snapshot
+  // Explicit removals confirmed for this PR and observation, never from the caller.
+  removed_requirements?: readonly number[]
   checked_at: string
   changes: ReadonlyMap<string, ChangeSet>
   decisions: ReadonlyMap<string, UserDecision>
@@ -81,7 +83,7 @@ export type Item = {
   conditions: string, issue: number | null, condition_version: string | null
 }
 export type Source = Item & {
-  target_epoch: number, sha: string, result: string, start_receipt: string, start_seq: number
+  request_id: string, target_epoch: number, sha: string, result: string, start_receipt: string, start_seq: number
 }
 
 // Compare the immutable original spec, not the source request's current item.

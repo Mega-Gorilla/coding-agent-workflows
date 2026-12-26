@@ -52,8 +52,12 @@ export async function revision(db: PoolClient, input: Input, access: Access): Pr
     SELECT i.issue,i.condition_version,links.role FROM issues i LEFT JOIN ${effectiveLinks}
       ON links.repo_id=i.repo_id AND links.pr=$2 AND links.issue=i.issue WHERE ${related}`, args)
   const required = rows.filter(r => r.role === 'requirement')
-  if (!basis && !same(Object.fromEntries(required.map(r => [r.issue, r.condition_version])), snapshot.requirements)
-      || !updating && required.some(r => !snapshot.requirements[r.issue])) throw new Fault(503, 'unavailable')
+  // Only a trusted removal observation lets a fresh reader obtain the
+  // last confirmed basis. A missing requirement alone remains unavailable.
+  const missing = required.some(r => !snapshot.requirements[r.issue] &&
+    !(input.op === 'status' && access.removed_requirements?.includes(r.issue)))
+  if ((!basis && !same(Object.fromEntries(required.map(r => [r.issue, r.condition_version])), snapshot.requirements))
+      || (!updating && missing)) throw new Fault(503, 'unavailable')
   const pending = new Set(required.filter(r =>
     r.condition_version !== snapshot.requirements[r.issue]).map(r => r.issue))
   return { basis, epoch: basis?.target_epoch ?? 0, accepted: last.accepted ?? 0,
@@ -106,7 +110,9 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
     const next = snapshot.requirements[key]
     const known = issues.get(Number(key))!.condition_version
     if (known === next) continue
-    if (known !== basis.snapshot.requirements[key]) conflict()
+    // A peer can already have applied a prefix of the verified observation chain.
+    if (known !== basis.snapshot.requirements[key] &&
+        !observations.some(({ snapshot }) => snapshot.requirements[key] === known)) conflict()
     versions.set(Number(key), next)
   }
   const state = await decisions(db, access, epoch)
@@ -122,9 +128,13 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
         request.expected_seq !== intent.expected_seq || state.used.has(decision_ref) || amended.has(key)) conflict()
     state.checkWrite(request, item)
     if (issue ? !condition_version || snapshot.requirements[issue] !== condition_version : condition_version) conflict()
-    if (!item.detached && item.definition === intent.definition && item.version === intent.version &&
-        item.conditions === intent.conditions && item.issue === (issue ?? null) &&
-        item.condition_version === (condition_version ?? null)) conflict()
+    const sameSpec = item.definition === intent.definition && item.version === intent.version &&
+      item.conditions === intent.conditions
+    if (item.issue === (issue ?? null)) {
+      if (!item.detached && sameSpec && item.condition_version === (condition_version ?? null)) conflict()
+      if (issue && !sameSpec && (condition_version === item.condition_version ||
+          condition_version === basis.snapshot.requirements[issue])) conflict()
+    }
     const declined = item.reply?.answer === 'decline' && item.reply.proposal_ref ? item.reply : undefined
     if (intent.corrects_receipt !== declined?.receipt_id ||
         declined && declined.proposal_ref !== intent.proposal_ref) conflict()

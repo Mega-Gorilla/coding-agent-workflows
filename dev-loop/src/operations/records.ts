@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { Answer, Finish, Input, Receipt, RequestBody, Start } from '../contracts/index.js'
-import { requireSource, usable, type Access, type Closure, type Source } from '../rules/sources.js'
+import { requireSource, type Access, type Closure, type Source } from '../rules/sources.js'
 import { Fault } from './common.js'
 import { decisions, type Request } from './decisions.js'
 
@@ -130,7 +130,7 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
         JOIN items i USING (repo_id,pr,request_id,item_id,item_epoch)
         JOIN receipts s ON (s.repo_id,s.pr,s.receipt_id)=(m.repo_id,m.pr,m.start_receipt)
       WHERE r.repo_id=$1 AND r.pr=$2 AND r.measurement_receipt=$3`, [...scope, intent.measurement_receipt])
-    if (!usable(source, item, epoch, sha)) throw new Fault(422, 'missing_source')
+    if (!state.canUse(source, item)) throw new Fault(422, 'missing_source')
     details.start_receipt = source.start_receipt
     details.sha = sha
   }

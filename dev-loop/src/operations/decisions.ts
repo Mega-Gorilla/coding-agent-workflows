@@ -224,13 +224,25 @@ export async function decisions(db: PoolClient, access: Access, epoch: number) {
       proof = proof.corrects_receipt ? proofs.get(proof.corrects_receipt) ?? unavailable() : undefined
     }
   }
-  function checkItem(item: Entry) {
+  function checkDefinition(item: Entry) {
     for (const v of item.revisions ?? []) {
       checkRevision(access, v)
       if (v.corrects_receipt) checkReply(proofs.get(v.corrects_receipt) ?? unavailable())
     }
+  }
+  function canUse(source: Source | undefined, item: Entry) {
+    if (!source || !usable(source, item, epoch, currentSha)) return false
+    // Check the definition in force at measurement start, even if the source
+    // was later revised or withdrawn. Its unrelated answers are not needed.
+    const origin = definitions.get(key(source.request_id, source.item_id, source.item_epoch))
+    if (!origin) unavailable()
+    if (origin !== item) checkDefinition(origin)
+    return true
+  }
+  function checkItem(item: Entry) {
+    checkDefinition(item)
     if (item.reply?.answer === 'accept_measurement' &&
-        !usable(sources.get(item.reply.receipt_id), item, epoch, currentSha)) unavailable()
+        !canUse(sources.get(item.reply.receipt_id), item)) unavailable()
     checkReply(item.reply ?? (item.corrects_receipt ? proofs.get(item.corrects_receipt) ?? unavailable() : undefined))
   }
   function checkWrite(request: Request, item?: Entry) {
@@ -238,7 +250,7 @@ export async function decisions(db: PoolClient, access: Access, epoch: number) {
     if (item) checkItem(item)
     else for (const entry of request.items.values()) checkItem(entry)
   }
-  return { active, registrations, closures, used, checkWrite, checkItem, checkClosure }
+  return { active, registrations, closures, used, checkWrite, checkItem, checkClosure, canUse }
 }
 
 export function describe(state: Awaited<ReturnType<typeof decisions>>, changed: boolean, pending: Set<number>) {

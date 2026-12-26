@@ -163,11 +163,20 @@ test('PR-scoped records', async t => {
       assert.ok(resumed.requests.every(r => r.items[0].item_epoch === 1))
       await peer.start(req.request_id!)
 
-      const linked = await peer.status()
       fixture.state.snapshot.requirements = {}
       await peer.call('status', undefined, 503)
-      const remove = fixture.amend(17, linked, [], undefined, { 116: null })
+      // Start with no cached status. Only a confirmed unlink can expose the
+      // pending basis. Nothing is applied until the explicit sync.
+      fixture.state.removed_requirements = [116]
+      const pendingRemoval = await peer.status()
+      assert.equal(pendingRemoval.basis_receipt, checked.receipt_id)
+      assert.ok(pendingRemoval.blockers.some(b => b.code === 'target_changed'))
+      assert.deepEqual(pendingRemoval.allowed, ['inspect', 'sync'])
+      assert.deepEqual(pendingRemoval.answers, [])
+      await peer.post('requests', request(), 503)
+      const remove = fixture.amend(17, pendingRemoval, [], undefined, { 116: null })
       assert.equal((await peer.post('targets/sync', remove)).target_epoch, 2)
+      delete fixture.state.removed_requirements
       assert.ok((await peer.status()).blockers.some(b => b.code === 'issue_changed'))
       await peer.post('measurements/start', { ...item, request_id: req.request_id, target_epoch: 2 }, 409)
       assert.deepEqual(await roles(), [[16, 'requirement'], [18, 'reference']])
@@ -193,6 +202,50 @@ test('PR-scoped records', async t => {
       assert.equal((await ref.post('targets/sync', promote)).target_epoch, 2)
       await ref.post('requests', { ...dependent, target_epoch: 2 })
       assert.deepEqual(await roles(), [[16, 'requirement'], [17, 'requirement'], [18, 'requirement']])
+    } finally {
+      delete fixture.state.removed_requirements
+      fixture.state.snapshot.requirements = {}
+    }
+  })
+
+  await t.test('L: shared issue changes require a new version and a continuous path through the DB version', async () => {
+    const a = calls(19), b = calls(20)
+    await admin.query("INSERT INTO issues VALUES ($1,117,'v1')", [repo])
+    await admin.query('INSERT INTO pulls (repo_id, pr) VALUES ($1,19),($1,20)', [repo])
+    await admin.query(`INSERT INTO issue_pr VALUES
+      ($1,117,19,'requirement','explicit'),($1,117,20,'requirement','explicit')`, [repo])
+    try {
+      fixture.state.snapshot.requirements = { 117: 'v1' }
+      await a.sync()
+      await b.sync()
+      const req = await a.post('requests', request([{ ...one, issue: 117 }]))
+      const basis = await a.status()
+      const change = (condition_version: string) => {
+        const edit = { ...item, issue: 117, condition_version, request_id: req.request_id!,
+          expected_seq: req.event_seq, definition: one.definition, version: one.version,
+          conditions: 'changed', proposal_ref: randomUUID() }
+        const decision_ref = fixture.register({ ...edit, action: 'revise', repo_id: repo, pr: 19, target_epoch: 1 })
+        return fixture.amend(19, basis, [{ ...edit, decision_ref }])
+      }
+      await a.post('targets/sync', change('v1'), 409)
+      assert.deepEqual(await a.status(), basis)
+      fixture.state.snapshot.requirements = { 117: 'v2' }
+      await a.post('targets/sync', change('v2'))
+      const confirmed = await a.status()
+      const catchingUp = await b.status()
+      const middle = fixture.targets.get(20)!
+      fixture.state.snapshot.requirements = { 117: 'v3' }
+      await b.status()
+      const latest = fixture.targets.get(20)!
+      await b.post('targets/sync', fixture.amend(20, catchingUp, [], [latest]), 409)
+      await b.post('targets/sync', fixture.amend(20, catchingUp, [], [middle, latest]))
+      assert.deepEqual((await b.status()).blockers, [])
+
+      // A has not observed v3. Its independent v2 -> v4 trail cannot overwrite it.
+      fixture.state.snapshot.requirements = { 117: 'v4' }
+      await a.post('targets/sync', fixture.amend(19, confirmed, []), 409)
+      const { rows } = await admin.query('SELECT condition_version FROM issues WHERE repo_id=$1 AND issue=117', [repo])
+      assert.deepEqual(rows, [{ condition_version: 'v3' }])
     } finally { fixture.state.snapshot.requirements = {} }
   })
 
