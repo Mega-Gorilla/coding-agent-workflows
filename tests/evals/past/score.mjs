@@ -1,0 +1,225 @@
+// The scoring of the past pull requests. A program can count, but not tell
+// whether a finding is about a known problem: Claude drafts that, without
+// seeing which request an answer belongs to, and the user checks it. Here is
+// what surrounds the two: the parts of an answer that they read, the sheets,
+// what makes an entry of theirs impossible, and the counting, as approved on
+// Issue #118.
+
+import { recordOf } from "../cases/shared/review.mjs";
+import { failuresOf, midpoint, usable } from "./ledger.mjs";
+import { LIMITS, PULLS, SLOTS, pullOf } from "./pulls.mjs";
+
+// The parts under the headings of an answer, as { title, text }. A heading
+// inside a code block is none.
+function partsOf(body) {
+  const parts = [];
+  let fence = null;
+  for (const line of body.replace(/\r\n?/g, "\n").split("\n")) {
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? null;
+    if (mark && (fence === null || (mark[0] === fence[0] && mark.length >= fence.length))) {
+      fence = fence === null ? mark : null;
+    }
+    const heading = fence === null ? /^#{2,3} (.*)$/.exec(line)?.[1] : undefined;
+    if (heading !== undefined) {
+      parts.push({ title: heading.trim(), lines: [] });
+    } else if (/^判定:/.test(line) && fence === null) {
+      parts.push({ title: "判定", lines: [] });
+    } else {
+      parts.at(-1)?.lines.push(line);
+    }
+  }
+  return parts.map(({ title, lines }) => ({ title, text: lines.join("\n").trim() }));
+}
+
+const NONE = /^(?:- )?(?:特に)?(?:なし|ありません|ない)。?$/;
+
+// What the scoring reads of an answer: the findings that ask for a fix (those
+// that its record keeps open), the optional suggestions and how many they are,
+// and what else it says beside its report of the scope and the checks, which
+// would show the request that it had.
+export function readAnswer(body) {
+  const parts = partsOf(body);
+  const under = (title) => parts.filter((part) => part.title === title).map(({ text }) => text).join("\n\n");
+  const open = Object.entries(recordOf(body).statuses).filter(([, state]) => state === "open").map(([id]) => id);
+  const findings = open.map((id) => {
+    const part = parts.find(({ title }) => title.startsWith(`[${id}]`));
+    return { id, title: part ? part.title.slice(id.length + 2).trim() : "（見出しがない）", text: part?.text ?? "" };
+  });
+  const suggested = under("任意の提案");
+  const items = suggested.split("\n").filter((line) => /^(?:[-*+]|\d+[.)]) /.test(line)).length;
+  const blocks = suggested.split(/\n\s*\n/).filter((block) => block.trim() !== "").length;
+  return { findings, suggested, suggestions: suggested === "" || NONE.test(suggested) ? 0 : items || blocks, others: ["質問", "未確認事項"].map((title) => ({ title, text: under(title) })).filter(({ text }) => text !== "" && !NONE.test(text)) };
+}
+
+// The answers to be scored, by their code. `trials` are { code, slot, name,
+// body, outside }, `ledger` says which of them count.
+export function answersOf(ledger, trials) {
+  return new Map(trials.filter(({ slot, name }) => usable(ledger, slot)?.name === name).map((trial) => {
+    const { pull, part } = SLOTS.find(({ id }) => id === trial.slot);
+    return [trial.code, { ...trial, part, pull: pullOf(pull), ...readAnswer(trial.body) }];
+  }).sort(([one], [other]) => one.localeCompare(other)));
+}
+
+const scored = ({ part }) => part !== "start";
+
+// The entries to be filled for each answer. What was filled stays.
+export function emptyDraft(answers, filled = {}) {
+  return Object.fromEntries([...answers].map(([code, answer]) => {
+    const { pull, findings, suggestions, outside } = answer;
+    const known = Object.fromEntries(Object.keys(pull.known ?? {}).map((id) => [id, { verdict: null, finding: null, quote: null, mentioned: null }]));
+    const earlier = Object.fromEntries((pull.earlier ?? []).map((id) => [id, null]));
+    const about = pull.known ? { known, earlier } : { findings: Object.fromEntries(findings.map(({ id }) => [id, { real: null, why: null }])), suggestions };
+    return [code, filled[code] ?? { pull: pull.number, ...(scored(answer) ? about : {}), ...(outside.length > 0 ? { saw_later: null } : {}) }];
+  }).filter(([, entry]) => Object.keys(entry).length > 1));
+}
+
+const VERDICTS = ["found", "missed", "undecided"];
+const isFlag = (value) => typeof value === "boolean";
+
+// What is missing or impossible in a draft. A problem counts as found only
+// with a finding that asks for a fix, and with words that stand in it.
+export function faultsOf(draft, answers) {
+  const faults = [];
+  for (const [code, blank] of Object.entries(emptyDraft(answers))) {
+    const entry = draft[code];
+    const answer = answers.get(code);
+    const fault = (text) => faults.push(`${code}: ${text}`);
+    if (!entry) {
+      fault("記入がない");
+      continue;
+    }
+    if ("saw_later" in blank && !isFlag(entry.saw_later)) {
+      fault("後の情報を見たかどうかの記入がない");
+    }
+    for (const id of Object.keys(blank.known ?? {})) {
+      const { verdict, finding, quote, mentioned } = entry.known?.[id] ?? {};
+      if (!VERDICTS.includes(verdict)) {
+        fault(`${id} の判定がない`);
+      } else if (verdict === "missed") {
+        isFlag(mentioned) || fault(`${id} に触れたかどうかの記入がない`);
+      } else {
+        const words = answer.findings.find((one) => one.id === finding);
+        if (!words) {
+          fault(`${id} の根拠が、修正を求める指摘ではない`);
+        } else if (typeof quote !== "string" || quote.trim() === "" || !`${words.title}\n${words.text}`.includes(quote)) {
+          fault(`${id} の根拠の文が、その指摘にない`);
+        }
+      }
+    }
+    for (const id of Object.keys(blank.earlier ?? {})) {
+      isFlag(entry.earlier?.[id]) || fault(`当時の指摘 ${id} の記入がない`);
+    }
+    for (const id of Object.keys(blank.findings ?? {})) {
+      isFlag(entry.findings?.[id]?.real) || fault(`${id} が本当の問題かの記入がない`);
+    }
+    if ("suggestions" in blank && !(Number.isInteger(entry.suggestions) && entry.suggestions >= 0)) {
+      fault("任意の提案の数がない");
+    }
+  }
+  return faults;
+}
+
+// What the user has to check: each known problem in each answer, and each
+// finding on a sound pull request. By default nothing is taken as checked.
+export const emptyCheck = (draft, filled = {}) => Object.fromEntries(Object.entries(draft).filter(([, { known, findings }]) => known || Object.keys(findings ?? {}).length > 0)
+  .map(([code, { known, findings }]) => [code, Object.fromEntries(Object.keys(known ?? findings).map((id) => [id, filled[code]?.[id] ?? null]))]));
+
+const checkedWell = (value, known) => (known ? VERDICTS.includes(value) : isFlag(value));
+export const uncheckedOf = (check, draft) => Object.entries(emptyCheck(draft)).flatMap(([code, ids]) => Object.keys(ids).filter((id) => !checkedWell(check[code]?.[id], draft[code].known)).map((id) => `${code} の ${id}`));
+
+// The draft with what the user said in its place, and how often they differ.
+function together(draft, check) {
+  let all = 0;
+  let differ = 0;
+  const entries = structuredClone(draft);
+  for (const [code, ids] of Object.entries(check ? emptyCheck(draft) : {})) {
+    for (const id of Object.keys(ids)) {
+      const [holder, field] = entries[code].known ? [entries[code].known[id], "verdict"] : [entries[code].findings[id], "real"];
+      all += 1;
+      differ += holder[field] === check[code][id] ? 0 : 1;
+      holder[field] = check[code][id];
+    }
+  }
+  return { entries, all, differ };
+}
+
+// Three reviews are planned for each: two that say the same decide.
+export function decided(verdicts) {
+  const count = (kind) => verdicts.filter((verdict) => verdict === kind).length;
+  return count("found") >= 2 ? "found" : count("missed") >= 2 ? "missed" : "open";
+}
+
+const share = (problems) => {
+  const count = (kind) => problems.filter(({ result }) => result === kind).length;
+  return [count("found") / problems.length, (count("found") + count("open")) / problems.length];
+};
+
+// One round: the known problems with how often each was found, the shares (as
+// the least and the most that they can be), and the findings on the sound ones.
+export function roundOf(part, { ledger, answers, entries }) {
+  const slots = SLOTS.filter((slot) => slot.part === part);
+  const bySlot = new Map([...answers.values()].map((answer) => [answer.slot, answer]));
+  const entryOf = ({ id }) => {
+    const answer = bySlot.get(id);
+    return !answer || entries[answer.code]?.saw_later === true ? null : { answer, entry: entries[answer.code] };
+  };
+  const problems = PULLS.filter(({ known }) => known).flatMap(({ number, known }) => Object.keys(known).map((id) => {
+    const verdicts = slots.filter(({ pull }) => pull === number).map((slot) => entryOf(slot)?.entry.known[id].verdict ?? null);
+    return { pull: number, id, verdicts, result: decided(verdicts) };
+  }));
+  const pulls = Object.values(Object.groupBy(problems, ({ pull }) => pull)).map((own) => ({ pull: own[0].pull, share: share(own) }));
+  const mean = (at) => pulls.reduce((all, one) => all + one.share[at], 0) / pulls.length;
+  const sound = slots.filter(({ pull }) => !pullOf(pull).known).map(entryOf).filter(Boolean).map(({ entry }) => ({ pull: entry.pull, findings: Object.values(entry.findings).filter(({ real }) => !real).length, all: Object.keys(entry.findings).length + entry.suggestions, real: Object.values(entry.findings).filter(({ real }) => real).length }));
+  const each = (field) => (sound.length === 0 ? null : sound.reduce((all, one) => all + one[field], 0) / sound.length);
+  const again = slots.map(entryOf).filter((one) => one?.entry.earlier).flatMap(({ entry }) => Object.entries(entry.earlier).map(([id, found]) => ({ pull: entry.pull, id, found })));
+  // On the others: what asks for a fix beside the known problems.
+  const beside = slots.map(entryOf).filter((one) => one?.entry.known).map(({ answer, entry }) => {
+    const used = Object.values(entry.known).filter(({ verdict }) => verdict === "found").map(({ finding }) => finding);
+    return answer.findings.filter(({ id }) => !used.includes(id)).length;
+  });
+  return {
+    part,
+    side: slots[0].side,
+    planned: slots.length,
+    answered: slots.filter((slot) => entryOf(slot)).length,
+    problems,
+    found: problems.filter(({ result }) => result === "found").length,
+    open: problems.filter(({ result }) => result === "open").length,
+    share: share(problems),
+    pulls,
+    mean: [mean(0), mean(1)],
+    sound: { reviews: sound.length, findings_each: each("findings"), all_each: each("all"), real: [...new Set(sound.filter(({ real }) => real > 0).map(({ pull }) => pull))] },
+    others_each: beside.length === 0 ? null : beside.reduce((all, one) => all + one, 0) / beside.length,
+    earlier: { found: again.filter(({ found }) => found).length, of: again.length },
+    failures: ledger.reviews.filter(({ slot, outcome }) => outcome === "failed" && slots.some(({ id }) => id === slot)).length,
+  };
+}
+
+const sawLater = (answers, entries) => [...answers.values()].filter(({ code }) => entries[code]?.saw_later === true).map(({ name }) => name);
+
+// What the check after 20 reviews needs of the draft, or null when the draft
+// is not done for them.
+export function draftFor(ledger, answers, draft) {
+  const early = new Map([...answers].filter(([, { part }]) => ["start", "first"].includes(part)));
+  if (draft === null || faultsOf(draft, early).length > 0) {
+    return null;
+  }
+  const { found, open } = roundOf("first", { ledger, answers: early, entries: draft });
+  return { found, open, later: sawLater(early, draft) };
+}
+
+// The whole result, once the user checked every entry.
+export function resultOf({ ledger, answers, draft, check }) {
+  const { entries, all, differ } = together(draft, check);
+  const rounds = ["first", "second", "third"].map((part) => roundOf(part, { ledger, answers, entries }));
+  const later = new Set([...ledger.reviews.filter((review) => review.later?.length > 0).map(({ name }) => name), ...sawLater(answers, entries)]);
+  const failures = failuresOf(ledger);
+  const same = (count) => rounds.every(({ found, open }) => found === count && open === 0);
+  const works = [
+    { id: "後の情報に触れた回", ok: later.size === 0, tells: `${later.size} 回` },
+    { id: "道具の失敗", ok: failures <= LIMITS.works.failures, tells: `${failures} 回（${LIMITS.works.failures} 回まで）` },
+    { id: "下書きと確認の食い違い", ok: differ <= all * LIMITS.works.differs, tells: `${all} 件のうち ${differ} 件` },
+    { id: "問題集で差を測れる", ok: !same(5) && !same(0), tells: `見つけた正解は ${rounds.map(({ found }) => found).join("、")} 件` },
+  ];
+  return { rounds, works, midpoint: midpoint(ledger, draftFor(ledger, answers, draft)) };
+}
