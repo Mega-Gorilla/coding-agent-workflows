@@ -31,6 +31,7 @@ const sha = 'a'.repeat(40)
 const status: Status = {
   repo_id, pr, target_epoch: 1, head: { repo_id, ref: 'feature', sha }, base: { repo_id, ref: 'main', sha },
   merge_base: sha, checked_at: now, generation: 1, owner: 'tester',
+  basis_receipt: 'r1', basis_revision: 's1', accepted_seq: 1,
   requests: [], closures: [], answers: [], declines: [], blockers: [], allowed: ['inspect'], blocked: ['merge'],
 }
 
@@ -49,14 +50,15 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
   assert.equal(Object.keys(doc.paths).length, 8)
   const json = (schema: object) => ({ content: { 'application/json': { schema } } })
   for (const [op, path, payload] of [
-    ['sync', 'targets/sync', common], ['request', 'requests', request],
+    ['sync', 'targets/sync', common], ['sync', 'targets/sync', { ...common, basis_receipt: 'r1', change_ref: 'x1' }],
+    ['request', 'requests', request],
     ['request', 'requests', { ...request, kind: 'operation' }],
     ['request', 'requests', { ...request, kind: 'decision', ...correction }],
     ['request', 'requests', withdraw],
     ['start', 'measurements/start', start], ['result', 'measurements/m1/result', { ...common, result: 'pass' }],
     ['answer', 'answers', answer], ['answer', 'answers', complete],
     ['answer', 'answers', { ...acknowledge, corrects_receipt: 'r1' }],
-    ['answer', 'answers', decline], ['answer', 'answers', { ...decline, kind: 'operation' }],
+    ['answer', 'answers', { ...decline, proposal_ref: 'p1' }], ['answer', 'answers', decline], ['answer', 'answers', { ...decline, kind: 'operation' }],
     ['answer', 'answers', { ...decline, kind: 'decision', corrects_receipt: 'r1' }],
   ] as const) {
     const route = doc.paths[prefix + path.replace('/m1/', '/{id}/')]?.post
@@ -69,7 +71,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
       },
     }
     assert.partialDeepStrictEqual(route, {
-      requestBody: { required: true, ...json(op === 'request' || op === 'answer' ? { anyOf: [shape] } : shape) },
+      requestBody: { required: true, ...json(op === 'sync' || op === 'request' || op === 'answer' ? { anyOf: [shape] } : shape) },
       responses: {
         201: json({ required: Object.keys(receipt), properties: { event_seq: { type: 'integer' } } }),
         400: json({ required: ['error'], properties: { error: { type: 'string' } } }),
@@ -116,7 +118,13 @@ test('C: invalid types, unknown keys, ambiguous selectors and missing tokens nev
     assert.equal(res.statusCode, 400)
     assert.deepEqual(res.json(), { error: 'invalid_input' })
   }
+  for (const payload of [{ change_ref: 'c1' }, { basis_receipt: 'r1' },
+    { basis_receipt: 'r1', change_ref: 'c1', observations: [] }]) {
+    const res = await app.inject({ method: 'POST', url: base + 'targets/sync', headers, payload: { ...common, ...payload } })
+    assert.equal(res.statusCode, 400)
+  }
   for (const payload of [
+    { ...decline, kind: 'operation', proposal_ref: 'p1' }, { ...answer, proposal_ref: 'p1' },
     { ...answer, kind: 'operation' }, { ...complete, kind: 'decision' }, { ...acknowledge, kind: 'test' },
     { ...decline, reason_code: undefined }, { ...decline, reason_code: 'free_text' },
     { ...decline, decision_ref: undefined }, { ...decline, corrects_receipt: '' },

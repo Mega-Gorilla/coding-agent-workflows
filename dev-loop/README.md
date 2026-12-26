@@ -1,6 +1,6 @@
 # Dev Loop の記録 API と CLI
 
-[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A・2B-1](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。
+[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A〜2B-2](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
 ```powershell
 Set-Location dev-loop
 $env:DL_PG_BIN = 'C:\Program Files\PostgreSQL\17\bin'
-$env:DL_TMP = (New-Item -ItemType Directory -Force -Path '../.local-work/tmp/pg-2b1').FullName
+$env:DL_TMP = (New-Item -ItemType Directory -Force -Path '../.local-work/tmp/pg-2b2').FullName
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm run build
@@ -52,6 +52,15 @@ npm test
 
 [CLI](src/cli/index.ts) は `--repo`、`--pr`、`--op`、環境変数 `DL_URL`（ループバック）と `DL_TOKEN` を使う。更新時は標準入力に [JSON](src/contracts/index.ts) を渡す。初回送信前に標準エラーへ `command_id`、結果は標準出力へ JSON で返す。通信断では同じ ID を照会する。成否不明時は別 ID で再送しない。呼び出し側指定の ID で通信断になった場合、照会だけでは元の入力との一致を証明できないため終了コードを失敗にする。CLI に DB 資格は渡さない。
 
+## 条件が変わったとき
+
+`status` で確定済みの対象版と基準受付 `basis_receipt` を確認する。初回と変更なしの `sync` は従来の入力でよい。変更を反映するときは、基準受付と信頼する照合先の `change_ref` を[組にして送る](../docs/dev-loop/design/api.md#条件変更を同期する)。通常の同期や照会だけで変更を確定しない。
+
+| 変更 | 再試験の範囲 |
+| --- | --- |
+| B/V1 の条件だけを改訂 | 受諾した B/V1 だけ項目版を進める。改訂の受付後に開始した実測を本人が採用するまで未回答。元の測定が B/V1 でも、A/V1 での採用と B/V2 の回答は維持する |
+| PR 全体の条件が元に戻った | [本人が選んだ A 案](../docs/dev-loop/design/database.md#版を元に戻したとき)では、往復を観測したら同じ SHA でも対象版は 1 → 2 → 3。版 3 で新設した依頼 C にも版 1 の実測は使えない。版 3 で取り直した実測は条件が合えば本人が利用先ごとに指定して共有できる |
+
 ## 辞退と訂正を追跡する
 
 たとえば B の V2 を本人が辞退すると、`status.declines` に辞退理由、回答の受付 ID、本人判断の参照が残る。V1 の成功を再送しても、V2 の測定に成功しても、V2 は辞退のまま。必須項目は `blockers` に解除方法を示し、任意項目の辞退は記録だけ残す。
@@ -59,7 +68,8 @@ npm test
 | 操作 | 指定するもの | 結果 |
 | --- | --- | --- |
 | 辞退 | `answer` で依頼・項目・版・種類、`answer=decline`、`reason_code=user_declined` と本人の `decision_ref` | 元の受付を履歴に残す。すでに有効な回答があれば、その受付も `corrects_receipt` で指定する |
-| 本人が再回答 | 同じ項目に有効な**回答**の受付 ID を `corrects_receipt` に指定し、新しい本人出典を付ける | 試験なら `accept_measurement` と成功の測定元、操作なら `complete_operation`、方針なら `acknowledge` を照合。その項目だけ再判定する |
+| 試験の改訂案を辞退 | 辞退に案の `proposal_ref` を加える | 項目版を維持。再考して同じ案を受諾するときは、辞退受付を指定した新しい本人判断を同期する。通常の試験辞退はこの同期で解除しない |
+| 本人が再回答 | 同じ項目の**回答**の受付 ID を `corrects_receipt` に指定し、新しい本人出典を付ける。全体変更で旧回答が失効した場合は `status.requests[].items[].corrects_receipt` を使う | 試験なら `accept_measurement` と成功の測定元、操作なら `complete_operation`、方針なら `acknowledge` を照合。その項目だけ再判定する |
 | 依頼 ID を訂正 | `request` に元と同じ種類と項目一式、**依頼の登録**受付 ID を `corrects_receipt` に指定し、`expected_seq` と本人出典を付ける | 旧依頼を閉じる。後継には辞退とその出典を引き継ぐ。肯定回答を転用せず、本人の再回答を求める |
 | 依頼全体を取り下げ | `request` に `action=withdraw`、登録受付 ID、`expected_seq`、本人出典を指定する | 後継を作らずに閉じる。試験成功や許可を記録しない |
 
@@ -68,6 +78,7 @@ npm test
 ## 移行と停止
 
 - [移行](src/adapters/migrations.ts)は `dl_migrator`、API は `dl_api`、保全用の読み取りは `dl_backup`。移行前に API と自動再起動を停止する。更新時は先に DB と配布版を保全する。空 DB または検証済みの途中版だけを移行する。
+- [004](migrations/004-revisions.sql) は 001〜003 の台帳、入力の照合値、受付 JSON を維持する。旧回答・辞退には改訂案がない。移行途中の失敗は一括で取り消し、原因を直して再試行する。確定後の切り戻しは書き込みを止め、差分を保全し、別 DB に復元する。整合性・復元 ID・未照合の操作を確認し、復元先に適合する配布版で再開する。
 - SQL、適用履歴、構造の照合を一括で確定する。競合や切断では別接続で最初から照合する。未知版や構造差は自動修復しない。互換性が不明な場合は書き込みを止め、原因修正か隔離復元を選ぶ。API は最新版の照合後に待ち受け、移行を防ぐ共有ロックの接続を失えば終了する。
 - SQL は UTF-8、BOM なし、LF。通常のビルドで[固定一覧](src/adapters/manifest.ts)を再生成しない。新しい連番の SQL を追加する保守時のみ、上記の試験環境で `node node_modules/typescript/bin/tsc`、`node dist/tools/manifest.js`、`npm run build` の順に実行し、既存の版が変わっていないことを差分で確認する。
 
@@ -75,11 +86,13 @@ npm test
 
 | 区分 | 試験 |
 | --- | --- |
-| [M](tests/migrations.test.ts) | 空 DB、再実行、移行中のエラーと接続終了、履歴・構造の不一致、権限、API と移行の排他 |
+| [M](tests/migrations.test.ts) | 空 DB、2A の回答・2B-1 の辞退の移行と再送、移行中のエラーと接続終了、再実行、履歴・構造の不一致、権限、API と移行の排他 |
 | [C](tests/contract.test.ts) | HTTP 8 経路の OpenAPI、型・余分な項目の拒否、応答の制限、CLI の通信断 |
 | [A・R・P](tests/records.test.ts) | 実測と本人判断を個別に照合。並行再送、確定応答の消失、権限の失効、要件と参考の区別 |
 | [L](tests/history.test.ts) | Issue と PR の双方向照会、PR 前調査の関連付け、短い合成ログと成果物の実ファイルを照合。試験用の期限は 1 日 |
-| [試験03](tests/decisions.test.ts) | PR 単体・要件連携 PR・Issue 所属の3経路で訂正と旧回答の有無を比較。方針辞退後に同じ依頼に別種の回答を送る例も検査 |
+| [試験 01〜03](tests/decisions.test.ts) | PR 単体・要件連携 PR・Issue 所属の 3 経路で実測元と改訂・再送を入れ替える。辞退と訂正、旧回答の有無、方針辞退後の別種の回答も比較 |
 | [W](tests/windows.test.ts) | 空 DB から API 再起動まで。1 実測・2 回答に加えて B の V2 が未回答から辞退に変わり、その出典も維持される |
 
-Windows で使用した版と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査履歴の操作は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、長大なログの処理、保全先からの復元、複数 PC、投稿・マージは未検証。2B-1 は対象版が固定された場合に限る。条件変更と審査の失効は後続で扱う。対象条件が元に戻った後に新設した依頼への旧実測の再利用は、本人の方針確認まで保留する。
+段階 2A の Windows 環境と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査履歴の操作は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、長大なログの処理、保全先からの復元、複数 PC、投稿・マージは未検証。
+
+2B-2 の[試験 01・02](../docs/dev-loop/verification.md#試験-01-と-02-の判定範囲)は実測・回答・辞退と出典まで。審査・整合性確認・最終資料の有効性は 2B-3 で扱う。2B-2 では `review`・`post`・`merge` を許可しない。

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { Value } from 'typebox/value'
-import { TargetSnapshot, TestSpec, type Answer, type Input } from '../contracts/index.js'
+import { Type, type Static } from 'typebox'
+import { Id, PositiveInt, strict, TargetSnapshot, TestSpec, type Answer, type Input } from '../contracts/index.js'
 import { Fault } from '../operations/common.js'
 import type { Identity } from './access.js'
 
@@ -12,7 +13,19 @@ type Intent<T> = T extends Answer ? Omit<T, 'command_id' | 'generation' | 'resto
 type Scope = { repo_id: string, pr: number }
 export type Decision = Intent<Answer> & Scope
 export type Closure = { request_id: string, action: 'withdraw' | 'reissue', corrects_receipt: string, expected_seq: number }
-export type UserDecision = Decision | (Scope & Closure & { target_epoch: number })
+export const Amendment = strict({
+  request_id: Id, item_id: Id, item_epoch: PositiveInt, expected_seq: PositiveInt,
+  ...TestSpec.properties, issue: Type.Optional(PositiveInt), condition_version: Type.Optional(TestSpec.properties.version),
+  decision_ref: Id, proposal_ref: Id, corrects_receipt: Type.Optional(Id),
+})
+export type Amendment = Static<typeof Amendment>
+export type ChangeSet = Scope & {
+  target_epoch: number, basis_receipt: string, expected_seq: number,
+  observations: { before: string, snapshot: Snapshot }[], items: Amendment[], reason: string,
+  links: Record<string, 'requirement' | 'reference' | null>
+}
+type Revision = Omit<Amendment, 'decision_ref'> & { action: 'revise' }
+export type UserDecision = Decision | (Scope & (Closure | Revision) & { target_epoch: number })
 
 export type Access = {
   identity: Identity
@@ -20,6 +33,7 @@ export type Access = {
   pr: number
   snapshot: Snapshot
   checked_at: string
+  changes: ReadonlyMap<string, ChangeSet>
   decisions: ReadonlyMap<string, UserDecision>
 }
 
@@ -30,7 +44,7 @@ export type Access = {
 export type Observation = { access: Access, stillCurrent: () => boolean }
 export type Resolve = (token: string, repo: string, pr: number) => Promise<Observation>
 
-export function checkTarget({ snapshot, checked_at }: Access) {
+export function checkTarget({ snapshot, checked_at }: Pick<Access, 'snapshot' | 'checked_at'>) {
   if (!Value.Check(TargetSnapshot, snapshot) ||
       ![snapshot.head, snapshot.base].every(r => /^refs\/[^\s/]+\/[^\s/]+(?:\/[^\s/]+)*$/.test(r.ref)) ||
       !snapshot.criteria.trim() || !snapshot.decisions.trim() ||
@@ -67,14 +81,15 @@ export type Item = {
   conditions: string, issue: number | null, condition_version: string | null
 }
 export type Source = Item & {
-  target_epoch: number, sha: string, result: string, start_receipt: string
+  target_epoch: number, sha: string, result: string, start_receipt: string, start_seq: number
 }
 
-// The PR is scoped by the query; a successful measurement can serve a later
-// request, but only a matching item at the same revision and procedure.
-export function usable(source: Source | undefined, item: Item, epoch: number, sha: string) {
-  return source?.result === 'pass' && source.target_epoch === epoch && source.sha === sha &&
-    source.item_id === item.item_id && source.item_epoch === item.item_epoch && Value.Check(TestSpec, item) &&
+// Compare the immutable original spec, not the source request's current item.
+// Epoch numbers on two different requests are not a shared timeline.
+export function usable(source: Source | undefined, item: Item & { since?: number }, epoch: number, sha: string) {
+  if (!source || source.result !== 'pass' || source.item_id !== item.item_id) return false
+  if (source.target_epoch !== epoch || source.start_seq <= (item.since ?? 0)) throw new Fault(409, 'stale_source')
+  return source.sha === sha && Value.Check(TestSpec, item) &&
     source.definition === item.definition && source.version === item.version &&
     source.conditions === item.conditions && source.issue === item.issue &&
     source.condition_version === item.condition_version

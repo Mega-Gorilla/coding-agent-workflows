@@ -17,5 +17,11 @@ export const manifest = [
     "name": "003-decisions.sql",
     "sha256": "5e62d432c1a29eb81f23f052b1b0469760f49d3c049cff99f009f2286d1c15b8",
     "structure": "2e6c9d22a47216d6f5a85c5dccbc6c475862fbfe427f1af2e0ccdfff428eb666"
+  },
+  {
+    "version": 4,
+    "name": "004-revisions.sql",
+    "sha256": "0677f3e1ebea0b32bb141492cca18af7ef330412e57a245a0847542937fe9440",
+    "structure": "6fef078aec816cf450f3cc9174f04f2bdad226291f8fdcd635c66e560cdccb76"
   }
 ]

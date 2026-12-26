@@ -1,3 +1,4 @@
+import { effectiveLinks } from './revisions.js'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { digest, intact, stage } from '../adapters/files.js'
@@ -38,7 +39,7 @@ export class History {
 
   links(who: Identity, repo: string, by: Filter, role?: Role) {
     return this.read(who, repo, async db => (await db.query(`
-      SELECT repo_id, issue, pr, role, source FROM issue_pr
+      SELECT repo_id, issue, pr, role, source FROM ${effectiveLinks}
       WHERE repo_id=$1 AND ${'issue' in by ? 'issue' : 'pr'}=$2 AND ($3::text IS NULL OR role=$3)
       ORDER BY issue, pr`, [repo, 'issue' in by ? by.issue : by.pr, role])).rows)
   }
@@ -209,7 +210,7 @@ export class History {
 
     const { pr } = action
     if (!run.receipt_id || !(await db.query(
-      'SELECT 1 FROM issue_pr WHERE repo_id=$1 AND issue=$2 AND pr=$3', [repo, issue, pr])).rowCount) {
+      `SELECT 1 FROM ${effectiveLinks} WHERE repo_id=$1 AND issue=$2 AND pr=$3`, [repo, issue, pr])).rowCount) {
       return { reason: 'wrong_target' }
     }
     // The issue lock serializes attachments even when the PRs differ.

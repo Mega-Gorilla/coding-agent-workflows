@@ -5,6 +5,7 @@ import { Pool } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
+import { History } from '../src/operations/history.js'
 import { service } from '../src/operations/service.js'
 import { Fixtures, answer, current, decision, item, one, repo, request, token, two } from './fixtures.js'
 import { cluster } from './postgres.js'
@@ -22,11 +23,12 @@ test('PR-scoped records', async t => {
   await migrate(pg.migrator)
 
   function calls(pr: number) {
+    const send = (path: string, payload?: object) => api.inject({
+      url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
+      method: payload ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + token }, payload,
+    })
     async function call<T>(path: string, payload?: object, expected = payload ? 201 : 200) {
-      const res = await api.inject({
-        url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
-        method: payload ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + token }, payload,
-      })
+      const res = await send(path, payload)
       assert.equal(res.statusCode, expected, path + ' ' + res.body)
       return res.json<T>()
     }
@@ -40,6 +42,7 @@ test('PR-scoped records', async t => {
     }
     return {
       post, call, start, path, measure,
+      submit: (path: string, body: object) => send(path, { command_id: randomUUID(), ...current, ...body }),
       sync: () => post('targets/sync', { target_epoch: 0 }),
       status: () => call<Status>('status'),
       accept: (req: Receipt, m: Receipt) => {
@@ -103,6 +106,94 @@ test('PR-scoped records', async t => {
     } finally {
       fixture.state.snapshot.requirements = {}
     }
+  })
+
+  await t.test('L: a shared issue holds only unchecked dependencies and preserves reference links', async () => {
+    const writer = calls(16), peer = calls(17), ref = calls(18)
+    const history = new History(pool, process.env.DL_TMP!)
+    const roles = async () => (await history.links(fixture.state.identity, repo, { issue: 116 }))
+      .map(row => [row.pr, row.role])
+    await ref.sync()
+    const simple = await ref.post('requests', request())
+    const retained = await ref.accept(simple, await ref.measure(simple))
+    await admin.query("INSERT INTO issues VALUES ($1,116,'v1')", [repo])
+    await admin.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,16),($1,17)', [repo])
+    await admin.query(`INSERT INTO issue_pr VALUES
+      ($1,116,16,'requirement','explicit'),($1,116,17,'requirement','explicit')`, [repo])
+    const reference = fixture.amend(18, await ref.status(), [], undefined, { 116: 'reference' })
+    assert.equal((await ref.post('targets/sync', reference)).target_epoch, 1)
+    assert.deepEqual(await roles(), [[16, 'requirement'], [17, 'requirement'], [18, 'reference']])
+    const dependent = request([{ ...one, issue: 116 }])
+    await ref.post('requests', dependent, 422)
+    try {
+      fixture.state.snapshot.requirements = { 116: 'v1' }
+      await writer.sync()
+      await peer.sync()
+      const req = await peer.post('requests', dependent)
+      const original = await peer.accept(req, await peer.measure(req))
+      const independent = await peer.post('requests', request())
+      const before = await writer.status()
+      fixture.state.snapshot.requirements = { 116: 'v2' }
+      const update = fixture.amend(16, before, [])
+      assert.equal((await writer.post('targets/sync', update)).target_epoch, 1)
+
+      // No write on behalf of the peer. Its own upstream view still says v1.
+      fixture.state.snapshot.requirements = { 116: 'v1' }
+      const held = await peer.status()
+      assert.equal(held.accepted_seq, independent.event_seq)
+      assert.ok(held.blockers.some(b => b.code === 'issue_changed' && b.source === '116' && b.until === 'recheck_issue'))
+      assert.deepEqual(held.answers, [])
+      const blocked = { ...item, request_id: req.request_id, command_id: randomUUID() }
+      const rejected = await peer.post('measurements/start', blocked, 409)
+      assert.equal(rejected.error, 'issue_changed')
+      const other = await peer.accept(independent, await peer.measure(independent))
+      const pending = await peer.status()
+      assert.deepEqual(pending.answers.map(a => a.receipt_id), [other.receipt_id])
+      fixture.state.snapshot.requirements = {}
+      assert.equal((await ref.status()).answers[0].receipt_id, retained.receipt_id)
+
+      // Explicitly confirming no impact keeps both original item definitions and proofs.
+      fixture.state.snapshot.requirements = { 116: 'v2' }
+      const checked = await peer.post('targets/sync', fixture.amend(17, pending, []))
+      assert.equal(checked.target_epoch, 1)
+      assert.deepEqual(await peer.post('measurements/start', blocked, 200), { ...rejected, duplicate: true })
+      const resumed = await peer.status()
+      assert.deepEqual(resumed.blockers, [])
+      assert.deepEqual(resumed.answers.map(x => x.receipt_id).sort(), [original.receipt_id, other.receipt_id].sort())
+      assert.ok(resumed.requests.every(r => r.items[0].item_epoch === 1))
+      await peer.start(req.request_id!)
+
+      const linked = await peer.status()
+      fixture.state.snapshot.requirements = {}
+      await peer.call('status', undefined, 503)
+      const remove = fixture.amend(17, linked, [], undefined, { 116: null })
+      assert.equal((await peer.post('targets/sync', remove)).target_epoch, 2)
+      assert.ok((await peer.status()).blockers.some(b => b.code === 'issue_changed'))
+      await peer.post('measurements/start', { ...item, request_id: req.request_id, target_epoch: 2 }, 409)
+      assert.deepEqual(await roles(), [[16, 'requirement'], [18, 'reference']])
+      // Restoring a link cannot silently re-bind an orphaned test.
+      const orphan = await peer.status()
+      fixture.state.snapshot.requirements = { 116: 'v2' }
+      const restore = fixture.amend(17, orphan, [], undefined, { 116: 'requirement' })
+      assert.equal((await peer.post('targets/sync', { ...restore, target_epoch: 2 })).target_epoch, 3)
+      const restored = await peer.status()
+      assert.ok(restored.blockers.some(b => b.code === 'issue_changed'))
+      await peer.post('measurements/start', { ...item, request_id: req.request_id, target_epoch: 3 }, 409)
+      const change = { ...item, request_id: req.request_id!, expected_seq: restored.requests[0].expected_seq,
+        proposal_ref: randomUUID(), definition: one.definition, version: one.version, conditions: one.conditions,
+        issue: 116, condition_version: 'v2' }
+      const decision_ref = fixture.register({ ...change, action: 'revise', repo_id: repo, pr: 17, target_epoch: 3 })
+      const rebind = fixture.amend(17, restored, [{ ...change, decision_ref }])
+      await peer.post('targets/sync', { ...rebind, target_epoch: 3 })
+      await peer.post('measurements/start', { ...item, request_id: req.request_id, target_epoch: 3, item_epoch: 2 })
+      fixture.state.snapshot.requirements = {}
+      const prior = await ref.status()
+      fixture.state.snapshot.requirements = { 116: 'v2' }
+      const promote = fixture.amend(18, prior, [], undefined, { 116: 'requirement' })
+      assert.equal((await ref.post('targets/sync', promote)).target_epoch, 2)
+      await ref.post('requests', { ...dependent, target_epoch: 2 })
+      assert.deepEqual(await roles(), [[16, 'requirement'], [17, 'requirement'], [18, 'requirement']])
+    } finally { fixture.state.snapshot.requirements = {} }
   })
 
   await t.test('A: an incomplete observation cannot leave a partial sync', async () => {
@@ -319,14 +410,11 @@ test('PR-scoped records', async t => {
       const replace = { ...decision(pr, a.request_id!, m.receipt_id), corrects_receipt: d.receipt_id }
       const close = { action: 'withdraw', corrects_receipt: a.receipt_id, expected_seq: d.event_seq } as const
       const retry = { ...intent, corrects_receipt: d.receipt_id }
-      const send = (path: string, body: object) => api.inject({ method: 'POST',
-        url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path, headers: { authorization: 'Bearer ' + token },
-        payload: { ...current, command_id: randomUUID(), ...body } })
       const results = await Promise.all([
-        send('answers', answer(replace, fixture.register(replace))),
-        withdraw ? send('requests', { ...close, decision_ref: fixture.register({
+        c.submit('answers', answer(replace, fixture.register(replace))),
+        withdraw ? c.submit('requests', { ...close, decision_ref: fixture.register({
           ...scope, ...close, request_id: a.request_id!,
-        }) }) : send('answers', { ...retry, decision_ref: fixture.register({ ...scope, ...retry }) }),
+        }) }) : c.submit('answers', { ...retry, decision_ref: fixture.register({ ...scope, ...retry }) }),
       ])
       assert.deepEqual(results.map(r => r.statusCode).sort(), [201, 409])
       const winner = results.find(r => r.statusCode === 201)!.json<Receipt>()
@@ -337,12 +425,43 @@ test('PR-scoped records', async t => {
     }
   })
 
+  await t.test('R: competing amendments and measurement starts must recheck the same basis', async () => {
+    const pr = 27, c = calls(pr)
+    await c.sync()
+    const request_id = (await c.post('requests', request())).request_id!
+    for (const competeWithStart of [false, true]) {
+      const before = await c.status()
+      const { expected_seq, items: [{ item_epoch }] } = before.requests[0]
+      const dest = { ...item, request_id, item_epoch }
+      const propose = (conditions: string) => {
+        const edit = { ...dest, expected_seq, conditions, definition: one.definition, version: one.version,
+          proposal_ref: randomUUID() }
+        const decision_ref = fixture.register({ ...edit, action: 'revise', repo_id: repo, pr, target_epoch: 1 })
+        return fixture.amend(pr, before, [{ ...edit, decision_ref }])
+      }
+      const first = propose('new-' + item_epoch)
+      const second = competeWithStart ? dest : propose('alternative')
+      const both = await Promise.all([c.submit('targets/sync', first),
+        c.submit(competeWithStart ? 'measurements/start' : 'targets/sync', second)])
+      assert.deepEqual(both.map(r => r.statusCode).sort(), [201, 409])
+      const winner = both.find(r => r.statusCode === 201)!.json<Receipt>()
+      const after = await c.status()
+      const amended = winner.operation === 'sync'
+      assert.equal(after.basis_receipt, amended ? winner.receipt_id : before.basis_receipt)
+      assert.equal(after.accepted_seq, winner.event_seq)
+      assert.equal(after.requests[0].expected_seq, winner.event_seq)
+      assert.equal(after.requests[0].items[0].item_epoch, item_epoch + Number(amended))
+      assert.equal((await admin.query('SELECT FROM item_revisions WHERE pr=$1 AND prior_epoch=$2',
+        [pr, item_epoch])).rowCount, Number(amended))
+      assert.equal((await admin.query('SELECT FROM measurements WHERE pr=$1', [pr])).rowCount, Number(!amended))
+    }
+  })
+
   await t.test('R: retries, competing submissions, original failure and a new execution', async () => {
     const c = calls(31)
     await c.sync()
     const body = { ...request(), command_id: randomUUID() }
-    const submit = () => api.inject({ url: '/v1/repos/' + repo + '/pulls/31/requests',
-      method: 'POST', headers: { authorization: 'Bearer ' + token }, payload: { ...current, ...body } })
+    const submit = () => c.submit('requests', body)
     const both = await Promise.all([submit(), submit()])
     assert.deepEqual(both.map(r => r.statusCode).sort(), [200, 201])
     const [first, dupe] = both.map(r => r.json<Receipt>())
@@ -417,12 +536,17 @@ test('PR-scoped records', async t => {
   await t.test('P: recheck permission and generation after an actual row-lock wait', async t => {
     const c = calls(40)
     await c.sync()
+    const basis = await c.status()
+    const { criteria } = fixture.state.snapshot
     const blocker = await admin.connect()
     try {
-      for (const revoke of ['generation', 'permission']) {
+      for (const revoke of ['generation', 'permission', 'sync permission']) {
         await blocker.query('BEGIN')
         await blocker.query('SELECT FROM pulls WHERE pr=40 FOR UPDATE')
-        const pending = c.post('requests', request(), revoke === 'generation' ? 409 : 403)
+        if (revoke === 'sync permission') fixture.state.snapshot.criteria = 'new criteria'
+        const pending = revoke === 'sync permission'
+          ? c.post('targets/sync', fixture.amend(40, basis, []), 403)
+          : c.post('requests', request(), revoke === 'generation' ? 409 : 403)
         await t.waitFor(async () => {
           const waiters = await blocker.query('SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')
           assert.ok(waiters.rowCount)
@@ -435,7 +559,12 @@ test('PR-scoped records', async t => {
         fixture.readable = true
       }
       assert.equal((await blocker.query('SELECT FROM requests WHERE pr=40')).rowCount, 0)
+      assert.equal((await blocker.query('SELECT FROM sync_changes WHERE pr=40')).rowCount, 0)
+      assert.equal((await c.status()).basis_receipt, basis.basis_receipt)
     } finally {
+      fixture.state.snapshot.criteria = criteria
+      fixture.state.owner.generation = current.generation
+      fixture.readable = true
       await blocker.query('ROLLBACK')
       blocker.release()
     }
