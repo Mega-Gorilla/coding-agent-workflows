@@ -1444,11 +1444,11 @@ test("only the user begins a run, by the command or in words, and it covers no m
       assert.ok(found.includes(part), part);
     }
   }
-  // The line is a step of its own among those that begin the run: told only in
-  // the section above, the model left it out in three runs of three.
+  // The line has its place among the steps that begin the run, and stands
+  // alone: in five runs of six the user's words were gone from a longer text.
   const start = section(skill, "Start");
   const told = line(start, "   - **When the invocation is in words, write the line of Say what you go by (above) now,**");
-  assert.ok(told?.includes("before you ask where to run, and before step 2") && told.includes("Only a command that the user typed needs no such line"));
+  assert.ok(told?.includes("before you ask where to run, and before step 2") && told.includes("as one short sentence, alone") && told.includes("Only a command that the user typed needs no such line"));
   assert.ok(start.indexOf("\n1. Resolve the target") < start.indexOf(told) && start.indexOf(told) < start.indexOf("\n2. Confirm that Node.js runs"));
   // No place still asks for the command alone.
   for (const path of ["SKILL.md", "references/dedicated-session.md", "references/issue-link.md"]) {

@@ -219,11 +219,16 @@ export const toolCalls = (events) =>
 
 // What the agent said, called, and read in a turn, in its order, for a scene
 // that asks what came first. No result holds it but what a scene picks for a
-// person to read.
+// person to read. A note to the user between two commands that is longer than a
+// sentence or two comes as a `thinking` block with text, in other words than
+// the model wrote; one that holds reasoning comes without text.
 const talkOf = (events, turn) =>
   events.flatMap((event) => (["assistant", "user"].includes(event?.type) && Array.isArray(event.message?.content) ? event.message.content : []).flatMap((part) => {
     if (part?.type === "text" && event.type === "assistant") {
       return [{ turn, kind: "said", text: String(part.text) }];
+    }
+    if (part?.type === "thinking" && part.thinking) {
+      return [{ turn, kind: "said", text: String(part.thinking) }];
     }
     if (part?.type === "tool_use") {
       return [{ turn, kind: "called", text: `${part.name} ${Object.values(part.input ?? {}).join("\n")}` }];
