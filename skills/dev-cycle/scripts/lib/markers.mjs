@@ -450,16 +450,35 @@ function sectionLines(lines, heading) {
 const SCOPE_HEADING = "### 確認した範囲";
 
 // The value of the one line "- <label>: <value>" of an answer, or null. The
-// answer has no other such line anywhere, and this one is under the heading
-// of what it checked, so that a value elsewhere does not stand for a wrong
-// one there.
-export function statedValue(text, label) {
+// answer has no other such line anywhere, and this one is under `heading`, by
+// itself that of what it checked, so that a value elsewhere does not stand for
+// a wrong one there.
+export function statedValue(text, label, heading = SCOPE_HEADING) {
   const pattern = new RegExp(`^- ${label}: (.*)$`);
   const lines = shownLines(text);
   const anywhere = lines.filter((line) => pattern.test(line));
-  const there = sectionLines(lines, SCOPE_HEADING).map((line) => pattern.exec(line)).filter(Boolean);
+  const there = sectionLines(lines, heading).map((line) => pattern.exec(line)).filter(Boolean);
   return anywhere.length === 1 && there.length === 1 ? there[0][1].trim() : null;
 }
+
+// What a code review says it ran itself.
+export const CHECKED_HEADING = "### 検証";
+const checkedLines = (text) => sectionLines(shownLines(text), CHECKED_HEADING).filter((line) => line !== "");
+
+// How many tests a code review says it ran, from the first line under that
+// heading: "- 動かしたテスト: 3 件（成功 2、失敗 1）" or
+// "- 動かしたテスト: 0 件（理由: <why>）". null when that line says something
+// else, and when it gives no reason for none.
+export function statedTests(text) {
+  const [, count, about] = /^- 動かしたテスト[:：]\s*([0-9]+)\s*件\s*[（(]\s*(.+)$/.exec(checkedLines(text)[0] ?? "") ?? [];
+  const whole = Number(count) === 0 ? /^理由[:：]\s*[^\s）)]/ : /^成功\s*[0-9]+\s*件?\s*[、,]\s*失敗\s*[0-9]+/;
+  return count !== undefined && whole.test(about) ? Number(count) : null;
+}
+
+// The line under that heading that says which Python the helper had tried for
+// the review, by its version alone. It is a line of its own, because a version
+// in a sentence can be that of a library, or one that the code asks for.
+export const PYTHON_VERSION = "Python の版";
 
 // The two lines of a code review that say which diff it was about. "読んだ差分"
 // is the diff it read: the whole one, or the one since the head reviewed

@@ -15,10 +15,11 @@ import { beginDelivery } from "./delivery.mjs";
 import { missingParts, unreadParts } from "./diff.mjs";
 import { currentRepository, GhError, postComment } from "./gh.mjs";
 import { inputIntact, InputError, prepareInput } from "./input.mjs";
-import { parseMarkers, parseStatusList, PULL_REQUEST_RANGE, READ_RANGE, shownLines, statedValue } from "./markers.mjs";
+import { CHECKED_HEADING, parseMarkers, parseStatusList, PULL_REQUEST_RANGE, PYTHON_VERSION, READ_RANGE, shownLines, statedTests, statedValue } from "./markers.mjs";
 import { readPullRequest } from "./read.mjs";
 import { bridgeHome, readProjectChat } from "./registry.mjs";
 import { KINDS, mentionsRequestId, parseRequest, requestId, requestIdLine } from "./request.mjs";
+import { findRuntime, namesRuntime, probeRuntime, readRuntimeChoice } from "./runtime.mjs";
 import { makeScratch } from "./scratch.mjs";
 import { readSearchChoice } from "./search.mjs";
 import { secretShapes } from "./secrets.mjs";
@@ -75,9 +76,15 @@ export function showCommand(path) {
   return `[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Content -Encoding utf8 -LiteralPath "${path}"`;
 }
 
+// The command that starts a program, for PowerShell. It takes five signs for a
+// single quote, and each of them, given twice, for that sign.
+export function startCommand(path, rest) {
+  return `& '${path.replace(/['\u2018-\u201b]/g, "$&$&")}' ${rest}`;
+}
+
 // What the helper adds below the request: where the things to read are. The
 // request itself is passed on as it was written.
-function locationNote({ kind, prepared, headSha, scope = null }) {
+function locationNote({ kind, prepared, headSha, scope = null, runtime = null }) {
   const lines = [
     "（ヘルパーからの補足）このレビューのために、次の場所を用意しました。どれも読み取り専用です。書き込めるのは、現在の作業フォルダーだけです。",
     "",
@@ -87,6 +94,13 @@ function locationNote({ kind, prepared, headSha, scope = null }) {
   lines.push(`- ファイルを表示する場合は、文字コードを指定します（例: ${showCommand(join(prepared.checkout, "README.md"))}）。指定しないと、日本語が文字化けします。`);
   if (kind !== "code") {
     return lines.join("\n");
+  }
+  if (runtime !== null) {
+    lines.push(
+      `- Python のテストには、次の場所の Python ${runtime.version} だけを使ってください（例: ${startCommand(runtime.executable, "-m unittest")}）。この権限で起動することは、ヘルパーが確かめました。\`py\`、\`python\`、\`pytest\` などの名前では、別の版が起動することがあります。読めるのは、起動に要る部分と、その中に入っているライブラリだけです。`,
+      `- 答えには、この Python の場所も、利用者のフォルダーの場所も書かないでください。コマンドの中の場所は \`python\` に置き換えます。場所を含む答えは、投稿されません。`,
+      `- 「検証」の、テストの件数の行の次に、\`- ${PYTHON_VERSION}: ${runtime.version}\` の行を、このまま 1 回だけ書いてください。Python のテストを動かさなかった場合も書きます。この行がない答えは、投稿されません。`,
+    );
   }
   const range = (parts) => (parts.length === 1 ? `${parts[0].path}（1 個）` : `${parts[0].path} から ${parts.at(-1).file} まで（${parts.length} 個）`);
   lines.push(`- コードの差分（${prepared.mergeBase} から ${headSha} まで）: ${range(prepared.full)}`);
@@ -365,18 +379,30 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       return answer("failed", { reason: problem, detail: "the local settings file cannot be read, or holds something that is not understood", web_search: search });
     }
 
+    // Only a code review gets the runtime the user set. A setting that is not
+    // understood, or a folder that must not be shown, is never passed over.
+    let runtime = null;
+    if (kind === "code") {
+      const chosen = await readRuntimeChoice(name, { home });
+      const found = chosen.choice === null ? chosen : await findRuntime(chosen.choice, { home, source: launch.source });
+      if (found.problem) {
+        return answer("failed", { reason: found.problem, detail: found.detail, web_search: search });
+      }
+      runtime = found.runtime ?? null;
+    }
+
     const scratch = await makeScratch(tmpRoot, "review");
     let finished;
     let removed;
     try {
-      finished = await run({ snapshot, status, search, model, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
+      finished = await run({ snapshot, status, search, model, runtime, source, root: scratch.path, read, mustName: findingsToName(status, kind, request) });
     } finally {
       removed = await scratch.remove();
     }
     return removed ? finished : { ...finished, scratch_left_behind: true };
   };
 
-  const run = async ({ snapshot, status, search, model, source, root, read, mustName }) => {
+  const run = async ({ snapshot, status, search, model, runtime, source, root, read, mustName }) => {
     const headSha = snapshot.pr.head_sha;
     const baseSha = snapshot.base_sha;
     if (!baseSha) {
@@ -403,6 +429,16 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       throw error;
     }
     const environment = { GIT_CONFIG_GLOBAL: prepared.gitConfig };
+    let version = null;
+    if (runtime !== null) {
+      // Tried with the folders and the permissions of this very review.
+      const { source: from, platform, run: start } = launch;
+      const tried = await probeRuntime(runtime, { input: prepared.input, target: prepared.gitConfig, work: prepared.work, outside: join(root, "outside.txt"), environment, source: from, platform, run: start });
+      if (tried.problem) {
+        return answer(tried.problem === "cancelled" ? "cancelled" : "failed", { reason: tried.problem, detail: tried.detail, web_search: search });
+      }
+      version = tried.version;
+    }
     const started = { model: model.model, reasoningEffort: model.reasoning_effort, record: true };
     let asked;
     let chat;
@@ -429,7 +465,8 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       // An answer that names its own chat would show the id on GitHub. This
       // comes before the form is checked, because a fault in the form is told
       // with a piece of the answer, which must then show nothing of the kind.
-      const shapes = [...secretShapes(value.last_message), ...(value.mentions_chat ? ["chat_id"] : [])];
+      // The place of the runtime can hold the name of the user.
+      const shapes = [...secretShapes(value.last_message), ...(value.mentions_chat ? ["chat_id"] : []), ...(runtime !== null && namesRuntime(value.last_message, runtime) ? ["runtime_path"] : [])];
       if (shapes.length > 0) {
         return { stop: ["unsafe_output", { reason: "secret_like_text", shapes }] };
       }
@@ -465,6 +502,13 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
           // one there.
           return { stop: ["invalid_output", { reason: "diff_range_not_stated" }], diff };
         }
+        // An approval without a single test has to be seen on GitHub as one.
+        if (statedTests(value.last_message) === null) {
+          return { stop: ["invalid_output", { reason: "tests_not_stated" }], diff };
+        }
+        if (runtime !== null && statedValue(value.last_message, PYTHON_VERSION, CHECKED_HEADING) !== version) {
+          return { stop: ["invalid_output", { reason: "runtime_version_not_stated" }], diff };
+        }
       }
       return { checked, diff };
     };
@@ -473,9 +517,9 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
       asked = await askFreshChat({
         ...launch,
         ...started,
-        request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope })}`,
+        request: `${text.trimEnd()}\n\n${locationNote({ kind, prepared, headSha, scope, runtime: runtime && { ...runtime, version } })}`,
         search: search.setting,
-        read: [prepared.input],
+        read: [prepared.input, ...(runtime?.read ?? [])],
         cwd: prepared.work,
         environment,
         home,
@@ -501,7 +545,7 @@ export async function review(gh, { target, repository, kind, requestFile }, opti
     }
     const used = understoodModel(asked.used);
     const registered = typeof asked.registered === "boolean" ? { project_chat_registered: asked.registered } : {};
-    const about = { chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used } };
+    const about = { chat, ...registered, ...revisionOf(asked), web_search: search, model: { requested: model, used }, ...(runtime === null ? {} : { runtime: { type: runtime.type, version } }) };
     const log = (result) => keepLog({ home, now, kind, number: target.number, id, events: asked.events, answer: asked.logged_message ?? asked.last_message, result });
     const done = async (result, extra = {}) => {
       const value = answer(result, { ...extra, ...about });
