@@ -61,8 +61,12 @@ test('PR-scoped records', async t => {
       assert.equal((await c.status()).blockers.length, 2)
       await c.accept(second, m)
       const state = await c.status()
-      assert.deepEqual(state.answers.map(a => a.measurement_receipt), [m.receipt_id, m.receipt_id])
-      assert.ok(state.answers.every(a => a.origin_request === first.request_id))
+      assert.equal(state.answers.length, 2)
+      for (const reply of state.answers) {
+        assert.equal(reply.answer, 'accept_measurement')
+        assert.equal(reply.measurement_receipt, m.receipt_id)
+        assert.equal(reply.origin_request, first.request_id)
+      }
       const b = origin === 'B' ? first : second
       assert.deepEqual(state.blockers.map(x => x.source), [b.request_id + '/V2'])
       const actual = await admin.query('SELECT count(*) FROM measurements WHERE repo_id=$1 AND pr=$2', [repo, pr])
@@ -132,6 +136,8 @@ test('PR-scoped records', async t => {
     assert.equal(held.blockers[0].code, 'target_changed')
     assert.deepEqual(await c.call('receipts/' + accepted.receipt_id), accepted)
     assert.equal((await c.post('requests', request(), 409)).event_seq, accepted.event_seq + 1)
+    fixture.decisions.delete(accepted.decision_ref!)
+    assert.deepEqual(await c.status(), held)
   })
 
   await t.test('A: separate measurement checks from proof of user intent', async () => {
@@ -167,10 +173,168 @@ test('PR-scoped records', async t => {
     const after = await c.status()
     assert.equal(after.answers.length, before.answers.length + 1)
     assert.ok(after.blockers.every(b => !b.source.startsWith(dest.request_id!)))
-    fixture.decisions.delete(accepted.decision_ref!)
-    await c.call('status', undefined, 503)
+    // Only the receipt changes. The replacement also passed, but was never chosen.
+    const replacement = await c.measure(dest)
+    assert.deepEqual(await c.call('receipts/' + accepted.receipt_id), accepted)
+    await admin.query('UPDATE receipts SET details = details || $1::jsonb WHERE pr=21 AND receipt_id=$2',
+      [{ measurement_receipt: replacement.receipt_id }, accepted.receipt_id])
     await c.call('receipts/' + accepted.receipt_id, undefined, 503)
     await c.post('answers', { ...answer(wanted, accepted.decision_ref!), command_id: accepted.command_id }, 503)
+  })
+
+  await t.test('A: missing proof blocks the affected answer but leaves independent work available', async () => {
+    const pr = 26, c = calls(pr)
+    await c.sync()
+    const a = await c.post('requests', request([one, two]))
+    const b = await c.post('requests', request())
+    const wanted = decision(pr, a.request_id!, (await c.measure(a)).receipt_id)
+    const body = answer(wanted, fixture.register(wanted))
+    const accepted = await c.post('answers', body)
+    const pending = await c.start(b.request_id!)
+    fixture.decisions.delete(body.decision_ref)
+    await c.call('status', undefined, 503)
+    await c.call('receipts/' + accepted.receipt_id, undefined, 503)
+    await c.post('answers', { ...body, command_id: accepted.command_id }, 503)
+    const correction = { ...wanted, corrects_receipt: accepted.receipt_id }
+    await c.post('answers', answer(correction, fixture.register(correction)), 503)
+    await c.post(c.path(pending), { result: 'pass' })
+    await c.start(b.request_id!)
+    await c.post('requests', request())
+    await c.start(a.request_id!, 'V2')
+  })
+
+  await t.test('A: ID changes carry only refusals, and a withdrawal closes exactly one request', async () => {
+    const pr = 23, c = calls(pr), scope = { repo_id: repo, pr, target_epoch: 1 }
+    await c.sync()
+    const a = await c.post('requests', request([one, two]))
+    const start = await c.start(a.request_id!, 'V2')
+    const source = await c.measure(a)
+    const v1 = await c.accept(a, source)
+    const v2 = { request_id: a.request_id!, item_id: 'V2', item_epoch: 1 }
+    const no = { ...v2, kind: 'test', answer: 'decline', reason_code: 'user_declined' } as const
+    const d = await c.post('answers', { ...no, decision_ref: fixture.register({ ...scope, ...no }) })
+    const old = decision(pr, a.request_id!, source.receipt_id)
+    await c.post('answers', { ...answer(old, v1.decision_ref!), command_id: v1.command_id }, 200)
+    assert.equal((await c.status()).declines[0].receipt_id, d.receipt_id)
+    const issue = (from: Receipt, expected_seq: number) => {
+      const link = { corrects_receipt: from.receipt_id, expected_seq }
+      return { ...request([one, two]), ...link, decision_ref: fixture.register({
+        ...scope, ...link, action: 'reissue', request_id: from.request_id!,
+      }) }
+    }
+    await c.post('requests', issue(a, v1.event_seq), 409)
+    const correction = { ...issue(a, d.event_seq), command_id: randomUUID() }
+    await c.post('requests', { ...correction, command_id: randomUUID(),
+      items: [one, { ...two, required: false }] }, 409)
+    const b = await c.post('requests', correction)
+    // A/V1 was not carried forward. Losing it prevents disclosure of the old
+    // receipt but doesn't block B. The decision that closed A is still needed.
+    fixture.decisions.delete(v1.decision_ref!)
+    await c.call('receipts/' + v1.receipt_id, undefined, 503)
+    assert.equal((await c.status()).declines[0].receipt_id, d.receipt_id)
+    const x = await c.post('requests', issue(b, b.event_seq))
+    const state = await c.status()
+    assert.deepEqual(state.answers, [])
+    assert.deepEqual(state.declines, [{ ...no, request_id: x.request_id, origin_request: a.request_id,
+      decision_ref: d.decision_ref, receipt_id: d.receipt_id }])
+    assert.deepEqual(state.closures.map(r => r.successor_id), [b.request_id, x.request_id])
+    assert.equal(state.requests[0].expected_seq, x.event_seq)
+    await c.post(c.path(start), { result: 'pass' }, 409)
+    await c.post('measurements/start', v2, 409)
+    const yes = { ...no, request_id: x.request_id!, corrects_receipt: d.receipt_id }
+    await c.post('answers', { ...yes, decision_ref: d.decision_ref }, 409)
+    const updated = await c.post('answers', { ...yes, decision_ref: fixture.register({ ...scope, ...yes }) })
+    const close = { action: 'withdraw', corrects_receipt: x.receipt_id, expected_seq: updated.event_seq } as const
+    const intent = { ...scope, ...close, request_id: x.request_id! }
+    const withdrawal = { ...close, decision_ref: fixture.register(intent) }
+    await c.post('requests', { ...withdrawal, decision_ref: 'unknown' }, 422)
+    const other = await c.post('requests', request([{ ...one, required: false }]))
+    // X still depends on the first reissue in A -> B -> X.
+    const reissue = fixture.decisions.get(correction.decision_ref)!
+    fixture.decisions.delete(correction.decision_ref)
+    await c.post('measurements/start', { ...item, request_id: x.request_id }, 503)
+    await c.start(other.request_id!)
+    fixture.decisions.set(correction.decision_ref, reissue)
+    const closed = await c.post('requests', withdrawal)
+    const after = await c.status()
+    assert.deepEqual(after.requests.map(r => r.request_id), [other.request_id])
+    assert.deepEqual([after.declines, after.answers, after.blockers], [[], [], []])
+    assert.equal(after.closures.at(-1)?.action, 'withdraw')
+    await c.post('requests', withdrawal, 409)
+    await c.post('requests', issue(x, updated.event_seq), 409)
+    await c.post('answers', { ...yes, decision_ref: fixture.register({ ...scope, ...yes }) }, 409)
+    assert.deepEqual(await c.call('receipts/' + d.receipt_id), d)
+    assert.deepEqual(await c.post('requests', correction, 200), { ...b, duplicate: true })
+    assert.deepEqual(await c.status(), after)
+    await admin.query('DELETE FROM request_closures WHERE pr=$1 AND receipt_id=$2', [pr, b.receipt_id])
+    await c.call('status', undefined, 503)
+    await c.post('requests', correction, 503)
+    await admin.query('INSERT INTO request_closures VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [repo, pr, a.request_id, b.request_id, b.receipt_id, correction.decision_ref, d.event_seq])
+    fixture.decisions.delete(withdrawal.decision_ref)
+    await c.call('receipts/' + closed.receipt_id, undefined, 503)
+    await c.call('status', undefined, 503)
+    fixture.decisions.set(withdrawal.decision_ref, intent)
+    assert.deepEqual(await c.call('receipts/' + closed.receipt_id), closed)
+    await admin.query("UPDATE receipts SET details = details - 'action' WHERE pr=$1 AND receipt_id=$2",
+      [pr, closed.receipt_id])
+    await c.call('receipts/' + closed.receipt_id, undefined, 503)
+    await c.post('requests', { ...withdrawal, command_id: closed.command_id }, 503)
+  })
+
+  await t.test('A: a carried refusal needs its own source and a decision addressed to the new ID', async () => {
+    const pr = 25, c = calls(pr), scope = { repo_id: repo, pr, target_epoch: 1 }
+    await c.sync()
+    const a = await c.post('requests', request([{ ...one, required: false }]))
+    const m = await c.measure(a)
+    const no = { ...item, request_id: a.request_id!, kind: 'test', answer: 'decline',
+      reason_code: 'user_declined' } as const
+    const d = await c.post('answers', { ...no, decision_ref: fixture.register({ ...scope, ...no }) })
+    const link = { corrects_receipt: a.receipt_id, expected_seq: d.event_seq }
+    const b = await c.post('requests', { ...request([{ ...one, required: false }]), ...link,
+      decision_ref: fixture.register({ ...scope, ...link, action: 'reissue', request_id: a.request_id! }) })
+    const held = await c.status()
+    assert.equal(held.declines[0].receipt_id, d.receipt_id)
+    assert.deepEqual(held.blockers, [])
+    const yes = { ...decision(pr, b.request_id!, m.receipt_id), corrects_receipt: d.receipt_id }
+    const wrong = fixture.register({ ...yes, request_id: a.request_id! })
+    await c.post('answers', answer(yes, wrong), 422)
+    await c.post('answers', answer(yes, fixture.register(decision(pr, b.request_id!, m.receipt_id))), 422)
+    assert.deepEqual(await c.status(), held)
+    await c.post('answers', answer(yes, fixture.register(yes)))
+    assert.deepEqual((await c.status()).declines, [])
+    fixture.decisions.delete(d.decision_ref!)
+    await c.call('status', undefined, 503)
+  })
+
+  await t.test('R: only one correction or withdrawal can use the same starting state', async () => {
+    const pr = 24, c = calls(pr), scope = { repo_id: repo, pr, target_epoch: 1 }
+    await c.sync()
+    for (const withdraw of [false, true]) {
+      const a = await c.post('requests', request())
+      const m = await c.measure(a)
+      const intent = { ...item, request_id: a.request_id!, kind: 'test', answer: 'decline',
+        reason_code: 'user_declined' } as const
+      const d = await c.post('answers', { ...intent, decision_ref: fixture.register({ ...scope, ...intent }) })
+      const replace = { ...decision(pr, a.request_id!, m.receipt_id), corrects_receipt: d.receipt_id }
+      const close = { action: 'withdraw', corrects_receipt: a.receipt_id, expected_seq: d.event_seq } as const
+      const retry = { ...intent, corrects_receipt: d.receipt_id }
+      const send = (path: string, body: object) => api.inject({ method: 'POST',
+        url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path, headers: { authorization: 'Bearer ' + token },
+        payload: { ...current, command_id: randomUUID(), ...body } })
+      const results = await Promise.all([
+        send('answers', answer(replace, fixture.register(replace))),
+        withdraw ? send('requests', { ...close, decision_ref: fixture.register({
+          ...scope, ...close, request_id: a.request_id!,
+        }) }) : send('answers', { ...retry, decision_ref: fixture.register({ ...scope, ...retry }) }),
+      ])
+      assert.deepEqual(results.map(r => r.statusCode).sort(), [201, 409])
+      const winner = results.find(r => r.statusCode === 201)!.json<Receipt>()
+      const status = await c.status()
+      const effective = [...status.answers, ...status.declines, ...status.closures]
+        .filter(r => r.request_id === a.request_id)
+      assert.deepEqual(effective.map(r => r.receipt_id), [winner.receipt_id])
+    }
   })
 
   await t.test('R: retries, competing submissions, original failure and a new execution', async () => {

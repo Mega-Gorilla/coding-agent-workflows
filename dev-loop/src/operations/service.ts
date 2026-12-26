@@ -3,8 +3,9 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import type { Input, Receipt, Result, Service, Status } from '../contracts/index.js'
 import { authorize } from '../rules/access.js'
-import { checkOwner, checkTarget, currentOwner, requireSource, type Access, type Observation, type Resolve, type Snapshot } from '../rules/sources.js'
+import { checkOwner, checkTarget, currentOwner, type Access, type Observation, type Resolve, type Snapshot } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, Fault } from './common.js'
+import { checkReceipt, decisions, describe } from './decisions.js'
 import { prepare } from './records.js'
 
 type Stored = Omit<Receipt, 'duplicate' | 'outcome' | 'recorded_at'> & {
@@ -37,7 +38,7 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
     [repo_id, pr, body?.command_id ?? input.command, body ? null : input.id])
   if (!row) return
   if (body && row.fingerprint !== fingerprint(input, access)) throw new Fault(409, 'conflict')
-  if (row.operation === 'answer' && row.status === 201) requireSource(access, row.target_epoch, row.details)
+  if (row.status === 201) await checkReceipt(db, access, row)
   return { status: 200, data: view(row, Boolean(body)) }
 }
 
@@ -68,30 +69,12 @@ async function status(db: PoolClient, input: Input, access: Access,
   if (!epoch) throw new Fault(404, 'not_found')
   const { repo_id, pr } = input
   const { identity, owner, snapshot, checked_at } = access
-  const { rows } = await db.query(`
-    SELECT i.request_id, i.item_id, i.item_epoch, i.required, a.receipt_id, a.decision_ref,
-      a.measurement_receipt, m.start_receipt, m.request_id AS origin_request, m.sha
-    FROM requests q JOIN items i USING(repo_id, pr, request_id)
-      LEFT JOIN answers a USING(repo_id, pr, request_id, item_id, item_epoch)
-      LEFT JOIN results r USING(repo_id, pr, measurement_receipt)
-      LEFT JOIN measurements m USING(repo_id, pr, measurement_id)
-    WHERE q.repo_id=$1 AND q.pr=$2 AND q.target_epoch=$3 ORDER BY i.request_id, i.item_id`,
-    [repo_id, pr, epoch])
-  const answers: Status['answers'] = []
-  const blockers: Status['blockers'] = []
-  if (changed) blockers.push({ code: 'target_changed', source: 'target', until: 'recheck_target' })
-  for (const { required, ...item } of rows) {
-    if (item.receipt_id && !changed) {
-      requireSource(access, epoch, item)
-      answers.push(item)
-    } else if (required) blockers.push({ code: 'unanswered',
-      source: item.request_id + '/' + item.item_id, until: 'explicit_answer' })
-  }
+  const state = describe(await decisions(db, access, epoch), changed)
   const canWrite = !changed && currentOwner(access) && identity.write && identity.role === 'implementer'
   const writes = ['request', 'start', 'result', 'answer']
   return { repo_id, pr, target_epoch: epoch, head: snapshot.head, base: snapshot.base,
     merge_base: snapshot.merge_base, checked_at, generation: owner.generation, owner: owner.actor,
-    answers, blockers, allowed: ['inspect', ...canWrite ? writes : []],
+    ...state, allowed: ['inspect', ...canWrite ? writes : []],
     blocked: ['review', 'post', 'merge', ...canWrite ? [] : writes] }
 }
 

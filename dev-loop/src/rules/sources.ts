@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Value } from 'typebox/value'
 import { TargetSnapshot, TestSpec, type Answer, type Input } from '../contracts/index.js'
 import { Fault } from '../operations/common.js'
@@ -7,8 +8,11 @@ import type { Identity } from './access.js'
 // Reading status must not write a receipt or advance the DB's target_epoch.
 export type Snapshot = TargetSnapshot
 
-export type Decision = Omit<Answer, 'command_id' | 'generation' | 'restore_id' | 'decision_ref'> &
-  { repo_id: string, pr: number }
+type Intent<T> = T extends Answer ? Omit<T, 'command_id' | 'generation' | 'restore_id' | 'decision_ref'> : never
+type Scope = { repo_id: string, pr: number }
+export type Decision = Intent<Answer> & Scope
+export type Closure = { request_id: string, action: 'withdraw' | 'reissue', corrects_receipt: string, expected_seq: number }
+export type UserDecision = Decision | (Scope & Closure & { target_epoch: number })
 
 export type Access = {
   identity: Identity
@@ -16,7 +20,7 @@ export type Access = {
   pr: number
   snapshot: Snapshot
   checked_at: string
-  decisions: ReadonlyMap<string, Decision>
+  decisions: ReadonlyMap<string, UserDecision>
 }
 
 // Only trusted adapters resolve a credential and the named decision. No caller
@@ -51,13 +55,9 @@ export function checkOwner(access: Access, body: NonNullable<Input['body']>) {
 
 // The recorded decision remains part of the provenance of every answer.
 // The adapter exposes only the decisions currently accessible in this PR.
-export function requireSource(access: Access, epoch: number, answer: Partial<Answer>, recorded = true) {
-  const source = answer.decision_ref && access.decisions.get(answer.decision_ref)
-  if (!source || source.repo_id !== access.identity.repo_id || source.pr !== access.pr ||
-      source.target_epoch !== epoch || source.request_id !== answer.request_id ||
-      source.item_id !== answer.item_id || source.item_epoch !== answer.item_epoch ||
-      source.measurement_receipt !== answer.measurement_receipt ||
-      source.kind !== 'test' || source.answer !== 'accept_measurement') {
+export function requireSource(access: Access, epoch: number, ref: string, intent: object, recorded = true) {
+  const source = access.decisions.get(ref)
+  if (!isDeepStrictEqual(source, { ...intent, repo_id: access.identity.repo_id, pr: access.pr, target_epoch: epoch })) {
     throw recorded ? new Fault(503, 'unavailable') : new Fault(422, 'missing_decision')
   }
 }
