@@ -3,6 +3,7 @@ import { Value } from 'typebox/value'
 import { Type, type Static } from 'typebox'
 import { Id, PositiveInt, strict, TargetSnapshot, TestSpec, type Answer, type Input } from '../contracts/index.js'
 import { Fault } from '../operations/common.js'
+import type { PlanSources } from './plans.js'
 import type { Identity } from './access.js'
 
 // The source assigns a fresh revision for each observed change, even A -> B -> A.
@@ -32,6 +33,8 @@ export type UserDecision = Decision | (Scope & (Closure | Revision) & { target_e
 
 export type Access = {
   identity: Identity
+  plans?: PlanSources
+  planOwnerAuthorized?: boolean
   owner: Pick<Identity, 'actor' | 'session' | 'device' | 'expires' | 'restore_id'> & { generation: number }
   pr: number
   snapshot: Snapshot

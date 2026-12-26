@@ -8,10 +8,11 @@ import { migrate } from '../src/adapters/migrations.js'
 import { cluster } from './postgres.js'
 import type { Decision, Snapshot, UserDecision } from '../src/rules/sources.js'
 import { Fixtures, repo, current, answer, request, one, two, token } from './fixtures.js'
+import { examplePlan, assignment, completion, apply } from './plan-fixtures.js'
 
 const env = { SystemRoot: process.env.SystemRoot, TEMP: process.env.DL_TMP, TMP: process.env.DL_TMP }
 async function launch(db: ClientConfig, target: Snapshot, decisions: [string, UserDecision][] = []) {
-  const child = fork(new URL('./server.js', import.meta.url), [], { env, execArgv: [] })
+  const child = fork(new URL('./server.js', import.meta.url), [], { env, execArgv: [], serialization: 'advanced' })
   const ended = once(child, 'exit')
   async function send(message: object): Promise<string> {
     const response = once(child, 'message')
@@ -27,14 +28,14 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Us
       if (child.connected) child.send({ stop: true })
       assert.deepEqual(await ended, [0, null])
     },
-    async cli(op: string, body?: object, extra: string[] = [], ok = true) {
+    async cli(op: string, body?: object, extra: string[] = [], ok = true, credential = token) {
       const cmd = fileURLToPath(new URL('../src/cli/index.js', import.meta.url))
       return new Promise<Record<string, any>>((resolve, reject) => {
         const proc = execFile(process.execPath, [cmd, '--repo', repo, '--pr', '42', '--op', op, ...extra],
-          { timeout: 15000, windowsHide: true, env: { ...env, DL_URL: url, DL_TOKEN: token } },
+          { timeout: 15000, windowsHide: true, env: { ...env, DL_URL: url, DL_TOKEN: credential } },
           (error, stdout, stderr) => {
             try {
-              for (const secret of [token, String(db.password), String(db.user)]) {
+              for (const secret of [credential, token, String(db.password), String(db.user)]) {
                 assert.ok(!(stdout + stderr).includes(secret))
               }
               assert.equal(error?.code ?? 0, ok ? 0 : 1, op + ': ' + stdout)
@@ -49,7 +50,7 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Us
   }
 }
 
-test('W: separate CLI and API, explicit reuse and a decline survive a cold API restart', async t => {
+test('W: separate CLI and API, explicit reuse, decline and plan approval survive a cold API restart', async t => {
   const pg = await cluster()
   let running: Awaited<ReturnType<typeof launch>> | undefined
   t.after(async () => {
@@ -147,6 +148,42 @@ test('W: separate CLI and API, explicit reuse and a decline survive a cold API r
     { item_id: 'V1', state: 'unanswered', item_epoch: 2, revision_receipt: revised.receipt_id })
   assert.deepEqual(await running.cli('sync', { ...change, command_id: revised.command_id }), { ...revised, duplicate: true })
 
+  // Supply the trusted evidence over test IPC only, after the API assigns each ID.
+  const sources = { plans: upstream.plans, launchers: upstream.launchers }
+  const planServer = running
+  async function submitPlan(body: object, credential = token) {
+    await planServer.send(sources)
+    return planServer.cli('plan', body, [], true, credential)
+  }
+  const registration = examplePlan(upstream, 42, latest.basis_receipt)
+  const { plan_id } = await submitPlan(registration)
+  const reviewer = 'independent-codex'
+  const assigned = assignment(upstream, 42, plan_id, plan_id, { reviewer })
+  const { review_request_id } = await submitPlan(assigned)
+  const { credential, body } = completion(upstream, assigned.assignment_ref, review_request_id)
+  const approval = await submitPlan(body, credential)
+  assert.partialDeepStrictEqual(approval, { actor: 'launcher', reviewer, verdict: 'approved', evidence_revision: 'S1' })
+  const trail = upstream.plans.trails.get(registration.plan_ref)!
+  trail.push({ ...trail[0], evidence_revision: 'S2', sources: [{ source: 'docs', version: '2' }] })
+  const applied = await submitPlan(apply(upstream, 42, plan_id, approval.receipt_id, latest.basis_receipt, trail))
+  await running.close()
+  running = undefined
+  running = await launch(pg.app, access.snapshot, decisions)
+  await running.send(sources)
+  const resumed = await running.cli('status')
+  assert.deepEqual(resumed.requests, latest.requests)
+  assert.partialDeepStrictEqual(resumed.plan, {
+    plan_id, review_request_id, reviewer, state: 'approved', target_epoch: latest.target_epoch,
+    approval_receipt: approval.receipt_id, evidence_revision: 'S2',
+    applied_receipt: applied.receipt_id, expected_plan: applied.receipt_id,
+  })
+  assert.deepEqual(await running.cli('receipt', undefined, ['--id', approval.receipt_id]), approval)
+  assert.deepEqual(await running.cli('receipt', undefined, ['--id', applied.receipt_id]), applied)
+  assert.deepEqual(await running.cli('receipt', undefined, ['--command', approval.command_id], true, credential), approval)
+  assert.deepEqual(await running.cli('status', undefined, [], false, credential), { error: 'forbidden' })
+  assert.deepEqual(await running.cli('receipt', undefined, ['--id', applied.receipt_id], false, credential),
+    { error: 'forbidden' })
+
   // A source that witnessed A -> B -> A must not resurrect the answers
   // when a fresh API process sees the same SHA again.
   await running.close()
@@ -156,7 +193,9 @@ test('W: separate CLI and API, explicit reuse and a decline survive a cold API r
   upstream.state.snapshot.head.sha = access.snapshot.head.sha
   const restored = await upstream.resolve(token, repo, 42)
   running = await launch(pg.app, restored.access.snapshot, decisions)
+  await running.send(sources)
   const held = await running.cli('status')
   assert.equal(held.answers.length, 0)
   assert.equal(held.blockers[0].code, 'target_changed')
+  assert.partialDeepStrictEqual(held.plan, { state: 'held', reason: 'target_changed' })
 })

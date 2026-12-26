@@ -96,6 +96,7 @@ export async function decisions(db: PoolClient, access: Access, epoch: number) {
       FROM targets WHERE repo_id=$1 AND pr=$2 GROUP BY sync_receipt
     ) versions ON versions.sync_receipt=e.receipt_id
     WHERE e.repo_id=$1 AND e.pr=$2 AND e.status=201
+      AND e.operation IN ('sync', 'request', 'start', 'result', 'answer')
     ORDER BY e.event_seq`, [...scope])
 
   const active = new Map<string, Request>()
@@ -245,12 +246,24 @@ export async function decisions(db: PoolClient, access: Access, epoch: number) {
         !canUse(sources.get(item.reply.receipt_id), item)) unavailable()
     checkReply(item.reply ?? (item.corrects_receipt ? proofs.get(item.corrects_receipt) ?? unavailable() : undefined))
   }
-  function checkWrite(request: Request, item?: Entry) {
+  function checkPrior(request: Request) {
     for (let prior = request.prior; prior; prior = prior.prior) checkClosure(prior.closed!)
+  }
+  function checkWrite(request: Request, item?: Entry) {
+    checkPrior(request)
     if (item) checkItem(item)
     else for (const entry of request.items.values()) checkItem(entry)
   }
-  return { active, registrations, closures, used, checkWrite, checkItem, checkClosure, canUse }
+  // A plan depends on the definition and its lineage, not later test results.
+  function checkVersion({ request_id, item_id, item_epoch }: Pick<Revision, 'request_id' | 'item_id' | 'item_epoch'>) {
+    const request = active.get(request_id)
+    const item = request?.items.get(item_id)
+    if (!request || !item || item.detached || item.item_epoch !== item_epoch) return false
+    checkPrior(request)
+    checkDefinition(item)
+    return true
+  }
+  return { active, registrations, closures, used, checkWrite, checkItem, checkClosure, checkVersion, canUse }
 }
 
 export function describe(state: Awaited<ReturnType<typeof decisions>>, changed: boolean, pending: Set<number>) {

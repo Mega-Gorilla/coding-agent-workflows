@@ -6,7 +6,7 @@ import { text } from 'node:stream/consumers'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { makeApi } from '../src/api/index.js'
-import type { Answer, Input, Receipt, RequestBody, Status } from '../src/contracts/index.js'
+import type { Answer, Input, Plan, Receipt, RequestBody, Status } from '../src/contracts/index.js'
 import { current, item, one, repo as repo_id, request as fixtureRequest, token } from './fixtures.js'
 
 const pr = 42
@@ -22,6 +22,18 @@ const answer = { ...choice, kind: 'test', answer: 'accept_measurement', measurem
 const complete = { ...choice, kind: 'operation', answer: 'complete_operation' } satisfies Answer
 const acknowledge = { ...choice, kind: 'decision', answer: 'acknowledge' } satisfies Answer
 const decline = { ...choice, kind: 'test', answer: 'decline', reason_code: 'user_declined' } satisfies Answer
+const register = { ...common, action: 'register', basis_receipt: 'r1', plan_ref: 'v1',
+  expected_plan: null, previous_plan_id: null } satisfies Plan
+const plan = { ...common, expected_plan: 'p1', plan_id: 'p1' }
+const review = { ...plan, action: 'request', assignment_ref: 'a1' } satisfies Plan
+const result = { ...plan, action: 'result', expected_plan: 'q1', review_request_id: 'q1', result_ref: 'x1' } satisfies Plan
+const apply = { ...plan, action: 'apply', expected_plan: 'ok1', basis_receipt: 'r2',
+  approval_receipt: 'ok1', applicability_ref: 'change1' } satisfies Plan
+const plans = [register, review, result, apply]
+const approval = { plan_id: 'p1', plan_version: 1, review_request_id: 'q1', approval_receipt: 'ok1',
+  reviewer: 'codex', evidence_revision: 's1', verdict: 'approved' } as const
+const approved = { ...approval, expected_plan: 'ok1', result_receipt: 'ok1', state: 'approved',
+  target_epoch: 1, reason: 'independent_review', next: 'inspect' } satisfies Status['plan']
 const now = '2026-12-24T01:00:00Z'
 const receipt: Receipt = {
   receipt_id: 'r1', command_id: 'c1', operation: 'sync', duplicate: false, outcome: 'accepted',
@@ -39,7 +51,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
   const calls: Input[] = []
   const app = await makeApi(async input => {
     calls.push(input)
-    if (input.op === 'status') return { status: 200, data: status }
+    if (input.op === 'status') return { status: 200, data: { ...status, plan: approved } }
     if (input.op === 'receipt') return { status: 200, data: receipt }
     return { status: 201, data: { ...receipt, operation: input.op } }
   })
@@ -47,7 +59,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
   const doc = app.swagger()
   const prefix = '/v1/repos/{repo_id}/pulls/{pr}/'
   assert.ok('openapi' in doc && doc.openapi === '3.0.3' && doc.paths)
-  assert.equal(Object.keys(doc.paths).length, 8)
+  assert.equal(Object.keys(doc.paths).length, 9)
   const json = (schema: object) => ({ content: { 'application/json': { schema } } })
   for (const [op, path, payload] of [
     ['sync', 'targets/sync', common], ['sync', 'targets/sync', { ...common, basis_receipt: 'r1', change_ref: 'x1' }],
@@ -60,6 +72,8 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
     ['answer', 'answers', { ...acknowledge, corrects_receipt: 'r1' }],
     ['answer', 'answers', { ...decline, proposal_ref: 'p1' }], ['answer', 'answers', decline], ['answer', 'answers', { ...decline, kind: 'operation' }],
     ['answer', 'answers', { ...decline, kind: 'decision', corrects_receipt: 'r1' }],
+    ...plans.map(body => ['plan', 'plans', body] as const),
+    ['plan', 'plans', { ...register, expected_plan: 'ok1', previous_plan_id: 'p1', plan_ref: 'v2' }],
   ] as const) {
     const route = doc.paths[prefix + path.replace('/m1/', '/{id}/')]?.post
     const optional = op === 'answer' ? ['measurement_receipt', 'corrects_receipt'] : []
@@ -68,10 +82,12 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
       properties: {
         generation: { type: 'integer', minimum: 1 }, command_id: { type: 'string' },
         ...(op === 'answer' && { answer: { enum: [payload.answer] }, corrects_receipt: { type: 'string' } }),
+        ...(op === 'plan' && { action: { enum: [payload.action] },
+          expected_plan: payload.expected_plan === null ? { nullable: true, enum: [null] } : { type: 'string' } }),
       },
     }
     assert.partialDeepStrictEqual(route, {
-      requestBody: { required: true, ...json(op === 'sync' || op === 'request' || op === 'answer' ? { anyOf: [shape] } : shape) },
+      requestBody: { required: true, ...json(op === 'start' || op === 'result' ? shape : { anyOf: [shape] }) },
       responses: {
         201: json({ required: Object.keys(receipt), properties: { event_seq: { type: 'integer' } } }),
         400: json({ required: ['error'], properties: { error: { type: 'string' } } }),
@@ -93,7 +109,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
     assert.partialDeepStrictEqual(schema, { responses: { 200: json({ required: Object.keys(expected) }) } })
     const res = await app.inject({ url: base + path, headers })
     assert.equal(res.statusCode, 200)
-    assert.deepEqual(res.json(), expected)
+    assert.deepEqual(res.json(), op === 'status' ? { ...status, plan: approved } : expected)
     assert.deepEqual(calls.pop(), { repo_id, pr, token, op, ...args })
   }
   assert.equal(calls.length, 0)
@@ -122,6 +138,18 @@ test('C: invalid types, unknown keys, ambiguous selectors and missing tokens nev
     { basis_receipt: 'r1', change_ref: 'c1', observations: [] }]) {
     const res = await app.inject({ method: 'POST', url: base + 'targets/sync', headers, payload: { ...common, ...payload } })
     assert.equal(res.statusCode, 400)
+  }
+  for (const payload of [
+    ...plans.map(body => ({ ...body, verdict: 'approved' })),
+    { ...register, expected_plan: undefined }, { ...register, previous_plan_id: 'p1' },
+    { ...register, basis_receipt: null }, { ...register, plan_ref: ' ' }, { ...register, target_epoch: 0 },
+    { ...review, expected_plan: null }, { ...review, assignment_ref: false }, { ...review, reviewer: 'self' },
+    { ...result, review_request_id: undefined }, { ...result, result_ref: 'https://example.org' },
+    { ...apply, approval_receipt: undefined }, { ...apply, evidence_revision: 's2' }, { ...apply, action: 'approve' },
+  ]) {
+    const res = await app.inject({ method: 'POST', url: base + 'plans', headers, payload })
+    assert.equal(res.statusCode, 400)
+    assert.deepEqual(res.json(), { error: 'invalid_input' })
   }
   for (const payload of [
     { ...decline, kind: 'operation', proposal_ref: 'p1' }, { ...answer, proposal_ref: 'p1' },
@@ -165,6 +193,7 @@ test('C: reject private fields and type coercion before serialization, suppress 
   const privateUrl = 'postgres://app:synthetic-secret@127.0.0.1/example'
   const values = [
     { ...status, head: { ...status.head, privateUrl } },
+    { ...status, plan: { ...approved, result_ref: privateUrl } },
     Object.assign({ ...status }, { generation: '1' }),
   ]
   const app = await makeApi(async () => {
@@ -173,16 +202,16 @@ test('C: reject private fields and type coercion before serialization, suppress 
     return { status: 200, data }
   })
   t.after(() => app.close())
-  for (let i = 0; i < 3; i++) {
+  for (let i = values.length; i >= 0; i--) {
     const res = await app.inject({ url: base + 'status', headers })
     assert.equal(res.statusCode, 503)
     assert.deepEqual(res.json(), { error: 'unavailable' })
   }
 })
 
-async function cli(url: string, argv: string[], body: object) {
+async function cli(url: string, argv: string[], body: object, op = 'sync') {
   const file = fileURLToPath(new URL('../src/cli/index.js', import.meta.url))
-  const child = spawn(process.execPath, [file, '--repo', repo_id, '--pr', '42', '--op', 'sync', ...argv], {
+  const child = spawn(process.execPath, [file, '--repo', repo_id, '--pr', '42', '--op', op, ...argv], {
     env: { DL_URL: url, DL_TOKEN: token }, windowsHide: true, timeout: 15_000,
   })
   const done = Promise.all([once(child, 'close'), text(child.stdout), text(child.stderr)])
@@ -190,6 +219,23 @@ async function cli(url: string, argv: string[], body: object) {
   const [[code], out, err] = await done
   return { code, out, err }
 }
+
+test('C: CLI sends every plan action to the same PR route without an ID argument', async t => {
+  const calls: Input[] = []
+  const app = await makeApi(async input => {
+    calls.push(input)
+    const { action } = input.body as Plan
+    return { status: 201, data: { ...receipt, operation: 'plan', action, ...(action === 'result' && approval) } }
+  })
+  t.after(() => app.close())
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  for (const body of plans) {
+    const { code, out, err } = await cli(url, [], body, 'plan')
+    assert.equal(code, 0, err)
+    assert.deepEqual(calls.splice(0), [{ repo_id, pr, token, op: 'plan', body }])
+    assert.deepEqual(JSON.parse(out), { ...receipt, operation: 'plan', action: body.action, ...(body === result && approval) })
+  }
+})
 
 test('C/R: reject duplicate options, then recover a lost HTTP response by command without resending', async t => {
   let socket: Socket

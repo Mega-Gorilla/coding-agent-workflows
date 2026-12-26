@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import type { Identity } from '../src/rules/access.js'
+import type { PlanSources } from '../src/rules/plans.js'
 import { Fault } from '../src/operations/common.js'
 import type { Access, Amendment, ChangeSet, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
 import type { Registration, Status } from '../src/contracts/index.js'
@@ -23,6 +25,8 @@ export function answer(choice: Decision, ref: string) {
 // Only the parent test process can register a decision. Values are captured
 // after IDs have been returned by the real API, never inferred from a request.
 export class Fixtures {
+  readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map() }
+  readonly launchers = new Map<string, Identity>()
   decisions = new Map<string, UserDecision>()
   readable = true
   reachable = true
@@ -74,15 +78,18 @@ export class Fixtures {
   }
 
   resolve: Resolve = async (credential, repoId, pr) => {
-    if (credential !== token) throw new Fault(401, 'unauthorized')
+    if (credential !== token && !this.launchers.has(credential)) throw new Fault(401, 'unauthorized')
     if (!this.reachable) throw new Fault(503, 'unavailable')
     if (!this.readable || repoId !== repo) throw new Fault(403, 'forbidden')
     this.observeTarget(pr)
-    const observe = () => ({ ...this.state, pr,
+    const observe = () => ({ ...this.state, pr, plans: this.plans,
+      planOwnerAuthorized: this.state.identity.write && this.state.identity.role === 'implementer',
+      identity: credential === token ? this.state.identity : this.launchers.get(credential)!,
       snapshot: { ...this.state.snapshot, source_revision: this.targets.get(pr)!.source_revision },
       changes: new Map([...this.changes].filter(([, d]) => d.repo_id === repoId && d.pr === pr)),
       decisions: new Map([...this.decisions].filter(([, d]) => d.repo_id === repoId && d.pr === pr)) })
     const access = structuredClone(observe())
-    return { access, stillCurrent: () => this.readable && this.reachable && isDeepStrictEqual(access, observe()) }
+    return { access, stillCurrent: () => (credential === token || this.launchers.has(credential)) &&
+      this.readable && this.reachable && isDeepStrictEqual(access, observe()) }
   }
 }
