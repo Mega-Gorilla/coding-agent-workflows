@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import type { Answer, Receipt, Status } from '../contracts/index.js'
 import { requireSource, type Access, type Item } from '../rules/sources.js'
@@ -9,7 +10,7 @@ type Confirmed = Status['answers'][number]
 type Entry = Item & { required: boolean, reply?: Held | Confirmed }
 type Request = {
   request_id: string, receipt_id: string, kind: Answer['kind'], expected_seq: number,
-  items: Map<string, Entry>, closed?: Closing
+  items: Map<string, Entry>, prior?: Request, closed?: Closing
 }
 
 function closureIntent({ action, request_id, corrects_receipt, expected_seq }: Closing) {
@@ -33,7 +34,7 @@ function unavailable(): never { throw new Fault(503, 'unavailable') }
 // Registrations and their explicit links determine which items are active.
 // Order only validates links and advances the per-request concurrency token.
 // Never select an older answer as a fallback for an inaccessible decision.
-export async function decisions(db: PoolClient, access: Access, epoch: number, changed = false) {
+export async function decisions(db: PoolClient, access: Access, epoch: number) {
   const scope = [access.identity.repo_id, access.pr, epoch]
   const { rows: items } = await db.query<Entry & { request_id: string }>(`
     SELECT i.* FROM items i JOIN requests q USING (repo_id, pr, request_id)
@@ -78,7 +79,6 @@ export async function decisions(db: PoolClient, access: Access, epoch: number, c
           corrects_receipt: prior.receipt_id, expected_seq: prior.expected_seq,
           action: request_id ? 'reissue' : 'withdraw', ...(request_id && { successor_id: request_id }),
         }
-        requireSource(access, epoch, closure.decision_ref, closureIntent(closure))
         used.add(closure.decision_ref)
         prior.closed = closure
         active.delete(prior.request_id)
@@ -94,7 +94,7 @@ export async function decisions(db: PoolClient, access: Access, epoch: number, c
         const previous = prior?.items.get(entry.item_id)?.reply
         if (previous?.answer === 'decline') entry.reply = { ...previous, request_id }
       }
-      const current = { request_id, receipt_id, kind, expected_seq: event_seq, items: entries }
+      const current = { request_id, receipt_id, kind, expected_seq: event_seq, items: entries, prior }
       active.set(request_id, current)
       registrations.set(receipt_id, current)
       continue
@@ -120,34 +120,37 @@ export async function decisions(db: PoolClient, access: Access, epoch: number, c
     used.add(decision_ref)
     entry.reply = reply
   }
-  // Only the current decision and its explicit predecessors affect progress.
-  // A positive answer left behind by a reissue is only a historical receipt.
-  for (const request of active.values()) {
-    for (const item of request.items.values()) {
-      if (changed) {
-        // A changed target reports a hold, never the previous answers.
-        item.reply = undefined
-        continue
-      }
-      let proof = item.reply
-      while (proof) {
-        requireSource(access, epoch, proof.decision_ref, answerIntent(proof))
-        proof = proof.corrects_receipt ? proofs.get(proof.corrects_receipt) ?? unavailable() : undefined
-      }
+  // Keep conflicts PR-wide, but require only the sources the operation uses.
+  // A closure acts on an entire request. An item write needs just its chain.
+  function checkClosure(link: Closing) {
+    requireSource(access, epoch, link.decision_ref, closureIntent(link))
+  }
+  function checkReply(proof?: Held | Confirmed) {
+    while (proof) {
+      requireSource(access, epoch, proof.decision_ref, answerIntent(proof))
+      proof = proof.corrects_receipt ? proofs.get(proof.corrects_receipt) ?? unavailable() : undefined
     }
   }
-  return { active, registrations, closures, used, changed }
+  function checkWrite(request: Request, item?: Entry) {
+    for (let prior = request.prior; prior; prior = prior.prior) checkClosure(prior.closed!)
+    if (item) checkReply(item.reply)
+    else for (const entry of request.items.values()) checkReply(entry.reply)
+  }
+  return { active, registrations, closures, used, checkWrite, checkReply, checkClosure }
 }
 
-export function describe(state: Awaited<ReturnType<typeof decisions>>) {
+export function describe(state: Awaited<ReturnType<typeof decisions>>, changed: boolean) {
   const requests: Status['requests'] = []
   const answers: Confirmed[] = []
   const declines: Held[] = []
   const blockers: Status['blockers'] = []
-  if (state.changed) blockers.push({ code: 'target_changed', source: 'target', until: 'recheck_target' })
+  for (const closure of state.closures) state.checkClosure(closure)
+  if (changed) blockers.push({ code: 'target_changed', source: 'target', until: 'recheck_target' })
   for (const { request_id, kind, receipt_id, expected_seq, items } of state.active.values()) {
     const list: Status['requests'][number]['items'] = []
-    for (const { item_id, item_epoch, required, reply: current } of items.values()) {
+    for (const { item_id, item_epoch, required, reply } of items.values()) {
+      const current = changed ? undefined : reply
+      state.checkReply(current)
       const code = !current ? 'unanswered' : current.answer === 'decline' ? 'declined' : 'answered'
       list.push({ item_id, item_epoch, required, state: code })
       if (current?.answer === 'decline') declines.push(current)
@@ -162,27 +165,40 @@ export function describe(state: Awaited<ReturnType<typeof decisions>>) {
 
 // A historical receipt represents only the decision at that time. In 2A
 // details omitted the kind and answer. Resolve them from that exact DB row.
-export async function checkReceipt(db: PoolClient, access: Access, receipt: Receipt) {
-  const { operation, decision_ref, target_epoch, receipt_id } = receipt
-  if (receipt.outcome !== 'accepted') return
+export async function checkReceipt(db: PoolClient, access: Access,
+                                   row: Pick<Receipt, 'operation' | 'target_epoch' | 'receipt_id'> &
+                                     { details: Partial<Receipt> }) {
+  const { operation, target_epoch, receipt_id, details } = row
+  const key = [access.identity.repo_id, access.pr, receipt_id]
   if (operation === 'answer') {
     const { rows: [proof] } = await db.query(`
-      SELECT jsonb_strip_nulls(jsonb_build_object('request_id',a.request_id,'item_id',item_id,
-        'item_epoch',item_epoch,'kind',q.kind,'answer',answer,'measurement_receipt',measurement_receipt,
-        'corrects_receipt',corrects_receipt,'reason_code',reason_code)) AS intent, a.decision_ref
+      SELECT jsonb_strip_nulls(jsonb_build_object('request_id',a.request_id,'item_id',a.item_id,
+        'item_epoch',a.item_epoch,'kind',q.kind,'answer',a.answer,'measurement_receipt',a.measurement_receipt,
+        'corrects_receipt',a.corrects_receipt,'reason_code',a.reason_code)) AS intent,
+        a.decision_ref, m.start_receipt, m.sha
       FROM answers a JOIN requests q USING(repo_id,pr,request_id)
-      WHERE a.repo_id=$1 AND a.pr=$2 AND a.receipt_id=$3`, [access.identity.repo_id,access.pr,receipt_id])
-    if (!proof || proof.decision_ref !== decision_ref) unavailable()
+      LEFT JOIN results r USING(repo_id,pr,measurement_receipt)
+      LEFT JOIN measurements m ON (m.repo_id,m.pr,m.measurement_id)=(r.repo_id,r.pr,r.measurement_id)
+      WHERE a.repo_id=$1 AND a.pr=$2 AND a.receipt_id=$3`, key)
+    if (!proof) unavailable()
+    const expected = { ...proof.intent, decision_ref: proof.decision_ref }
+    if (proof.intent.measurement_receipt) Object.assign(expected, { start_receipt: proof.start_receipt, sha: proof.sha })
+    const legacy = !details.kind && !details.answer && !details.corrects_receipt
+    const returned = legacy ? { kind: 'test', answer: 'accept_measurement', ...details } : details
+    if (!isDeepStrictEqual(expected, returned)) unavailable()
     requireSource(access, target_epoch, proof.decision_ref, proof.intent)
-  } else if (operation === 'request' && receipt.action) {
-    const { action, previous_request, corrects_receipt, expected_seq } = receipt
+  } else if (operation === 'request') {
+    // Don't rely on the response projection to decide whether a closure exists.
+    const { action, previous_request, corrects_receipt, expected_seq, decision_ref } = details
     const { rows: [closure] } = await db.query(`
       SELECT c.request_id, c.successor_id, c.decision_ref, c.expected_seq, q.receipt_id
       FROM request_closures c JOIN requests q USING(repo_id,pr,request_id)
-      WHERE c.repo_id=$1 AND c.pr=$2 AND c.receipt_id=$3`, [access.identity.repo_id,access.pr,receipt_id])
+      WHERE c.repo_id=$1 AND c.pr=$2 AND c.receipt_id=$3`, key)
+    if (!closure && !action && !previous_request && !corrects_receipt && !decision_ref && !expected_seq) return
     if (!decision_ref || !closure || closure.request_id !== previous_request ||
         closure.receipt_id !== corrects_receipt || closure.expected_seq !== expected_seq ||
-        closure.decision_ref !== decision_ref || closure.successor_id !== (receipt.request_id ?? null)) unavailable()
+        closure.decision_ref !== decision_ref || closure.successor_id !== (details.request_id ?? null) ||
+        action !== (closure.successor_id ? 'reissue' : 'withdraw')) unavailable()
     requireSource(access, target_epoch, decision_ref, { action, request_id: previous_request, corrects_receipt, expected_seq })
   }
 }

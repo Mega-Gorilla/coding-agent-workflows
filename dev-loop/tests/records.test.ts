@@ -173,10 +173,34 @@ test('PR-scoped records', async t => {
     const after = await c.status()
     assert.equal(after.answers.length, before.answers.length + 1)
     assert.ok(after.blockers.every(b => !b.source.startsWith(dest.request_id!)))
-    fixture.decisions.delete(accepted.decision_ref!)
-    await c.call('status', undefined, 503)
+    // Only the receipt changes. The replacement also passed, but was never chosen.
+    const replacement = await c.measure(dest)
+    assert.deepEqual(await c.call('receipts/' + accepted.receipt_id), accepted)
+    await admin.query('UPDATE receipts SET details = details || $1::jsonb WHERE pr=21 AND receipt_id=$2',
+      [{ measurement_receipt: replacement.receipt_id }, accepted.receipt_id])
     await c.call('receipts/' + accepted.receipt_id, undefined, 503)
     await c.post('answers', { ...answer(wanted, accepted.decision_ref!), command_id: accepted.command_id }, 503)
+  })
+
+  await t.test('A: missing proof blocks the affected answer but leaves independent work available', async () => {
+    const pr = 26, c = calls(pr)
+    await c.sync()
+    const a = await c.post('requests', request([one, two]))
+    const b = await c.post('requests', request())
+    const wanted = decision(pr, a.request_id!, (await c.measure(a)).receipt_id)
+    const body = answer(wanted, fixture.register(wanted))
+    const accepted = await c.post('answers', body)
+    const pending = await c.start(b.request_id!)
+    fixture.decisions.delete(body.decision_ref)
+    await c.call('status', undefined, 503)
+    await c.call('receipts/' + accepted.receipt_id, undefined, 503)
+    await c.post('answers', { ...body, command_id: accepted.command_id }, 503)
+    const correction = { ...wanted, corrects_receipt: accepted.receipt_id }
+    await c.post('answers', answer(correction, fixture.register(correction)), 503)
+    await c.post(c.path(pending), { result: 'pass' })
+    await c.start(b.request_id!)
+    await c.post('requests', request())
+    await c.start(a.request_id!, 'V2')
   })
 
   await t.test('A: ID changes carry only refusals, and a withdrawal closes exactly one request', async () => {
@@ -221,9 +245,16 @@ test('PR-scoped records', async t => {
     await c.post('answers', { ...yes, decision_ref: d.decision_ref }, 409)
     const updated = await c.post('answers', { ...yes, decision_ref: fixture.register({ ...scope, ...yes }) })
     const close = { action: 'withdraw', corrects_receipt: x.receipt_id, expected_seq: updated.event_seq } as const
-    const withdrawal = { ...close, decision_ref: fixture.register({ ...scope, ...close, request_id: x.request_id! }) }
+    const intent = { ...scope, ...close, request_id: x.request_id! }
+    const withdrawal = { ...close, decision_ref: fixture.register(intent) }
     await c.post('requests', { ...withdrawal, decision_ref: 'unknown' }, 422)
     const other = await c.post('requests', request([{ ...one, required: false }]))
+    // X still depends on the first reissue in A -> B -> X.
+    const reissue = fixture.decisions.get(correction.decision_ref)!
+    fixture.decisions.delete(correction.decision_ref)
+    await c.post('measurements/start', { ...item, request_id: x.request_id }, 503)
+    await c.start(other.request_id!)
+    fixture.decisions.set(correction.decision_ref, reissue)
     const closed = await c.post('requests', withdrawal)
     const after = await c.status()
     assert.deepEqual(after.requests.map(r => r.request_id), [other.request_id])
@@ -243,6 +274,12 @@ test('PR-scoped records', async t => {
     fixture.decisions.delete(withdrawal.decision_ref)
     await c.call('receipts/' + closed.receipt_id, undefined, 503)
     await c.call('status', undefined, 503)
+    fixture.decisions.set(withdrawal.decision_ref, intent)
+    assert.deepEqual(await c.call('receipts/' + closed.receipt_id), closed)
+    await admin.query("UPDATE receipts SET details = details - 'action' WHERE pr=$1 AND receipt_id=$2",
+      [pr, closed.receipt_id])
+    await c.call('receipts/' + closed.receipt_id, undefined, 503)
+    await c.post('requests', { ...withdrawal, command_id: closed.command_id }, 503)
   })
 
   await t.test('A: a carried refusal needs its own source and a decision addressed to the new ID', async () => {

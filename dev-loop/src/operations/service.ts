@@ -38,9 +38,8 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
     [repo_id, pr, body?.command_id ?? input.command, body ? null : input.id])
   if (!row) return
   if (body && row.fingerprint !== fingerprint(input, access)) throw new Fault(409, 'conflict')
-  const data = view(row, Boolean(body))
-  await checkReceipt(db, access, data)
-  return { status: 200, data }
+  if (row.status === 201) await checkReceipt(db, access, row)
+  return { status: 200, data: view(row, Boolean(body)) }
 }
 
 async function revision(db: PoolClient, input: Input, snapshot: Snapshot) {
@@ -70,7 +69,7 @@ async function status(db: PoolClient, input: Input, access: Access,
   if (!epoch) throw new Fault(404, 'not_found')
   const { repo_id, pr } = input
   const { identity, owner, snapshot, checked_at } = access
-  const state = describe(await decisions(db, access, epoch, changed))
+  const state = describe(await decisions(db, access, epoch), changed)
   const canWrite = !changed && currentOwner(access) && identity.write && identity.role === 'implementer'
   const writes = ['request', 'start', 'result', 'answer']
   return { repo_id, pr, target_epoch: epoch, head: snapshot.head, base: snapshot.base,

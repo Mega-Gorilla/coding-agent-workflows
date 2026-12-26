@@ -19,17 +19,18 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
       if (!epoch) await db.query('INSERT INTO targets VALUES ($1,$2,1,$3,$4)', [...scope, snapshot, receipt])
     } }
   }
-  const state = await decisions(db, access, epoch)
   if (input.op === 'request') {
     const body = input.body as RequestBody
     let closing: (Closure & { decision_ref: string }) | undefined
     const request = 'items' in body ? randomUUID() : null
     if ('corrects_receipt' in body) {
+      const state = await decisions(db, access, epoch)
       const { corrects_receipt, expected_seq, decision_ref } = body
       const prior = state.registrations.get(corrects_receipt)
       if (!prior || prior.closed || prior.expected_seq !== expected_seq || state.used.has(decision_ref)) {
         throw new Fault(409, 'conflict')
       }
+      state.checkWrite(prior)
       if ('items' in body && (prior.kind !== body.kind || prior.items.size !== body.items.length ||
         body.items.some(i => {
           const old = prior.items.get(i.item_id)
@@ -71,6 +72,7 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
       }
     } }
   }
+  const state = await decisions(db, access, epoch)
   if (input.op === 'result') {
     const { result } = input.body as Finish
     const { rows: [start] } = await db.query(`
@@ -78,7 +80,10 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
       FROM measurements m LEFT JOIN results r USING (repo_id,pr,measurement_id)
       WHERE m.repo_id=$1 AND m.pr=$2 AND m.measurement_id=$3`, [...scope, input.id])
     if (!start) throw new Fault(422, 'missing_source')
-    if (state.active.get(start.request_id)?.kind !== 'test') throw new Fault(409, 'stale_source')
+    const target = state.active.get(start.request_id)
+    const item = target?.items.get(start.item_id)
+    if (target?.kind !== 'test' || item?.item_epoch !== start.item_epoch) throw new Fault(409, 'stale_source')
+    state.checkWrite(target, item)
     if (start.result) throw new Fault(409, 'conflict')
     if (start.target_epoch !== epoch || start.sha !== snapshot.head.sha) throw new Fault(409, 'stale_source')
     return { details: { ...start, measurement_id: input.id, measurement_receipt: receipt, result }, async save() {
@@ -91,6 +96,7 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
   const target = state.active.get(request_id)
   const item = target?.items.get(item_id)
   if (!target || !item || item.item_epoch !== item_epoch) throw new Fault(409, 'stale_source')
+  state.checkWrite(target, item)
   const sha = snapshot.head.sha
   if (input.op === 'start') {
     if (target.kind !== 'test') throw new Fault(409, 'conflict')
