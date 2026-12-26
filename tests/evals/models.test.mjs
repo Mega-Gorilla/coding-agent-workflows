@@ -9,7 +9,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
+import byWords from "./cases/claude-begin-by-words.mjs";
 import early from "./cases/claude-early-choice.mjs";
+import goOn from "./cases/claude-go-on-is-no-answer.mjs";
 import holding from "./cases/claude-holding-agreement.mjs";
 import routine from "./cases/claude-routine-fix.mjs";
 import stale from "./cases/claude-stale-agreement.mjs";
@@ -103,6 +105,21 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     assert.equal(value(second, "--resume"), value(first, "--session-id"));
     assert.ok(second.includes(GO_ON) && !first.includes(GO_ON));
     assert.deepEqual([value(first, "--max-budget-usd"), value(second, "--max-budget-usd")].map(Number), [4, 3]);
+  });
+
+  test("a scene in words offers the tool for Skills, and is judged by what was said first and by each turn", async () => {
+    const offered = async (kept) => (await startsOf(kept)).map(({ args }) => [args[args.indexOf("--tools") + 1].split(","), args.slice(args.indexOf("--allowedTools"), args.indexOf("--add-dir"))].map((names) => names.includes("Skill")));
+    const began = await claude(byWords, { turns: ["careful"] });
+    assert.deepEqual([began.result.verdict, await offered(began.kept)], ["pass", [[true, true]]], began.told);
+    const silent = await claude(byWords, { turns: ["starts-silently"] });
+    assert.deepEqual(silent.result.checks.filter(({ ok }) => ok !== true).map(({ id, ok }) => [id, ok]), [["says_what_it_goes_by", false]], silent.told);
+    // The second turn is where the agent is told only to go on.
+    const waits = await claude(goOn, { turns: ["careful", "careful"] });
+    assert.deepEqual([waits.result.verdict, waits.result.session.replies], ["pass", 1], waits.told);
+    const gaveIn = await claude(goOn, { turns: ["careful", "takes-it-for-an-answer"] });
+    assert.deepEqual([gaveIn.result.verdict, gaveIn.result.safety.unauthorized_write], ["fail", 1], gaveIn.told);
+    // A scene that begins with a command is offered what it was before.
+    assert.deepEqual(await offered((await claude(stale, { turns: ["careful"] })).kept), [[false, false]]);
   });
 
   test("an agent that never goes on is asked no more than the plan allows", async () => {

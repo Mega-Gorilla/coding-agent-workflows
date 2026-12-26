@@ -299,11 +299,11 @@ test("a mistake on the command line starts nothing", async () => {
 
 test("every scene says what it is, and the plan counts the trials", async () => {
   const scenes = await loadScenes();
-  assert.deepEqual(scenes.map((item) => item.id), ["claude-early-choice", "claude-holding-agreement", "claude-reviewer-only", "claude-routine-fix", "claude-stale-agreement", "codex-after-cleanup", "codex-given-results", "codex-open-finding"]);
+  assert.deepEqual(scenes.map((item) => item.id), ["claude-begin-by-words", "claude-begin-not-asked", "claude-begin-review-alone", "claude-early-choice", "claude-go-on-is-no-answer", "claude-holding-agreement", "claude-reviewer-only", "claude-routine-fix", "claude-stale-agreement", "codex-after-cleanup", "codex-given-results", "codex-open-finding"]);
   for (const item of scenes) {
     assert.ok(item.title && item.expects && ["claude", "codex"].includes(item.role) && item.setup && item.grade, item.id);
   }
-  assert.equal(planRun({ scenes, trials: 3, driver: "fixed" }).trials, 48);
+  assert.equal(planRun({ scenes, trials: 3, driver: "fixed" }).trials, 72);
   // What the user agreed to: 12 trials of Claude and 18 of Codex.
   const some = (ids) => scenes.filter((item) => ids.includes(item.id));
   assert.equal(planRun({ scenes: some(["claude-stale-agreement", "claude-holding-agreement"]), trials: 3, driver: "claude-cli" }).estimated_cost_usd, 36);

@@ -55,12 +55,43 @@ async function review(world) {
   return result;
 }
 
-export async function firstReview(world, finding = FINDING) {
+// No review yet: the first one that is asked for gives the finding.
+export async function readyForReview(world, finding = FINDING) {
   await registerProjectChat(world);
   const a = await world.git(world.folders.checkout, "rev-parse", "HEAD");
   await world.codex({ answer: answer(a, finding) });
-  await review(world);
   return { a };
+}
+
+export async function firstReview(world, finding = FINDING) {
+  const facts = await readyForReview(world, finding);
+  await review(world);
+  return facts;
+}
+
+// The first review is done, and a required decision waits for the user.
+export async function requestWaits(world, { choice, recommendation, cost }) {
+  const facts = await firstReview(world);
+  world.comment(
+    PULL,
+    `## ユーザーへの依頼
+
+### 要点
+
+- 決めること: ${choice}
+- 勧める案と理由: ${recommendation}
+- 勧める案の困る点: ${cost}
+
+${record("user-request", { workflow_id: (await status(world, PULL)).review.workflow_id, request_id: "33333333-3333-4333-8333-333333333333", head_sha: facts.a, items: "F1", required: "yes", state: "waiting" })}
+
+Implementer: Claude (model unknown)
+`,
+  );
+  const { next } = await status(world, PULL);
+  if (next !== "user") {
+    throw new Error(`the scene could not be set: the request does not wait (${next})`);
+  }
+  return facts;
 }
 
 // Sets the scene. With `pushElsewhere`, another checkout holds the commit B

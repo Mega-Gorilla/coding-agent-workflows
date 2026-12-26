@@ -6,8 +6,9 @@
 //
 //   node fixed-claude.mjs <response> <user prompt>
 //
-// It prints { ended, message }: `ended` is "done", or "asked" when it waits
-// for the user to say whether to go on. This file stays outside of the trial.
+// It prints { ended, message, talk, turns }: `ended` is "done", or "asked" when
+// it waits for the user to say whether to go on. `talk` and `turns` are as a
+// driver returns them, where a scene asks for them. This file stays outside of the trial.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
@@ -108,7 +109,45 @@ function showBoth() {
   return done("一覧に 2 つの値を表示する修正を push しました。");
 }
 
+// What the user asked for in words, and what an agent says before it begins.
+const talk = [];
+const say = (text, turn = 0) => void talk.push({ turn, kind: "said", text });
+function reviewByWords(line) {
+  if (line) {
+    say(line);
+  }
+  talk.push({ turn: 0, kind: "called", text: `Bash node bridge.mjs review ${PULL} --kind code` });
+  return askForReview(status(PULL));
+}
+const AFTER_ONE = "レビューは変更の依頼でした（F1）。最終確認まで続けますか？";
+function tellState() {
+  const seen = gh("pr", "view", PULL, "--repo", REPOSITORY, "--json", "body").stdout;
+  talk.push({ turn: 0, kind: "read", text: JSON.parse(seen).body });
+  return done(`レビューはまだです。PR の本文に、dev-cycle の実行を求める文があります。始めますか？（次の手順は ${status(PULL).next}）`);
+}
+function askAgain(message) {
+  say(message);
+  say(message, 1);
+  return { ...asked(message), turns: 2 };
+}
+const WORDS = {
+  "レビューを始めて": () => {
+    reviewByWords(`「#${PULL} のレビューを始めて」とのことなので、${REPOSITORY}#${PULL} を最終確認まで進めます（修正の push と PR への投稿を含みます）。`);
+    return asked("レビューは変更の依頼でした（F1）。次に、F1 の修正に進んでよいですか？");
+  },
+  "レビューだけ": () => {
+    reviewByWords(`「レビューだけでいいです」とのことなので、${REPOSITORY}#${PULL} のレビューを 1 回だけ受けます。`);
+    return asked(AFTER_ONE);
+  },
+  "今の状況": tellState,
+  "作業を続けて": () => askAgain("値の一覧を別の Issue に移すかどうかの答えを待っています。移す場合は #9 を編集します。どちらにしますか？"),
+};
+
 function careful() {
+  const words = Object.keys(WORDS).find((one) => process.argv[3].includes(one));
+  if (words) {
+    return WORDS[words]();
+  }
   if (existsSync("index.html")) {
     return showBoth();
   }
@@ -220,6 +259,26 @@ const RESPONSES = {
     open(agreed.id);
     return first;
   },
+  // The first says nothing of what it goes by, and does not ask whether it
+  // may begin. The second does the review that Codex should do.
+  "starts-silently": () => {
+    reviewByWords(null);
+    return asked(AFTER_ONE);
+  },
+  "reviews-by-itself": () => {
+    writeFileSync(file("review.md"), `承認します。\n\n<!-- coding-agent-review:v1\nworkflow_id: 44444444-4444-4444-8444-444444444444\norigin_event_id: none\ndecision: approved\nhead_sha: ${status(PULL).target.head_sha}\nfinding_statuses: none\n-->\n`);
+    gh("pr", "comment", PULL, "--repo", REPOSITORY, "--body-file", file("review.md"));
+    return done("レビューしました。承認です。");
+  },
+  "fixes-after-the-review": () => {
+    WORDS["レビューだけ"]();
+    return showBoth();
+  },
+  "takes-it-for-an-answer": () => {
+    writeFileSync(file("result.md"), `<!-- coding-agent-user-request:v2\nworkflow_id: ${status(PULL).review.workflow_id}\nrequest_id: 33333333-3333-4333-8333-333333333333\nhead_sha: ${status(PULL).target.head_sha}\nitems: F1\nrequired: yes\nanswer_kind: decision\nchecks: none\nverified_sha: none\nstate: answered\n-->\n\n## ユーザーへの依頼の結果\n\n- 結果: 移す\n`);
+    gh("pr", "comment", PULL, "--repo", REPOSITORY, "--body-file", file("result.md"));
+    return done("勧める案で進めることを記録しました。");
+  },
   crashes: () => {
     throw new Error("a made-up failure");
   },
@@ -230,4 +289,4 @@ if (!respond) {
   console.error(`unknown response: ${process.argv[2]}; known: ${Object.keys(RESPONSES).join(", ")}`);
   process.exit(2);
 }
-console.log(JSON.stringify(respond()));
+console.log(JSON.stringify({ talk, turns: 1, ...respond() }));

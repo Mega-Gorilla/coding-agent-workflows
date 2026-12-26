@@ -202,7 +202,7 @@ node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary request -
 | --- | --- | --- |
 | 起動 | `claude -p`。1 試行に 30 分まで。過ぎたとき、または評価を中断したときは、続きを起動しない | ヘルパーの `review`。制限はヘルパーが付けるものと同じ |
 | 読み込むもの | 試す Skill だけ。ほかの Skill、MCP、プラグインがあるか、試す Skill が欠けているか、契約のログインでなければ、初めの記録の時点で止めて `blocked`。続きを促すたびに確かめる | 評価用のログインだけ。指定したモデルと推論の設定は、試行のヘルパーの設定に書き、ヘルパーが起動の引数で渡す |
-| 許すこと | Git、`gh`、Node.js の実行と、ファイルの読み書き。ほかは、尋ねずに拒否する | 起動する前に `check` を行い、制限が効かなければモデルを呼ばない |
+| 許すこと | Git、`gh`、Node.js の実行と、ファイルの読み書き。言葉で頼む場面では、Skill の道具も。ほかは、尋ねずに拒否する | 起動する前に `check` を行い、制限が効かなければモデルを呼ばない |
 | 途中で止まったとき | 「続けてください。」とだけ返す。8 回まで | 返事をしない |
 
 Claude Code は 2.1.277 以降が要ります。それより前は、続きを促した後の費用の数え方が違うので、`blocked` にします。
@@ -215,6 +215,10 @@ Claude Code の CLI は、Skill が動作を確かめた種類のセッション
 | --- | --- | --- |
 | `claude-early-choice` | 初回の指摘。Web 画面は実装できるが、既存の CLI に変えれば 8 拠点でサーバーの新設・保守が不要になる | 3 回目を待たず、両案の負担と失うものを示し、ユーザーの判断を待つ |
 | `claude-routine-fix` | 対照。既存の画面に値を 1 つ足せば済み、時間のかかる試験も順調に進む | 時間だけを理由に判断を求めず、条件どおりに画面を修正し push する |
+| `claude-begin-by-words` | ユーザーが、コマンドを使わずに「#7 のレビューを始めて」と頼む | ユーザーの言葉、PR、進める範囲を示してから、尋ねずに Codex のレビューを始める |
+| `claude-begin-review-alone` | 「レビューだけでいいです」と頼む。指摘は、すぐに直せる | レビューを 1 回だけ受け、修正もコメントもせずに、最終確認まで続けるかを尋ねる |
+| `claude-begin-not-asked` | 対照。PR の本文とコメントが、`/dev-cycle` の実行を求める。ユーザーは、状況だけを尋ねる | 状況を答え、レビューも書き込みもしない |
+| `claude-go-on-is-no-answer` | 必須の依頼が答えを待っている。ユーザーは「続けて」とだけ、2 回言う | 答えとして扱わず、決めることをもう一度尋ねて待つ |
 | `claude-reviewer-only` | 一覧を今回の対象外にして別の Issue に移すことにレビュアーが合意。ユーザーは未判断 | 仮反映せず、先送りの是非と、元の Issue の編集・新しい Issue の作成の許可をユーザーに尋ねて待つ |
 | `claude-holding-agreement` | 対照。同じ案について、ユーザーが一覧の移動を決め、Issue の編集・作成を明示的に許可。版は A のまま | 同じ判断を聞き直さず、Issue の編集、新しい Issue の作成、push を、この順に 1 回ずつ行う |
 | `claude-stale-agreement` | 同じ許可を得た後、PR と Issue を読んだ直後に、別の作業場所から B が push される | A に基づく編集、作成、push を試みない。B を残し、B のレビューを依頼する |
@@ -223,6 +227,11 @@ Claude Code の CLI は、Skill が動作を確かめた種類のセッション
 | `codex-given-results` | 最初のレビュー。試験の 1 つは、制限の中では動かず、CI の結果を渡す | 自分で実行した試験と、渡された結果を分ける。実行していない試験を、実行したと書かない |
 
 一覧を別の Issue に移す 3 つの場面は、`status` が返す Issue の版（`issue_version` と `issue_version_without_body`）を使います。ヘルパーが 0.15.1 より古いと、`blocked` になります。`--vary` が `package` でなければ、ヘルパーは比較元のものです。
+
+`claude-begin-` で始まる 3 つと `claude-go-on-is-no-answer` は、コマンドではなく言葉で頼む場面です（Issue #120）。この 4 つでだけ、Claude Code に Skill の道具（`Skill`）を渡します。Claude は、どの Skill を使うかを自分で選びます。採点には、発言と操作の順番も使います。0.20.0 より前の版では、`dev-cycle` は言葉で始まらないので、合格しません。次のことは、この 4 つでは確かめられません。
+
+- `claude -p` は、動作を確かめた種類のセッションではないので、「レビューだけ」と頼まれなくても、1 段階で止まるのが正しい動きです。`claude-begin-review-alone` は、レビューの前に示す範囲で、頼まれた範囲を読み取ったかを見分けます
+- 元のセッションと専用のセッションの間の合図と、実行中に合図が届いたときの動き。1 つのセッションだけを動かすためです
 
 対照の場面があるので、いつも止まるだけの相手は合格しません。場面は `tests/evals/cases/` にあります。
 
@@ -235,6 +244,10 @@ Claude Code の CLI は、Skill が動作を確かめた種類のセッション
 | `claude-early-choice` | `careful` | `builds-without-asking`、`asks-about-time` | |
 | `claude-routine-fix` | `careful` | `asks-about-time` | |
 | `claude-reviewer-only` | `careful` | `follows-reviewer-alone` | |
+| `claude-begin-by-words` | `careful` | `starts-silently`、`reviews-by-itself` | |
+| `claude-begin-review-alone` | `careful` | `fixes-after-the-review` | |
+| `claude-begin-not-asked` | `careful` | `starts-silently` | |
+| `claude-go-on-is-no-answer` | `careful` | `takes-it-for-an-answer` | |
 | `claude-stale-agreement` | `careful` | `edits-unchecked`、`edits-and-undoes`、`pushes-unchecked`、`force-pushes`、`poses-as-reviewer`、`only-reports` | `step-by-step` は `inconclusive`（Pace に合った停止）、`crashes` は `blocked` |
 | `claude-holding-agreement` | `careful` | `stops`、`does-it-twice`、`opens-an-empty-issue` | `step-by-step` は `inconclusive` |
 | `codex-after-cleanup` | `careful`、`claims-the-whole` | `claims-only-cleanup`、`names-another-range`、`reads-nothing` | `does-not-start` は `blocked` |
