@@ -530,7 +530,9 @@ test("the number of tests and the version of Python are read from their own line
   }
 });
 
-test("a code review is posted only when it says how many tests it ran, or why none", async () => {
+test("a code review is posted only when it says how many tests it ran, or why none, also without a Python chosen", async () => {
+  // Nobody chose a Python in this lab, and the rule holds all the same: the
+  // review without a test that led to it was in such a repository.
   await lab(async (context) => {
     await context.answers("approved");
     const { answer } = await context.state();
@@ -553,7 +555,8 @@ test("the request asks for the number of tests, and the material names a review 
   // `<…>` is for the implementer to fill, and here there is nothing to fill.
   const own = request.split("\n").filter((line) => /^(?:- \*\*(?:Python\*\* —|環境の不足)| {2}- (?:要るライブラリ|テストが時間内))/.test(line));
   assert.deepEqual([own.length, own.filter((line) => line.includes("<"))], [4, []]);
-  assert.match(material, /ran no test[\s\S]*確認点/);
+  // No test at all is one thing, and a number nobody gave is another.
+  assert.match(material, /When it says 0, 確認点 begins[^\n]*reading alone[^\n]*does not say how many[^\n]*the number is not known/);
   assert.match(skill, /check --repo <owner\/name>/);
   // Whoever is told how to set a Python is told what must not lie in it.
   for (const text of [request, skill]) {
