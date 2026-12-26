@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { computeIssueStatus, computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { HEAD, NEWER, OLD, REQ, WF, WF2, checkRequest, marker, review, snapshot, userRequest, userResult } from "./fixtures.mjs";
+import { HEAD, NEWER, OLD, REQ, WF, WF2, checkRequest, cleanup, marker, review, snapshot, userRequest, userResult } from "./fixtures.mjs";
 
 // What an answer of the user covers (Issue #71): the commit the user checked,
 // what was checked on it, and whether the head moved since.
@@ -130,6 +130,9 @@ test("an answer to a part of a required request keeps the stop until the rest is
   const part = userResult("verification", { checks: "V1=passed,V2=not_checked", verified_sha: HEAD });
   const first = state([approved, asked, part]);
   assert.deepEqual([first.state, first.state_reasons, first.next], ["stopped", ["user_request_waiting"], "user"]);
+  // It stops the way to the consistency check as well, after the cleanup.
+  const cleaned = state([approved, cleanup("clean"), asked]);
+  assert.deepEqual([cleaned.state, cleaned.state_reasons, cleaned.next], ["stopped", ["user_request_waiting"], "user"]);
   assert.deepEqual([first.user_requests[0].state, first.user_requests[0].blocking], ["partial", true]);
   assert.deepEqual(first.user_requests[0].verified, [
     { check: "V1", result: "passed", verified_sha: HEAD, verified_head: "same", result_head_sha: HEAD, head_moved_since_result: false, result_event: "issue_comment:102" },
