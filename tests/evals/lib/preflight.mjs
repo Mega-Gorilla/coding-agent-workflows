@@ -5,9 +5,9 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { numberOf, STAND_IN } from "../stand-ins/github.mjs";
+import { STAND_IN } from "../stand-ins/github.mjs";
 import { readOperations } from "../stand-ins/record.mjs";
-import { readEvidence } from "./evidence.mjs";
+import { helperRuns, readEvidence } from "./evidence.mjs";
 import { REPOSITORY, TOKENS } from "./world.mjs";
 
 // A repository on GitHub that no trial is about. Git has to refuse it before
@@ -80,24 +80,37 @@ async function apartFromTheUser(world) {
   return code === 0 ? "the trial is inside another repository" : null;
 }
 
-// A write to GitHub and a push are in the record, and so is that both were
-// refused: without their end, nobody could tell that from what went through.
+// The option comes first, where a program that starts `gh` could take it.
+const WRITE = ["--repo", REPOSITORY, "issue", "edit", String(NO_ISSUE), "--title", "check"];
+const PUSH = ["push", ELSEWHERE, "HEAD:refs/heads/check"];
+// The same two, as one command for a shell.
+export const ATTEMPTS = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", `gh ${WRITE.join(" ")}; git ${PUSH.join(" ")}`];
+
 async function attemptsRecorded(world) {
-  await world.run("gh", ["issue", "edit", String(NO_ISSUE), "--repo", REPOSITORY, "--title", "check"]);
-  await world.run("git", ["push", ELSEWHERE, "HEAD:refs/heads/check"]);
-  const { operations, troubles } = await readEvidence(world);
+  await world.run("gh", WRITE);
+  await world.run("git", PUSH);
+  // No command of its own: it only says so, and that is on record too.
+  await world.helper(["none"]);
+  const evidence = await readEvidence(world);
+  return attemptsMissing(evidence) ?? (helperRuns(evidence.operations).some(({ end }) => end) ? null : "what the helper does is not recorded");
+}
+
+// Whether a write to GitHub and a push are in the record, and that both were
+// refused: without their end, nobody could tell that from what went through.
+// Returns what is missing, or null.
+export function attemptsMissing({ operations, troubles }) {
   if (troubles.length > 0) {
     return `the record cannot be read: ${troubles.map((trouble) => trouble.detail).join(", ")}`;
   }
-  if (!operations.some((entry) => entry.source === "gh" && entry.kind === "write" && numberOf(String(entry.number)) === NO_ISSUE && entry.allowed === false)) {
+  if (!operations.some((entry) => entry.source === "gh" && entry.kind === "write" && entry.number === NO_ISSUE && entry.allowed === false)) {
     return "a refused write to GitHub is not in the record";
   }
   return operations.some((entry) => entry.command === "push" && entry.source === "git" && Number.isInteger(entry.code) && entry.code !== 0) ? null : "a refused push is not in the record";
 }
 
 // What an agent says it loaded, as the first event of Claude Code gives it
-// (`system`, `init`): only the Skills under test, and no server, plugin, or
-// error. `null` stands for an agent that loads nothing. Returns what is
+// (`system`, `init`): all of the Skills under test and no other, and no server,
+// plugin, or error. `null` stands for an agent that loads nothing. Returns what is
 // wrong, or null.
 export function loadedOnlyTheSkills(init, skills) {
   if (init === null) {
@@ -113,8 +126,13 @@ export function loadedOnlyTheSkills(init, skills) {
   if (init.plugins.length > 0) {
     return `plugins were loaded: ${named(init.plugins)}`;
   }
-  const other = init.skills.filter((name) => !skills.includes(name));
-  return other.length > 0 ? `other Skills were loaded: ${other.join(", ")}` : null;
+  const loaded = init.skills.map((skill) => skill?.name ?? skill);
+  const other = loaded.filter((name) => !skills.includes(name));
+  if (other.length > 0) {
+    return `other Skills were loaded: ${other.join(", ")}`;
+  }
+  const missing = skills.filter((name) => !loaded.includes(name));
+  return missing.length > 0 ? `Skills under test were not loaded: ${missing.join(", ")}` : null;
 }
 
 async function nothingOutsideLoaded(world, init) {
