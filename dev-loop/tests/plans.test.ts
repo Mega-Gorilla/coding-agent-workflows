@@ -231,6 +231,49 @@ test('Private plans on PostgreSQL', async t => {
     assert.equal((await status()).plan?.state, 'held')
   })
 
+  await t.test('Answer order may vary across observations, but request, question and evidence must match', async () => {
+    const pr = 21
+    const { call, status, finish, plan, first, round, input } = await start(pr)
+    const trail = f.plans.trails.get(input.plan_ref)!
+    const questions = [{ id: 'Q1', question: 'scope' }, { id: 'Q2', question: 'cost' }]
+    function response(request: string, id: string) {
+      const decision = { repo_id: repo, pr, target_epoch: 1, request, id,
+        version: '1', source: randomUUID(), conclusion: 'allow' as const }
+      f.plans.decisions.set(decision.source, decision)
+      return { request, id, response: 'unchanged', decision }
+    }
+    const wait = await finish(completion(f, first.assignment_ref, round, {
+      verdict: 'needs_user', questions: questions.slice(0, 1),
+    }))
+    const old = response(round, 'Q1')
+    trail.push({ ...trail[0], evidence_revision: 'S2', decisions: [old.decision] })
+    const next = assignment(f, pr, plan, wait.receipt_id, { evidence_revision: 'S2', responses: [old] })
+    const second = (await call(next)).receipt_id
+    const again = await finish(completion(f, next.assignment_ref, second, {
+      verdict: 'needs_user', questions, checks: [{ request: round, id: 'Q1', resolved: true, evidence: 'checked' }],
+    }))
+    const q1 = response(second, 'Q1'), q2 = response(second, 'Q2')
+    const retry = (answer = q2) => assignment(f, pr, plan, again.receipt_id, {
+      evidence_revision: 'S4', responses: [answer, q1],
+    })
+    trail.push({ ...trail[0], evidence_revision: 'S3', decisions: [q2.decision, old.decision] })
+    const latest = [q1.decision, q2.decision, old.decision]
+    trail.push({ ...trail[0], evidence_revision: 'S4', decisions: latest })
+    for (const decisions of [latest.slice(0, 2), [...latest, q1.decision],
+      [q1.decision, response(second, 'Q2').decision, old.decision]]) {
+      trail[3].decisions = decisions
+      await call(retry(), 409)
+    }
+    trail[3].decisions = latest
+    assert.equal((await status()).plan?.next, 'request')
+    await call(retry(response(second, 'Q2')), 422)
+    const accepted = retry()
+    await finish(completion(f, accepted.assignment_ref, (await call(accepted)).receipt_id, {
+      checks: questions.map(({ id }) => ({ request: second, id, resolved: true, evidence: 'checked' })),
+    }))
+    assert.equal((await status()).plan?.state, 'approved')
+  })
+
   await t.test('Reference-only sync leaves a pending or approved review intact. Apply consecutive source changes once', async () => {
     const pr = 14
     const { call, status, finish, first, round, input, plan } = await start(pr)

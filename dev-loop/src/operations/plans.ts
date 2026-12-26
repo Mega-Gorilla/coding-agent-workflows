@@ -126,16 +126,26 @@ function answerState(a: Access, p: ProofOf<'request'>) {
   return 'confirmed'
 }
 
-// Before approval the only allowed advancement is adding answers to open
-// questions. Check every step, including changes that were later undone.
+// Observations are ordered. Answers within an observation are keyed by the
+// original request and question, and every previous answer must survive intact.
+function addedAnswers(prior: Point, next: Point) {
+  const remaining = new Map(next.decisions.map(d => [key(d), d]))
+  if (remaining.size !== next.decisions.length) return
+  for (const d of prior.decisions) {
+    const id = key(d)
+    if (!same(remaining.get(id), d)) return
+    remaining.delete(id)
+  }
+  return [...remaining.values()]
+}
+
+// Check every step, including changes that were later undone.
 function answersOnly(interval: Point[], open: History['open']) {
   return interval.slice(1).every((next, i) => {
     const prior = interval[i]
-    const added = next.decisions.slice(prior.decisions.length)
-    return added.length > 0 && same(next, { ...prior, evidence_revision: next.evidence_revision,
-      decisions: [...prior.decisions, ...added] }) &&
-      added.every(d => open.get(key(d))?.question) &&
-      new Set(next.decisions.map(key)).size === next.decisions.length
+    const added = addedAnswers(prior, next)
+    return added?.length && added.every(d => open.get(key(d))?.question) &&
+      same(next, { ...prior, evidence_revision: next.evidence_revision, decisions: next.decisions })
   })
 }
 
@@ -242,8 +252,9 @@ export async function preparePlan(db: PoolClient, a: Access, current: Revision, 
         p.responses.some(r => open.get(key(r))!.question !== Boolean(r.decision))) invalid()
     const points = trail.slice(h.recorded.length)
     if (points.length) {
-      const added = points.at(-1)!.decisions.slice(h.recorded.at(-1)!.decisions.length)
-      if (added.some(d => !p.responses.some(r => same(r.decision, d)))) invalid()
+      const added = addedAnswers(h.recorded.at(-1)!, points.at(-1)!)
+      const answers = new Map(p.responses.map(r => [key(r), r.decision]))
+      if (!added?.length || added.some(d => !same(answers.get(key(d)), d))) invalid()
       // Keep the verified interval private and separate from the immutable assignment.
       proof = { ...p, answer_points: points }
     }
