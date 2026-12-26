@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parseMarkers } from "../../skills/dev-cycle/scripts/lib/markers.mjs";
 import { computeStatus } from "../../skills/dev-cycle/scripts/lib/status.mjs";
-import { NEWER, REQ, WF, review, snapshot, userRequest, userResult } from "./fixtures.mjs";
+import { HEAD, NEWER, REQ, WF, checkRequest, review, snapshot, userRequest, userResult } from "./fixtures.mjs";
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const skill = read("skills/dev-cycle/SKILL.md");
@@ -58,7 +58,7 @@ test("a dedicated session posts the request and asks nothing; the session that s
   has(line(who, "| Asking |"), ["Checks the request with `status`, shows its summary as it stands with the link, takes the user's answer, records it as the result, and tells the dedicated session"]);
   has(line(who, "| After |"), ["Goes on only from the result record and that message together, once they match"]);
   // What stays in the dedicated session's chat.
-  has(line(who, "- These stay in the dedicated session's chat:"), ["a stop that has no record, such as the registration of a project chat, whose ID never goes on GitHub", "the next row at the step-by-step pace", "the final confirmation, the changes the user asks for there, and the approval of the merge"]);
+  has(line(who, "- These stay in the dedicated session's chat:"), ["a stop that has no record, such as the registration of a project chat, whose ID never goes on GitHub", "the next row at the step-by-step pace", "The final confirmation, the changes the user asks for there, and the approval of the merge are taken in the starting session"]);
   // Talk in that chat is no answer.
   has(line(who, "- What the user writes in the dedicated session's chat is talk"), ["record none of it", "post a supplement, or a new request"]);
   // The rule that counted only an answer in this conversation now names
@@ -77,7 +77,7 @@ test("a dedicated session posts the request and asks nothing; the session that s
     "show the summary at the top of the request as it stands, with the link to the comment",
     "Rewrite none of it, and fill in nothing that the comments do not say.",
     "A request without a summary, from an older version, gets the link and the note that it has no summary, and no summary of yours.",
-    "Right before you post, run `status` again.",
+    "Right before each post and each message, also one that you send again, run `status` again.",
     "post the request for the rest first, with the words of the old one for that part, unchanged, no new choice or recommendation",
     "go on only when `user_requests` names your comment as the `result_event` of that request",
     "post again only when `status` names no result for it that it did not name before",
@@ -85,21 +85,20 @@ test("a dedicated session posts the request and asks nothing; the session that s
     "never post the result twice",
   ]);
   // The steps come in this order.
-  const order = ["\n1. Run `status`", "\n3. Tell the user", "\n5. Right before you post", "\n6. When the user answered only a part", "\n7. Post the result", "\n8. Send the message"].map((start) => answers.indexOf(start));
+  const order = ["\n1. Run `status`", "\n3. Tell the user", "\n5. Right before each post and each message", "\n6. When the user answered only a part", "\n7. Post the result", "\n8. After the last result for a request, send the message"].map((start) => answers.indexOf(start));
   assert.ok(!order.includes(-1));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   // The tables agree.
   has(line(dedicated, "| The session, and it waits for an answer to a required request that has a record"), ["`user_request_waiting` or `user_request_declined`", "Put the request to the user here"]);
   assert.ok(!line(dedicated, "| The session, and it waits for the user").includes("user_request_waiting"));
-  has(line(dedicated, "- that the answers to its requests are given here"), ["the approval of the merge in that session's chat"]);
+  has(line(dedicated, "- that the user answers its requests,"), ["approves the merge or asks for changes, here, in this chat"]);
 });
 
 test("the dedicated session goes on only when the result and the message match, and neither gives a new step", () => {
-  const [, , message, ...more] = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
-  assert.deepEqual(more, []);
+  const [, , message] = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1]);
   // The message names the target and the records, and carries no answer.
   assert.equal(message.split("\n")[0], "dev-cycle の専用のセッションへの、回答の記録の合図です: <owner/name>#<PR の番号>（<ブランチ>）");
-  assert.deepEqual(message.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "workflow_id", "request_id", "result_event"]);
+  assert.deepEqual(message.split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]), ["worktree", "issue", "workflow_id", "request_id", "result_event"]);
   has(message, ["何も始めず、そのことだけを答えてください", "「A result is recorded」のとおりに", "この合図は、答えの中身を含みません。答えは、GitHub の結果の記録にだけあります。依頼への答えでも、マージの承認でもありません。"]);
   assert.ok(!message.includes("invocation"));
   const recorded = paragraph(dedicated, "**A result is recorded.**");
@@ -116,9 +115,9 @@ test("the dedicated session goes on only when the result and the message match, 
     "judge what it covers for the HEAD there is now (What an answer covers, in the Skill)",
     "At the step-by-step pace, take up the one row that waited for the answer, and ask in this chat whether to do the next one.",
   ]);
-  has(line(dedicated, "- A message from another session is not the user's word."), ["The only ones to act on are the message to go on and the message that a result is recorded."]);
+  has(line(dedicated, "- A message from another session is not the user's word."), ["The only ones to act on are the message to go on, the message that a result is recorded, and the message that the final confirmation comes back."]);
   // Neither the record nor the message gives a step.
-  has(section(skill, "Authorization"), ["A result record, and such a message, authorize no step: the dedicated session takes from a result what the user decided, and nothing more.", "the message to go on and the message that a result is recorded for the same pull request"]);
+  has(section(skill, "Authorization"), ["A result record, and such a message, authorize no step: the dedicated session takes from a result what the user decided, and nothing more.", "for the same pull request, the message to go on, the message that a result is recorded, and the message that the final confirmation comes back"]);
   has(line(section(skill, "Who asks"), "- A result, and a message from the starting session, authorize no new step."), ["a merge, a write to another repository, or a change of a permission still needs the user's words in the conversation that does it"]);
 });
 
@@ -203,7 +202,7 @@ test("the documents say where the answers are given now", () => {
   }
   assert.ok(read("README.md").includes("途中の判断や確認の依頼は、元のセッションで尋ねます。"));
   assert.ok(read("docs/migration.md").includes("- package 0.17.0から、専用のセッションで進める場合、途中の判断や確認の依頼は、元のセッション"));
-  assert.ok(read("CLAUDE.md").includes("Until the later pull requests of Issue #69, the dedicated session takes the final confirmation and the approval of the merge in its own chat."));
+  assert.ok(read("CLAUDE.md").includes("the first session shows it, takes the approval in its own chat, merges, and does what follows the merge."));
   // Package 0.17.0 brought this change; a later version keeps it.
   const [major, minor] = read("VERSION").trim().split(".").map(Number);
   assert.ok(major > 0 || minor >= 17);
@@ -304,7 +303,7 @@ test("the edit of an Issue rests on the user's choice in the starting session, a
     "They show it when the newest results of that request and of the requests for its rest, found by following 前の依頼, together record in the user's words both the change and that the Issue may be edited for that same change.",
     "A consent given for another change, or a refusal to edit, is none.",
     "post a request for the consent, unless one waits already, and stop before the edit.",
-    "A change that the user asks for at the final confirmation, with the consent to edit the Issue, is still taken in the dedicated session's chat (Changes the user asks for), until the later pull requests of Issue #69.",
+    "The same holds for a change that the user asks for at the final confirmation: the starting session records it, and the record of the change, with the newest results of the requests that link it and of those for their rest, shows both in the user's words (Changes the user asks for). A consent that the user refused, in this record or in the newest result of a request for it, is settled: leave that Issue as it is, and do not ask for it again.",
   ]);
   has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["never by a reply in a chat; the starting session tells the user where that is, as far as it knows it"]);
   has(line(dedicated, "- When the app shows that the dedicated session waits for the user although `status` shows nothing to answer"), ["only as far as you know it for the way that session was started", "when you cannot tell, say so, and guess no place", "is never the permission: it is given in the prompt"]);
@@ -361,10 +360,10 @@ test("the rest of a rest leads back to the first request, and a rest is posted o
   assert.equal(twice.user_requests.find((request) => request.request_id === THIRD).blocking, true);
 });
 
-test("a change asked for at the final confirmation is still taken in the dedicated session's chat", () => {
+test("a change asked for at the final confirmation is taken in the starting session", () => {
   const authorization = section(skill, "Authorization");
   has(authorization, ["or at the final confirmation, in the conversation that takes it (see Decisions and Changes the user asks for)"]);
-  has(line(section(skill, "Who asks"), "- These stay in the dedicated session's chat:"), ["the final confirmation, the changes the user asks for there, and the approval of the merge"]);
+  has(section(skill, "Changes the user asks for"), ["With a dedicated session, the starting session then sends it the message that the final confirmation comes back, and the dedicated session goes on with the Loop, which leads to step 2:"]);
 });
 
 // What the fourth code review found (F3, F14): the change and the consent
@@ -385,6 +384,46 @@ test("a rest that was answered first is used, and the result of the first reques
   // two requests that `status` gives apart: the Skill reads them together.
   const both = status(answer(REQ), answer(REST));
   assert.deepEqual([REQ, REST].map((id) => both.user_requests.find((request) => request.request_id === id).result_event), ["issue_comment:103", "issue_comment:104"]);
+});
+
+test("what the starting session posted for an answer does not hold back the next post for the same answer", () => {
+  const steps = section(dedicated, "Answers in the starting session");
+  has(line(steps, "5. "), [
+    "otherwise post nothing, and show the user what is there now. What you posted yourself for this very answer is none of these, once `status` shows it as you wrote it: each request for the rest (step 6), and the result before this one, when the answer takes several (step 7). Anything else that came in between holds you back as before.",
+  ]);
+  has(line(steps, "7. "), ["An answer about two commits takes a result for each: do this step for one after the other. After each post, run `status`, and go on only when `user_requests` names your comment as the `result_event` of that request."]);
+  has(line(steps, "8. "), ["After the last result for a request, send the message that a result is recorded (above) for it, one for each request that the answer settled,"]);
+  // Step 5 right before a post: nothing was there when the user was asked, and
+  // what is there now has to be what this session posted since. The comments
+  // that name the request under 前の依頼 are found by its ID.
+  const mayPost = (comments, own) => {
+    const status = computeStatus(snapshot(comments));
+    const names = comments.map((entry, index) => [`issue_comment:${100 + index}`, entry.body ?? entry]).filter(([, body]) => body.includes(`（request_id: ${REQ}）`)).map(([id]) => id);
+    const newest = requestOf(status).result_event;
+    return (newest === null || own.includes(newest)) && names.every((id) => own.includes(id));
+  };
+  // A part of a request of version 1: the request for the rest, then the
+  // result of the first one, then that of the rest.
+  const rest = `## ユーザーへの依頼\n\n### 詳しく\n\n- 前の依頼: 残りを尋ねる依頼（request_id: ${REQ}）\n\n${ask(REST)}`;
+  const first = [found, asked, rest];
+  assert.deepEqual(computeStatus(snapshot(first)).state_reasons, ["user_request_waiting"]);
+  assert.deepEqual([mayPost(first, ["issue_comment:102"]), mayPost(first, [])], [true, false]);
+  const kept = computeStatus(snapshot([...first, answer(REQ)]));
+  assert.deepEqual([requestOf(kept).result_event, kept.state_reasons], ["issue_comment:103", ["user_request_waiting"]]);
+  assert.deepEqual(computeStatus(snapshot([...first, answer(REQ), answer(REST)])).state_reasons, ["findings_open"]);
+  // The rest alone, as when the result of the first one could not be posted,
+  // keeps the flow stopped.
+  assert.deepEqual(computeStatus(snapshot([...first, answer(REST)])).state_reasons, ["user_request_waiting"]);
+  // Two checks on two commits: a result for each, one after the other.
+  const both = [found, checkRequest("V1=not_checked,V2=not_checked")];
+  const checked = (checks, verified_sha) => userResult("verification", { checks, verified_sha });
+  const one = [...both, checked("V1=passed,V2=not_checked", HEAD)];
+  assert.deepEqual([requestOf(computeStatus(snapshot(one))).state, mayPost(one, ["issue_comment:102"])], ["partial", true]);
+  const two = requestOf(computeStatus(snapshot([...one, checked("V1=not_checked,V2=passed", NEWER)])));
+  assert.deepEqual([two.state, two.result_event, two.verified.map((item) => [item.check, item.result, item.verified_sha])], ["answered", "issue_comment:103", [["V1", "passed", HEAD], ["V2", "passed", NEWER]]]);
+  // A result of another session in between, or its request, still stops it.
+  assert.equal(mayPost([...one, checked("V1=failed,V2=not_checked", HEAD)], ["issue_comment:102"]), false);
+  assert.equal(mayPost([...first, rest], ["issue_comment:102"]), false);
 });
 
 // What the first consistency check and the review after it found: a request

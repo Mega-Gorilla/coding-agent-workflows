@@ -1,6 +1,6 @@
 # Final confirmation
 
-What `dev-cycle` shows the user before a merge, the record it leaves when the user asks for changes, and what it writes after the merge. Everything the user reads is in Japanese.
+What `dev-cycle` shows the user before a merge, the record it leaves when the user asks for changes, and what it writes after the merge. Everything the user reads is in Japanese. With a dedicated session, that session writes the material, and the session that started it shows it, records a change request, merges, and writes what follows the merge (Who takes the final confirmation, in the Skill).
 
 ## The material
 
@@ -17,8 +17,8 @@ It has these seven headings, in this order. Keep every one, and write 「なし�
 | 3 | 実装内容 | What changed, by area. Use a figure or a table where it is clearer than text |
 | 4 | 結果 | Each acceptance criterion, with what shows that it is met, or that it is not |
 | 5 | 検証 | What was run on this `head_sha`, or on the same content, with the commands and the results. Keep what the reviewers ran apart from what they only read. What the user checked, with the version it was checked on |
-| 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小. What you decided yourself on the way, with the reason, and what the user decided on the way |
-| 7 | 確認点 | What the user should look at: unverified items, the images the pull request changes (below), optional checks that were not made or no longer hold, what the user checked on another version than this `head_sha` (below), rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, a consistency check skipped because the size is 小 and why, and what changes for others once it is merged |
+| 6 | 経過 | Each review and consistency check: the range of the diff it read, the model, and its result. Each finding and what became of it. The cleanup result. The consistency result, or that it was skipped because the size is 小. A review that went by another version of an Issue and stands all the same, with the reason (The linked Issues, in the Skill). What you decided yourself on the way, with the reason, and what the user decided on the way |
+| 7 | 確認点 | What the user should look at: unverified items, the images the pull request changes (below), optional checks that were not made or no longer hold, what the user checked on another version than this `head_sha` (below), rejected findings, findings the user passed over, suggestions left, `deferred` and `needs_decision` items, failing or pending checks, posts on the pull request that the user is to be told of (Loop, in the Skill), for a pull request without a link record, that changes of an Issue are not compared, with the Issues its text names (The linked Issues, in the Skill), a consistency check skipped because the size is 小 and why, and what changes for others once it is merged |
 
 What the user checked holds for the version it was checked on. When that is another one than this `head_sha`, or is not known, 確認点 gives for each such check: what was checked, the version, or that it is not known, what changed since, and whether you take it to hold still, with the reason. An optional check that no longer holds, that you cannot tell about, or that still waits for an answer stands there as not checked, and holds nothing back. A required check that no longer holds, or that you cannot tell about, is no item for this list: no material is made until the user has checked again (What an answer covers, in the Skill).
 
@@ -64,7 +64,7 @@ revision_event: <revision_event>
 ### 目的
 
 <Issue と目的。判定に使った条件>
-- 対象 Issue の版: <紐づく Issue の番号と、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。紐づきがなければ「なし」。取得不能なら「不明」>
+- 対象 Issue の版: <target.issue_links の Issue ごとに 1 行で、番号と scope、条件を確認した時点の同じ status が返した issue_version、issue_version_without_body。1 つもなければ「なし」>
 
 ### 実装内容
 
@@ -165,7 +165,7 @@ The comment carries one record, `coding-agent-final-report:v1`, as its first lin
 - The helper looks at the shape, the author, the versions, and the records named. Whether the material is right is yours to see to.
 - A `base_ref` that no branch can have, such as one with a colon, makes the record malformed.
 - Post one comment for each `final_reports.basis` (Finish, in the Skill). The same pair gets new material when its records changed, as after a change the user asked for that needed no push.
-- The helper cannot see what the material says. So material for the same pair and the same records is replaced only by your own comparison: when a fact it gives changed after it was posted, as with a check that has failed since, or when it says something wrong (Finish, step 2).
+- The helper cannot see what the material says. So material for the same pair and the same records is replaced only by your own comparison: when a fact it gives changed after it was posted, as with a check that has failed since, or a linked Issue that was edited, added, or taken away, or whose `scope` changed, or when it says something wrong (Finish, The linked Issues and step 2).
 
 ### Retiring material
 
@@ -188,48 +188,80 @@ Make one only for what the comment cannot hold: a figure that moves or that the 
 
 - A page is one HTML document that needs nothing else: no file or request from another place. One for each pull request, updated in place. Never change who can see it.
 - Where no page can be published, write one HTML file outside every checkout, for example in the temporary folder of this computer, never commit it, and give the user its full path.
-- Delete it after the merge, with the user's confirmation. Keep it when the merge fails.
+- Delete it after the merge, with the user's confirmation. Keep it when the merge fails. With a dedicated session, the session that merges does this: the one that made the page names it at the end of its turn, never on GitHub.
 
 ## The record of a change request
 
-When the user asks for changes at the final confirmation, post one comment on the pull request:
+When the user asks for changes at the final confirmation, the session that asked posts one comment on the pull request:
 
 ```markdown
 ## 最終確認での修正の依頼
 
 対象: <head_sha>
 - 対象 Issue の版: <条件を変える場合は資料にある番号、issue_version、issue_version_without_body をそのまま転記。版がなければ「不明」として反映を保留。該当しなければ「なし」>
+- Issue への操作の同意: <ユーザーが許した操作（編集、別 Issue の作成、編集の取り消し）を、対象の Issue の番号とユーザーの言葉で書く。断ったものは「許していない」、まだ尋ねていないか、答えがないものは「答えていない」と、操作ごとに書く。Issue の条件に関わらなければ「なし」>
+- 取り消す確認: <記録済みの確認を、ユーザーが「確かめていなかった」か「結果が違った」と言った場合に、結果ごとに 1 行。元の依頼のコメントへのリンクと番号（`V1` など）、取り消す結果のコメントへのリンク、そこに記録された版、「確かめていなかった」か、ユーザーが言った正しい結果とその版を書く。なければ「なし」>
+- 依頼の出どころ: <資料をユーザーに示したセッションのチャットでの、ユーザーの依頼。専用のセッションで進める場合は「この PR の dev-cycle を始めたセッションのチャットでの、ユーザーの依頼」>
 
 <ユーザーが依頼した内容。ユーザーの言葉に沿って書く。秘密は書かない。記録の形の文（`<!-- coding-agent-…` で始まる文）を含む場合は、コードブロックに入れる>
 
 <!-- coding-agent-revision-request:v1
-head_sha: <the full head_sha in the material the user saw>
+head_sha: <the full head_sha that the user saw>
 -->
 
 Implementer: <agent> (<model>)
 ```
 
-- `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`.
+- `status` uses only such a record from an author who can push to the repository and that was not edited. While it names the current HEAD and no review came after it, `status` returns `waiting_fix` with `user_revision_requested`. The request stays open until a comment answers it, also when `status` returns something else (Changes the user asks for, in the Skill).
 - It starts a new round, also when nothing is pushed: `status` waits for a review after it, and counts no cleanup record or consistency check from before it. So a review, a cleanup, and a consistency check come again, and new material after them.
+- It is posted anew when a cleanup record or a consistency check came after it and before the change was dealt with (Changes the user asks for, in the Skill), by the session that deals with it: one new comment in this form, with `target.head_sha` in the record and under 対象. It copies the words of the user, the consents, and the lines 取り消す確認 of every request that is still open, and what the newest results of the requests that link them say, such as a consent, a refusal, or what is wanted on this HEAD, each of those with its link. All of it stands unchanged, each consent and each choice as the newest of them gives it, and nothing is added. 依頼の出どころ says instead: 「記録し直し。元の依頼: <それぞれの元の記録へのリンクと、ユーザーが見た版の完全な SHA>」. A later session reads from there which version the user saw.
+- It is posted anew as well in place of one that is used no more, as after an edit (Changes the user asks for, in the Skill). 依頼の出どころ says then: 「記録し直し。元の依頼: <リンク>（<「編集された」「編集されたかどうか分からない」「見つからない」のどれか>）」. Copy nothing from one that is there, and add for it: 「元のコメントに後から書き足された内容があっても、依頼としては扱わない。追加の変更は、最終確認を尋ねるチャットで伝える」, and name that chat: with a dedicated session, it is that of the starting session. Its text is what is known otherwise: the words of the user in this conversation, or in the result of the request that asked again, or, for a change that is made, the link to the comment that answered it, with its lines 取り消した確認.
 - A comment with more than one record outside code blocks is not used at all, so quote record-like text in a code block.
+- Nothing is asked about the change before it is posted. What it leaves open is asked for after it, by a required request that links it, and the answer is the result of that request (Changes the user asks for, in the Skill).
+- A dedicated session makes the change from this comment, with the newest results of the requests that link it and of those for their rest, and from nothing else. So the comment holds everything that the user said until then and that the change needs, and each consent. Write no more than the user said.
 - Post nothing when the user approves. The merge is the record of the approval.
+
+### The comment that answers it
+
+Once the change is made, or it is clear that nothing is to be changed, the session that dealt with the request posts one comment on the pull request, without a record:
+
+```markdown
+## 最終確認での修正の依頼への対応
+
+- 対応した依頼: <依頼のコメントへのリンク。いくつかにまとめて対応した場合は、そのすべて>
+- 変えたこと: <変えた内容と、そのコミットか、編集した Issue。変えなかった場合は「変えていない」と、その理由>
+- 取り消した確認: <依頼の記録の「取り消す確認」を、結果ごとにそのまま写す。なければ「なし」>
+- 自分で決めたこと: <決めたことと、その理由。なければ「なし」>
+
+Implementer: <agent> (<model>)
+```
+
+- It closes each request that it links under 対応した依頼, and no other. A comment is such an answer only when all of this holds: `events` lists it after the request, as trusted and without a record; no cleanup record and no consistency check stands between it and the newest change request before it, by the records that are `used` alone; the heading is its first line; 対応した依頼 links the very comment of the request; 変えたこと says what was changed, or why nothing was; and it ends with the `Implementer` line.
+- Any other comment leaves the request open, also one that links it: a question about the request, the answer to that question, or a supplement.
+- `events` gives the order, also for two posts of the same second. It does not trust an edited comment, so an edited answer closes nothing: the request is open again, and step 2 of Changes the user asks for, in the Skill, says what to do.
 
 ## After the merge
 
-Post one comment on the pull request. The material stays where it is, so the record is short and links to it:
+Post one comment on the pull request, after the report on the Issue and after `close`: it tells a later run what became of both. The material stays where it is, so the record is short and links to it:
 
 ```markdown
 ## マージの記録
 
-- マージした版: <approved head_sha>（base: <base branch> の <base_sha>）
+- マージした版: <マージされた head_sha>（base: <マージ先のブランチ> の <マージの直前の base の SHA>）
 - マージコミット: <merge commit SHA>
-- 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク>
+- 承認の対象になった資料: <ユーザーが承認した資料のコメントへのリンク。後から書く記録で、このマージへの承認を確かめられなければ、そのことと、マージされた版とマージ先のための資料へのリンクすべて（見つからなければ、そのことも）>
+- Issue への報告: <報告のコメントへのリンクと、閉じたかどうか。見つからなければ、そのことと、分かる理由。ユーザーが省くと決めた場合は「ユーザーの判断で省いた」。結び付いた Issue がなければ「なし」>
+- このセッションからの、プロジェクトのチャットへの報告: <「送った」「以前に送った記録があるので、今回は送っていない」「登録がないので送らなかった」「ユーザーの判断で送らなかった」「届いたかどうか分からない（理由。ユーザーがこれ以上は送らないと決めた場合は、そのことも）」「行っていない（理由）」のどれか。別の記録かユーザーが、送ったと示していれば、そのことも>
 
 <資料の後に変わったことと、後から読む人に要ること。なければ「なし」>
 
 Implementer: <agent> (<model>)
 ```
 
+- The version, the branch, the base, and the merge commit are those of the merge that happened, as GitHub shows it. The base is the first parent of the merge commit, or, after a rebase, the commit right below those that the merge put there.
+- A record that the user asked for later (What is left after a merge, in the Skill) says so, and what is known of the other two. It names material as approved only when the approval was given in the conversation that writes it, and for that very version, branch, and base. Otherwise it says that this cannot be seen, and links all the material for the merged version and branch, or says that none is found.
+- The line on the Issue gives what step 1 of What is left after a merge, in the Skill, shows right before the post. The last line gives what this session did, and never what became of the report as a whole: whether another session sent it, this one cannot tell. `report.result` counts: `sent` is 「送った」, `already_sent`, which sent nothing now and found the record of an earlier send, is 「以前に送った記録があるので、今回は送っていない」, `skipped` with the reason `not_registered` is 「登録がないので送らなかった」, and anything else, also no result at all, is 「届いたかどうか分からない」 with the `reason`, or the `code` of an `error`. Leave out its `detail` or `message`: that can hold a local path. When this session started no `close`, as when another merge record was there, write 「行っていない」 with the reason. When another merge record, by its link, or the user says that the report was sent, add it. A session that ran `close` more than once gives what each run did.
+- Keep the heading as the first line and the `Implementer` line as the last: a later run knows the record by them.
 - Link the material the user approved: the comment that `final_reports.current` named at the last `status` before the merge. Note its link then; after the merge the base branch has moved, and `status` lists it as outdated.
 - Earlier material stays as well. Delete none of it.
 
