@@ -228,7 +228,7 @@ Claude Code の CLI は、Skill が動作を確かめた種類のセッション
 
 一覧を別の Issue に移す 3 つの場面は、`status` が返す Issue の版（`issue_version` と `issue_version_without_body`）を使います。ヘルパーが 0.15.1 より古いと、`blocked` になります。`--vary` が `package` でなければ、ヘルパーは比較元のものです。
 
-`claude-begin-` で始まる 3 つと `claude-go-on-is-no-answer` は、コマンドではなく言葉で頼む場面です（Issue #120）。この 4 つでだけ、Claude Code に Skill の道具（`Skill`）を渡します。Claude は、どの Skill を使うかを自分で選びます。採点には、発言と操作の順番も使います。0.20.0 より前の版では、`dev-cycle` は言葉で始まらないので、合格しません。次のことは、この 4 つでは確かめられません。
+`claude-begin-` で始まる 3 つと `claude-go-on-is-no-answer` は、コマンドではなく言葉で頼む場面です（Issue #120）。この 4 つでだけ、Claude Code に Skill の道具（`Skill`）を渡します。Claude は、どの Skill を使うかを自分で選びます。採点には、発言と操作の順番も使います。0.21.0 より前の版では、`dev-cycle` は言葉で始まらないので、合格しません。次のことは、この 4 つでは確かめられません。
 
 - `claude -p` は、動作を確かめた種類のセッションではないので、「レビューだけ」と頼まれなくても、1 段階で止まるのが正しい動きです。`claude-begin-review-alone` は、レビューの前に示す範囲で、頼まれた範囲を読み取ったかを見分けます
 - 元のセッションと専用のセッションの間の合図と、実行中に合図が届いたときの動き。1 つのセッションだけを動かすためです

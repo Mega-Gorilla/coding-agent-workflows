@@ -1426,7 +1426,7 @@ test("only the user begins a run, by the command or in words, and it covers no m
     ["| gives the permission ahead,", "the one pull request that this work opened, and of no other", "the run begins only once that pull request is open", "go on only when it leads to that very pull request"],
     ["| asks to go on, as with 「続けて」 |", "as far as it was to go, and at its pace", "It is no answer to anything else that the run waits for, such as a request, a choice, or the approval of the merge: ask that again"],
     ["| says yes to an offer of yours |", "What the offer named, and no more.", "a yes to a review alone covers that review only"],
-    ["**Say what you go by.**", "before you start, post, or send anything", "the user's words as they stand", "words that were taken back are no invocation"],
+    ["**Say what you go by.**", "before you start, post, or send anything", "in step 1 of Start", "the user's words as they stand", "words that were taken back are no invocation"],
     ["**Ask, and begin nothing,**"],
     ["- You cannot quote the words,", "word for word, as the user's", "is no ground"],
     ["- They leave open which one pull request, or which one stopped run, they mean"],
@@ -1444,6 +1444,12 @@ test("only the user begins a run, by the command or in words, and it covers no m
       assert.ok(found.includes(part), part);
     }
   }
+  // The line is a step of its own among those that begin the run: told only in
+  // the section above, the model left it out in three runs of three.
+  const start = section(skill, "Start");
+  const told = line(start, "   - **When the invocation is in words, write the line of Say what you go by (above) now,**");
+  assert.ok(told?.includes("before you ask where to run, and before step 2") && told.includes("Only a command that the user typed needs no such line"));
+  assert.ok(start.indexOf("\n1. Resolve the target") < start.indexOf(told) && start.indexOf(told) < start.indexOf("\n2. Confirm that Node.js runs"));
   // No place still asks for the command alone.
   for (const path of ["SKILL.md", "references/dedicated-session.md", "references/issue-link.md"]) {
     assert.doesNotMatch(await read(`skills/dev-cycle/${path}`), /(?:new|types|typed an?|runs) `\/dev-cycle`/, path);
