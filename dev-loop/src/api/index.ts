@@ -62,7 +62,7 @@ export async function makeApi(service: Service) {
 
   for (const { op, path, body } of updates) {
     app.post(base + '/' + path, {
-      schema: { params: op === 'result' ? byId : params, querystring: empty, body, response: updateResponses },
+      schema: { params: path.includes(':id') ? byId : params, querystring: empty, body, response: updateResponses },
     }, (req, reply) => run(req, reply, op, updateResponses, { body: req.body }))
   }
   app.get(base + '/receipts/:id', {

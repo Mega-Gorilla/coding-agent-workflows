@@ -1,0 +1,282 @@
+import { isDeepStrictEqual as same } from 'node:util'
+import type { PoolClient } from 'pg'
+import type { Input, Receipt, ReviewStart, Status } from '../contracts/index.js'
+import { ownerKey } from '../rules/plans.js'
+import { checkAssignment, checkLaunch, checkResult, evidence, findingKey, invalid, publication, replyCurrent,
+  type Finding, type Post, type Proof } from '../rules/reviews.js'
+import type { Access } from '../rules/sources.js'
+import { Fault } from './common.js'
+import { decisions } from './decisions.js'
+import type { revision } from './revisions.js'
+import { reviewBasis, type ReviewBasis } from './review-basis.js'
+
+type Current = Awaited<ReturnType<typeof revision>>
+type Reviews = NonNullable<Status['reviews']>
+type Kind = keyof Reviews
+type Start = { assignment: Proof<'assignment'>, basis: ReviewBasis, code?: Post }
+type Row = {
+  review_id: string, kind: Kind, assignment_ref: string, proof: Start,
+  launch_receipt: string | null, launch_ref: string, launch: Proof<'launch'> | null,
+  terminal_receipt: string | null, mode: 'result' | 'ended' | 'cancel' | null,
+  source_ref: string, terminal: Proof<'result' | 'ended'> | null
+}
+const scope = (a: Access) => [a.identity.repo_id, a.pr]
+function unavailable(): never { throw new Fault(503, 'review_evidence') }
+function conflict(): never { throw new Fault(409, 'review_conflict') }
+
+// Select starts, not returned or visible results. Even an interruption is
+// a newer start than the preceding approval. Never skip a row on source loss.
+async function history(db: PoolClient, a: Access) {
+  return (await db.query<Row>(`
+    SELECT r.review_id,r.kind,r.assignment_ref,r.proof,l.receipt_id launch_receipt,l.launch_ref,
+           l.proof AS launch,t.receipt_id terminal_receipt,t.mode,t.source_ref,t.proof AS terminal
+    FROM reviews r
+    LEFT JOIN review_launches l USING(repo_id,pr,review_id)
+    LEFT JOIN review_terminals t USING(repo_id,pr,review_id)
+    JOIN receipts e ON (r.repo_id,r.pr,r.review_id)=(e.repo_id,e.pr,e.receipt_id)
+    WHERE r.repo_id=$1 AND r.pr=$2 ORDER BY e.event_seq`, scope(a))).rows
+}
+
+export async function checkReviewGrant(db: PoolClient, a: Access) {
+  const i = a.identity
+  if (i.role !== 'review_return' && i.role !== 'review_launcher') return
+  const g = i.grant!
+  const { rows: [row] } = await db.query<{ proof: Start, mode: string, attempt_id: string }>(`
+    SELECT r.proof,t.mode,l.attempt_id FROM reviews r
+    LEFT JOIN review_terminals t USING(repo_id,pr,review_id)
+    LEFT JOIN review_launches l USING(repo_id,pr,review_id)
+    WHERE r.repo_id=$1 AND r.pr=$2 AND r.review_id=$3 AND r.assignment_ref=$4`,
+  [...scope(a), g.review_request_id, g.assignment_ref])
+  const role = i.role === 'review_return' ? 'reviewer' : 'launcher'
+  if (!row || !same(row.proof.assignment[role], { actor: i.actor, device: i.device, session: i.session }) ||
+      !same(row.proof.basis.owner, ownerKey(a)) || !a.planOwnerAuthorized ||
+      a.owner.restore_id !== i.restore_id || !(a.owner.expires > Date.now()) ||
+      (row.attempt_id && g.attempt_id !== row.attempt_id) ||
+      (role === 'reviewer' && row.mode && row.mode !== 'result')) throw new Fault(403, 'forbidden')
+}
+
+function present(a: Access, ref: string, proof: object) {
+  if (!same(a.reviews?.records.get(ref), proof)) unavailable()
+}
+
+function sources(a: Access, row: Row, through = row.terminal_receipt) {
+  present(a, row.assignment_ref, row.proof.assignment)
+  if (through === row.review_id) return
+  if (row.launch) present(a, row.launch_ref, row.launch)
+  if (through === row.launch_receipt) return
+  if (row.source_ref && row.terminal) present(a, row.source_ref, row.terminal)
+}
+
+export async function checkReviewReceipt(db: PoolClient, a: Access, id: string) {
+  const row = (await history(db, a)).find(r =>
+    r.review_id === id || r.launch_receipt === id || r.terminal_receipt === id)
+  if (!row) unavailable()
+  sources(a, row, id)
+}
+
+function posted(a: Access, row: Row) {
+  if (row.terminal?.type !== 'result') conflict()
+  return publication(a, row.review_id, row.terminal_receipt!, row.proof.assignment, row.terminal)
+}
+
+function missingReply(a: Access, start: Start) {
+  return start.assignment.responses.find(r => !replyCurrent(a, r, start.basis.target_epoch))
+}
+
+// Keep a finding until BOTH the independent resolution and its publication
+// are verified. A later review can recheck a lost resolution under its own ID.
+function pending(a: Access, rows: Row[], kind: Kind) {
+  const open = new Map<string, Finding>()
+  for (const row of rows) {
+    const result = row.terminal
+    if (row.kind !== kind || result?.type !== 'result') continue
+    for (const { finding_id } of result.findings) {
+      const f = { origin_id: row.review_id, finding_id }
+      open.set(findingKey(f), f)
+    }
+    if (!result.checks.length) continue
+    try {
+      sources(a, row)
+      posted(a, row)
+      for (const check of result.checks) {
+        const reply = row.proof.assignment.responses.find(r => findingKey(r) === findingKey(check))
+        if (check.resolved && reply && replyCurrent(a, reply, row.proof.basis.target_epoch))
+          open.delete(findingKey(check))
+      }
+    } catch (e) {
+      if (!(e instanceof Fault)) throw e
+    }
+  }
+  return [...open.values()]
+}
+
+function requireCode(post?: Post, expected?: Post) {
+  if (!post || (expected && !same(post, expected))) throw new Fault(409, 'code_required')
+  return post
+}
+
+async function evaluate(db: PoolClient, a: Access, current: Current, rows: Row[], kind: Kind,
+                        answers: Awaited<ReturnType<typeof decisions>>, plan?: Status['plan'], code?: Post) {
+  const r = rows.findLast(r => r.kind === kind)
+  const findings = pending(a, rows, kind)
+  const result = r?.terminal?.type === 'result' ? r.terminal : undefined
+  function describe(state: string, reason: string, next: string, post?: Post, source?: string) {
+    const usable = Boolean(post)
+    const status: Reviews[Kind] = { state, reason, next, usable, findings, review_id: r?.review_id ?? null,
+      blockers: usable ? [] : [{ code: reason, source: source ?? r?.review_id ?? kind, until: next }],
+      ...(r && { plan_id: r.proof.basis.plan_id, reviewer: r.proof.assignment.reviewer.actor }),
+      ...(r?.launch_receipt && { launch_receipt: r.launch_receipt }),
+      ...(r?.terminal_receipt && { terminal_receipt: r.terminal_receipt }),
+      ...(r?.proof.code && { code_review_id: r.proof.code.review_id }),
+      ...(result && { verdict: result.verdict }) }
+    return { status, post }
+  }
+  if (!r) return describe('none', 'not_started', plan?.state !== 'approved' ? plan?.next ?? 'register'
+    : kind === 'consistency' && !code ? 'check_code' : 'review_start')
+  if (r.mode && !result) return describe('interrupted', r.mode, 'review_start')
+  if (plan?.state === 'held') return describe('held', plan.reason, plan.next)
+  try {
+    if (kind === 'consistency') requireCode(code, r.proof.code)
+    await reviewBasis(db, a, current, r.proof.assignment.optional, r.proof.basis, answers, plan)
+    sources(a, r)
+    const missing = missingReply(a, r.proof)
+    if (missing) return describe('held', 'reply_missing', 'verify_reply', undefined, missing.ref)
+    if (!result) return r.launch ? describe('running', 'await_result', 'review_result')
+      : describe('ready', 'await_launch', 'review_launch')
+    const post = posted(a, r)
+    if (result.verdict !== 'approved' || findings.length)
+      return describe('changes_requested', 'open_findings', 'respond')
+    return describe('approved', 'verified', kind === 'code' ? 'check_consistency' : 'final_inputs', post)
+  } catch (e) {
+    if (!(e instanceof Fault)) throw e
+    const inspect = ['post_unknown', 'post_ambiguous', 'post_unattempted'].includes(e.code)
+    return describe('held', e.code, inspect ? 'verify_post' : e.status === 503 ? 'restore_evidence'
+      : !r.mode ? 'review_interrupt' : e.code === 'code_required' ? 'check_code' : 'review_start')
+  }
+}
+
+export async function reviewStatus(db: PoolClient, a: Access, current: Current,
+                                   answers: Awaited<ReturnType<typeof decisions>>, plan?: Status['plan']) {
+  const rows = await history(db, a)
+  const code = await evaluate(db, a, current, rows, 'code', answers, plan)
+  const consistency = await evaluate(db, a, current, rows, 'consistency', answers, plan, code.post)
+  const reviews = { code: code.status, consistency: consistency.status }
+  // A new round supersedes an approval, but it cannot resolve the delivery
+  // of an earlier post. Keep those references separate from usability.
+  for (const row of rows) {
+    const state = a.reviews?.posts.get(row.review_id)?.state
+    const latest = reviews[row.kind]
+    if (row.mode === 'result' && (state === 'unknown' || state === 'ambiguous') &&
+        !latest.blockers.some(b => b.source === row.review_id && b.code === 'post_' + state))
+      latest.blockers.push({ code: 'post_' + state, source: row.review_id, until: 'verify_post' })
+  }
+  const active = rows.find(r => !r.mode)
+  const canCancel = !!active && !active.launch && same(active.proof.basis.owner, ownerKey(a))
+  return { reviews, canCancel, busy: !!active }
+}
+
+type Change = { details: Partial<Receipt>, save: () => Promise<void> }
+
+export async function prepareReview(db: PoolClient, input: Input, a: Access, current: Current | undefined,
+                                    id: string): Promise<Change> {
+  const b = input.body!
+  const rows = await history(db, a)
+  const { repo_id, pr } = input
+  const args = scope(a)
+  const active = rows.find(r => !r.mode)
+  const kind = input.op === 'review_start' ? (b as ReviewStart).kind : active?.kind
+  if (!kind) conflict()
+  const start = input.op === 'review_start'
+  const review_id = start ? id : input.id!
+  const details = { repo_id, pr, review_id, review_kind: kind }
+  const keys = [...args, review_id]
+  if (!start && (!active || active.review_id !== review_id ||
+      !same(ownerKey(a), active.proof.basis.owner) || active.proof.basis.target_epoch !== b.target_epoch)) conflict()
+  const launch = active?.launch
+  const terminal = (mode: 'ended'|'result'|'cancel', proof?: Proof<'result'|'ended'>): Change => {
+    const result = proof?.type === 'result' ? proof : undefined
+    const ref = 'termination_ref' in b ? b.termination_ref : 'result_ref' in b ? b.result_ref : null
+    return { details: { ...details, mode, ...(proof && { attempt_id: proof.attempt_id, execution_id: proof.execution_id }),
+      ...(result && { reviewer: result.reviewer.actor, verdict: result.verdict, result_ref: ref! }),
+      ...(mode === 'ended' && { termination_ref: ref! }) },
+      save: async () => {
+        await db.query('INSERT INTO review_terminals VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+          [...keys, id, proof?.attempt_id, mode, result?.verdict, ref, proof ?? {}])
+        if (!result) return
+        for (const f of [...result.checks, ...result.findings])
+          await db.query('INSERT INTO review_findings VALUES ($1,$2,$3,$4,$5,$6)',
+            [...keys, 'origin_id' in f ? f.origin_id : review_id, f.finding_id, f])
+      } }
+  }
+  // Closing an old execution never grants permission to work on the new target.
+  if ('mode' in b && b.mode === 'cancel') {
+    if (launch) conflict()
+    return terminal('cancel')
+  }
+  function attempt(ref: string, type: 'launch'|'result'|'ended') {
+    if (!active || !('attempt_id' in b) || (type === 'launch' ? launch : !launch)) conflict()
+    const p = evidence(a, ref, type)
+    if (p.type === 'assignment' || p.review_id !== review_id || p.assignment_ref !== active.assignment_ref ||
+        p.attempt_id !== b.attempt_id || (launch && (p.execution_id !== launch.execution_id ||
+          p.attempt_id !== launch.attempt_id || p.boot_id !== launch.boot_id || !same(p.launcher, launch.launcher)))) invalid()
+    return p
+  }
+  if ('termination_ref' in b) {
+    const p = attempt(b.termination_ref, 'ended')
+    if (p.type !== 'ended' || (p.reason === 'boot_ended' && !launch?.local)) invalid()
+    return terminal('ended', p)
+  }
+
+  if (!current) conflict()
+  let code: Post | undefined
+  if (kind === 'consistency') {
+    const answers = await decisions(db, a, current.epoch)
+    const evaluated = await evaluate(db, a, current, rows, 'code', answers)
+    if (!evaluated.post && evaluated.status.next === 'restore_evidence') unavailable()
+    code = requireCode(evaluated.post, active?.proof.code)
+  }
+  const open = pending(a, rows, kind)
+  if ('expected_review' in b) {
+    if (active || (rows.findLast(r => r.kind === kind)?.review_id ?? null) !== b.expected_review ||
+        b.basis_receipt !== current.basis?.receipt_id ||
+        (b.kind === 'consistency' && b.code_review_id !== code?.review_id)) conflict()
+    const assignment = checkAssignment(a, b, open)
+    if (rows.some(r => (kind === 'code' || r.kind === 'code') &&
+        r.proof.assignment.reviewer.session === assignment.reviewer.session)) invalid()
+    const basis = await reviewBasis(db, a, current, assignment.optional)
+    if (b.expected_plan !== (basis.applied_receipt ?? basis.approval_receipt)) conflict()
+    const proof: Start = { assignment, basis, ...(code && { code }) }
+    return { details: { ...details, plan_id: basis.plan_id, basis_receipt: b.basis_receipt,
+      assignment_ref: b.assignment_ref, reviewer: assignment.reviewer.actor, code_review_id: code?.review_id },
+      save: async () => {
+        await db.query('INSERT INTO reviews VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)',
+          [...keys, kind, b.expected_review, b.target_epoch, basis.plan_id, basis.approval_receipt,
+            basis.applied_receipt, code?.review_id, b.assignment_ref, proof])
+        const inputs = [...basis.inputs]
+        if (code) inputs.push({receipt_id: code.receipt_id, role: 'code_result'})
+        await db.query(`INSERT INTO review_inputs SELECT $1,$2,$3,x.receipt_id,x.role
+          FROM jsonb_to_recordset($4::jsonb) AS x(receipt_id text,role text)`, [...keys, JSON.stringify(inputs)])
+      } }
+  }
+  if (!active) conflict()
+  const { assignment, basis } = active.proof
+  await reviewBasis(db, a, current, assignment.optional, basis)
+  sources(a, active)
+  if (missingReply(a, active.proof)) unavailable()
+  if (!same(new Set(open.map(findingKey)), new Set(assignment.responses.map(findingKey)))) conflict()
+  if ('launch_ref' in b) {
+    const p = attempt(b.launch_ref, 'launch')
+    if (p.type !== 'launch') invalid()
+    checkLaunch(p, assignment)
+    return { details: { ...details, attempt_id: b.attempt_id, execution_id: p.execution_id, launch_ref: b.launch_ref },
+      save: async () => {
+        await db.query('INSERT INTO review_launches VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+          [...keys, id, b.attempt_id, p.execution_id, b.launch_ref, p])
+      } }
+  }
+  if (!('result_ref' in b)) invalid()
+  const p = attempt(b.result_ref, 'result')
+  if (p.type !== 'result') invalid()
+  checkResult(p, assignment)
+  return terminal('result', p)
+}

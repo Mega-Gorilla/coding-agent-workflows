@@ -28,12 +28,15 @@ async function revisions(db: PoolClient, repo: string, pr: number, receipt?: str
   return rows
 }
 
-function checkRevision(access: Access, v: Revision) {
+function amendment(v: Revision) {
   const { request_id, item_id, prior_epoch: item_epoch, proposal_ref, corrects_receipt,
     expected_seq, definition, version, conditions, issue, condition_version } = v
-  requireSource(access, v.basis_epoch, v.decision_ref, { action: 'revise', request_id, item_id, item_epoch,
-    proposal_ref, expected_seq, definition, version, conditions, ...(issue && { issue, condition_version }),
-    ...(corrects_receipt && { corrects_receipt }) })
+  return { request_id, item_id, item_epoch, proposal_ref, expected_seq, definition, version, conditions,
+    ...(issue && { issue, condition_version }), ...(corrects_receipt && { corrects_receipt }) }
+}
+
+function checkRevision(access: Access, v: Revision) {
+  requireSource(access, v.basis_epoch, v.decision_ref, { action: 'revise', ...amendment(v) })
 }
 
 export type Request = {
@@ -219,11 +222,25 @@ export async function decisions(db: PoolClient, access: Access, epoch: number) {
   function checkClosure(link: Closing) {
     requireSource(access, epochs.get(link.receipt_id)!, link.decision_ref, closureIntent(link))
   }
-  function checkReply(proof?: Held | Confirmed) {
+  function checkClosures() {
+    for (const closure of closures) checkClosure(closure)
+  }
+  function* replyChain(proof?: Held | Confirmed) {
     while (proof) {
-      requireSource(access, epochs.get(proof.receipt_id)!, proof.decision_ref, answerIntent(proof))
+      yield proof
       proof = proof.corrects_receipt ? proofs.get(proof.corrects_receipt) ?? unavailable() : undefined
     }
+  }
+  function checkReply(reply?: Held | Confirmed) {
+    for (const proof of replyChain(reply)) {
+      requireSource(access, epochs.get(proof.receipt_id)!, proof.decision_ref, answerIntent(proof))
+    }
+  }
+  function amendments(receipt: string) {
+    return (updates.get(receipt) ?? []).map(v => {
+      checkRevision(access, v)
+      return { ...amendment(v), decision_ref: v.decision_ref }
+    })
   }
   function checkDefinition(item: Entry) {
     for (const v of item.revisions ?? []) {
@@ -263,7 +280,8 @@ export async function decisions(db: PoolClient, access: Access, epoch: number) {
     checkDefinition(item)
     return true
   }
-  return { active, registrations, closures, used, checkWrite, checkItem, checkClosure, checkVersion, canUse }
+  return { active, registrations, closures, used, checkWrite, checkItem, checkClosure, checkClosures, checkVersion,
+    canUse, replyChain, amendments }
 }
 
 export function describe(state: Awaited<ReturnType<typeof decisions>>, changed: boolean, pending: Set<number>) {
@@ -272,7 +290,7 @@ export function describe(state: Awaited<ReturnType<typeof decisions>>, changed: 
   const declines: Held[] = []
   const blockers: Status['blockers'] = []
   const affected = new Set(pending)
-  for (const closure of state.closures) state.checkClosure(closure)
+  state.checkClosures()
   if (changed) blockers.push({ code: 'target_changed', source: 'target', until: 'recheck_target' })
   for (const { request_id, kind, receipt_id, expected_seq, items } of state.active.values()) {
     const list: Status['requests'][number]['items'] = []

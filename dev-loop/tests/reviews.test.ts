@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict'
+import { randomUUID as uuid } from 'node:crypto'
+import { test } from 'node:test'
+import { Pool } from 'pg'
+import { migrate } from '../src/adapters/migrations.js'
+import { makeApi } from '../src/api/index.js'
+import type { Receipt, Status } from '../src/contracts/index.js'
+import { service } from '../src/operations/service.js'
+import type { Proof } from '../src/rules/reviews.js'
+import { Fixtures, current, repo, token } from './fixtures.js'
+import { assignment, completion, examplePlan } from './plan-fixtures.js'
+import { round } from './review-fixtures.js'
+import { cluster } from './postgres.js'
+
+test('Formal reviews on PostgreSQL', async t => {
+  const pg = await cluster()
+  const admin = new Pool(pg.admin), pool = new Pool(pg.app)
+  const f = new Fixtures()
+  const api = await makeApi(service(pool, f.resolve))
+  t.after(async () => {
+    try { await api.close(); await Promise.all([pool.end(), admin.end()]) }
+    finally { await pg.close() }
+  })
+  await migrate(pg.migrator)
+
+  async function setup(pr: number) {
+    async function call(path: string, body?: object, credential = token, expected: number[] = [body ? 201 : 200]) {
+      const response = await api.inject({ url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
+        method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + credential },
+        payload: body && { command_id: uuid(), ...body } })
+      assert.ok(expected.includes(response.statusCode), [path, response.statusCode, response.body].join(' '))
+      assert.doesNotMatch(response.body, /return_scope|rejected_result|boot_id|history_verified/)
+      return response.json<Receipt>()
+    }
+    const state = () => call('status') as unknown as Promise<Status>
+    const sync = await call('targets/sync', { ...current, target_epoch: 0 })
+    const plan = (await call('plans', examplePlan(f, pr, sync.receipt_id))).receipt_id
+    const q = assignment(f, pr, plan)
+    const done = completion(f, q.assignment_ref, (await call('plans', q)).receipt_id)
+    const approval = await call('plans', done.body, done.credential)
+    async function begin(kind: 'code'|'consistency' = 'code') {
+      const run = round(f, await state(), kind)
+      const id = (await call('reviews/start', run.start)).receipt_id
+      const r = run.bind(id)
+      const path = 'reviews/' + id + '/'
+      const proof = f.reviews.records.get(r.result.result_ref) as Proof<'result'>
+      const launch = () => call(path + 'launch', r.launch, r.launcher)
+      const finish = async () => {
+        const accepted = await call(path + 'result', r.result, r.reviewer)
+        run.verify(accepted.receipt_id)
+        return accepted
+      }
+      return { id, run, r, path, launch, finish, proof }
+    }
+    return { call, state, begin, plan, approval, planToken: done.credential }
+  }
+
+  for (const kind of ['code', 'consistency'] as const) {
+    await t.test(kind + ': A–G, proof coverage, grant isolation, late result and both receipt selectors', async () => {
+      const { call, state, begin, planToken } = await setup(kind === 'code' ? 11 : 12)
+      if (kind === 'consistency') {
+        const first = await begin()
+        await first.launch()
+        await first.finish()
+      }
+      const prior = await begin(kind)
+      await prior.launch()
+      await call(prior.path + 'interrupt', prior.r.ended, prior.r.launcher)
+      const { r, launch, path, finish, proof, id } = await begin(kind)
+      await launch()
+      const post = (body: object, credential: string, code: number) => call(path + 'result', body, credential, [code])
+      await call('status', undefined, r.reviewer, [403])
+      await call('targets/sync', current, r.reviewer, [403])
+      for (const who of [token, r.launcher, planToken, prior.r.reviewer]) await post(r.result, who, 403)
+      const identity = f.launchers.get(r.reviewer)!
+      const other = uuid()
+      f.launchers.set(other, { ...identity, session: 'other' })
+      await post(r.result, other, 403)
+      await post({ ...r.result, generation: 6 }, r.reviewer, 409)
+      await call(prior.path + 'result', prior.r.result, prior.r.reviewer, [403])
+      await post({ ...r.result, command_id: uuid(), target_epoch: 2 }, r.reviewer, 409)
+      await call('reviews/unknown/result', r.result, r.reviewer, [403])
+      const bad = { ...r.result, command_id: uuid(), result_ref: uuid() }
+      const reject = await post(bad, r.reviewer, 422)
+      for (const change of [{ mandatory_complete: false }, { complete: false }, { execution_id: 'wrong' },
+        { coverage: {} }, { checks: [{ origin_id: id, finding_id: 'extra', resolved: true, evidence: 'ok' }] },
+        { verdict: 'changes_requested' }, { findings: [{ finding_id: 'F1', reason: 'open' }] }]) {
+        const ref = uuid()
+        f.reviews.records.set(ref, Object.assign(structuredClone(proof), change))
+        await post({ ...bad, command_id: uuid(), result_ref: ref }, r.reviewer, 422)
+      }
+      const accepted = await finish()
+      assert.equal((await state()).reviews![kind].usable, true)
+      await post({ ...r.result, command_id: uuid() }, r.reviewer, 409)
+      for (const receipt of [reject, accepted]) {
+        for (const key of ['/' + receipt.receipt_id, '?command_id=' + receipt.command_id]) {
+          assert.deepEqual(await call('receipts' + key, undefined, r.reviewer), receipt)
+          for (const who of [r.launcher, prior.r.reviewer, planToken])
+            await call('receipts' + key, undefined, who, [403])
+        }
+      }
+      f.reviews.records.delete(r.result.result_ref)
+      await call('receipts/' + accepted.receipt_id, undefined, token, [503])
+      assert.equal((await state()).reviews![kind].usable, false)
+      f.reviews.records.set(r.result.result_ref, proof)
+      assert.deepEqual(await post(r.result, r.reviewer, 200), { ...accepted, duplicate: true })
+    })
+  }
+
+  await t.test('Parallel starts, permits, cancellation and competing terminal operations have one winner', async () => {
+    const { begin, call, state } = await setup(13)
+    const again = <T extends object>(body: T) => ({ ...body, command_id: uuid() })
+    async function race(left: Promise<Receipt>, right: Promise<Receipt>) {
+      const results = await Promise.all([left, right])
+      assert.equal(results.filter(r => r.outcome === 'accepted').length, 1)
+      return results[0].outcome === 'accepted'
+    }
+    const pos = await state()
+    const runs = [round(f, pos), round(f, pos)]
+    const start = (run: ReturnType<typeof round>) => call('reviews/start', run.start, token, [201, 409])
+    const winner = await race(start(runs[0]), start(runs[1]))
+    const id = (await state()).reviews!.code.review_id!
+    const r = runs[winner ? 0 : 1].bind(id)
+    const path = 'reviews/' + id + '/'
+    assert.ok((await state()).allowed.includes('review_interrupt'))
+    f.state.owner.generation++
+    assert.ok((await state()).blocked.includes('review_interrupt'))
+    f.state.owner.generation--
+    const launched = await race(call(path + 'launch', r.launch, r.launcher, [201, 409]),
+      call(path + 'interrupt', { ...current, mode: 'cancel' }, token, [201, 409]))
+    if (launched) await call(path + 'interrupt', r.ended, r.launcher)
+    const next = await begin()
+    const permit = (b: object) => call(next.path + 'launch', b, next.r.launcher, [201, 409])
+    await race(permit(next.r.launch), permit(again(next.r.launch)))
+    await call(next.path + 'interrupt', { ...current, mode: 'cancel' }, token, [409])
+    await race(call(next.path + 'result', next.r.result, next.r.reviewer, [201, 403]),
+      call(next.path + 'interrupt', next.r.ended, next.r.launcher, [201, 409]))
+    const cancelled = await begin()
+    await call(cancelled.path + 'interrupt', { ...current, mode: 'cancel' })
+    await call(cancelled.path + 'launch', cancelled.r.launch, cancelled.r.launcher, [409])
+    const completed = await begin()
+    await completed.launch()
+    await completed.finish()
+    await call(completed.path + 'interrupt', completed.r.ended, completed.r.launcher, [409])
+    assert.equal((await state()).reviews!.code.usable, true)
+  })
+
+  await t.test('Post identity, cleanup, late confirmation and interrupted replacement never select older approvals', async () => {
+    const { call, state, begin, plan, approval } = await setup(14)
+    const first = await begin()
+    await first.launch()
+    const receipt = await first.finish()
+    const post = f.reviews.posts.get(first.id)!
+    for (const reason of ['unattempted', 'unknown', 'ambiguous', 'unavailable', 'removed', 'changed'] as const) {
+      f.reviews.posts.set(first.id, { state: reason })
+      const s = await state()
+      assert.equal(s.reviews!.code.reason, 'post_' + reason)
+      await call('reviews/start', round(f, s, 'consistency').start, token, [reason === 'unavailable' ? 503 : 409])
+    }
+    assert.ok(post.state === 'matched')
+    for (const change of [{ publisher: 'other' }, { post_id: 'new' }, { version: 'v2' }, { pr: 15 }]) {
+      f.reviews.posts.set(first.id, { ...post, observed: { ...post.observed, ...change } })
+      assert.equal((await state()).reviews!.code.reason, 'post_mismatch')
+    }
+    f.reviews.posts.set(first.id, post)
+    const c = await begin('consistency')
+    await c.launch()
+    await c.finish()
+    first.run.verify(receipt.receipt_id)
+    assert.equal((await state()).reviews!.consistency.usable, false)
+    f.reviews.posts.set(first.id, post)
+    assert.equal((await state()).reviews!.consistency.usable, true)
+    const reuse = round(f, await state())
+    reuse.assignment.reviewer.session = first.run.assignment.reviewer.session
+    await call('reviews/start', reuse.start, token, [422])
+    const next = await begin()
+    await next.launch()
+    await call(next.path + 'interrupt', next.r.ended, next.r.launcher)
+    assert.equal((await state()).reviews!.code.state, 'interrupted')
+    assert.equal((await state()).reviews!.consistency.usable, false)
+    f.reviews.posts.set(first.id, { state: 'unknown' })
+    const fresh = await begin()
+    await fresh.launch()
+    await fresh.finish()
+    assert.partialDeepStrictEqual((await state()).reviews!.code, { usable: true,
+      blockers: [{ code: 'post_unknown', source: first.id, until: 'verify_post' }] })
+    assert.equal((await state()).plan?.expected_plan, approval.receipt_id)
+    await call('plans', assignment(f, 14, plan, approval.receipt_id))
+    assert.equal((await state()).reviews!.code.usable, false)
+  })
+
+  await t.test('A finding survives missing split replies, interruption and loss of a resolution', async () => {
+    const { begin, call, state } = await setup(15)
+    const initial = await begin()
+    await initial.launch()
+    initial.proof.verdict = 'changes_requested'
+    initial.proof.findings = [{ finding_id: 'F1', reason: 'version' }]
+    await initial.finish()
+    f.reviews.posts.set(initial.id, { state: 'removed' })
+    const pos = await state()
+    const expected = [{ origin_id: initial.id, finding_id: 'F1' }]
+    assert.deepEqual(pos.reviews!.code.findings, expected)
+    const incomplete = round(f, pos)
+    incomplete.assignment.responses = []
+    await call('reviews/start', incomplete.start, token, [422])
+    const waiver = round(f, pos)
+    const transfer = waiver.assignment.responses[0]
+    transfer.action = 'deferred'
+    transfer.decision = { ...expected[0], repo_id: repo, pr: 15, target_epoch: 1, source: uuid(),
+      version: 'v1', conclusion: 'defer' }
+    f.reviews.replies.set(transfer.ref, structuredClone(transfer))
+    await call('reviews/start', waiver.start, token, [422])
+    f.reviews.decisions.set(transfer.decision.source, transfer.decision)
+    const ok = await call('reviews/start', { ...waiver.start, command_id: uuid() })
+    await call('reviews/' + ok.receipt_id + '/interrupt', { ...current, mode: 'cancel' })
+    const fixed = await begin()
+    const reply = fixed.run.assignment.responses[0]
+    const recorded = f.reviews.replies.get(reply.ref)!
+    const part = recorded.parts.pop()!
+    await call(fixed.path + 'launch', fixed.r.launch, fixed.r.launcher, [503])
+    recorded.parts.push(part)
+    await fixed.launch()
+    const response = await fixed.finish()
+    const usable = (await state()).reviews!.code
+    assert.equal(usable.usable, true)
+    assert.deepEqual(usable.findings, [])
+    f.reviews.posts.set(fixed.id, { state: 'unknown' })
+    assert.deepEqual((await state()).reviews!.code.findings, expected)
+    fixed.run.verify(response.receipt_id)
+    recorded.parts.pop()
+    assert.deepEqual((await state()).reviews!.code.findings, expected)
+    assert.equal((await state()).reviews!.code.reason, 'reply_missing')
+  })
+
+  await t.test('After a push, require termination of the exact execution, even before target sync', async () => {
+    const { begin, state, call } = await setup(16)
+    const { path, launch, r } = await begin()
+    await launch()
+    const head = f.state.snapshot.head.sha
+    f.state.snapshot.head.sha = 'd'.repeat(40)
+    try {
+      await call(path + 'result', r.result, r.reviewer, [409])
+      const end = f.reviews.records.get(r.ended.termination_ref) as Proof<'ended'>
+      for (const change of [{ reason: 'timeout' }, { boot_id: 'unknown' }, { execution_id: 'other' }]) {
+        const ref = uuid()
+        f.reviews.records.set(ref, Object.assign(structuredClone(end), change))
+        await call(path + 'interrupt', { ...r.ended, command_id: uuid(), termination_ref: ref }, r.launcher, [422])
+      }
+      end.reason = 'boot_ended'
+      await call(path + 'interrupt', r.ended, r.launcher)
+      assert.equal((await state()).reviews!.code.state, 'interrupted')
+    } finally { f.state.snapshot.head.sha = head }
+  })
+
+  await t.test('Lost COMMIT acknowledgement on the permit recovers by lookup, never another 201', async t => {
+    const { begin, state } = await setup(17)
+    const { id, r } = await begin()
+    const isolated = new Pool({ ...pg.app, max: 1 })
+    t.after(() => isolated.end())
+    const db = await isolated.connect()
+    const query = db.query
+    t.mock.method(db, 'query', async (...args: unknown[]) => {
+      const response = await Reflect.apply(query, db, args)
+      if (args[0] === 'COMMIT') throw new Error('lost response')
+      return response
+    })
+    db.release()
+    const recovered = await service(isolated, f.resolve)({ op: 'review_launch', repo_id: repo, pr: 17,
+      id, token: r.launcher, body: r.launch })
+    assert.equal(recovered.status, 200)
+    assert.equal((recovered.data as Receipt).duplicate, true)
+    assert.equal((await state()).reviews!.code.launch_receipt, (recovered.data as Receipt).receipt_id)
+  })
+
+  await t.test('Privilege loss during the PR wait or terminal insert leaves no acceptance or rejection', async t => {
+    const { begin, call, state } = await setup(18)
+    const { path, launch, r } = await begin()
+    await launch()
+    const who = f.launchers.get(r.reviewer)!
+    const blocker = await admin.connect()
+    try {
+      for (const lock of ['SELECT FROM pulls WHERE pr=18 FOR UPDATE', 'LOCK TABLE review_terminals IN SHARE MODE']) {
+        for (const change of ['restore', 'credential']) {
+          await blocker.query('BEGIN')
+          await blocker.query(lock)
+          const pending = call(path + 'result', r.result, r.reviewer, [change === 'restore' ? 409 : 401])
+          await t.waitFor(async () => {
+            assert.ok((await blocker.query('SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')).rowCount)
+          })
+          if (change === 'restore') await blocker.query("UPDATE deployment SET restore_id='new'")
+          else f.launchers.delete(r.reviewer)
+          await blocker.query('COMMIT')
+          await pending
+          await admin.query("UPDATE deployment SET restore_id='initial'")
+          f.launchers.set(r.reviewer, who)
+          await call('receipts?command_id=' + r.result.command_id, undefined, token, [404])
+        }
+      }
+    } finally { await blocker.query('ROLLBACK'); blocker.release() }
+    assert.equal((await state()).reviews!.code.state, 'running')
+    await call(path + 'result', r.result, r.reviewer)
+  })
+})

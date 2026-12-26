@@ -30,8 +30,12 @@ erDiagram
     PLAN_REQUEST ||--o| PLAN_RESULT : receives
     PLAN_RESULT ||--o{ PLAN_APPLICATION : supports
     TARGET ||--o{ REVIEW : pins
-    REVIEW o|--o| RUN : launches
-    REVIEW ||--o{ FINDING : reports
+    PLAN_RESULT ||--o{ REVIEW : supports
+    PLAN_APPLICATION o|--o{ REVIEW : applies
+    REVIEW ||--o| REVIEW_LAUNCH : grants
+    REVIEW ||--o| REVIEW_TERMINAL : closes
+    REVIEW_LAUNCH o|--o| REVIEW_TERMINAL : identifies
+    REVIEW_TERMINAL ||--o{ FINDING : reports
     REVIEW ||--o{ REVIEW_INPUT : references
     RECEIPT ||--o{ REVIEW_INPUT : provides
     PR ||--o{ POST : reserves
@@ -60,7 +64,7 @@ erDiagram
 
 対象版は head と base それぞれのリポジトリ ID・完全な参照名・先端 SHA、共通祖先、要件の根拠とする Issue の集合（空も可）・PR 全体に関わる受け入れ条件版、PR 全体の条件に関わる本人判断を含む。個別項目だけの改訂は項目版で管理し、依存する審査と資料だけを失効させる。通常コメントの修正や同一回答の再送では版を進めない。変更の意味が不明なら実装担当が確認し、影響する操作を保留する。取得した時点で既に元の内容に戻り中間変更の証拠がない場合、観測できなかった変更の復元は保証しない。
 
-**関連 Issue の B/V1 だけを改訂する例（F252）**　Issue の条件版と B/V1 の `item_epoch` を進める。PR 側だけの改訂なら Issue の条件版は変えない。全体条件が不変なら `target_epoch` は維持する。B/V1 だけを未回答に戻し、A/V1・B/V2 の回答は維持する。B/V1 に依存した審査と資料の失効は 2B-3 で[比較試験の期待値](../../../tests/dev-loop-db/decisions_test.py)と照合する。
+**関連 Issue の B/V1 だけを改訂する例（F252）**　Issue の条件版と B/V1 の `item_epoch` を進める。PR 側だけの改訂なら Issue の条件版は変えない。全体条件が不変なら `target_epoch` は維持する。B/V1 だけを未回答に戻し、A/V1・B/V2 の回答は維持する。B/V1 に依存した審査の失効は 2B-3 ②、資料を含む[全体の判定](../../../tests/dev-loop-db/decisions_test.py)は ③ で扱う。
 
 ### 段階 2B-2 の変更履歴
 
@@ -90,11 +94,27 @@ erDiagram
 
 拒否時に割当の範囲内で読めた結果は、参照 ID と内容のハッシュを受付内部に残す。照会・再送時に取得不能や差し替えを確認すると 503 で保留する。当初から該当する結果を解決できなかった場合も、正規の返却元は元の拒否を照会できる。
 
+### コード審査と整合性確認の履歴
+
+段階 2B-3 ② の[移行 006](../../../dev-loop/migrations/006-reviews.sql)は次の 5 表を追加する。主キーと外部キーにマージ先の `repo_id` と `pr` を含め、同じ PR の受付と親子関係を参照する。`dl_api` には SELECT と INSERT だけを許す。
+
+| 表 | 追記する履歴と制約 |
+| --- | --- |
+| `reviews` | 開始受付が `review_id`。同種の `previous_id` からの分岐を初回も含めて禁止。`consistency` だけが同じ PR の `code` を参照する。割当は再利用不可。計画と元の承認を組で参照し、適用受付があれば別に残す。元の承認と現行の対象版は異なってよい |
+| `review_inputs` | 審査ごとに依存する受付 ID と用途 `role` の組を一意にする。同期・計画・依頼・閉鎖・項目改訂・本人回答・実測などの受付をたどる。担当、版と外部証拠は開始時の非公開の `proof` に固定 |
+| `review_launches` | 1 回の審査に許可受付は最大 1 件。試行 `attempt_id` と実行 `execution_id` はそれぞれ全 PR を通じて一意。登録した起動処理・端末・OS 起動回を照合する根拠を残す |
+| `review_terminals` | 結果と中断は同じ審査 ID を主キーにして排他にする。`cancel` だけ試行と出典なし。`ended` と `result` は当該審査の許可と試行を組で参照し、出典を必須とする。判定は `result` だけに記録 |
+| `review_findings` | 結果ごとに元の審査 `origin_id` と指摘 `finding_id` の組を一意にする。引き継ぎは元の指摘行を参照し、対応や分割返答の確認を追記。開始時の未決一覧と結果確定時の判定を区別する |
+
+開始・許可・結果・中断は[同じ PR 行のロック下](#競合を防ぐ更新順)で直列化する。別の PR との割当・試行・実行 ID の競合では、保存点まで戻して拒否受付だけを残す。成功・拒否の照会に必要な資格の範囲と照合用の内部証拠は公開 JSON に含めない。
+
+現在使える審査を判定するときは、同種の最新開始を選び、[依存先](../../../dev-loop/src/operations/review-basis.ts)を確認する。計画の適用先が進んでいれば、`plan_applications.from_receipt` を開始時の適用受付（未適用なら元承認）までたどる。各 `proof.interval` と同期・改訂履歴を照合し、途中も含めて影響がなかった場合だけ維持する。必須集合や回答の訂正履歴は適用受付が変わらなくても検査する。
+
 ## 最小スキーマ案
 
-調査と計画は同じ作業履歴に残す。後続の正式審査では `REVIEW_INPUT` から依存する計画の受付を参照する。調査専用テーブルは設けない。
+調査と計画は同じ作業履歴に残す。正式審査では `review_inputs` から依存する計画の受付を参照する。調査専用テーブルは設けない。
 
-内部 ID は UUID、GitHub のリポジトリ ID・Issue 番号・PR 番号・順序番号は整数、時刻は `timestamptz`。以下の `P` は PR の内部 ID。`(repo_id, pr_number)` に一意制約を付けて P を確定する。PR に属する履歴表の識別子には `(P, id)` を使い、子からも同じ P を含む外部キーで参照する。[複合キー・外部キー](https://www.postgresql.org/docs/17/ddl-constraints.html)で別 PR の受付を誤って結び付けない。
+以下の `P` は PR を識別する組。段階 2 の記録 API は `(repo_id, pr)` を使い、リポジトリ ID と受付 ID は `text`、Issue 番号・PR 番号・順序番号は整数、時刻は `timestamptz` で保存する。PR に属する履歴表の識別子には `(P, id)` を使い、子からも同じ P を含む外部キーで参照する。[複合キー・外部キー](https://www.postgresql.org/docs/17/ddl-constraints.html)で別 PR の受付を誤って結び付けない。
 
 | 段階 | 記録 | 主要な列・制約 |
 | --- | --- | --- |
@@ -105,10 +125,10 @@ erDiagram
 | 2 | REQUEST・ITEM | 依頼 ID、種類、必須区分、対象版、任意の訂正元、関連時は Issue の条件版と項目への対応。`(P, request_id, item_id, item_epoch)` が一意。旧版を上書きしない |
 | 2 | MEASUREMENT | 元の項目、開始時の対象版・項目版、実測 SHA、試験定義の識別子と版、出典・結果。開始受付と完了受付を結ぶ。版不明なら採用不可 |
 | 2 | ANSWER | 対象項目、回答種別、本人確認の出典、必要に応じて測定結果 ID と訂正元、受付順。試験成功には測定結果の参照が必須。訂正も追記 |
-| 2 | REVIEW・REVIEW_INPUT・FINDING | 審査 ID と開始受付を 1 対 1 にする。種別、割当先、担当世代・復元 ID、対象版、実装後は承認された計画の参照先と版、回答・実測の受付を固定。起動許可の取得、結果または中断の証拠、確認範囲・未確認事項を残す。指摘 ID は審査と組にし、返答と再審査の対応を記録 |
+| 2 | REVIEW・REVIEW_INPUT・REVIEW_LAUNCH・REVIEW_TERMINAL・FINDING | [移行 006](#コード審査と整合性確認の履歴)で開始と依存先、起動、結果または中断、指摘と再審査の対応を記録 |
 | 3 | ASSIGNMENT | `(P, generation)`、本人、端末、エージェント、セッション、取得・解放受付、`last_heartbeat_at`、`lease_expires_at`、`release_reason`（手動・期限切れ）。未解放の担当に限り、P と `(head_repo_id, head_ref)` のそれぞれに一意制約を設ける。両キーは必須 |
 | 3 | POST・ATTEMPT | `(P, kind, logical_request_id)` を一意とし、対象版・投稿者・公開本文の照合値を固定。`reserved` の間だけ公開許可済みの本文も同じ行に保存。試行ごとに段階、開始受付、応答、読み戻した GitHub ID と照合結果。未確定の重複送信を許さない |
-| 2B | REPORT | 資料 ID、対象版、審査・整合性・試験・本人判断の参照と失効理由。段階 2B は合成した資料で有効性を検証し、段階 4 で実際の公開先と結び付ける |
+| 2B-3 ③ | REPORT | 資料 ID、対象版、審査・整合性・試験・本人判断の参照と失効理由。合成した資料で有効性を検証し、段階 4 で実際の公開先と結び付ける |
 
 実行 ID はエージェントを起動する単位。実装セッションや審査の依頼 ID、通信を照合する `command_id` と区別する。起動前の中断は依頼側に残す。起動後の審査は依頼と実行を一対一で照合する。結果の再送・受付の再照会では実行を増やさない。実際に審査をやり直す場合は、同じ SHA でも新しい審査 ID と実行 ID を使う。
 
