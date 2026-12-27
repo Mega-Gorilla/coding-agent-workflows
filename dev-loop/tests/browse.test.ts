@@ -108,6 +108,23 @@ test('H1/H3–H5: trace an Issue run through sharing, paging, revocation and mis
   const body = (await get(file(log))).body.trim().split('\n').map(line => JSON.parse(line))
   assert.equal(body.length, 4)
   assert.deepEqual(body.at(-1), { event: 'finished', run_id: run, outcome: 'found' })
+  // The query sees live files, but by response time their retention has ended.
+  const now = Date.now()
+  t.mock.timers.enable({ apis: ['Date'], now })
+  const expiry = grant.identity.expires
+  const check = grant.stillCurrent
+  try {
+    grant.identity.expires = now + 3_600_000
+    grant.stillCurrent = () => true
+    await admin.query("UPDATE evidence_files SET expires_at=clock_timestamp()+interval '10 min' WHERE file_id=$1", [log])
+    grant.file = () => { t.mock.timers.setTime(now + 1_200_000); return true }
+    await get('history?kind=research', 503)
+  } finally {
+    grant.file = () => true
+    grant.stillCurrent = check
+    grant.identity.expires = expiry
+    t.mock.timers.reset()
+  }
   const remove = async (id: string) => {
     const { rows: [ref] } = await admin.query('SELECT storage_key FROM evidence_files WHERE file_id=$1', [id])
     await unlink(join(root, ref.storage_key))
@@ -122,6 +139,11 @@ test('H1/H3–H5: trace an Issue run through sharing, paging, revocation and mis
   assert.deepEqual((await search()).items, facts.items)
   await admin.query("UPDATE evidence_files SET expires_at=now() WHERE file_id=$1", [log])
   await get(file(log), 409)
+  // Lose access during the lookup, before returning the expiry diagnosis.
+  grant.research = () => { f.readable = false; return true }
+  await get(file(log), 503)
+  f.readable = true
+  grant.research = () => true
   grant.file = () => false
   await get(file(log), 404)
   assert.deepEqual(await readdir(root), [])

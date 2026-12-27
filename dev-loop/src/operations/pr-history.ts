@@ -129,6 +129,7 @@ type Verdict = 'approved' | 'changes_requested' | 'needs_user'
 const verdictText = { approved: '承認', changes_requested: '修正を依頼', needs_user: '本人に確認' }
 type PlanEvent = {
   receipt_id: string, action: 'register' | 'request' | 'result' | 'apply',
+  expected_plan: string | null,
   plan_id: string, plan_version: number, previous_plan_id: string | null, successor: string | null,
   review_request_id: string | null, execution_id: string | null, verdict: Verdict | null,
   basis_receipt: string | null, approval_receipt: string | null, from_receipt: string | null,
@@ -137,6 +138,7 @@ type PlanEvent = {
 async function planFacts(db: PoolClient, scope: [string, number], current: Status['plan'], emit: Emit) {
   const { rows } = await db.query<PlanEvent>(`
     SELECT e.receipt_id,p.receipt_id AS plan_id,p.plan_version,p.previous_plan_id,n.receipt_id AS successor,
+      q.proof->>'expected_plan' AS expected_plan,
       CASE WHEN x.receipt_id IS NOT NULL THEN 'apply' WHEN r.receipt_id IS NOT NULL THEN 'result'
            WHEN q.receipt_id IS NOT NULL THEN 'request' ELSE 'register' END AS action,
       coalesce(q.receipt_id,r.review_request_id,a.review_request_id) AS review_request_id,
@@ -154,6 +156,13 @@ async function planFacts(db: PoolClient, scope: [string, number], current: Statu
   // cursor. Follow that receipt so an older round never inherits today's state.
   const cursor = current && rows.find(r => r.receipt_id === current.expected_plan)
   const applications = new Map(rows.filter(r => r.from_receipt).map(r => [r.from_receipt, r.receipt_id]))
+  const byId = new Map(rows.map(r => [r.receipt_id, r]))
+  const renewed = new Map<string, string>()
+  for (const r of rows) {
+    const prior = r.expected_plan && byId.get(r.expected_plan)
+    if (prior && prior.plan_id === r.plan_id && prior.review_request_id)
+      renewed.set(prior.review_request_id, r.receipt_id)
+  }
   for (const row of rows) {
     const { receipt_id, plan_id, plan_version, previous_plan_id, successor, action, execution_id,
       review_request_id, verdict, approval_receipt, from_receipt, basis_receipt } = row
@@ -164,7 +173,8 @@ async function planFacts(db: PoolClient, scope: [string, number], current: Statu
     const summary = action === 'register' ? '計画を登録' : action === 'request' ? '計画の審査を依頼'
       : action === 'apply' ? '計画の承認を適用' : '計画審査で' + verdictText[verdict!]
     const previous = action === 'register' ? previous_plan_id : null
-    const next = action === 'apply' ? applications.get(receipt_id) ?? successor : successor
+    const next = (review_request_id && renewed.get(review_request_id)) ||
+      (action === 'apply' ? applications.get(receipt_id) ?? successor : successor)
     emit(receipt_id, { kind: 'plan', plan_id, plan_version, action, state, summary,
       ...(previous && { corrects_receipt: previous }), ...(cursor && next && { successor_receipt: next }),
       ...(review_request_id && { review_request_id }), ...(verdict && { verdict }),

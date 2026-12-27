@@ -4,21 +4,27 @@ import { EvidenceError, verified } from '../adapters/files.js'
 import type { Browse, BrowseInput, HistoryRow } from '../contracts/browse.js'
 import { authorize } from '../rules/access.js'
 import { sameViewer, type ReadOptions, type Visibility } from '../rules/read.js'
-import { checkTarget, type Observation, type Resolve } from '../rules/sources.js'
+import { checkTarget, type Access, type Observation, type Resolve } from '../rules/sources.js'
 import { page } from './browse-page.js'
 import { atomic, checkRestore, Fault } from './common.js'
 import { prHistory } from './pr-history.js'
 import { research, attachment } from './research.js'
 import { revision } from './revisions.js'
-import { status } from './service.js'
+import { checkAccepted, status } from './service.js'
 
 const unavailable = () => new Fault(503, 'unavailable')
 
 async function pulls(db: PoolClient, input: BrowseInput, view: Visibility) {
   if (input.op !== 'history' || input.query.kind === 'research' || input.query.run_kind === 'research') return []
+  const { issue, pr } = input.query
+  if (issue && !view.issue(issue)) return []
+  // The original link survives role changes and unlinking. The version on
+  // each fact (not this candidate set) decides the final Issue match.
   const { rows } = await db.query<{ pr: number, next_seq: number }>(
-    'SELECT pr,next_seq FROM pulls WHERE repo_id=$1 AND ($2::integer IS NULL OR pr=$2) ORDER BY pr',
-    [input.repo_id, input.query.pr])
+    `SELECT pr,next_seq FROM pulls p WHERE repo_id=$1 AND ($2::integer IS NULL OR pr=$2)
+      AND ($3::integer IS NULL OR EXISTS (SELECT FROM issue_pr l
+        WHERE (l.repo_id,l.pr,l.issue)=(p.repo_id,p.pr,$3))) ORDER BY pr`,
+    [input.repo_id, pr, issue])
   return rows.filter(row => view.pr(row.pr))
 }
 
@@ -29,23 +35,60 @@ async function boundaries(db: PoolClient, input: BrowseInput, view: Visibility, 
   const revisions = new Map<number, Awaited<ReturnType<typeof revision>>>()
   for (const { pr } of scope) {
     const source = observed.get(pr)
-    if (source) revisions.set(pr, await revision(db, { ...input, pr, op: 'status' }, source.access))
+    if (source && view.pr(pr) === 'full')
+      revisions.set(pr, await revision(db, { ...input, pr, op: 'status' }, source.access))
   }
-  return { scope, revisions, runs: await research(db, input, view) }
+  return { scope, revisions, ...await research(db, input, view) }
 }
 
-function permitted(facts: Awaited<ReturnType<typeof prHistory>>, view: Visibility,
-                   scope: 'full' | ReadonlySet<string>) {
-  // A correction can refer back to a decision on a different Issue. Check
-  // that reference even when the current item itself is readable.
-  const hidden = new Set(facts.filter(r => r.issues?.some(i => !view.issue(i))).map(r => r.receipt_id))
-  const readable = (id: string) => !hidden.has(id) && (scope === 'full' || scope.has(id))
-  const result: HistoryRow[] = []
-  for (const { sources, ...row } of facts) {
-    if (row.issues?.some(i => !view.issue(i)) || (scope !== 'full' && !scope.has(row.receipt_id))) continue
-    if (sources.every(readable)) result.push(row)
+type Facts = Awaited<ReturnType<typeof prHistory>>
+
+async function permitted(db: PoolClient, facts: Facts, view: Visibility, access: Access) {
+  const scope = view.pr(access.pr)
+  if (!scope) return []
+  const visible = (id: string) => scope === 'full' || scope.has(id)
+  const allowed = (r: HistoryRow) => visible(r.receipt_id) && !r.issues?.some(i => !view.issue(i))
+  // One registration or sync may cover multiple requests and Issues. A
+  // reference to one item does not require visibility of its siblings.
+  const candidates = facts.filter(allowed)
+  const hidden = new Set(facts.filter(r => !allowed(r)).map(r => r.receipt_id))
+  const itemKey = (receipt: string, request: string, item: string) => [receipt, request, item].join('/')
+  const shared = new Set(candidates.filter(r => hidden.has(r.receipt_id) && r.request_id && r.item_id)
+    .map(r => itemKey(r.receipt_id, r.request_id!, r.item_id!)))
+  const direct = candidates.filter(row => row.sources.every(id => {
+    if (!visible(id)) return false
+    if (!hidden.has(id)) return true
+    const { item_id, request_id, previous_request, origin_request } = row
+    return item_id && [request_id, previous_request, origin_request].some(request =>
+      request && shared.has(itemKey(id, request, item_id)))
+  }))
+  const ids = [...new Set(direct.flatMap(r => [r.receipt_id, ...r.sources]))]
+  if (!ids.length) return []
+  // Apply the same source checks as a receipt lookup, including old answers
+  // no longer needed by status. Details stay inside the verifier.
+  const { rows } = await db.query<Parameters<typeof checkAccepted>[2]>(`
+    SELECT operation,receipt_id,target_epoch,
+      CASE WHEN operation IN ('answer','request','sync') THEN details ELSE '{}'::jsonb END AS details
+    FROM receipts WHERE repo_id=$1 AND pr=$2 AND receipt_id=ANY($3::text[]) AND status=201
+      AND operation NOT IN ('start','result')`, [access.identity.repo_id, access.pr, ids])
+  const lost = new Set<string>()
+  for (const r of rows) {
+    try { await checkAccepted(db, access, r) }
+    catch (error) {
+      if (!(error instanceof Fault) || error.status !== 503) throw error
+      lost.add(r.receipt_id)
+    }
   }
-  return result
+  const kept = direct.filter(r => !lost.has(r.receipt_id) && !r.sources.some(id => lost.has(id)))
+  const shown = new Set(kept.map(r => r.receipt_id))
+  return kept.map(({ sources, ...row }) => {
+    if (row.successor_receipt && !shown.has(row.successor_receipt)) {
+      delete row.successor_receipt
+      delete row.successor_id
+      row.state = 'unknown'
+    }
+    return row
+  })
 }
 
 export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, available = () => true): Browse {
@@ -61,13 +104,19 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
     }
     async function snapshot<T>(read: (db: PoolClient) => Promise<T>) {
       check()
-      const result = await atomic(pool, async db => {
-        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        await checkRestore(db, view.identity)
-        return read(db)
-      })
-      check()
-      return result
+      try {
+        return await atomic(pool, async db => {
+          await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+          await checkRestore(db, view.identity)
+          return read(db)
+        })
+      } catch (error) {
+        // Even a diagnostic such as file_expired can identify a record.
+        check()
+        if (error instanceof Fault && error.status < 500)
+          await atomic(pool, db => checkRestore(db, view.identity))
+        throw error
+      } finally { check() }
     }
 
     if (input.op === 'file') {
@@ -85,16 +134,15 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       return { ...content, stillCurrent }
     }
 
-    // Resolve remote observations before acquiring a read snapshot. A scoped
-    // reader can see direct facts but cannot infer status from a partial PR.
+    // Resolve direct evidence before taking the snapshot. Only a full PR
+    // grant can also infer current status from the complete history.
     const selected = await snapshot(db => pulls(db, input, view))
     for (const { pr } of selected) {
-      if (view.pr(pr) !== 'full') continue
       const source = await resolve(token, repo_id, pr)
       const { access } = source
       sameViewer(view, access.identity)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
-      checkTarget(access)
+      if (view.pr(pr) === 'full') checkTarget(access)
       const active = access.owner.expires > Date.now()
       observed.set(pr, { access, stillCurrent: () => source.stillCurrent() && active === (access.owner.expires > Date.now()) })
     }
@@ -104,23 +152,22 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       if (!same(selected, before.scope)) throw unavailable()
       const rows = [...before.runs]
       for (const { pr } of before.scope) {
-        const source = observed.get(pr)
+        const source = observed.get(pr)!
         const basis = before.revisions.get(pr)
-        const now = source && basis?.basis
+        const now = basis?.basis
           ? await status(db, { repo_id, pr, token, op: 'status' }, source.access, basis)
           : undefined
-        const scope = view.pr(pr)!
         const facts = await prHistory(db, repo_id, pr, now)
-        for (const row of permitted(facts, view, scope)) rows.push(row)
+        for (const row of await permitted(db, facts, view, source.access)) rows.push(row)
       }
       const approved = rows.map(row => {
-        const reason = view.excerpt?.(row)
-        return reason && !row.reason ? { ...row, reason } : row
+        const excerpt = view.excerpt?.(row)
+        return excerpt ? { ...row, excerpt } : row
       })
       const { rows: [{ as_of }] } = await db.query('SELECT transaction_timestamp() AS as_of')
       return { result: page(repo_id, input.query, approved, as_of.toISOString()), before }
     })
-    if (!same(before, await snapshot(inspect))) throw unavailable()
+    if (!same(before, await snapshot(inspect)) || Date.now() >= before.expires) throw unavailable()
     return result
   }
 }

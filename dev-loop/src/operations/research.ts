@@ -19,7 +19,7 @@ const runs = `
 type Research = {
   issue: number, run_id: string, condition_version: string, start_receipt: string,
   result_receipt: string | null, actor: string, recorded_at: string, event_seq: number,
-  outcome: 'found' | 'absent' | null, file_ids: string[], log_failed: boolean
+  outcome: 'found' | 'absent' | null, files: { id: string, expires: number }[], log_failed: boolean
 }
 
 function visible(view: Visibility, row: Pick<Research, 'issue' | 'run_id' | 'start_receipt' | 'result_receipt'>, pr?: number) {
@@ -28,23 +28,28 @@ function visible(view: Visibility, row: Pick<Research, 'issue' | 'run_id' | 'sta
   return view.issue(row.issue) && allowed(row.start_receipt) && (!row.result_receipt || allowed(row.result_receipt))
 }
 
-export async function research(db: PoolClient, input: BrowseInput, view: Visibility): Promise<HistoryRow[]> {
-  if (input.op !== 'history') return []
+export async function research(db: PoolClient, input: BrowseInput, view: Visibility) {
+  let expires = Infinity
+  if (input.op !== 'history') return { runs: [], expires }
   const { issue, pr, run_kind, run_id, kind } = input.query
   if ((kind && kind !== 'research') || (run_kind && run_kind !== 'research') ||
-      (pr && !view.pr(pr)) || (issue && !view.issue(issue))) return []
+      (pr && !view.pr(pr)) || (issue && !view.issue(issue))) return { runs: [], expires }
   const { rows } = await db.query<Research>(`
     SELECT s.issue,s.run_id,w.condition_version,s.receipt_id AS start_receipt,r.receipt_id AS result_receipt,
       coalesce(r.actor,s.actor) AS actor,coalesce(r.event_seq,s.event_seq) AS event_seq,r.outcome,
       r.log_error IS NOT NULL AS log_failed,
       to_char(coalesce(r.recorded_at,s.recorded_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS recorded_at,
-      coalesce(array_agg(f.file_id ORDER BY f.kind) FILTER (WHERE f.expires_at>statement_timestamp()),'{}') AS file_ids
+      coalesce(jsonb_agg(jsonb_build_object('id',f.file_id,'expires',extract(epoch FROM f.expires_at)*1000)
+        ORDER BY f.kind) FILTER (WHERE f.expires_at>statement_timestamp()),'[]') AS files
     ${runs}
     GROUP BY s.repo_id,s.issue,s.receipt_id,w.condition_version,r.repo_id,r.issue,r.receipt_id
     ORDER BY s.issue,s.event_seq`, [input.repo_id, issue, pr, run_id])
-  return rows.filter(r => visible(view, r, pr)).map(r => {
+  const visibleRuns = rows.filter(r => visible(view, r, pr)).map<HistoryRow>(r => {
     const { issue, run_id, condition_version, start_receipt, result_receipt, actor, recorded_at, event_seq, outcome } = r
-    const file_ids = r.file_ids.filter(id => view.file(id))
+    const file_ids = r.files.filter(f => view.file(f.id)).map(f => {
+      expires = Math.min(expires, f.expires)
+      return f.id
+    })
     return {
       issue, ...(pr && { pr }), run_id, condition_version, start_receipt, actor, recorded_at, event_seq,
       kind: 'research', run_kind: 'research', state: outcome ?? 'running', receipt_id: result_receipt ?? start_receipt,
@@ -53,6 +58,7 @@ export async function research(db: PoolClient, input: BrowseInput, view: Visibil
       summary: outcome === 'found' ? '調査で該当あり' : outcome === 'absent' ? '調査で該当なし' : '調査中',
     }
   })
+  return { runs: visibleRuns, expires }
 }
 
 type FileInput = Extract<BrowseInput, { op: 'file' }>

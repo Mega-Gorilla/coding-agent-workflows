@@ -7,7 +7,7 @@ function matches(row: HistoryRow, q: HistoryQuery) {
     (!q.actor || q.actor === row.actor) && (!q.kind || q.kind === row.kind) &&
     (!q.run_kind || (q.run_kind === row.run_kind && q.run_id === row.run_id)) &&
     (!q.answer || q.answer === row.answer) && (!q.state || q.state === row.state) &&
-    (!q.q || row.summary.includes(q.q) || row.reason?.includes(q.q))
+    (!q.q || row.summary.includes(q.q) || row.reason?.includes(q.q) || row.excerpt?.includes(q.q))
 }
 
 // Keep timestamp precision. One sync receipt may revise equal item names on

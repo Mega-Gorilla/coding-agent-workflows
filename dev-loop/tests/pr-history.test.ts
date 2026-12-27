@@ -10,7 +10,7 @@ import { atomic } from '../src/operations/common.js'
 import { prHistory } from '../src/operations/pr-history.js'
 import { service } from '../src/operations/service.js'
 import { guarded, type ReadOptions } from '../src/rules/read.js'
-import { answer, current, decision, Fixtures, item, one, repo, request, token } from './fixtures.js'
+import { answer, current, decision, Fixtures, item, one, two, repo, request, token } from './fixtures.js'
 import { apply, assignment, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
@@ -171,6 +171,53 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     assert.ok(!JSON.stringify(limited).includes(original.receipt_id))
   })
 
+  await t.test('A hidden sibling does not hide an independently readable decision', async () => {
+    const { write, search, f, full, scope } = await setup(70)
+    const registration = await write('request', request([{ ...one, issue: 7 }, { ...two, issue: 8 }]))
+    const decline = { ...item, item_id: two.item_id, request_id: registration.request_id!,
+      kind: 'test', answer: 'decline', reason_code: 'user_declined' } as const
+    const reply = await write('answer', { ...decline, decision_ref: f.register({ ...scope, ...decline }) })
+    const view = await full.resolve(token, repo)
+    view.pr = () => new Set([registration.receipt_id, reply.receipt_id])
+    view.issue = n => n === 8
+    const partial = { ...full, resolve: async () => view }
+    const visible = await search({}, partial)
+    assert.deepEqual(visible.items.map(r => [r.item_id, r.state, r.kind]),
+      [['V2', 'unknown', 'answer'], ['V2', 'unknown', 'request']])
+    assert.equal((await search({ issue: 7 }, partial)).total, 0)
+  })
+
+  await t.test('An approved excerpt is searchable alongside a fixed reason', async () => {
+    const { write, search, f, full, scope } = await setup(71)
+    const registration = await write('request', request())
+    const decline = { ...item, request_id: registration.request_id!, kind: 'test', answer: 'decline',
+      reason_code: 'user_declined' } as const
+    const reply = await write('answer', { ...decline, decision_ref: f.register({ ...scope, ...decline }) })
+    const view = await full.resolve(token, repo)
+    const query = { answer: 'decline', q: '二重投稿' } as const
+    assert.equal((await search(query)).total, 0)
+    view.excerpt = row => row.receipt_id === reply.receipt_id ? '二重投稿を避ける' : undefined
+    const visible = await search(query, { ...full, resolve: async () => view })
+    assert.equal(visible.total, 1)
+    assert.equal(visible.items[0].reason, 'user_declined')
+    assert.equal(visible.items[0].excerpt, '二重投稿を避ける')
+  })
+
+  await t.test('Issue search does not need observations for unrelated PRs', async () => {
+    const { write, f, full } = await setup(72)
+    const registration = await write('request', request([{ ...one, issue: 7 }]))
+    await pool.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,73)', [repo])
+    const view = await full.resolve(token, repo)
+    view.pr = n => n === 72 || n === 73 ? 'full' : undefined
+    const browse = reader(pool, async (who, id, pr) => {
+      if (pr === 73) throw new Error('unrelated PR unavailable')
+      return f.resolve(who, id, pr)
+    }, { ...full, resolve: async () => view })
+    const result = await browse({ op: 'history', token, repo_id: repo, query: { issue: 7 } })
+    assert.ok('items' in result)
+    assert.deepEqual(result.items.map(r => r.receipt_id), [registration.receipt_id])
+  })
+
   await t.test('Plan, review and report editions retain verdicts through a hold and replacement', async t => {
     const { read, write, call, status, f, scope, search, full } = await setup(44)
     await approved(f, call, status)
@@ -232,7 +279,7 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
   })
 
   await t.test('An application cites the approved execution. A later round supersedes it on the same plan', async () => {
-    const { read, write, status, f, scope, call } = await setup(45)
+    const { read, write, status, f, scope, call, search } = await setup(45)
     const original = await approved(f, call, status)
     const trail = f.plans.trails.get(original.plan_ref)!
     const { plan, basis_receipt } = await status()
@@ -247,11 +294,17 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     const after = await read()
     assert.equal(after.at(next).state, 'pending')
     assert.equal(after.at(applied).state, 'superseded')
+    assert.equal(after.at(applied).successor_receipt, next.receipt_id)
+    assert.equal(after.rows.find(r => r.receipt_id === approval_receipt)!.successor_receipt, next.receipt_id)
     assert.equal(after.rows.find(r => r.receipt_id === approval_receipt)!.state, 'superseded')
     f.state.snapshot.head.sha = 'f'.repeat(40)
     const held = await read()
     assert.equal(held.at(next).state, 'held')
     assert.equal(held.at(applied).state, 'superseded')
+    for (const [ref, record] of f.plans.records) if (record.kind === 'result') f.plans.records.delete(ref)
+    const visible = await search({ kind: 'plan' })
+    assert.ok(visible.items.some(r => r.receipt_id === next.receipt_id))
+    assert.ok(!JSON.stringify(visible).includes(approval_receipt!))
   })
 
   await t.test('A hidden successor is inaccessible through history, status, receipt, command and replay', async () => {

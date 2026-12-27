@@ -71,13 +71,17 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
     if (!current || !isDeepStrictEqual(current, rejected_result)) throw new Fault(503, 'unavailable')
   }
   if (body && row.fingerprint !== fingerprint(input, access)) throw new Fault(409, 'conflict')
-  if (row.status === 201) {
-    if (row.operation === 'report') await checkReportReceipt(db, access, row.receipt_id)
-    else if (row.operation === 'plan') await checkPlanReceipt(db, access, row.receipt_id)
-    else if (row.operation.startsWith('review_')) await checkReviewReceipt(db, access, row.receipt_id)
-    else await checkReceipt(db, access, row)
-  }
+  if (row.status === 201) await checkAccepted(db, access, row)
   return { status: 200, data: view(row, Boolean(body)) }
+}
+
+// Present applicability does not establish access to a superseded decision.
+export async function checkAccepted(db: PoolClient, access: Access,
+                                    row: Pick<Stored, 'operation' | 'receipt_id' | 'target_epoch' | 'details'>) {
+  if (row.operation === 'report') await checkReportReceipt(db, access, row.receipt_id)
+  else if (row.operation === 'plan') await checkPlanReceipt(db, access, row.receipt_id)
+  else if (row.operation.startsWith('review_')) await checkReviewReceipt(db, access, row.receipt_id)
+  else await checkReceipt(db, access, row)
 }
 
 export async function status(db: PoolClient, input: Input, access: Access,

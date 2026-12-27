@@ -39,6 +39,8 @@
 
 ## 段階 2C の測定
 
+以下は [PR #130 の初版](https://github.com/Mega-Gorilla/coding-agent-workflows/commit/856d608ba58310c0aa2f695c4e1fcecc60e5e066) での測定。出典の再照合を加えた版との比較は [PR の対応記録](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/130) を参照。
+
 2026年12月27日、Windows x64、Node.js 26.15.1、PostgreSQL 17.12、スキーマ 007。調査結果を増やす条件 B と、ログを長くする条件 C を A と比較した。表は **中央値 / 95 パーセンタイル（ミリ秒）**。1 台、1 PR、合成履歴で各 25 回。結果の登録は保存処理を直接呼び、読み取りはループバックの HTTP で本文を受信し終えるまでを測った。
 
 | 調査件数・取得するログの長さ | 結果登録 | 状態 | 一覧 | 絞り込み | 「辞退」 | ログ取得 |

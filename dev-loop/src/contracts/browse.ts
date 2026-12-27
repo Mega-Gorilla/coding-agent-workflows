@@ -91,7 +91,7 @@ export const HistoryRow = strict({
   issues: Type.Optional(Type.Array(PositiveInt)), file_ids: Type.Optional(Type.Array(Uuid)),
   run_kind: Type.Optional(runKind), run_id: id, request_id: id, item_id: id, condition_version: Type.Optional(short),
   start_receipt: id, result_receipt: id, measurement_receipt: id, corrects_receipt: id, successor_receipt: id,
-  answer: Type.Optional(answer), checked_at: Type.Optional(utc), reason: Type.Optional(short),
+  answer: Type.Optional(answer), checked_at: Type.Optional(utc), reason: Type.Optional(short), excerpt: Type.Optional(short),
   verdict: id, review_kind: id, action: id,
   sha: Type.Optional(Type.String({ pattern: '^[a-f0-9]{40}$' })), plan_id: id, review_id: id, report_id: id,
   result: id, execution_id: id, version: Type.Optional(short), request_kind: id, origin_request: id,
