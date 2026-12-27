@@ -236,6 +236,7 @@ export function service(pool: Pool, resolve: Resolve): Service {
           if (refresh) return attempt(lookupOnly, false)
           throw new Fault(503, 'unavailable')
         }
+        if (error instanceof Fault) authorizeOperation(access, input)
         throw error
       }
     }

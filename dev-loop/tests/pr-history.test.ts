@@ -341,7 +341,7 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     assert.ok(!JSON.stringify(visible).includes(approval_receipt!))
   })
 
-  await t.test('A hidden successor is inaccessible through history, status, receipt, command and replay', async () => {
+  await t.test('A hidden successor is inaccessible through history, status, receipt, command and replay', async t => {
     const { f, scope, full, call, status, read, search } = await setup(46)
     await approved(f, call, status)
     const initial = await status()
@@ -387,17 +387,30 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
       else if (input.op === 'receipt') assert.deepEqual(control.data, result)
       else assert.deepEqual(control.data, { ...start, duplicate: true })
     }
-    // The grant narrows after the initial check, even on a lookup miss.
-    for (const key of [{ id: result.receipt_id }, { id: uuid() }, { command: result.command_id }, { command: uuid() }]) {
-      let checks = 0
-      const narrowed = service(pool, guarded(f.resolve, { ...full, resolve: async (...args) => {
-        if (checks) return partial.resolve(...args)
-        return { ...await full.resolve(...args), stillCurrent: () => ++checks === 1 }
-      } }))
-      assert.deepEqual(await narrowed({ ...scope, token, op: 'receipt', ...key }),
-        { status: 403, data: { error: 'forbidden' } })
-    }
     allowed.delete(first.launch_receipt!)
     assert.deepEqual((await search({ kind: 'review' }, partial)).items.map(r => r.action), ['start'])
+    // Both hits and misses must respect a narrower grant or time expiry.
+    // Expiration alone does not change the adapter's observation.
+    const now = Date.now()
+    t.mock.timers.enable({ apis: ['Date'], now })
+    const keys = [{ id: result.receipt_id }, { id: uuid() }, { command: result.command_id }, { command: uuid() }]
+    for (const event of ['narrow', 'expire']) {
+      for (const key of keys) {
+        t.mock.timers.setTime(now)
+        let checks = 0
+        const lookup = service(pool, guarded(f.resolve, { ...full, resolve: async (...args) => {
+          if (checks && event === 'narrow') return partial.resolve(...args)
+          return { ...await full.resolve(...args), stillCurrent: () => {
+            if (++checks === 1) return true
+            if (event === 'narrow') return false
+            t.mock.timers.setTime(f.state.identity.expires)
+            return true
+          } }
+        } }))
+        const response = await lookup({ ...scope, token, op: 'receipt', ...key })
+        assert.deepEqual(response, event === 'narrow' ? { status: 403, data: { error: 'forbidden' } }
+          : { status: 401, data: { error: 'unauthorized' } })
+      }
+    }
   })
 })
