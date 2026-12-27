@@ -189,6 +189,9 @@ test('Registered reports retain their original evidence and never grant merge ri
     const r1 = await review('code')
     const r2 = await review('code')
     const c2 = await review('consistency')
+    // A migrated publisher already has verified records but no report history.
+    f.originalPosts.clear()
+    f.originalReplies.clear()
     const body = report(f, await status())
     const original = f.reports.records.get(body.report_ref)!
     const absent = { ...original, resolutions: [] }
@@ -245,6 +248,10 @@ test('Registered reports retain their original evidence and never grant merge ri
     const freshReview = await review('code', false, true)
     await review('consistency', false, true)
     f.reviews.replies.delete(reply.ref)
+    const suite = f.reports.checks.get(scope.pr)!.results.at(-1)!
+    suite.outcome = 'fail'
+    assert.equal((await peer()).report.next, 'run_checks')
+    suite.outcome = 'pass'
     const fresh = await submit(report(f, await status()))
     assert.partialDeepStrictEqual((await peer()).report, { report_id: fresh.receipt_id, state: 'valid' })
     const ref = freshReview.run.assignment.responses[0].ref

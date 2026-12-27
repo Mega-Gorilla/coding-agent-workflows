@@ -190,12 +190,14 @@ function resume(held: Blocker[], changed: Blocker[] = []) {
     if (!unique.has(key)) unique.set(key, b)
   }
   const blockers = [...unique.values()]
-  const prerequisite = blockers.find(b => b.code === 'target_changed' || b.code === 'issue_changed')
-    ?? blockers.find(b => ['verify_post', 'verify_reply', 'restore_source', 'restore_evidence'].includes(b.until))
-    ?? blockers.find(b => b.code === 'declined' || b.code === 'unanswered')
-    ?? blockers.find(b => b.until === 'register' || b.until === 'apply' || b.until === 'review_interrupt')
-    ?? blockers.find(b => b.until === 'review_launch' || b.until === 'review_result')
-    ?? blockers.find(b => ['post_changed', 'post_removed', 'reply_changed', 'decision_changed'].includes(b.code))
+  // Historical reasons explain invalidation. Only current dependencies
+  // can require another action after their replacements have been verified.
+  const prerequisite = held.find(b => b.code === 'target_changed' || b.code === 'issue_changed')
+    ?? held.find(b => ['verify_post', 'verify_reply', 'restore_source', 'restore_evidence'].includes(b.until))
+    ?? held.find(b => b.code === 'declined' || b.code === 'unanswered')
+    ?? held.find(b => b.until === 'register' || b.until === 'apply' || b.until === 'review_interrupt')
+    ?? held.find(b => b.until === 'review_launch' || b.until === 'review_result')
+    ?? held.find(b => ['post_changed', 'post_removed', 'post_mismatch', 'reply_changed', 'decision_changed'].includes(b.code))
   return { blockers, next: prerequisite?.until ?? held[0]?.until ?? blockers[0]?.until ?? 'report' }
 }
 

@@ -97,6 +97,17 @@ export class Fixtures {
         if (observed && !isDeepStrictEqual(observed, decision)) this.plans.changedRequests.add(ref)
       }
     }
+    // The first observation can come from a restored publisher (including
+    // pre-007 reviews), without another verification or a new publication.
+    for (const [id, p] of this.reviews.posts) {
+      if (p.state === 'matched' && p.original.pr === pr && !this.originalPosts.has(id))
+        this.originalPosts.set(id, structuredClone(p.original))
+    }
+    for (const record of this.reviews.records.values()) {
+      if (record.type !== 'assignment' || record.pr !== pr) continue
+      for (const reply of record.responses)
+        if (!this.originalReplies.has(reply.ref)) this.originalReplies.set(reply.ref, structuredClone(reply))
+    }
     for (const [id, original] of this.originalPosts) {
       if (original.pr !== pr) continue
       const p = this.reviews.posts.get(id)
