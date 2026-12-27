@@ -143,6 +143,18 @@ test('Registered reports retain their original evidence and never grant merge ri
     assert.equal((await status()).report.state, 'valid')
   })
 
+  await t.test('The first report cannot adopt a replacement as the original publication', async () => {
+    const { f, status, submit } = await setup(5)
+    const s = await status()
+    const id = s.reviews!.consistency.review_id!
+    const post = f.reviews.posts.get(id)!
+    assert.ok(post.state === 'matched')
+    const updated = { ...post.original, post_id: uuid() }
+    f.reviews.posts.set(id, { state: 'matched', original: updated, observed: structuredClone(updated) })
+    await submit(report(f, s), 409)
+    assert.partialDeepStrictEqual((await status()).report, { state: 'none', next: 'review_start' })
+  })
+
   await t.test('A later approval retains the resolving review, reply parts and original publication', async () => {
     const { f, call, status, submit, scope, missing } = await setup(4)
     const peer = async () => {
@@ -162,11 +174,11 @@ test('Registered reports retain their original evidence and never grant merge ri
       await call('review_launch', b.launch, id, b.launcher)
       const receipt = await call('review_result', b.result, id, b.reviewer)
       run.verify(receipt.receipt_id)
-      return { id, run, receipt }
+      return { id, run, receipt, ref: b.result.result_ref }
     }
     const r0 = await review('code', true)
     const r1 = await review('code')
-    await review('code')
+    const r2 = await review('code')
     const c2 = await review('consistency')
     const body = report(f, await status())
     const original = f.reports.records.get(body.report_ref)!
@@ -187,6 +199,7 @@ test('Registered reports retain their original evidence and never grant merge ri
       const s = await peer()
       assert.partialDeepStrictEqual(s.report, { report_id: saved.receipt_id, state: 'held', usable: false })
       assert.ok(s.report.blockers.some(b => b.source === source && b.code === code))
+      assert.ok(!s.report.blockers.some(b => b.source === r0.id))
       await submit(retry, 503)
       await missing(retry)
     }
@@ -203,6 +216,12 @@ test('Registered reports retain their original evidence and never grant merge ri
     assert.equal(ambiguous.report.next, 'verify_post')
     assert.ok(ambiguous.report.blockers.some(b => b.source === r1.id && b.until === 'verify_post'))
     posts.set(r1.id, proof)
+    const code = posts.get(r2.id)!, result = f.reviews.records.get(c2.ref)!
+    posts.set(r2.id, { state: 'unknown' })
+    f.reviews.records.delete(c2.ref)
+    await held('review_evidence', c2.id)
+    f.reviews.records.set(c2.ref, result)
+    posts.set(r2.id, code)
     assert.ok((await peer()).report.usable)
     await submit(retry)
     const pending = report(f, await status())
@@ -211,7 +230,7 @@ test('Registered reports retain their original evidence and never grant merge ri
     assert.equal((await peer()).report.state, 'stale')
     posts.set(r1.id, proof)
     const after = await status()
-    assert.equal(after.report.state, 'stale')
+    assert.partialDeepStrictEqual(after.report, { state: 'stale', next: 'review_start' })
     assert.deepEqual(after.reviews!.code.findings, [{ origin_id: r0.id, finding_id: 'F1' }])
     await submit(pending, 409)
     const freshReview = await review('code')
@@ -220,7 +239,12 @@ test('Registered reports retain their original evidence and never grant merge ri
     const fresh = await submit(report(f, await status()))
     assert.partialDeepStrictEqual((await peer()).report, { report_id: fresh.receipt_id, state: 'valid' })
     const ref = freshReview.run.assignment.responses[0].ref
+    const before = structuredClone(f.reviews.replies.get(ref)!)
     f.reviews.replies.get(ref)!.parts[0].version = 'replacement'
     assert.equal((await peer()).report.state, 'stale')
+    f.reviews.replies.set(ref, before)
+    const restored = await peer()
+    assert.partialDeepStrictEqual(restored.report, { state: 'stale', next: 'review_start' })
+    assert.deepEqual(restored.reviews!.code.findings, [{ origin_id: r0.id, finding_id: 'F1' }])
   })
 })

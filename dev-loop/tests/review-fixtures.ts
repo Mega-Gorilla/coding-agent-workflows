@@ -56,6 +56,9 @@ export function round(f: Fixtures, s: Status, kind: 'code'|'consistency' = 'code
   function verify(receipt_id: string) {
     const post = { repo_id, pr, target_epoch, receipt_id, publisher: assignment.publisher,
       review_id: returned.review_id, content_id: returned.content_id, post_id: uuid(), version: 'v1' }
+    if (!f.originalPosts.has(post.review_id)) f.originalPosts.set(post.review_id, structuredClone(post))
+    for (const reply of assignment.responses)
+      if (!f.originalReplies.has(reply.ref)) f.originalReplies.set(reply.ref, structuredClone(reply))
     f.reviews.posts.set(returned.review_id, { state: 'matched', original: post, observed: structuredClone(post) })
   }
   return { start, bind, verify, assignment }

@@ -19,7 +19,7 @@ type Saved = {
   resolutions: Resolution[], checks: Checks, optional: Bundle['optional'],
   planItems: Point['items'], reviewItems: ReviewBasis['items']
 }
-type Row = { report_id: string, proof: Saved }
+type Row = { report_id: string, proof: Saved, replaced_by?: string }
 type Context = Awaited<ReturnType<typeof reportContext>>
 function conflict(): never { throw new Fault(409, 'report_conflict') }
 function invalid(): never { throw new Fault(422, 'invalid_report') }
@@ -27,8 +27,9 @@ function unavailable(): never { throw new Fault(503, 'report_unavailable') }
 
 async function latest(db: PoolClient, a: Access) {
   const { rows } = await db.query<Row>(`
-    SELECT report_id,proof FROM reports r JOIN receipts e
+    SELECT r.report_id,r.proof,t.sync_receipt AS replaced_by FROM reports r JOIN receipts e
       ON (r.repo_id,r.pr,r.report_id)=(e.repo_id,e.pr,e.receipt_id)
+    LEFT JOIN targets t ON (t.repo_id,t.pr,t.target_epoch)=(r.repo_id,r.pr,r.target_epoch::bigint+1)
     WHERE r.repo_id=$1 AND r.pr=$2 ORDER BY e.event_seq DESC LIMIT 1`, [a.identity.repo_id, a.pr])
   return rows.at(0)
 }
@@ -58,10 +59,14 @@ export async function reportContext(db: PoolClient, a: Access, current: Current)
   // The public review may also list unrelated earlier deliveries to inspect.
   // Only the actual prerequisites of this pair can prevent registration.
   for (const r of [code, consistency]) {
-    if (!r.post) blockers.push(...r.status.blockers)
+    if (!r.post) blockers.push(r.status.blockers[0])
   }
   let failure = code.unavailable ?? consistency.unavailable
   if (plan?.reason === 'plan_evidence') failure = new Fault(503, 'plan_evidence')
+  for (const source of review.missingSources) {
+    failure = new Fault(503, 'review_evidence')
+    blockers.push({ code: failure.code, source, until: 'restore_evidence' })
+  }
   const last = await latest(db, a)
   // Look at the actual publications, even if evaluation stopped at a missing
   // prerequisite (e.g. consistency couldn't read the code verdict).
@@ -79,14 +84,18 @@ export async function reportContext(db: PoolClient, a: Access, current: Current)
   const resolutions: Resolution[] = []
   for (const entry of review.resolutions) {
     const { reply, post, failure: error, review_id } = entry
-    if (entry.missingReply) {
-      failure = new Fault(503, 'reply_missing')
-      blockers.push({ code: 'reply_missing', source: reply.ref, until: 'verify_reply' })
+    if (entry.replyError) {
+      const { code, status } = entry.replyError
+      if (status === 503) failure = entry.replyError
+      blockers.push({ code, source: code === 'decision_changed' ? reply.decision!.source : reply.ref,
+        until: status === 503 ? 'verify_reply' : 'review_start' })
     }
     if (error || !post) {
       if (error?.status === 503) failure = error
-      blockers.push({ code: error?.code ?? 'post_unavailable', source: review_id,
-        until: error?.status === 503 ? 'restore_evidence' : 'verify_post' })
+      const code = error?.code ?? 'post_unavailable'
+      const uncertain = ['post_unknown', 'post_ambiguous', 'post_unattempted'].includes(code)
+      blockers.push({ code, source: review_id,
+        until: error?.status === 503 ? 'restore_evidence' : uncertain ? 'verify_post' : 'review_start' })
       continue
     }
     const { origin_id, finding_id, ref, version, parts, decision } = reply
@@ -172,19 +181,34 @@ export async function prepareReport(db: PoolClient, a: Access, current: Current,
   } }
 }
 
+function resume(held: Blocker[], changed: Blocker[] = []) {
+  // The first occurrence points to the earliest affected step (plan, review, report).
+  const unique = new Map<string, Blocker>()
+  for (const b of [...changed, ...held]) {
+    const key = b.code + '/' + b.source
+    if (!unique.has(key)) unique.set(key, b)
+  }
+  const blockers = [...unique.values()]
+  const prerequisite = blockers.find(b => b.code === 'target_changed' || b.code === 'issue_changed')
+    ?? blockers.find(b => ['verify_post', 'verify_reply', 'restore_source', 'restore_evidence'].includes(b.until))
+    ?? blockers.find(b => b.code === 'declined' || b.code === 'unanswered')
+    ?? blockers.find(b => b.until === 'register' || b.until === 'apply' || b.until === 'review_interrupt')
+    ?? blockers.find(b => ['post_changed', 'reply_changed', 'decision_changed'].includes(b.code))
+  return { blockers, next: prerequisite?.until ?? held[0]?.until ?? blockers[0]?.until ?? 'report' }
+}
+
 // Confirmed changes are independent of the availability of other evidence.
 // Keep their sources even if a plan or either review currently short-circuits.
 export async function reportStatus(db: PoolClient, a: Access, current: Current, ctx: Context): Promise<Status['report']> {
   const { position, review, answers, last } = ctx
   const held = [...ctx.blockers]
-  if (!last) return { report_id: null, state: 'none', usable: false, blockers: held,
-    reason: 'not_registered', next: held[0]?.until ?? 'report' }
+  if (!last) return { report_id: null, state: 'none', usable: false, reason: 'not_registered', ...resume(held) }
   const { report_id, proof } = last
   const { basis, posts, ref, version } = proof
   const { target_epoch, plan_id, plan_version, snapshot: { head, base, merge_base } } = basis
   const changed: Blocker[] = []
   const stale = (code: string, source: string, until = 'report') => changed.push({ code, source, until })
-  if (current.epoch !== target_epoch) stale('target_replaced', current.basis!.receipt_id, 'review_start')
+  if (current.epoch !== target_epoch) stale('target_replaced', last.replaced_by ?? unavailable(), 'review_start')
   if (!same(basis.owner, ownerKey(a))) stale('owner_changed', 'owner', 'register')
   if (position.request !== basis.review_request_id || position.approval !== basis.approval_receipt ||
       position.plan?.plan_id !== plan_id) stale('plan_replaced', position.request ?? position.plan?.expected_plan ?? 'plan', 'request')
@@ -210,13 +234,8 @@ export async function reportStatus(db: PoolClient, a: Access, current: Current, 
   }
 
   for (const saved of proof.resolutions) {
-    const reply = a.reviews?.replies.get(saved.ref)
-    const decision = saved.decision && a.reviews?.decisions.get(saved.decision.source)
-    if (reply && (reply.version !== saved.version || saved.parts.some(part =>
-      reply.parts.some(p => p.id === part.id && p.version !== part.version))))
-      stale('reply_changed', saved.ref, 'review_start')
-    if (decision && decision.version !== saved.decision!.version)
-      stale('decision_changed', decision.source, 'review_start')
+    const change = a.reviews?.changedReplies.get(saved.ref)
+    if (change) stale(change, change === 'decision_changed' && saved.decision ? saved.decision.source : saved.ref, 'review_start')
   }
   const original = new Set(basis.inputs.map(i => i.receipt_id))
   for (const req of answers.registrations.values()) {
@@ -267,7 +286,7 @@ export async function reportStatus(db: PoolClient, a: Access, current: Current, 
       held.push({ code: e.code, source: ref, until: 'restore_evidence' })
     }
   }
-  if (!changed.length && ctx.ready) {
+  if (!changed.length && !held.length && ctx.ready) {
     try {
       await reviewBasis(db, a, current, proof.optional, basis, answers, position.plan)
     } catch (e) {
@@ -275,19 +294,10 @@ export async function reportStatus(db: PoolClient, a: Access, current: Current, 
       held.push({ code: e.code, source: report_id, until: 'restore_evidence' })
     }
   }
-  // The first occurrence points to the earliest affected step (plan, review, report).
-  const unique = new Map<string, Blocker>()
-  for (const b of [...changed, ...held]) {
-    const key = b.code + '/' + b.source
-    if (!unique.has(key)) unique.set(key, b)
-  }
-  const blockers = [...unique.values()]
+  const { blockers, next } = resume(held, changed)
   const state = changed.length ? 'stale' : blockers.length ? 'held' : 'valid'
-  const prerequisite = held.find(b => b.code === 'target_changed' || b.code === 'issue_changed')
-    ?? held.find(b => ['verify_post', 'verify_reply', 'restore_source', 'restore_evidence'].includes(b.until))
   return { report_id, report_ref: ref, version, target_epoch, head, base, merge_base, plan_id, plan_version,
     code_review_id: posts.code.review_id, consistency_review_id: posts.consistency.review_id,
     state, usable: state === 'valid', blockers, reason: blockers[0]?.code ?? 'verified',
-    next: state === 'valid' ? 'present' : ctx.ready && changed.length ? 'report'
-      : prerequisite?.until ?? changed.find(b => b.until === 'register')?.until ?? held[0]?.until ?? blockers[0].until }
+    next: state === 'valid' ? 'present' : ctx.ready && changed.length ? 'report' : next }
 }

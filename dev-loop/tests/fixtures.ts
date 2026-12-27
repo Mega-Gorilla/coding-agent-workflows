@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Identity } from '../src/rules/access.js'
 import type { PlanSources } from '../src/rules/plans.js'
-import type { Post, ReviewSources } from '../src/rules/reviews.js'
+import { replyChange, type Post, type Proof, type ReviewSources } from '../src/rules/reviews.js'
 import { sameChecks, type Checks, type ReportSources } from '../src/rules/reports.js'
 import { Fault } from '../src/operations/common.js'
 import type { Access, Amendment, ChangeSet, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
@@ -28,7 +28,8 @@ export function answer(choice: Decision, ref: string) {
 // after IDs have been returned by the real API, never inferred from a request.
 export class Fixtures {
   readonly reports: ReportSources = { records: new Map(), revoked: new Set(), checks: new Map() }
-  readonly reviews: ReviewSources = { records: new Map(), replies: new Map(), posts: new Map(), decisions: new Map() }
+  readonly reviews: ReviewSources = { records: new Map(), replies: new Map(), posts: new Map(), decisions: new Map(),
+    changedReplies: new Map() }
   readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map() }
   readonly launchers = new Map<string, Identity>()
   decisions = new Map<string, UserDecision>()
@@ -84,6 +85,7 @@ export class Fixtures {
   // Publisher-side observations survive API restarts. A transient outage
   // removes only the current observation, not the last confirmed edition.
   readonly originalPosts = new Map<string, Post>()
+  readonly originalReplies = new Map<string, Proof<'assignment'>['responses'][number]>()
   readonly invalidated = new Set<string>()
   readonly lastChecks = new Map<number, Checks>()
   observeReports(pr: number) {
@@ -93,7 +95,14 @@ export class Fixtures {
       if (p?.state === 'removed' || p?.state === 'changed' || (p?.state === 'matched' &&
           (!isDeepStrictEqual(p.original, original) || !isDeepStrictEqual(p.observed, original))))
         this.invalidated.add(id)
-      if (this.invalidated.has(id) && p?.state !== 'removed') this.reviews.posts.set(id, { state: 'changed' })
+      if (this.invalidated.has(id) && p?.state !== 'removed' &&
+          !(p?.state === 'matched' && !isDeepStrictEqual(p.original, p.observed)))
+        this.reviews.posts.set(id, { state: 'changed' })
+    }
+    for (const reply of this.originalReplies.values()) {
+      if (reply.pr !== pr) continue
+      const change = replyChange(this.reviews, reply)
+      if (change) this.reviews.changedReplies.set(reply.ref, change)
     }
     const now = this.reports.checks.get(pr), previous = this.lastChecks.get(pr)
     if (now) {

@@ -78,8 +78,6 @@ export function report(f: Fixtures, s: Status, optional: Selection[] = []): Repo
     consistency: post(consistency_review_id), resolutions: [...resolutions.values()], optional, answers,
     closures: s.closures.map(c => c.receipt_id), checks,
   }
-  for (const p of [bundle.code, bundle.consistency, ...bundle.resolutions.map(r => r.post)])
-    if (!f.originalPosts.has(p.review_id)) f.originalPosts.set(p.review_id, structuredClone(p))
   f.observeReports(pr)
   const report_ref = digest(bundle)
   f.reports.records.set(report_ref, structuredClone(bundle))

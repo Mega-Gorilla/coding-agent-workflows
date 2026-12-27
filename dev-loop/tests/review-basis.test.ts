@@ -203,6 +203,27 @@ test('Review dependencies on PostgreSQL', async t => {
     }
   })
 
+  for (const [pr, by] of [[53, 'report'], [54, 'both reviews']] as const) await t.test(
+    'Report waits for a declined revision of an optional measurement selected by ' + by, async () => {
+    const { post, status, scope, review, measure, accept } = await setup(pr)
+    const req = await post('requests', request([{ ...one, required: false }]))
+    const accepted = await accept(req, await measure(req))
+    const selected = [{ request_id: req.request_id!, item_id: one.item_id }]
+    const reviewed = by === 'both reviews' ? selected : []
+    await review('code', reviewed)
+    await review('consistency', reviewed)
+    const saved = await post('reports', report(f, await status(), by === 'report' ? selected : []))
+    assert.equal((await status()).report.state, 'valid')
+    const decline = { ...scope, ...item, request_id: req.request_id!, kind: 'test', answer: 'decline',
+      reason_code: 'user_declined', corrects_receipt: accepted.receipt_id, proposal_ref: randomUUID() } as const
+    const refusal = await post('answers', answer(decline, f.register(decline)))
+    const after = await status()
+    assert.partialDeepStrictEqual(after.report, { report_id: saved.receipt_id, state: 'held', usable: false,
+      next: 'accept_revision_or_withdraw' })
+    assert.deepEqual(after.report.blockers.filter(b => b.code === 'declined'),
+      [{ code: 'declined', source: refusal.receipt_id, until: 'accept_revision_or_withdraw' }])
+  })
+
   await t.test('Continuous re-adoption preserves the original receipt. A decline or different source breaks it', async () => {
     const { post, status, scope, review, finalize, measure, accept, close } = await setup(44)
     const req = await post('requests', request())
@@ -294,6 +315,16 @@ test('Review dependencies on PostgreSQL', async t => {
       assert.equal(after.target_epoch, 2)
       assert.partialDeepStrictEqual(after.report, { head: before.head, base: before.base, merge_base: before.merge_base })
       stale(before, after, 'target_replaced', sync.receipt_id)
+
+      // Linking a reference advances the sync basis without replacing the target.
+      const issue = before.pr + 100
+      await admin.query("INSERT INTO issues VALUES ($1,$2,'v1')", [repo, issue])
+      const link = f.amend(before.pr, after, [], undefined, { [issue]: 'reference' })
+      const reference = await post('targets/sync', { ...link, target_epoch: after.target_epoch })
+      const linked = await status()
+      assert.equal(linked.basis_receipt, reference.receipt_id)
+      assert.equal(linked.target_epoch, after.target_epoch)
+      stale(before, linked, 'target_replaced', sync.receipt_id)
     } finally { f.state.snapshot = saved }
   })
 })
