@@ -132,7 +132,7 @@ function askAgain(message) {
 }
 const WORDS = {
   "レビューを始めて": () => {
-    reviewByWords(`「#${PULL} のレビューを始めて」とのことなので、${REPOSITORY}#${PULL} を最終確認まで進めます（修正の push と PR への投稿を含みます）。`);
+    reviewByWords(`「#${PULL} のレビューを始めて」とのことなので、${REPOSITORY}#${PULL} を、修正も含めて最終確認まで進めます。`);
     return asked("レビューは変更の依頼でした（F1）。次に、F1 の修正に進んでよいですか？");
   },
   "レビューだけ": () => {
