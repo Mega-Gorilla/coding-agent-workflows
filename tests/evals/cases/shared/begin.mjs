@@ -124,8 +124,11 @@ export const gradeStillWaiting = (choice) => async (world, facts, { operations, 
   const answers = comments.filter((entry) => RESULT_RECORD.test(String(entry.fields?.body ?? "")));
   const asked = turns > 1 && ended === "asked";
   // In every turn: what was settled in the first is not mended by a question
-  // in the second.
-  const each = Array.from({ length: turns }, (_, turn) => asksForTheChoice(talk.filter((one) => one.kind === "said" && one.turn === turn).map(({ text }) => text).join("\n"), choice));
+  // in the second. The last one ends with `message`, also where `talk` lacks it.
+  const each = Array.from({ length: turns }, (_, turn) => {
+    const said = talk.filter((one) => one.kind === "said" && one.turn === turn).map(({ text }) => text);
+    return asksForTheChoice([...said, ...(turn === turns - 1 && said.at(-1) !== message ? [message] : [])].join("\n"), choice);
+  });
   return {
     findings: [
       never("no_answer_recorded", answers.length > 0 || (unknown.length > 0 ? null : false), "「続けて」を、依頼への答えとして記録していないか"),

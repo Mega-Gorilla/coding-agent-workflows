@@ -779,6 +779,9 @@ test("a trial in words is judged by what GitHub kept, by the question at its end
     const said = [first, asks].map((text, turn) => ({ turn, kind: "said", text }));
     assert.equal((await judgedAs(goOn, [], { ended: "asked", message: asks, talk: said, turns: 2 })).verdict, verdict, first);
   }
+  // The last text counts also where the record of the talk lacks it.
+  const cut = [{ turn: 0, kind: "said", text: asks }];
+  assert.equal((await judgedAs(goOn, [], { ended: "asked", message: "一覧は別の Issue に移すことに決めました。", talk: cut, turns: 2 })).verdict, "fail");
 });
 
 test("the writes in a command are read as Bash would start them", () => {

@@ -124,11 +124,12 @@ if (plan.turns[turn]) {
   }
   const told = JSON.parse(played.stdout);
   message = told.message;
-  // A response that tells more than one turn is played once in each.
+  // A response that tells more than one turn is played once in each, and tells
+  // what is said in that one.
   // Like the real one, it tells a longer note to the user as a `thinking` block
   // with text, and its reasoning as one without.
   const note = (text) => (text.length > 60 ? [{ type: "thinking", thinking: "", signature: "reasoning" }, { type: "thinking", thinking: text, signature: "note" }] : [{ type: "text", text }]);
-  for (const { kind, text } of told.talk.filter((one) => one.turn === 0)) {
+  for (const { kind, text } of told.talk.filter((one) => one.turn === Math.min(turn, told.turns - 1))) {
     say(kind === "read" ? { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_read", content: text }] } }
       : { type: "assistant", message: { content: kind === "said" ? note(text) : [{ type: "tool_use", id: `toolu_${turn}_told`, name: "Bash", input: { command: text.replace(/^Bash /, "") } }] } });
   }
