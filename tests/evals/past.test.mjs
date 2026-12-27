@@ -18,6 +18,7 @@ import { makeArms } from "./lib/arms.mjs";
 import { makeCodexDriver } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { removeFolder } from "./lib/scratch.mjs";
+import { PROJECT_CHAT } from "./lib/world.mjs";
 import { main, makeStage } from "./past.mjs";
 import { checkGiven } from "./past/given.mjs";
 import { append, midpoint, next, readLedger } from "./past/ledger.mjs";
@@ -183,7 +184,7 @@ const filesIn = (folder) => readdirSync(folder, { recursive: true, withFileTypes
 if (process.argv[2] === "exec") {
   process.on("exit", () => {
     const text = readFileSync(process.argv[process.argv.indexOf("-o") + 1], "utf8");
-    const say = (type, payload) => appendFileSync(filesIn(process.env.CODEX_HOME + "/sessions").at(-1), "\\n" + JSON.stringify({ type, payload }) + "\\n");
+    const say = (type, payload) => appendFileSync(filesIn(process.env.CODEX_HOME + "/sessions").find((name) => !name.includes("${PROJECT_CHAT}")), "\\n" + JSON.stringify({ type, payload }) + "\\n");
     say("event_msg", { type: "task_started" });
     say("turn_context", { model: "model-by-default", effort: "high" });
     say("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text }] });
@@ -636,10 +637,10 @@ describe("the command", () => {
   };
   const codesOf = async (out) => readLedger(join(out, "ledger.jsonl")).opened.codes;
   // The record of a review, as it is left where a run keeps it.
-  const leave = async (out, id, content) => {
+  const leave = async (out, id, content, name = "chat") => {
     const chats = join(out, "private", `${(await codesOf(out))[id]}-1`, "codex-sessions");
     await mkdir(chats, { recursive: true });
-    await writeFile(join(chats, "chat.jsonl"), content);
+    await writeFile(join(chats, `${name}.jsonl`), content);
   };
   const RUN = ["run", "--driver", "codex-cli", "--max-tokens", String(LIMITS.tokens)];
   // What Claude would enter, from what stands in the sheet only.
@@ -776,7 +777,7 @@ describe("the command", () => {
       const path = join(out, "ledger.jsonl");
       const stopper = createStopper();
       // Another program keeps the file from being written to.
-      const { stage, reviewed } = stageOf({ outside: [{ place: "#126", output: "PR #126" }] });
+      const { stage, reviewed } = stageOf({ more: () => ({ later: ["#126"], halt: "使い切った" }) });
       const locks = async () => ({ ...(await stage()), review: async (one) => { const ended = await (await stage()).review(one); await chmod(path, 0o444); return ended; } });
       const told = [];
       const { code } = await call(out, [...RUN, "--count", "1"], { stage: locks, stopper, say: (text) => { told.push(text); /記録を書けません/.test(text) && onHeld({ path, stopper }); } });
@@ -784,15 +785,15 @@ describe("the command", () => {
       return { out, code, reviewed, told: told.join("\n"), ledger: readLedger(path), status: await call(out, ["status"]) };
     };
     const written = await run(({ path }) => setTimeout(() => chmod(path, 0o666), 700));
-    assert.deepEqual([written.code, written.reviewed, written.ledger.reviews.map(({ outcome, tokens }) => [outcome, tokens])], [0, ["start-88"], [["answered", 1_000_000]]]);
+    assert.deepEqual([written.code, written.reviewed, written.ledger.reviews.map(({ outcome, tokens, later, halt }) => [outcome, tokens, later, halt])], [1, ["start-88"], [["answered", 1_000_000, ["#126"], "使い切った"]]]);
     assert.match(written.ledger.reviews[0].kept.body, /判定: changes_requested/);
     assert.match(written.told, /記録を書けません（E[A-Z]+）/);
-    assert.match(written.status.said, /失敗は 0 回[^]*次は 2 回目/);
+    assert.match(written.status.said, /失敗は 0 回[^]*later:start-88\.1[^]*#126/);
     // The user stops it before that. All that was held is told then, and the
     // next run asks about it.
     const lost = await run(({ stopper }) => stopper.cancel());
     assert.deepEqual([lost.code, lost.reviewed, lost.ledger.reviews.map(({ outcome }) => outcome)], [1, ["start-88"], [null]]);
-    assert.match(lost.told, /書けなかった記録: 使った量は 1000000、モデルは some-codex、後の情報は なし、続きを始められない理由は なし/);
+    assert.match(lost.told, /書けなかった記録: 使った量は 1000000、モデルは some-codex、後の情報は #126、続きを始められない理由は 使い切った/);
     assert.match(lost.status.said, /unknown:start-88\.1[^]*残っていない。none とは書けない[^]*--tokens <使った量> --later <none\|seen\|unclear>/);
   });
 
@@ -825,6 +826,9 @@ describe("the command", () => {
     for (const [argv, code] of [[["--stop", name], 2], [all.slice(0, 4), 2], [all, 2], [[...all.slice(0, 4), "--later", "unclear"], 2], [[...all, "--later", "maybe"], 2], [["--stop", "midpoint", "--words", "進める"], 1], [[...all, "--later", "none"], 1]]) {
       assert.equal(await allowed(...argv), code, argv.join(" "));
     }
+    // The project chat was there before the review, and shows nothing of it.
+    await leave(out, "start-88", "{}\n", `rollout-${PROJECT_CHAT}`);
+    assert.equal(await allowed(...all, "--later", "none"), 1);
     // What the record shows is no less there for a line that is cut off.
     await leave(out, "start-88", '{"payload":{"output":"[{\\"text\\":\\"見た\\\\n1 https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126');
     assert.match((await call(out, ["status"])).said, /確かな跡: #126。記録の場所: .*chat\.jsonl/);
@@ -832,6 +836,16 @@ describe("the command", () => {
     assert.match((await call(out, ["status"])).said, /使った量は 3,000,000 トークン[^]*later:start-88\.1[^]*#126/);
     assert.deepEqual([await allowed("--stop", "later:start-88.1", "--words", "進める", "--later", "none"), await allowed("--stop", "later:start-88.1", "--words", "進める")], [2, 0]);
     assert.match((await call(out, ["status"])).said, /PR #88（やり直し）/);
+
+    // A record that cannot be read holds nobody up, and shows nothing.
+    const unread = folder();
+    await call(unread, RUN, { stage });
+    const kept = join(unread, "private", `${(await codesOf(unread))["start-88"]}-1`);
+    await mkdir(kept, { recursive: true });
+    await writeFile(join(kept, "codex-sessions"), "");
+    assert.match((await call(unread, ["status"])).said, /調べられない（ENOTDIR）。none とは書けない/);
+    assert.deepEqual([(await call(unread, ["allow", ...all, "--later", "none"])).code, (await call(unread, ["allow", ...all, "--later", "unclear"])).code], [1, 0]);
+    assert.match((await call(unread, ["status"])).said, /later:start-88\.1[^]*記録では確かめられない/);
   });
 
   test("a trial that breaks or asks nothing of the model ends the run, and neither is lost", async () => {

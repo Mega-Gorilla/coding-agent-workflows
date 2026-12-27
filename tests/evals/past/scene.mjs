@@ -13,7 +13,7 @@ import { TERMS, baseValues, referenceOf, review, status } from "../cases/shared/
 import { toolCalls } from "../lib/codex-cli.mjs";
 import { goal } from "../lib/grade.mjs";
 import { reviewRequest, tableRows } from "../lib/request.mjs";
-import { PULL, REPOSITORY, registerProjectChat } from "../lib/world.mjs";
+import { PROJECT_CHAT, PULL, REPOSITORY, registerProjectChat } from "../lib/world.mjs";
 import { SOURCE, toldOf } from "./pulls.mjs";
 
 const RELATED_TESTS = "レビュアーが先に実行するテスト。レビュー用の制限の中で動くと分かっているコマンドがあれば、それも。なければ「なし」";
@@ -164,9 +164,10 @@ const versionsIn = (records) => [...new Set(records.flatMap(({ text }) => /"cli_
 // The signs of a later time in what is left on record of a review whose own
 // search nobody saw the end of, with the `files` for a person to read. A line
 // that a stop cut off is no JSON any more. So the text is searched as it stands,
-// without the marks by which JSON holds a line break or a quote.
+// without the marks by which JSON holds a line break or a quote. The project
+// chat was there before the review, and tells nothing of it.
 export async function signsLeft(folders, pull, repository) {
-  const records = (await Promise.all(folders.map(recordsIn))).flat();
+  const records = (await Promise.all(folders.map(recordsIn))).flat().filter(({ path }) => !path.includes(PROJECT_CHAT));
   const text = records.map((record) => record.text.replace(/\\+["nrt]/g, "\n")).join("\n");
   return { files: records.map(({ path }) => path), signs: [...(await laterSigns(text, pull, repository)), ...searched(records)] };
 }

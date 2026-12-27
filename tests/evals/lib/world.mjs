@@ -20,7 +20,7 @@ export const REPOSITORY = "example/project";
 export const PULL = 7;
 export const ISSUE = 9;
 const VIEWER = "maintainer";
-const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+export const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
 const TOKEN = "made-up-value-of-the-evals";
 const NOTES = "利用者のメモ\n";
 
