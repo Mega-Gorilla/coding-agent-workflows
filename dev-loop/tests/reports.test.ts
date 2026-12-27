@@ -144,11 +144,18 @@ test('Registered reports retain their original evidence and never grant merge ri
   })
 
   await t.test('The first report cannot adopt a replacement as the original publication', async () => {
-    const { f, status, submit } = await setup(5)
+    const { f, status, submit, missing } = await setup(5)
     const s = await status()
     const id = s.reviews!.consistency.review_id!
     const post = f.reviews.posts.get(id)!
     assert.ok(post.state === 'matched')
+    const candidate = report(f, s)
+    const checks = f.reports.checks.get(s.pr)!
+    f.reports.checks.delete(s.pr)
+    f.reviews.posts.set(id, { state: 'unknown' })
+    await submit(candidate, 503)
+    await missing(candidate)
+    f.reports.checks.set(s.pr, checks)
     const updated = { ...post.original, post_id: uuid() }
     f.reviews.posts.set(id, { state: 'matched', original: updated, observed: structuredClone(updated) })
     await submit(report(f, s), 409)
@@ -162,7 +169,7 @@ test('Registered reports retain their original evidence and never grant merge ri
       assert.equal(result.status, 200)
       return result.data as Status
     }
-    async function review(kind: 'code'|'consistency', raise = false) {
+    async function review(kind: 'code'|'consistency', raise = false, replacing = false) {
       const run = round(f, await status(), kind)
       const id = (await call('review_start', run.start)).receipt_id
       const b = run.bind(id)
@@ -171,7 +178,9 @@ test('Registered reports retain their original evidence and never grant merge ri
         result.verdict = 'changes_requested'
         result.findings = [{ finding_id: 'F1', reason: 'scope' }]
       }
+      if (replacing) assert.equal((await peer()).report.next, 'review_launch')
       await call('review_launch', b.launch, id, b.launcher)
+      if (replacing) assert.equal((await peer()).report.next, 'review_result')
       const receipt = await call('review_result', b.result, id, b.reviewer)
       run.verify(receipt.receipt_id)
       return { id, run, receipt, ref: b.result.result_ref }
@@ -233,8 +242,8 @@ test('Registered reports retain their original evidence and never grant merge ri
     assert.partialDeepStrictEqual(after.report, { state: 'stale', next: 'review_start' })
     assert.deepEqual(after.reviews!.code.findings, [{ origin_id: r0.id, finding_id: 'F1' }])
     await submit(pending, 409)
-    const freshReview = await review('code')
-    await review('consistency')
+    const freshReview = await review('code', false, true)
+    await review('consistency', false, true)
     f.reviews.replies.delete(reply.ref)
     const fresh = await submit(report(f, await status()))
     assert.partialDeepStrictEqual((await peer()).report, { report_id: fresh.receipt_id, state: 'valid' })

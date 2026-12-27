@@ -30,7 +30,8 @@ export class Fixtures {
   readonly reports: ReportSources = { records: new Map(), revoked: new Set(), checks: new Map() }
   readonly reviews: ReviewSources = { records: new Map(), replies: new Map(), posts: new Map(), decisions: new Map(),
     changedReplies: new Map() }
-  readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map() }
+  readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map(),
+    changedRequests: new Set() }
   readonly launchers = new Map<string, Identity>()
   decisions = new Map<string, UserDecision>()
   readable = true
@@ -89,6 +90,13 @@ export class Fixtures {
   readonly invalidated = new Set<string>()
   readonly lastChecks = new Map<number, Checks>()
   observeReports(pr: number) {
+    for (const [ref, p] of this.plans.records) {
+      if (p.kind !== 'request' || p.pr !== pr) continue
+      for (const { decision } of p.responses) {
+        const observed = decision && this.plans.decisions.get(decision.source)
+        if (observed && !isDeepStrictEqual(observed, decision)) this.plans.changedRequests.add(ref)
+      }
+    }
     for (const [id, original] of this.originalPosts) {
       if (original.pr !== pr) continue
       const p = this.reviews.posts.get(id)

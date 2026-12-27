@@ -172,6 +172,8 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
   const base = { expected_plan: h.cursor!, plan_id: plan.id, plan_version: plan.version }
   const held = (reason: string, next: string): Position => ({ ...base, state: 'held', reason, next })
   if (current.changed || current.pending.size) return held('target_changed', 'sync')
+  for (const row of h.needed)
+    if (row.proof.kind === 'request' && a.plans?.changedRequests.has(row.ref)) return held('decision_changed', 'register')
   const trail = a.plans?.trails.get(plan.ref)
   const target = trail?.at(-1)
   if (!trail || !target || !trail.every(p => Value.Check(point, p))) return held('plan_evidence', 'restore_source')
@@ -273,7 +275,7 @@ export async function preparePlan(db: PoolClient, a: Access, current: Revision, 
   if (p.evidence_revision !== trail.at(-1)!.evidence_revision) conflict()
   Object.assign(details, { plan_id: plan.id, plan_version: plan.version, evidence_revision: p.evidence_revision })
   if (p.kind === 'request') {
-    if (!same(p.owner, ownerKey(a)) || p.reviewer === a.owner.actor ||
+    if (a.plans!.changedRequests.has(ref) || !same(p.owner, ownerKey(a)) || p.reviewer === a.owner.actor ||
         p.reviewer === a.owner.session || p.launcher === a.owner.actor ||
         p.reviewer === p.launcher || !complete(open, p.responses) || answerState(a, p) !== 'confirmed' ||
         p.responses.some(r => open.get(key(r))!.question !== Boolean(r.decision))) invalid()

@@ -52,6 +52,8 @@ export type PlanSources = {
   // Ordered observation history per plan reference, including the registration.
   trails: Map<string, Point[]>
   decisions: Map<string, Static<typeof decision>>
+  // Request references whose bound user decision was confirmed replaced.
+  changedRequests: Set<string>
 }
 
 export function matches(access: Access, p: Proof) {

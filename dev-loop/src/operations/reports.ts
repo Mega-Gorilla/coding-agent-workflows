@@ -110,7 +110,8 @@ export async function reportContext(db: PoolClient, a: Access, current: Current)
     }
   }
   let checks: Checks | undefined
-  if (last || a.reports?.checks.has(a.pr) || (code.post && consistency.post)) {
+  if (last || a.reports?.checks.has(a.pr) ||
+      (code.status.verdict === 'approved' && consistency.status.verdict === 'approved')) {
     try { checks = checkRuns(a, current.epoch) }
     catch (e) {
       if (!(e instanceof Fault)) throw e
@@ -193,7 +194,8 @@ function resume(held: Blocker[], changed: Blocker[] = []) {
     ?? blockers.find(b => ['verify_post', 'verify_reply', 'restore_source', 'restore_evidence'].includes(b.until))
     ?? blockers.find(b => b.code === 'declined' || b.code === 'unanswered')
     ?? blockers.find(b => b.until === 'register' || b.until === 'apply' || b.until === 'review_interrupt')
-    ?? blockers.find(b => ['post_changed', 'reply_changed', 'decision_changed'].includes(b.code))
+    ?? blockers.find(b => b.until === 'review_launch' || b.until === 'review_result')
+    ?? blockers.find(b => ['post_changed', 'post_removed', 'reply_changed', 'decision_changed'].includes(b.code))
   return { blockers, next: prerequisite?.until ?? held[0]?.until ?? blockers[0]?.until ?? 'report' }
 }
 
