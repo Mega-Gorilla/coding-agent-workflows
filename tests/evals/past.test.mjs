@@ -53,7 +53,8 @@ describe("what the reviewer is given", () => {
     const { baseline } = await makeArms({ repository: REPOSITORY, root, baseline: REQUESTS.current, candidate: REQUESTS.old, vary: "request" });
     const { prepareInput } = await import(pathToFileURL(join(baseline.skills, "dev-cycle", "scripts", "lib", "input.mjs")).href);
     const off = ["exec", "-c", 'web_search="disabled"'];
-    await Promise.all(PULLS.map(async ({ number, base, head, diff }) => {
+    // One after the other: each starts many programs.
+    for (const { number, base, head, diff } of PULLS) {
       const own = join(root, String(number));
       await mkdir(own);
       const { input, checkout, full } = await prepareInput({ root: own, source: REPOSITORY, headSha: head, baseSha: base, mergeBase: base, withDiff: true });
@@ -67,7 +68,7 @@ describe("what the reviewer is given", () => {
       assert.match(checkGiven(off, input, diff).refused, /承認されたものと違う/);
       await rm(full.at(-1).path);
       assert.match(checkGiven(off, input, diff).refused, /確かめられない/);
-    }));
+    }
   });
 
   test("both versions of the request are told the same of each pull request, and nothing of a later time", async () => {
@@ -622,14 +623,15 @@ describe("the command", () => {
     assert.deepEqual([again.rounds[2].sound.reviews, again.works[0].ok], [8, false]);
   });
 
-  test("a review that was made again puts the scoring off for no other one", async () => {
+  test("reviews that were made again put the scoring off for no other one, nor ask for it in between", async () => {
     const out = folder();
-    const { stage, reviewed } = stageOf({ more: ({ id }, name) => (id === "first-88-1" && name.endsWith("-1") ? { outcome: "failed", reason: "timeout" } : {}) });
+    const again = SLOTS.slice(2, 4).map(({ id }) => id);
+    const { stage, reviewed } = stageOf({ more: ({ id }, name) => (again.includes(id) && name.endsWith("-1") ? { outcome: "failed", reason: "timeout" } : {}) });
     const fill = async () => {
       assert.equal((await call(out, ["sheet"])).code, 0);
       await enter(out, "draft.json", drafts(await readFile(join(out, "sheet.md"), "utf8")));
     };
-    for (const count of [20, 21]) {
+    for (const count of [20, 22]) {
       const { code, said } = await call(out, RUN, { stage });
       assert.deepEqual([code, reviewed.length], [1, count]);
       assert.match(said, new RegExp(`${count} 回での点検の前に`));
