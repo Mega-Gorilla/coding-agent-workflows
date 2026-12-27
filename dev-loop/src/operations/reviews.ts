@@ -79,8 +79,8 @@ function posted(a: Access, row: Row) {
   return publication(a, row.review_id, row.terminal_receipt!, row.proof.assignment, row.terminal)
 }
 
-class MissingReply extends Fault {
-  constructor(readonly ref: string) { super(503, 'reply_missing') }
+class MissingEvidence extends Fault {
+  constructor(code: string, readonly ref: string) { super(503, code) }
 }
 
 // Replay in start order. Each check supersedes the previous decision on
@@ -101,7 +101,7 @@ function pending(a: Access, rows: Row[], kind: Kind) {
       posted(a, row)
     } catch (e) {
       if (!(e instanceof Fault)) throw e
-      failure = e
+      failure = e.status === 503 ? new MissingEvidence(e.code, row.review_id) : e
     }
     const replies = new Map(row.proof.assignment.responses.map(r => [findingKey(r), r]))
     for (const { origin_id, finding_id, resolved } of result.checks) {
@@ -111,7 +111,7 @@ function pending(a: Access, rows: Row[], kind: Kind) {
       if (!resolved || !reply) open.set(key, { finding })
       else if (failure) open.set(key, { finding, missing: failure.status === 503 ? failure : undefined })
       else if (!replyCurrent(a, reply, row.proof.basis.target_epoch))
-        open.set(key, { finding, missing: new MissingReply(reply.ref) })
+        open.set(key, { finding, missing: new MissingEvidence('reply_missing', reply.ref) })
       else open.delete(key)
     }
   }
@@ -132,7 +132,7 @@ function checkInputs(a: Access, row: Row, open: ReturnType<typeof pending>) {
   sources(a, row)
   const { assignment, basis } = row.proof
   for (const r of assignment.responses)
-    if (!replyCurrent(a, r, basis.target_epoch)) throw new MissingReply(r.ref)
+    if (!replyCurrent(a, r, basis.target_epoch)) throw new MissingEvidence('reply_missing', r.ref)
   if (!row.mode && !open.matches(assignment.responses)) conflict()
 }
 
@@ -181,9 +181,9 @@ async function evaluate(db: PoolClient, a: Access, current: Current, rows: Row[]
   } catch (e) {
     if (!(e instanceof Fault)) throw e
     if (e.status === 503) {
-      const source = e instanceof MissingReply ? e.ref : undefined
-      return { ...describe('held', e.code, source ? 'verify_reply' : 'restore_evidence', undefined, source),
-        unavailable: e }
+      const unavailable = e instanceof MissingEvidence ? e : new MissingEvidence(e.code, r.review_id)
+      const next = e.code === 'reply_missing' ? 'verify_reply' : 'restore_evidence'
+      return { ...describe('held', e.code, next, undefined, unavailable.ref), unavailable }
     }
     const inspect = ['post_unknown', 'post_ambiguous', 'post_unattempted'].includes(e.code)
     return describe('held', e.code, inspect ? 'verify_post'

@@ -271,6 +271,11 @@ test('Formal reviews on PostgreSQL', async t => {
       await retry('reviews/' + id + '/launch', run.launch, run.launcher)
       c.verify((await retry('reviews/' + id + '/result', run.result, run.reviewer)).receipt_id)
       assert.equal((await state()).reviews!.consistency.usable, true)
+      f.reviews.posts.set(fixed.id, { state: 'unavailable' })
+      const held = (await state()).reviews!
+      for (const review of [held.code, held.consistency])
+        assert.deepEqual(review.blockers, [{ code: 'post_unavailable', source: fixed.id, until: 'restore_evidence' }])
+      fixed.run.verify(response.receipt_id)
     }
 
     const active = await begin()
