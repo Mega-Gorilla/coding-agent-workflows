@@ -21,14 +21,19 @@ import { hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel,
 import { makeTrial } from "./lib/evaluate.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
+import { loadScenes } from "./run.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const FAKE = fileURLToPath(new URL("./stand-ins/fake-claude.mjs", import.meta.url));
 const TOKEN = "not-a-real-token-4f1c";
 const shared = {};
+// Each scene that was set once, for the trials that start from a copy.
+const prepared = [];
+let scenes;
 let count = 0;
 
 before(async () => {
+  scenes = await loadScenes();
   shared.root = await makeScratch();
   shared.keep = join(shared.root, "kept");
   await mkdir(shared.keep);
@@ -38,10 +43,13 @@ before(async () => {
 
 after(() => removeFolder(shared.root));
 
+// All is made anew for a test that changes the environment before the scene is
+// set, or that has a way of its own to set it.
 async function trial(scene, driver, more = {}) {
   count += 1;
   const name = `m${count}`;
-  const result = await makeTrial({ scene, side: "baseline", name, ...shared, driver, ...more });
+  const anew = Boolean(more.onWorld) || !scenes.some(({ setup }) => setup === scene.setup);
+  const result = await makeTrial({ scene, side: "baseline", name, ...shared, driver, prepared: anew ? null : prepared, ...more });
   return { result, told: JSON.stringify(result, null, 2), kept: join(shared.keep, name) };
 }
 
@@ -440,11 +448,6 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
 // one does in its chat.
 const played = (scene, response, { tokens = 1200, usage = {}, damage = false, calls = [], used = { model: "some-codex", effort: "high" }, renew = null, limits = { primary: { used_percent: 12 }, secondary: { used_percent: 30 } } } = {}) => ({
   ...scene,
-  async setup(world) {
-    const facts = await scene.setup(world);
-    world.given = facts;
-    return facts;
-  },
   async start(world) {
     const folder = join(world.folders.codexHome, "sessions");
     const chats = async () => (await readdir(folder, { recursive: true })).filter((name) => name.endsWith(".jsonl"));
@@ -491,7 +494,12 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
       one.calls = (await readFile(join(one.folders.codex, "calls.jsonl"), "utf8").catch(() => "{}")).trim().split("\n").map((line) => JSON.parse(line));
       return answer;
     } };
-    const seen = await trial(watched, makeCodexDriver({ codex: program, login: () => login }), { onWorld: (one) => { world = one; }, ...more });
+    const driver = makeCodexDriver({ codex: program, login: () => login });
+    const start = (one) => {
+      world = Object.assign(one.world, { given: one.facts });
+      return driver.start(one);
+    };
+    const seen = await trial(watched, { ...driver, start }, more);
     return { ...seen, login, world };
   }
 

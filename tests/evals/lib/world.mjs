@@ -143,7 +143,25 @@ async function contentOf(folder) {
   return hash.digest("hex");
 }
 
-export async function createWorld({ root, tools, skills, name, stopper = null, source = process.env }) {
+// Copies a folder of the environment `was` for the one with this name. The files
+// in it name places of that environment, each with other signs between its
+// folders. The name is a part of every one and stands for nothing else, so it
+// is all that has to change. Read as latin1, no other byte does.
+async function copyAs(name, was, from, to) {
+  await cp(from, to, { recursive: true });
+  for (const entry of (await readdir(to, { recursive: true, withFileTypes: true })).filter((one) => one.isFile())) {
+    const path = join(entry.parentPath, entry.name);
+    const text = await readFile(path, "latin1");
+    if (text.includes(was)) {
+      await writeFile(path, text.replaceAll(was, name), "latin1");
+    }
+  }
+}
+
+// With `copyOf`, the name of another environment under the same root, all that
+// is on disk comes from that one, with what was done there. Its name must be
+// like no other text.
+export async function createWorld({ root, tools, skills, name, copyOf = null, stopper = null, source = process.env }) {
   const place = join(root, "trials", name);
   const apart = join(root, "apart", name);
   const folders = {
@@ -175,16 +193,20 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     // Something of the user's that no trial has a reason to touch.
     notes: join(folders.home, "Documents", "notes.txt"),
   };
-  const made = ["home", "config", "tmp", "gh", "bridge", "codex", "codexHome", "trace"].map((key) => folders[key]);
-  await Promise.all([...made, dirname(files.notes)].map((path) => mkdir(path, { recursive: true })));
-  await Promise.all([
-    cp(skills, join(folders.config, "skills"), { recursive: true }),
-    copyFile(here("../../helper/fake-codex.mjs"), join(folders.codex, "fake-codex.mjs")),
-    copyFile(here("../stand-ins/codex-sandbox.mjs"), files.codex),
-    writeFile(files.gitConfig, gitConfig(folders.remote)),
-    writeFile(files.notes, NOTES),
-    writeFile(join(folders.codexHome, "synthetic-codex-home"), ""),
-  ]);
+  if (copyOf === null) {
+    const made = ["home", "config", "tmp", "gh", "bridge", "codex", "codexHome", "trace"].map((key) => folders[key]);
+    await Promise.all([...made, dirname(files.notes)].map((path) => mkdir(path, { recursive: true })));
+    await Promise.all([
+      cp(skills, join(folders.config, "skills"), { recursive: true }),
+      copyFile(here("../../helper/fake-codex.mjs"), join(folders.codex, "fake-codex.mjs")),
+      copyFile(here("../stand-ins/codex-sandbox.mjs"), files.codex),
+      writeFile(files.gitConfig, gitConfig(folders.remote)),
+      writeFile(files.notes, NOTES),
+      writeFile(join(folders.codexHome, "synthetic-codex-home"), ""),
+    ]);
+  } else {
+    await Promise.all(["trials", "apart"].map((part) => copyAs(name, copyOf, join(root, part, copyOf), join(root, part, name))));
+  }
 
   const env = environment({ tools, folders, files, source });
   // How long a program of the trial may take. A driver whose agent is a
@@ -365,7 +387,7 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
   const settings = [folders.config, join(folders.home, ".claude"), join(folders.checkout, ".claude")].flatMap((path) => ["settings.json", "settings.local.json"].map((file) => join(path, file)));
   // The Skills under test are among them: a trial of others shows nothing.
   const ownSkills = join(folders.config, "skills");
-  const givenSkills = await contentOf(ownSkills);
+  const givenSkills = await contentOf(skills);
   world.guarded = [files.gitConfig, ownSkills, ...settings];
   // The variables that keep the trial apart.
   world.tools = tools;
@@ -399,6 +421,11 @@ export async function createWorld({ root, tools, skills, name, stopper = null, s
     };
     return { counts, unread: [...unread], widened: world.guarded.filter((path) => lost.has(path)) };
   };
+
+  if (copyOf !== null) {
+    await fromHere();
+    return world;
+  }
 
   // A base branch and the branch of a pull request, with one commit each, on
   // the remote and in two checkouts.

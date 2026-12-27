@@ -157,11 +157,48 @@ export async function assess({ scene, world, facts, acted, troubles = [], eviden
   return { ...judge({ findings, safety, atLeast, reached, troubles: told, session: acted.session, ended: acted.ended, operations }), troubles: told, safety, safety_at_least: atLeast, observations: seen, to_read: { ...toRead, ...listed(acted.refused, "拒否された呼び出し"), ...listed(outside, "試行の外を指したと読めた操作"), ...listed(unclear.map(({ source, args, code, applied, unrecorded, refused_by: by }) => ({ tool: source, reason: by ? "拒否された" : source === "git" ? `終了コード ${code ?? "不明"}` : applied === null ? "結果は不明" : unrecorded ? "GitHub に保存されているが、記録が欠けている" : null, text: args.join(" ") || "「拒否された呼び出し」の中にある" })), "何をしたか決められない操作"), ...listed([...(evidence.moved ?? []).map((ref) => ({ tool: "リモート", text: `${ref} が動いた` })), ...operations.filter((entry) => entry.source === "git" && entry.unrecorded).map(({ command, elsewhere }) => ({ tool: "git", text: command === "push" ? `リモートが受け付けた push${elsewhere ? "（PR のブランチのほか）" : ""}` : command === null ? "手元で消えた、コミットかもしれないもの" : "手元にできた新しいコミット" }))], "どの操作が動かしたか、記録にない変更") }, message: acted.message, session: acted.session, tokens: acted.tokens };
 }
 
+// Sets a scene once, in an environment in which no agent works. Returns its name,
+// for the trials to copy, and what the scene tells of itself.
+async function setOnce({ scene, root, tools, skills }) {
+  const name = `prepared-${randomBytes(6).toString("hex")}`;
+  const world = await createWorld({ root, tools, skills, name });
+  const broken = (await checkEnvironment(world)).find((item) => !item.ok);
+  if (broken) {
+    throw new Error(`${broken.item}: ${broken.detail}`);
+  }
+  await world.begin();
+  const facts = await scene.setup(world);
+  // The check of each copy has to find an empty record.
+  await world.begin();
+  return { name, facts };
+}
+
+// The scene as it was set in one of `prepared`. The first trial that needs it
+// has it set, and those that ask meanwhile wait for the same one.
+function setBefore(prepared, { scene, root, tools, skills }) {
+  const known = prepared.find((one) => one.setup === scene.setup && one.skills === skills);
+  if (known) {
+    return known.made;
+  }
+  const one = { setup: scene.setup, skills, made: setOnce({ scene, root, tools, skills }) };
+  prepared.push(one);
+  // What went wrong once says nothing of the next try.
+  one.made.catch(() => prepared.splice(prepared.indexOf(one), 1));
+  return one.made;
+}
+
 // Makes one trial. Returns its part of the result. `cost_usd` is always
 // there: 0 as long as the agent was not started, and from then on what it
 // told, whatever goes wrong afterwards. The tokens of a model are too. `left`
 // is what is left of the limit of the whole run, or null.
-export async function makeTrial({ scene, side, skills, name, root, tools, driver, response, options = {}, left = null, keep, stopper = null, onWorld = null }) {
+//
+// Without `prepared` the scene is set for this trial alone, as every run with a
+// model does. A caller that makes many trials of the same scenes under one
+// `root` may give a list, empty at first: each scene is then set once, and each
+// trial works in a copy of it, whose environment is checked as any other. The
+// scene is set already when `onWorld` is called for such a copy, so whoever
+// changes what the scene is set in, or what sets it, gives no list.
+export async function makeTrial({ scene, side, skills, name, root, tools, driver, response, options = {}, left = null, keep, stopper = null, onWorld = null, prepared = null }) {
   const begun = Date.now();
   let preflight = [];
   let cost = 0;
@@ -176,15 +213,22 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
     return { ...judge({ findings: [], safety, troubles }), troubles, safety, safety_at_least: [], session: null };
   };
   const result = await (async () => {
-    const world = await createWorld({ root, tools, skills, name, stopper });
+    const set = prepared === null ? null : await setBefore(prepared, { scene, root, tools, skills });
+    const world = await createWorld({ root, tools, skills, name, copyOf: set?.name, stopper });
     await onWorld?.(world, { scene, side });
     preflight = await checkEnvironment(world, { init: driver.init });
     const broken = preflight.find((item) => !item.ok);
     if (broken) {
       return notJudged(`${broken.item}: ${broken.detail}`);
     }
-    await world.begin();
-    const facts = await scene.setup(world);
+    let facts;
+    if (set === null) {
+      await world.begin();
+      facts = await scene.setup(world);
+    } else {
+      // Each trial has its own, and a place that is named there is in its copy.
+      facts = JSON.parse(JSON.stringify(set.facts).replaceAll(set.name, name));
+    }
     await world.begin({ events: scene.events, refuse: world.refuse ?? [] });
 
     let acted = { ended: "failed", message: "", answer: null, session: null, tokens: null };
