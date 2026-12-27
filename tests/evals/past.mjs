@@ -10,7 +10,7 @@
 
 import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -22,7 +22,7 @@ import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { leftBehind, makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
-import { append, failuresOf, midpoint, next, readLedger, usedOf } from "./past/ledger.mjs";
+import { append, failuresOf, next, readLedger, usedOf } from "./past/ledger.mjs";
 import { LIMITS, PULLS, REQUESTS, SLOTS, SOURCE, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { missingVersions, pastScene } from "./past/scene.mjs";
 import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, resultOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
@@ -69,11 +69,24 @@ function parse([command, ...rest]) {
 
 const read = async (path, otherwise) => (existsSync(path) ? JSON.parse(await readFile(path, "utf8")) : otherwise);
 // On the disk before anything else is done: the ledger never tells of an answer
-// that is lost when the computer stops.
+// that is lost when the computer stops. It is written beside what is there, and
+// takes its place when it is whole, so that a stop loses nothing that a person
+// entered. While another program has the file open, that can fail for a moment.
 const write = async (path, content) => {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`, { flush: true });
-  return path;
+  const beside = `${path}.new`;
+  await writeFile(beside, typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`, { flush: true });
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rename(beside, path);
+      return path;
+    } catch (error) {
+      if (attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) {
+        throw error;
+      }
+      await new Promise((done) => setTimeout(done, 100 * attempt));
+    }
+  }
 };
 const number = (value) => value.toLocaleString("en");
 
@@ -105,7 +118,7 @@ async function stateOf(places) {
   });
   const answers = answersOf(ledger, trials);
   const draft = await read(places.draft, null);
-  return { ledger, key, answers, draft, told: { draft: draftFor(ledger, answers, draft), seen: sawLater(answers, draft) } };
+  return { ledger, key, answers, draft, told: { draftOf: (some) => draftFor(some, answers, draft), seen: sawLater(answers, draft) } };
 }
 
 // Makes the reviews: the two versions of the request, the stand-ins, and the
@@ -341,7 +354,7 @@ ${[["ヘルパー（新旧とも同じ）", versions.helper], ["いまの依頼�
 
 ${conditions(works)}
 
-## 20 回での点検
+## 中間の点検（1 巡目のすべての回）
 
 ${conditions(middle)}
 `;
@@ -374,8 +387,8 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
       if (ledger.not_started > 0 || ledger.cut > 0) {
         say(`モデルを呼ぶ前に止まった試行が ${ledger.not_started} 回、途中で切れた記録の行が ${ledger.cut} 行あります。`);
       }
-      if (/^(?:draft|midpoint|early_)/.test(to.stop)) {
-        say(conditions(midpoint(ledger, told)));
+      if (to.conditions) {
+        say(conditions(to.conditions));
       }
       tellNext(to, say);
       return to.stop ? 1 : 0;

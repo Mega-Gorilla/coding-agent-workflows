@@ -77,16 +77,17 @@ export const failuresOf = ({ reviews }) => reviews.filter(({ outcome }) => outco
 // which nothing of a later time was found.
 export const usable = ({ reviews }, slot) => reviews.find((review) => review.slot === slot && review.outcome === "answered" && review.later.length === 0) ?? null;
 
+// The places until the check: 20, and so many reviews when none is made again.
 const untilCheck = SLOTS.filter(({ part }) => part === "start" || part === "first");
+const inFirst = ({ slot }) => untilCheck.some(({ id }) => id === slot);
 
-// The check after the first 20 reviews. `draft` is what the scoring found in
-// them: { found, open } of the known problems, or null when it is not done.
-// `seen` are the names of the reviews that a person found to have seen what came
-// later. Each condition is { id, ok, tells }. One with a `lasting` name stays
-// broken whatever comes after.
+// The conditions of the check, for what the ledger holds of these places.
+// `draft` is what the scoring found in them: { found, open } of the known
+// problems, or null when it is not done. `seen` are the names of the reviews
+// that a person found to have seen what came later. Each condition is { id, ok,
+// tells }. One with a `lasting` name stays broken whatever comes after.
 export function midpoint(ledger, { draft = null, seen = [] } = {}) {
-  const slots = new Set(untilCheck.map(({ id }) => id));
-  const reviews = ledger.reviews.filter(({ slot }) => slots.has(slot));
+  const reviews = ledger.reviews.filter(inFirst);
   // No model starts before its diff was compared (see given.mjs). So a review
   // that broke off, and left no record of it, had none that was wrong.
   const wrong = reviews.filter(({ slot, outcome, given }) => given !== pullOf(SLOTS.find(({ id }) => id === slot).pull).diff && (outcome === "answered" || given));
@@ -106,11 +107,12 @@ export function midpoint(ledger, { draft = null, seen = [] } = {}) {
 // { stop, why } for something that the user has to decide first. `settle` says
 // what the decision needs: "words", "tokens" for the number that nobody could
 // tell, or null when it cannot be decided here. `limit` is the most tokens that
-// were asked for in this call, never above what was approved. `draft` and
-// `seen` are those of `midpoint`.
-export function next(ledger, { draft = null, seen = [], limit = LIMITS.tokens } = {}) {
+// were asked for in this call, never above what was approved. `draftOf(ledger)`
+// and `seen` are what `midpoint` needs. A stop at the check has its
+// `conditions` with it.
+export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.tokens } = {}) {
   const { opened, reviews, allowed } = ledger;
-  const stop = (id, why, settle = "words") => (allowed.has(id) ? null : { stop: id, why, settle });
+  const stop = (id, why, settle = "words", more = {}) => (allowed.has(id) ? null : { stop: id, why, settle, ...more });
   if (opened && opened.fingerprint !== fingerprint()) {
     return { stop: "changed", why: "問題集、上限、順番、依頼文の版のどれかが、始めたときと違う。承認を取り直して、別のフォルダーで始める", settle: null };
   }
@@ -127,20 +129,36 @@ export function next(ledger, { draft = null, seen = [], limit = LIMITS.tokens } 
       || (signs.length > 0 && stop(`later:${name}`, `${name} が、後の情報に触れた: ${signs.join("、")}`))
       || (halt && stop(`halt:${name}`, `${name} の後に、続きを始められない理由がある: ${halt}`))
       || (asked && (model === null || (before !== null && (model !== before.model || review.effort !== before.effort))) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない`))
-      || (slot === `start-${LIMITS.start.pull}` && tokens > LIMITS.start.tokens && stop("start_large", `起動の確認の #${LIMITS.start.pull} が ${tokens.toLocaleString("en")} トークンを使った（基準は ${LIMITS.start.tokens.toLocaleString("en")}）`));
+      || (slot === `start-${LIMITS.start.pull}` && tokens > LIMITS.start.tokens && stop(`start_large:${name}`, `起動の確認の #${LIMITS.start.pull} が ${tokens.toLocaleString("en")} トークンを使った（基準は ${LIMITS.start.tokens.toLocaleString("en")}）`));
     if (found) {
       return found;
     }
     before = model === null ? before : review;
   }
   const retries = reviews.filter(({ attempt }) => attempt > 1).length;
+  const early = reviews.filter(inFirst);
+  const listed = (conditions) => conditions.filter(({ ok }) => !ok).map(({ id, tells }) => `${id}（${tells}）`).join("、");
+  // The check of the first `count` reviews.
+  const checked = (count) => {
+    const some = { ...ledger, reviews: early.slice(0, count) };
+    const draft = draftOf(some);
+    const conditions = midpoint(some, { draft, seen });
+    return draft === null ? { stop: "draft", why: `${count} 回での点検の前に、そこまでの答えの下書きの採点が要る`, settle: null, conditions }
+      : conditions.every(({ ok }) => ok) ? null : stop(`midpoint:${count}`, `${count} 回での点検で、満たさない条件がある: ${listed(conditions)}`, "words", { conditions });
+  };
+  // What cannot be mended any more is asked about at once, unless the check of
+  // the first 20 has told it already.
+  const lost = () => {
+    const broken = (some) => midpoint({ ...ledger, reviews: some }).filter(({ ok, lasting }) => lasting && !ok);
+    const told = early.length < untilCheck.length ? [] : broken(early.slice(0, untilCheck.length)).map(({ id }) => id);
+    const one = broken(early).find(({ id, lasting }) => !told.includes(id) && !allowed.has(lasting));
+    return one ? stop(one.lasting, `中間の点検の条件を、もう満たせない: ${listed([one])}`, "words", { conditions: midpoint(ledger) }) : null;
+  };
   for (const [at, slot] of SLOTS.entries()) {
-    if (at === untilCheck.length) {
-      const failed = midpoint(ledger, { draft, seen }).filter(({ ok }) => !ok);
-      const held = draft === null ? { stop: "draft", why: "中間の点検の前に、1 巡目の下書きの採点が要る", settle: null } : failed.length > 0 ? stop("midpoint", `中間の点検で、満たさない条件がある: ${failed.map(({ id, tells }) => `${id}（${tells}）`).join("、")}`) : null;
-      if (held) {
-        return held;
-      }
+    // Where one was made again, there are more reviews than the check saw.
+    const whole = at === untilCheck.length ? checked(early.length) : null;
+    if (whole) {
+      return whole;
     }
     const tried = reviews.filter((review) => review.slot === slot.id);
     const answered = tried.some(({ outcome }) => outcome === "answered");
@@ -148,11 +166,11 @@ export function next(ledger, { draft = null, seen = [], limit = LIMITS.tokens } 
     if (answered || tried.length > 1 || (tried.length === 1 && retries >= LIMITS.retries)) {
       continue;
     }
-    // A review that is made again puts the check itself off. What cannot be
-    // mended any more is asked about before the next one, not only then.
-    const early = at < untilCheck.length ? midpoint(ledger).filter(({ ok, lasting }) => lasting && !ok).map(({ id, lasting, tells }) => stop(lasting, `中間の点検の条件を、もう満たせない: ${id}（${tells}）`)).find(Boolean) : null;
-    if (early) {
-      return early;
+    // The check comes after 20 reviews, also when one of them was made again
+    // and a place of the first round is still open.
+    const held = at >= untilCheck.length ? null : (early.length < untilCheck.length ? null : checked(untilCheck.length)) ?? lost();
+    if (held) {
+      return held;
     }
     const reckoned = usedOf(ledger) + most(ledger);
     if (reckoned > Math.min(limit, LIMITS.tokens)) {

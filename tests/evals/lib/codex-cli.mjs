@@ -172,10 +172,13 @@ const textOf = (output) => (typeof output === "string" ? output : [output].flat(
 
 // What the reviewer had its tools do, from every chat in the folder: each call
 // as { text, output }, where `output` is null when none is on record. Returns
-// { calls, whole }: `whole` is false when a part of the record is missing, or
-// when no chat tells of any call. Then what is not found may still have been.
+// { calls, said, whole }: `said` are the texts that it wrote itself, its answer
+// among them, and `whole` is false when a part of the record is missing, such as
+// the output of a call or the call of an output, or when no chat tells of any
+// call. Then what is not found may still have been.
 export async function toolCalls(codexHome) {
   const calls = [];
+  const said = [];
   let cut = 0;
   const files = await filesUnder(join(codexHome, "sessions"));
   for (const file of files ?? []) {
@@ -188,12 +191,15 @@ export async function toolCalls(codexHome) {
         const call = { text: typeof given === "string" ? given : [given].flat().join(" "), output: null };
         calls.push(call);
         byId.set(payload.call_id, call);
-      } else if (/^(?:function|custom_tool)_call_output$/.test(payload?.type ?? "") && byId.has(payload.call_id)) {
-        byId.get(payload.call_id).output = textOf(payload.output);
+      } else if (/^(?:function|custom_tool)_call_output$/.test(payload?.type ?? "")) {
+        const output = textOf(payload.output);
+        byId.has(payload.call_id) ? (byId.get(payload.call_id).output = output) : (calls.push({ text: "", output }), (cut += 1));
+      } else if (payload?.type === "message" && payload.role === "assistant") {
+        said.push(textOf(payload.content));
       }
     }
   }
-  return { calls, whole: files !== null && cut === 0 && calls.length > 0 };
+  return { calls, said, whole: files !== null && cut === 0 && calls.length > 0 && calls.every(({ output }) => output !== null) };
 }
 
 // Why no other review may start on the plan and the credits already bought,

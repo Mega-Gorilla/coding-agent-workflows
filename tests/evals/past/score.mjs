@@ -205,10 +205,10 @@ function roundOf(part, { ledger, answers, entries }) {
 // The names of the reviews that a person found to have seen what came later.
 export const sawLater = (answers, entries) => [...answers.values()].filter(({ code }) => entries?.[code]?.saw_later === true).map(({ name }) => name);
 
-// What the check after 20 reviews needs of the draft, or null when the draft
-// is not done for them.
+// What the check needs of the draft for the reviews that the ledger holds of
+// the first round, or null when the draft is not done for them.
 export function draftFor(ledger, answers, draft) {
-  const early = new Map([...answers].filter(([, { part }]) => ["start", "first"].includes(part)));
+  const early = new Map([...answers].filter(([, { part, name }]) => ["start", "first"].includes(part) && ledger.reviews.some((review) => review.name === name)));
   if (draft === null || faultsOf(draft, early).length > 0) {
     return null;
   }

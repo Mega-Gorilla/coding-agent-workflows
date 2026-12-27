@@ -72,7 +72,8 @@ export async function laterSigns(text, pull, repository) {
       commits.filter(([, sha]) => Number(times.get(sha)) * 1000 >= Date.parse(pull.until)).forEach(([name]) => signs.add(`コミット ${name}`));
     }
   }
-  for (const [, id] of text.matchAll(/issuecomment-(\d+)/g)) {
+  // As in an address, in the records of the reviews, and in the API.
+  for (const [, id] of text.matchAll(/(?:issuecomment-|issue_comment:|issues\/comments\/)(\d+)/g)) {
     if (Number(id) >= pull.review) {
       signs.add(`コメント ${id}`);
     }
@@ -87,8 +88,9 @@ export async function laterSigns(text, pull, repository) {
 
 // The higher numbers that a text names without the repository, and that stand
 // in nothing the reviewer was given: neither in `given` nor in the files of the
-// two versions that the diff is between. One may mean something else, such as a number made up for a test, so
-// a person has to see it. Each comes as { place, output }, with its line.
+// two versions that the diff is between. One may mean something else, such as a
+// number made up for a test, so a person has to see it. Each comes as { place,
+// output }, with its line.
 const NUMBER = /(?:#|\b(?:PR|issues?|pull(?: request)?)[ /#]*)(\d{1,4})\b/gi;
 export async function laterNumbers(text, given, pull, repository) {
   const files = await look(repository, ["grep", "-ohiE", "(#|PR|issues?|pull)[ /#]*[0-9]+", pull.base, pull.head], { fine: [0, 1] });
@@ -191,13 +193,13 @@ export function pastScene(pull, { repository, answers = {} }) {
     return told;
   }
 
-  // What the reviewer did, whether or not it gave an answer.
+  // What the reviewer did and wrote, whether or not the helper took its answer.
   async function lookBack(world, told) {
     if (existsSync(told)) {
       Object.assign(left, JSON.parse(await readFile(told, "utf8")));
     }
-    const { calls, whole } = await toolCalls(world.folders.codexHome);
-    const text = [left.body ?? "", ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
+    const { calls, said, whole } = await toolCalls(world.folders.codexHome);
+    const text = [left.body ?? "", ...said, ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
     const { searched, versions } = await aboutChats(world.folders.codexHome);
     left.codex = versions.join("、") || null;
     left.later = [...(await laterSigns(text, pull, repository)), ...(searched ? ["Web 検索"] : [])];

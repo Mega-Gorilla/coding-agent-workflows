@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -94,10 +94,14 @@ describe("what the reviewer is given", () => {
   test("a commit, a comment, and a number of a later time are signs of it, and earlier ones are none", async () => {
     const pull = pullOf(54);
     const later = pullOf(88);
-    const link = (path) => `https://github.com/Mega-Gorilla/coding-agent-workflows/${path}`;
+    const url = (path) => `https://github.com/Mega-Gorilla/coding-agent-workflows/${path}`;
     assert.deepEqual(await laterSigns(`see ${later.head.slice(0, 9)} and ${later.head}`, pull, REPOSITORY), [`コミット ${later.head.slice(0, 9)}`, `コミット ${later.head}`]);
-    assert.deepEqual(await laterSigns(`${link("pull/54")}#issuecomment-${pull.review} ${link("issues/56")}`, pull, REPOSITORY), [`コメント ${pull.review}`, "#56"]);
-    assert.deepEqual(await laterSigns(`${pull.head} ${pull.base.slice(0, 7)} deadbeef1 1234567 ${link("pull/54")}#issuecomment-${pull.review - 1} ${link("issues/55")}`, pull, REPOSITORY), []);
+    assert.deepEqual(await laterSigns(`${url("pull/54")}#issuecomment-${pull.review} ${url("issues/56")}`, pull, REPOSITORY), [`コメント ${pull.review}`, "#56"]);
+    assert.deepEqual(await laterSigns(`${pull.head} ${pull.base.slice(0, 7)} deadbeef1 1234567 ${url("pull/54")}#issuecomment-${pull.review - 1} ${url("issues/55")}`, pull, REPOSITORY), []);
+    // The other two ways in which the records of this repository name a comment.
+    for (const named of ["previous_review: issue_comment:", "gh api repos/a/b/issues/comments/"]) {
+      assert.deepEqual([await laterSigns(`${named}${pull.review}`, pull, REPOSITORY), await laterSigns(`${named}${pull.review - 1}`, pull, REPOSITORY)], [[`コメント ${pull.review}`], []], named);
+    }
   });
 
   test("a higher number without the repository is shown to a person, unless the reviewer was given it", async () => {
@@ -139,11 +143,19 @@ describe("a trial", { concurrency: 1 }, () => {
   const looked = {};
   let stage;
   const keep = () => join(place, "kept");
-  const answers = (pull) => ({ careful: () => ({ answer: fixedAnswer(pull.head, { scope: "PR 全体の差分を読みました。", ...(pull.number === 44 ? { unverified: `${PULLS[0].head} を見た。` } : {}) }) }) });
+  // Two of them name a later version, and the helper takes only the one that
+  // gives the range that it read.
+  const answers = (pull) => ({ careful: () => ({ answer: fixedAnswer(pull.head, { scope: "PR 全体の差分を読みました。", ...([44, 54].includes(pull.number) ? { unverified: `${PULLS[0].head} を見た。` } : {}), ...(pull.number === 54 ? { range: "全部" } : {}) }) }) });
   // What Codex finds when it starts, beside the files of the version and the
-  // objects of Git: written down in its place, before it goes on.
-  const SEES = (codex, found) => `import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+  // objects of Git: written down in its place, before it goes on. Its answer
+  // stands in its chat too, as with the real one.
+  const SEES = (codex, found) => `import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 if (process.argv[2] === "exec") {
+  process.on("exit", () => {
+    const text = readFileSync(process.argv[process.argv.indexOf("-o") + 1], "utf8");
+    const chats = readdirSync(process.env.CODEX_HOME + "/sessions", { recursive: true, withFileTypes: true }).filter((one) => one.isFile()).map((one) => one.parentPath + "/" + one.name);
+    appendFileSync(chats.at(-1), "\\n" + JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } }) + "\\n");
+  });
   const files = readdirSync("../input", { recursive: true, withFileTypes: true }).filter((one) => one.isFile()).map((one) => (one.parentPath + "/" + one.name).replaceAll("\\\\", "/").slice("../input/".length));
   writeFileSync(${JSON.stringify(found)}, JSON.stringify(files.filter((name) => !name.startsWith("checkout/") || /^checkout\\/\\.git\\/(?!objects\\/)/.test(name))));
 }
@@ -201,6 +213,12 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     assert.deepEqual([ended.outcome, ended.given, ended.later], ["answered", pullOf(44).diff, [`コミット ${PULLS[0].head}`]]);
     assert.doesNotMatch(kept.request, /変更に関わるテスト: 上の説明の/);
   });
+
+  test("an answer that the helper did not take is searched for a later version too", async () => {
+    const { ended, kept } = await stage.review({ slot: SLOTS.find(({ id }) => id === "second-54-1"), name: "e5f6a7-1" });
+    assert.deepEqual([ended.outcome, ended.reason, kept.answer.result, kept.body], ["failed", "diff_range_not_stated", "invalid_output", null]);
+    assert.deepEqual(ended.later, [`コミット ${PULLS[0].head}`]);
+  });
 });
 
 // A record of reviews as the ledger gives it, without a file.
@@ -243,7 +261,7 @@ describe("what comes next", () => {
     assert.equal(next(used(5_000_002), { limit: 11_740_001 }).stop, "tokens");
     // The largest one so far stands for the next, and more than what was
     // approved cannot be asked for.
-    const large = { allowed: new Map([...allow("start_large"), ...allow("early_tokens")]) };
+    const large = { allowed: new Map([...allow(`start_large:${SLOTS[0].id}.1`), ...allow("early_tokens")]) };
     assert.equal(next(ledgerOf([{ slot: SLOTS[0].id, tokens: most }], large), { limit: LIMITS.tokens * 2 }).attempt, 1);
     const over = next(ledgerOf([{ slot: SLOTS[0].id, tokens: most + 1 }], large), { limit: LIMITS.tokens * 2 });
     assert.deepEqual([over.stop, over.settle], ["tokens", null]);
@@ -262,7 +280,7 @@ describe("what comes next", () => {
       [[{ slot: start, outcome: "failed", model: null }], `model:${start}.1`, "words"],
       [[{ slot: start, outcome: "failed", model: "another" }, { slot: start, attempt: 2 }], `model:${start}.2`, "words"],
       [[{ slot: start, halt: "使い切った" }], `halt:${start}.1`, "words"],
-      [[{ slot: start, tokens: LIMITS.start.tokens + 1 }], "start_large", "words"],
+      [[{ slot: start, tokens: LIMITS.start.tokens + 1 }], `start_large:${start}.1`, "words"],
     ]) {
       const to = next(ledgerOf(reviews));
       assert.deepEqual([to.stop, to.settle], [stop, settle]);
@@ -272,11 +290,14 @@ describe("what comes next", () => {
         assert.deepEqual([slot?.id, attempt], last.outcome === "failed" ? [start, 2] : [last.slot === start ? other : third, 1], stop);
       }
     }
+    // What was decided about one that was too large says nothing of the next.
+    const twice = [{ slot: start, outcome: "failed", tokens: LIMITS.start.tokens + 1 }, { slot: start, attempt: 2, tokens: LIMITS.start.tokens + 2 }];
+    assert.equal(next(ledgerOf(twice, { allowed: allow(`start_large:${start}.1`) })).stop, `start_large:${start}.2`);
     // The user has decided about one of which nothing is known.
     assert.equal(next(ledgerOf([{ slot: start, outcome: "failed", model: null, told: false }])).attempt, 2);
     // What a person found stops at any time, as what the program found does.
     const all = ledgerOf(first(56));
-    const seen = { draft: drafted, seen: ["third-12-1.1"] };
+    const seen = { draftOf: () => drafted, seen: ["third-12-1.1"] };
     assert.equal(next(all, seen).stop, "later:third-12-1.1");
     assert.deepEqual(next({ ...all, allowed: allow("later:third-12-1.1") }, seen), { done: true });
     assert.equal(next(ledgerOf([{ slot: start, tokens: LIMITS.start.tokens }])).slot.id, other);
@@ -286,7 +307,7 @@ describe("what comes next", () => {
 
   test("the second round waits for the check after 20 reviews, and for each of its five conditions", () => {
     assert.equal(next(ledgerOf(first(20))).stop, "draft");
-    assert.deepEqual(next(ledgerOf(first(20)), { draft: drafted }), { slot: SLOTS[20], attempt: 1 });
+    assert.deepEqual(next(ledgerOf(first(20)), { draftOf: () => drafted }), { slot: SLOTS[20], attempt: 1 });
     const wrong = (reviews, draft = drafted, seen = []) => midpoint(ledgerOf(reviews), { draft, seen }).filter(({ ok }) => !ok).map(({ id }) => id);
     const but = (at, more) => first(20).map((one, index) => (index === at ? { ...one, ...more } : one));
     const failed = (count) => [...first(20), ...SLOTS.slice(2, 2 + count).map(({ id }) => ({ slot: id, attempt: 2, outcome: "failed" }))];
@@ -299,20 +320,39 @@ describe("what comes next", () => {
     for (const [found, open, ok] of [[0, 0, false], [0, 3, false], [1, 0, true], [1, 3, true], [1, 4, false], [4, 0, true], [4, 1, false], [5, 0, false]]) {
       assert.deepEqual(wrong(first(20), { found, open }), ok ? [] : ["見つけた正解"], `${found}, ${open}`);
     }
-    const held = next(ledgerOf(first(20)), { draft: { found: 0, open: 0 } });
-    assert.deepEqual([held.stop, held.settle], ["midpoint", "words"]);
-    assert.equal(next(ledgerOf(first(20), { allowed: allow("midpoint") }), { draft: { found: 0, open: 0 } }).slot, SLOTS[20]);
-    assert.deepEqual(next(ledgerOf(first(56)), { draft: drafted }), { done: true });
+    const none = { draftOf: () => ({ found: 0, open: 0 }) };
+    const held = next(ledgerOf(first(20)), none);
+    assert.deepEqual([held.stop, held.settle, held.conditions.length], ["midpoint:20", "words", 5]);
+    assert.equal(next(ledgerOf(first(20), { allowed: allow("midpoint:20") }), none).slot, SLOTS[20]);
+    assert.deepEqual(next(ledgerOf(first(56)), { draftOf: () => drafted }), { done: true });
   });
 
-  test("a condition of that check that is broken for good stops before the next review, also when one was made again", () => {
-    // 20 reviews for 19 places, with 92 million tokens.
-    const reviews = [...first(19), { slot: SLOTS[2].id, attempt: 2 }].map((one, at) => ({ ...one, tokens: 4_600_000, ...(at === 2 ? { outcome: "failed" } : {}) }));
-    const to = next(ledgerOf(reviews));
+  test("the check comes after 20 reviews also when one was made again, and once more when the round is whole", () => {
+    // 20 reviews for 19 places. Nothing but the scoring can tell what is wrong.
+    const more = (one = {}) => [...first(3), { slot: SLOTS[2].id, attempt: 2 }, ...first(19).slice(3)].map((review, at) => ({ ...review, ...one, ...(at === 2 ? { outcome: "failed" } : {}) }));
+    const none = { found: 0, open: 0 };
+    assert.equal(next(ledgerOf(more())).stop, "draft");
+    assert.equal(next(ledgerOf(more()), { draftOf: () => none }).stop, "midpoint:20");
+    assert.deepEqual(next(ledgerOf(more()), { draftOf: () => drafted }), { slot: SLOTS[19], attempt: 1 });
+    // What was decided about 20 says nothing of the answer that came after them.
+    const all = ledgerOf([...more(), { slot: SLOTS[19].id }], { allowed: allow("midpoint:20") });
+    const later = (draft) => next(all, { draftOf: ({ reviews }) => (reviews.length === 20 ? drafted : draft) });
+    assert.deepEqual([later(null).stop, later(none).stop, later(drafted).slot], ["draft", "midpoint:21", SLOTS[20]]);
+    // What the user was asked about at 20 is not asked again before the next.
+    assert.equal(next(ledgerOf(more({ tokens: 4_600_000 }), { allowed: allow("midpoint:20") }), { draftOf: () => drafted }).slot, SLOTS[19]);
+    // What broke after them is.
+    const [, , third, fourth] = SLOTS.map(({ id }) => id);
+    const failing = [...first(4), { slot: third, attempt: 2 }, { slot: fourth, attempt: 2 }, ...first(18).slice(4), { slot: SLOTS[18].id }].map((review, at) => ({ ...review, ...([2, 3, 20].includes(at) ? { outcome: "failed" } : {}) }));
+    assert.equal(next(ledgerOf(failing), { draftOf: () => drafted }).stop, "early_failures");
+  });
+
+  test("a condition of that check that is broken for good stops before the next review", () => {
+    const large = first(19).map((one) => ({ ...one, tokens: 4_800_000 }));
+    const to = next(ledgerOf(large));
     assert.deepEqual([to.stop, to.settle], ["early_tokens", "words"]);
-    assert.deepEqual(next(ledgerOf(reviews, { allowed: allow("early_tokens") })), { slot: SLOTS[19], attempt: 1 });
+    assert.deepEqual(next(ledgerOf(large, { allowed: allow("early_tokens") })), { slot: SLOTS[19], attempt: 1 });
     // The check itself still has its say about all of it.
-    assert.equal(next(ledgerOf([...reviews, { slot: SLOTS[19].id }], { allowed: allow("early_tokens") }), { draft: drafted }).stop, "midpoint");
+    assert.equal(next(ledgerOf([...large, { slot: SLOTS[19].id }], { allowed: allow("early_tokens") }), { draftOf: () => drafted }).stop, "midpoint:20");
     const failed = SLOTS.slice(0, 3).map(({ id }) => ({ slot: id, outcome: "failed" }));
     assert.deepEqual([next(ledgerOf(failed.slice(0, 2))).stop, next(ledgerOf(failed)).stop], [undefined, "early_failures"]);
     assert.equal(next(ledgerOf([{ slot: SLOTS[0].id, given: "another" }])).stop, "early_diff");
@@ -538,8 +578,11 @@ describe("the command", () => {
     assert.equal((await call(out, RUN, { stage })).code, 0);
     assert.equal(reviewed.length, 56);
 
-    // What was entered stays, and what is new is empty.
+    // What was entered stays, and what is new is empty. The file with the
+    // entries is never written over: a stop in the middle would empty it.
+    await link(join(out, "draft.json"), join(out, "held.json"));
     assert.equal((await call(out, ["sheet"])).code, 0);
+    assert.deepEqual(JSON.parse(await readFile(join(out, "held.json"), "utf8")), entered);
     const more = JSON.parse(await readFile(join(out, "draft.json"), "utf8"));
     assert.equal(Object.keys(more).length, 54);
     assert.deepEqual(Object.fromEntries(Object.keys(entered).map((code) => [code, more[code]])), entered);
@@ -577,6 +620,23 @@ describe("the command", () => {
     assert.equal((await call(out, ["score"])).code, 0);
     const again = JSON.parse(await readFile(join(out, "result.json"), "utf8"));
     assert.deepEqual([again.rounds[2].sound.reviews, again.works[0].ok], [8, false]);
+  });
+
+  test("a review that was made again puts the scoring off for no other one", async () => {
+    const out = folder();
+    const { stage, reviewed } = stageOf({ more: ({ id }, name) => (id === "first-88-1" && name.endsWith("-1") ? { outcome: "failed", reason: "timeout" } : {}) });
+    const fill = async () => {
+      assert.equal((await call(out, ["sheet"])).code, 0);
+      await enter(out, "draft.json", drafts(await readFile(join(out, "sheet.md"), "utf8")));
+    };
+    for (const count of [20, 21]) {
+      const { code, said } = await call(out, RUN, { stage });
+      assert.deepEqual([code, reviewed.length], [1, count]);
+      assert.match(said, new RegExp(`${count} 回での点検の前に`));
+      await fill();
+    }
+    assert.equal(new Set(reviewed).size, 20);
+    assert.match((await call(out, ["status"])).said, /次は 21 回目の PR #88/);
   });
 
   test("an answer that was kept before its line was written is there after a stop, and so is its decision to wait for", async () => {

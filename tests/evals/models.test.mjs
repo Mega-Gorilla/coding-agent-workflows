@@ -765,7 +765,16 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const all = await usedTokens(home);
     assert.deepEqual([all.tokens, all.least.total], [null, 0]);
     await writeFile(file(2), '{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"a","input":"node --test"}}\n{"type":"resp');
-    assert.deepEqual(await toolCalls(home), { calls: [{ text: "node --test", output: null }], whole: false });
+    assert.deepEqual(await toolCalls(home), { calls: [{ text: "node --test", output: null }], said: [], whole: false });
+    // Lines that are whole, of which one is lost: the output of a call, or the call.
+    const lines = [{ type: "custom_tool_call", call_id: "a", input: "node --test" }, { type: "custom_tool_call_output", call_id: "a", output: "ok 1" }, { type: "message", role: "assistant", content: [{ type: "output_text", text: "an answer" }] }];
+    const calls = async (...left) => {
+      await writeFile(file(2), left.map((at) => JSON.stringify({ type: "response_item", payload: lines[at] })).join("\n"));
+      return toolCalls(home);
+    };
+    assert.deepEqual(await calls(0, 1, 2), { calls: [{ text: "node --test", output: "ok 1" }], said: ["an answer"], whole: true });
+    assert.deepEqual(await calls(0, 2), { calls: [{ text: "node --test", output: null }], said: ["an answer"], whole: false });
+    assert.deepEqual(await calls(1), { calls: [{ text: "", output: "ok 1" }], said: [], whole: false });
     await rm(home, { recursive: true });
   });
 
