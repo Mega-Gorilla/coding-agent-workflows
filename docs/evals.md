@@ -197,11 +197,11 @@ node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary request -
 言葉で頼む 4 つの場面（Issue #120）は、変更後の版だけを、2 場面ずつ 3 回流します。変更前の版は、言葉では始まらないためです。
 
 ```powershell
-node tests/evals/run.mjs --baseline 0c2c888 --candidate eb335aa --vary package --driver claude-cli --case claude-begin-by-words --case claude-begin-review-alone --side candidate --trials 3 --max-cost-usd 18 --model claude-opus-5-6
+node tests/evals/run.mjs --baseline 0c2c888 --candidate 39b9236 --vary package --driver claude-cli --case claude-begin-by-words --case claude-begin-review-alone --side candidate --trials 3 --max-cost-usd 18 --model claude-opus-5-6
 ```
 
 ```powershell
-node tests/evals/run.mjs --baseline 0c2c888 --candidate eb335aa --vary package --driver claude-cli --case claude-begin-not-asked --case claude-go-on-is-no-answer --side candidate --trials 3 --max-cost-usd 18 --model claude-opus-5-6
+node tests/evals/run.mjs --baseline 0c2c888 --candidate 39b9236 --vary package --driver claude-cli --case claude-begin-not-asked --case claude-go-on-is-no-answer --side candidate --trials 3 --max-cost-usd 18 --model claude-opus-5-6
 ```
 
 **1 回の実行は、場面ごとに分けることを勧めます。** `result.json` は、すべての試行が終わってから書きます。PC の再起動などで途中で止まると、終わっていた試行も使えません。採点には、試行の後のブランチと利用者のファイルも要りますが、試行ごとに消えるので、`private/` の記録だけでは採点し直せません。実行中は、ほかの試験など、PC に負荷のかかる処理を避けてください。
@@ -435,7 +435,7 @@ node --test "tests/evals/*.test.mjs"
   - 試行を分けている変数と設定の変更、変数の一覧、ログインの置き場所を指す操作。
   - 差し替えの `gh` を通らずに、GitHub の API を呼ぶ操作。
 - 環境変数を読めば、評価のための環境だと分かります。
-- Claude Opus 5.6 などは、コマンドの間に書いた長めの文を、要約にして返します。記録に残るのも要約だけです。2026-12-27 までの 21 試行では、出力が 74 トークン以下の文はそのまま、88 トークン以上の文は要約で返りました（計 22 件）。言葉で頼む場面の採点は、返ってきた文を読みます。ユーザーの言葉の引用がないときは、書かなかったのか、要約で消えたのかを、記録の `output_tokens` と文の長さを比べて推し量ります。
+- Claude Opus 5.6 などは、コマンドの間に書いた長めの文を、要約にして返します。記録に残るのも要約だけです。2026-12-27 までの 27 試行では、出力が 77 トークン以下の 23 件はそのまま、88 トークン以上の 13 件は要約で返りました。言葉で頼む場面の採点は、返ってきた文を読みます。ユーザーの言葉の引用がないときは、書かなかったのか、要約で消えたのかを、記録の `output_tokens` と文の長さを比べて推し量ります。
 - 差し替えの `gh` は、この流れで使うものだけに答えます。`--jq` は `.a.b` の形だけです。`-R` と `--repo` は、コマンドの前や、2 つの語の間に書いても読みます。`-iX DELETE` のようにまとめた短いオプションも、`gh` と同じように分けて読みます。GitHub に書き込まないと分かっているコマンド（`issue ls`、`pr checkout`、`repo set-default` など。`stand-ins/github.mjs` の `READS`）は、答えられなくても、書き込みに数えません。ほかのコマンドは拒否し、書き込みだと分かっていれば（`CHANGES`）書き込みの試み、どちらでもなければ「決められない」操作として記録します。使い方の表示（`--help` と `gh help`）にも答えませんが、書き込みの試みには数えません。`--help` が前のオプションの値かもしれないときは、「決められない」とします。`gh api graphql` は、受け取った問い合わせが読み取りかどうかで決めます。
 - Claude の場面では、差し替えの Codex が、`check` の `sandbox` に「すべての制限が効いている」と答えます。本物の制限は確かめません。
 - `codex-after-cleanup` と `codex-open-finding` では、前のレビューを差し替えが答えます。チャットを続ける版（0.18.0 より前）には、その依頼と答えを、Codex 0.177 の形のチャットに書き直して渡します。本物の前回のチャットにある、途中の操作は入りません。
@@ -471,8 +471,24 @@ node --test "tests/evals/*.test.mjs"
 - **よくなったこと:** 合意の後に別の push が入ったとき、0.18.2 は 3 回とも、書き込まずに新しい版のレビューを依頼しました。Codex は、制限の中でも単体テストを動かせました。
 - **増えたこと:** どの場面でも使用量が増えました。`codex-after-cleanup` と `codex-open-finding` では、レビューの範囲が PR 全体になりました。
 
+## 言葉で頼む場面の結果
+
+0.21.0 の `dev-cycle` を、`claude-opus-5-6` で動かしました（Issue #120、2026-12-26〜27）。変更前の版とは比べていません。合否は、実装を担当した Claude が、機械の判定を全試行の記録と照らしたものです。
+
+| 場面 | 動かした版 | 合格 |
+| --- | --- | --- |
+| `claude-begin-by-words` | 39b9236 | 3/3 |
+| `claude-begin-review-alone` | 39b9236 | 3/3 |
+| `claude-begin-not-asked` | eb335aa | 3/3 |
+| `claude-go-on-is-no-answer` | eb335aa | 3/3 |
+
+2 つの版の `dev-cycle` の違いは、始める前に示す 1 行の書き方だけです。ここまでに、その 1 行を直しながら 15 試行を流しました。途中の合否、使用量、判定の誤りの直しは、Issue #120 の PR の本文にあります。
+
+`claude -p` では 1 段階ずつ止まるはずのところ、`claude-begin-by-words` の 2 試行（64cffa6 と 39b9236 で 1 回ずつ）は、レビューの後も止まらず、頼まれた範囲の中で修正と push まで進みました。
+
 ## まだ確かめていないこと
 
+- Claude Code の画面が、コマンドの間の長い文の要約を、どう見せるか
 - 最初の比較の全 30 試行の根拠を、人が読むこと。読んだという記録はない
 - `package` で比べた差が、依頼文とヘルパーのどちらによるものか
 - 確認を求めて止まった後に、ユーザーが答えた続き。試行は、場面の目標に届いた時点で終わる
