@@ -54,7 +54,8 @@ function client(url: string, dist: string, control: number) {
 }
 
 async function withApi(db: ClientConfig, version: Version, f: Fixtures, control: number,
-                       run: (api: Client) => Promise<void>, permitted?: Set<number>) {
+                       run: (api: Client) => Promise<void>, permitted?: Set<number>,
+                       grant: () => 'full' | ReadonlySet<string> = () => 'full') {
   const dist = version === 6 ? process.env.DL_OLD_DIST : join(import.meta.dirname, '..')
   assert.ok(dist && isAbsolute(dist))
   const load = (path: string) => import(pathToFileURL(join(dist, path)).href)
@@ -68,7 +69,7 @@ async function withApi(db: ClientConfig, version: Version, f: Fixtures, control:
   function readOptions(): ReadOptions {
     const base = f.readOptions(process.env.TEMP!)
     return { root: base.root, resolve: async (credential, repoId) => ({
-      ...await base.resolve(credential, repoId), pr: pr => allowed(pr) ? 'full' : undefined,
+      ...await base.resolve(credential, repoId), pr: pr => allowed(pr) ? grant() : undefined,
       issue: () => false, research: () => false, file: () => false,
     }) }
   }
@@ -175,6 +176,33 @@ export class RestoreService {
       const created = await http(control, 'requests', token, 201, this.fresh)
       assert.partialDeepStrictEqual(created, { command_id: this.fresh.command_id, duplicate: false, outcome: 'accepted' })
     })
+  }
+
+  // Only on the disposable twin. Use a post-restore command so replay cannot
+  // fail for a stale restore ID, a different owner, or a read-only role.
+  async partialAccess(db: ClientConfig, restoreId: string) {
+    const f = Object.assign(new Fixtures(), structuredClone(sources(this.fixtures)))
+    f.state.identity.restore_id = f.state.owner.restore_id = restoreId
+    let grant: 'full' | ReadonlySet<string> = 'full'
+    await withApi(db, 7, f, control, async ({ http }) => {
+      const history = () => http<BrowsePage>(control, 'history?kind=request&pr=' + control)
+      const original = (await history()).items[0]
+      const body = { ...this.fresh, restore_id: restoreId }
+      const created = await http(control, 'requests', token, 201, body)
+      grant = new Set([original.receipt_id])
+      const page = await history()
+      assert.equal(page.total, 1)
+      assert.deepEqual(page.items.map(r => r.receipt_id), [original.receipt_id])
+      assert.ok(!JSON.stringify(page).includes(created.receipt_id))
+      for (const path of ['status', ...paths(created)]) await http(control, path, token, 403)
+      await http(control, 'requests', token, 403, body)
+
+      grant = 'full'
+      assert.ok((await history()).items.some(r => r.receipt_id === created.receipt_id))
+      await http(control, 'status')
+      for (const path of paths(created)) assert.deepEqual(await http(control, path), created)
+      assert.deepEqual(await http(control, 'requests', token, 200, body), { ...created, duplicate: true })
+    }, new Set([control]), () => grant)
   }
 
   async verify(db: ClientConfig, version: Version, restoreId: string, held: boolean, permitted: Set<number>) {

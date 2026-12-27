@@ -1,7 +1,7 @@
 // Explicit Windows exercise, outside the normal *.test.js suite. See design/deployment.md.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { before, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
@@ -9,7 +9,7 @@ import { digest } from '../src/adapters/files.js'
 import * as latest from '../src/adapters/migrations.js'
 import { cluster, preflight, type Cluster } from './postgres.js'
 import { diff, release, restore, snapshot } from './restore-db.js'
-import { capture, publishable, recover } from './restore-files.js'
+import { capture, checkFinal, publishable, recover } from './restore-files.js'
 import { measure } from './restore-measure.js'
 import { repo } from './fixtures.js'
 import { changes, collect, examine, laterIssue, proofLoss } from './restore-read.js'
@@ -73,8 +73,6 @@ test('D1–D6: quiesce, recover 007, roll back to an isolated 006 and reconcile 
   await assert.rejects(capture(source, files, partial), { code: 'evidence_unavailable' })
   await assert.rejects(readFile(join(partial, 'complete.json')), { code: 'ENOENT' })
   const t2 = await capture(source, files, join(root, 'T2'), new Set(current.deleted))
-  await source.stop()
-
   // Retain the final checkpoint, including the changed decisions, independently of both archives.
   current.end = t2.hash
   const changesSince = [t0, t1].map(a => diff(a.db, t2.db))
@@ -94,8 +92,16 @@ test('D1–D6: quiesce, recover 007, roll back to an isolated 006 and reconcile 
     work_items: [1, 0, 0], work_runs: [1, 0, 0], work_receipts: [3, 0, 0], evidence_files: [2, 0, 0],
   })
   const cut = join(root, 'cut.json')
-  await writeFile(cut, JSON.stringify({ current, changesSince }), { flag: 'wx' })
-  const seal = digest(await readFile(cut))
+  const record = JSON.stringify({ current, changesSince })
+  const seal = digest(record)
+  await writeFile(cut, record, { flag: 'wx' })
+  await source.stop()
+  async function resume(pg: Cluster, id: string, checkpoint = t2) {
+    const bytes = await readFile(cut)
+    assert.equal(digest(bytes), seal)
+    await checkFinal(checkpoint, JSON.parse(bytes.toString()).current)
+    await release(pg, id)
+  }
   console.log('D1 tables and receipt counts at T0/T1/T2', [t0, t1, t2].map(a =>
     [Object.keys(a.db.tables).length + 1, a.db.tables.receipts.count, a.db.tables.work_receipts.count]))
 
@@ -150,7 +156,7 @@ test('D1–D6: quiesce, recover 007, roll back to an isolated 006 and reconcile 
       assert.deepEqual(permitted, new Set([version === 7 ? control : legacy]))
       const changedIssues = new Set(updated(delta.work_receipts.added))
       assert.ok(changedIssues.has(laterIssue))
-      const scope = { ...current, stale: [...changedIssues] }
+      const scope = { ...observed.current, stale: [...changedIssues] }
       const stamp = digest(JSON.stringify(scope))
       const api = version === 7 ? scenario : rollback
       await api.verify(pg.app, version, restoreId, true, permitted)
@@ -171,10 +177,22 @@ test('D1–D6: quiesce, recover 007, roll back to an isolated 006 and reconcile 
         assert.equal(files.size, 4)
         await examine(t, pg, target, runs, restoreId, files, current.revoked, true)
       } else assert.equal(files.size, 0)
+      if (version === 7) {
+        const damaged = { ...t2, dir: join(root, 'damaged-T2') }
+        await cp(t2.dir, damaged.dir, { recursive: true })
+        const file = join(damaged.dir, 'db.dump')
+        await writeFile(file, Buffer.alloc(0))
+        await assert.rejects(resume(pg, restoreId, damaged), /wrong database archive/)
+        await copyFile(join(t2.dir, 'db.dump'), file)
+        const extra = t2.entries.find(e => e.required && !t1.entries.some(old => old.file_id === e.file_id))
+        assert.ok(extra)
+        await unlink(join(damaged.dir, extra.storage_key))
+        await assert.rejects(resume(pg, restoreId, damaged), { code: 'evidence_unavailable' })
+      }
       assert.deepEqual(await snapshot(pg), held)
       console.log('00' + version, 'scope', { permittedPR: [...permitted], excludedPR: moved, files: files.size,
         exclusions: [...excluded.values()] })
-      await release(pg, restoreId)
+      await resume(pg, restoreId)
       await assert.rejects(release(pg, restoreId), /held deployment/)
       await api.verify(pg.app, version, restoreId, false, permitted)
       if (version === 7) {
@@ -189,7 +207,8 @@ test('D1–D6: quiesce, recover 007, roll back to an isolated 006 and reconcile 
         const trial = await recover(archive, twin)
         assert.notEqual(trial.restoreId, restoreId)
         await publishable(archive, rootCopy, scope, stamp)
-        await release(twin, trial.restoreId)
+        await resume(twin, trial.restoreId)
+        await scenario.partialAccess(twin.app, trial.restoreId)
         await proofLoss(twin, rootCopy, trial.restoreId, deleted, readable)
         await twin.stop()
       }

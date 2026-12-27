@@ -53,12 +53,31 @@ export async function capture(pg: Cluster, root: string, dir: string, deleted = 
     backupMs: dumped - start, copyMs: performance.now() - dumped }
 }
 
-export async function recover(archive: Archive, target: Cluster) {
-  const start = performance.now()
+async function checkedManifest(archive: Archive) {
   const data = await readFile(join(archive.dir, 'complete.json'))
   assert.equal(digest(data), archive.hash, 'wrong or incomplete backup')
+  const manifest = JSON.parse(data.toString())
   const file = join(archive.dir, 'db.dump')
-  assert.equal(digest(await readFile(file)), JSON.parse(data.toString()).archive, 'wrong database archive')
+  assert.equal(digest(await readFile(file)), manifest.archive, 'wrong database archive')
+  assert.deepEqual(manifest.db, archive.db)
+  assert.deepEqual(manifest.entries, archive.entries)
+  return { file, deleted: manifest.deleted }
+}
+
+// The final checkpoint is retained for reconciliation, never restored over T0/T1.
+export async function checkFinal(archive: Archive, current: Current) {
+  assert.equal(archive.hash, current.end)
+  const { deleted } = await checkedManifest(archive)
+  assert.deepEqual(deleted, current.deleted)
+  for (const entry of archive.entries) {
+    if (!entry.required && current.deleted.includes(entry.file_id)) continue
+    await verified(archive.dir, entry, entry.run_id)
+  }
+}
+
+export async function recover(archive: Archive, target: Cluster) {
+  const start = performance.now()
+  const { file } = await checkedManifest(archive)
   const restoreId = randomUUID()
   await restore(target, file, restoreId)
   const restored = performance.now()

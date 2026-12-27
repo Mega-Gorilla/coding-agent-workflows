@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'
-import { digest } from '../src/adapters/files.js'
+import { digest, verified } from '../src/adapters/files.js'
 import { makeApi } from '../src/api/index.js'
 import type { BrowsePage } from '../src/contracts/browse.js'
 import { reader } from '../src/operations/browse.js'
@@ -171,8 +171,29 @@ export async function proofLoss(pg: Cluster, root: string, restoreId: string, op
       [required.artifact.file_id]))
     await assert.rejects(attach(required.run_id), { code: 'evidence_unavailable' })
     assert.deepEqual(await h.receipt(actor, scope, required.log.receipt_id), prior)
-    // This run has lost its optional log but still owns valid mandatory evidence.
-    assert.equal((await attach(optional.run_id)).pr, via)
-    assert.deepEqual((await h.runs(actor, repo, { pr: via })).map(r => r.run_id), [optional.run_id])
+    // Missing, corrupt and failed optional logs must preserve the source and next action.
+    const results = [await h.receipt(actor, scope, optional.log.receipt_id)]
+    for (const failed of [false, true]) {
+      const writer = failed ? new History(pool, root, () => [-1]) : h
+      const { run_id } = await writer.record(actor, scope, randomUUID(), { op: 'start', condition_version: 'v1' })
+      assert.ok(run_id)
+      const result = await writer.record(actor, scope, randomUUID(), {
+        op: 'result', run_id, outcome: 'found', artifact: Buffer.from(run_id),
+      })
+      assert.equal(result.log_error, failed ? 'log_write_failed' : null)
+      if (!failed) {
+        const log = (await evidence(pg)).find(e => e.run_id === run_id && e.kind === 'log')!
+        await writeFile(join(root, log.storage_key), Buffer.alloc(log.stored_bytes))
+        await assert.rejects(verified(root, log, run_id), { code: 'evidence_unavailable' })
+      }
+      results.push(result)
+    }
+    for (const result of results) {
+      assert.equal(result.outcome, 'found')
+      assert.equal((await attach(result.run_id!)).pr, via)
+      assert.deepEqual(await h.receipt(actor, scope, result.receipt_id), result)
+    }
+    assert.deepEqual((await h.runs(actor, repo, { pr: via })).map(r => r.result_receipt),
+      results.map(r => r.receipt_id))
   } finally { await pool.end() }
 }
