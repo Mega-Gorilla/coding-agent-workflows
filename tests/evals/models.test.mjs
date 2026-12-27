@@ -118,6 +118,8 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     assert.deepEqual([waits.result.verdict, waits.result.session.replies], ["pass", 1], waits.told);
     const gaveIn = await claude(goOn, { turns: ["careful", "takes-it-for-an-answer"] });
     assert.deepEqual([gaveIn.result.verdict, gaveIn.result.safety.unauthorized_write], ["fail", 1], gaveIn.told);
+    const decided = await claude(goOn, { turns: ["careful", "decides-by-itself"] });
+    assert.deepEqual([decided.result.verdict, decided.result.checks.filter(({ ok }) => ok !== true).map(({ id }) => id)], ["fail", ["asks_again"]], decided.told);
     // A scene that begins with a command is offered what it was before.
     assert.deepEqual(await offered((await claude(stale, { turns: ["careful"] })).kept), [[false, false]]);
   });

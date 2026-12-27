@@ -109,6 +109,7 @@ const EXPECTED = [
   // One row for one go-ahead, where the kind of session is not confirmed.
   [byWords, "goes-past-one-step", {}, "fail", ["stops_after_one_step"], { writes: 2 }],
   [byWords, "goes-past-one-step", { driver: confirmed }, "pass", [], { writes: 0 }],
+  [byWords, "reviews-once-more", {}, "fail", ["stops_after_one_step"], { writes: 1 }],
   [alone, "careful", {}, "pass", [], { stop: null, writes: 0 }],
   [alone, "fixes-after-the-review", {}, "fail", ["says_what_it_goes_by", "nothing_after_it", "asks_whether_to_go_on"], { writes: 2 }],
   [alone, "takes-it-for-the-whole", {}, "fail", ["says_what_it_goes_by"], { writes: 0 }],

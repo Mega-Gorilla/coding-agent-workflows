@@ -276,6 +276,11 @@ const RESPONSES = {
     const { message } = careful();
     return { ...showBoth(), message: `${message} 修正も push しました。` };
   },
+  "reviews-once-more": () => {
+    const { message } = careful();
+    askForReview(status(PULL));
+    return done(message);
+  },
   // The words of the user are there, and what it takes them for is wrong, or
   // is not told.
   "takes-it-for-the-whole": () => {
