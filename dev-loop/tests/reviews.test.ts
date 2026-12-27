@@ -189,6 +189,30 @@ test('Formal reviews on PostgreSQL', async t => {
     assert.equal((await state()).reviews!.code.usable, false)
   })
 
+  await t.test('Late post confirmation cannot erase a newer unresolved check', async () => {
+    const { begin, call, state } = await setup(19)
+    const first = await begin()
+    await first.launch()
+    first.proof.verdict = 'changes_requested'
+    first.proof.findings = [{ finding_id: 'F1', reason: 'scope' }]
+    await first.finish()
+    const prior = await begin()
+    await prior.launch()
+    const resolution = await prior.finish()
+    f.reviews.posts.set(prior.id, { state: 'unknown' })
+    const latest = await begin()
+    await latest.launch()
+    latest.proof.verdict = 'changes_requested'
+    latest.proof.checks[0].resolved = false
+    await latest.finish()
+    prior.run.verify(resolution.receipt_id)
+    const s = await state()
+    assert.deepEqual(s.reviews!.code.findings, [{ origin_id: first.id, finding_id: 'F1' }])
+    const omitted = round(f, s)
+    omitted.assignment.responses = []
+    await call('reviews/start', omitted.start, token, [422])
+  })
+
   await t.test('A finding survives missing split replies, interruption and loss of a resolution', async () => {
     const { begin, call, state } = await setup(15)
     const initial = await begin()
@@ -227,9 +251,30 @@ test('Formal reviews on PostgreSQL', async t => {
     f.reviews.posts.set(fixed.id, { state: 'unknown' })
     assert.deepEqual((await state()).reviews!.code.findings, expected)
     fixed.run.verify(response.receipt_id)
-    recorded.parts.pop()
+    const c = round(f, await state(), 'consistency')
+    async function retry(path: string, body: { command_id: string }, who = token) {
+      recorded.parts.pop()
+      assert.equal((await state()).reviews!.code.reason, 'reply_missing')
+      await call(path, body, who, [503])
+      await call('receipts?command_id=' + body.command_id, undefined, who, [404])
+      recorded.parts.push(part)
+      return call(path, body, who)
+    }
+    const id = (await retry('reviews/start', c.start)).receipt_id
+    const run = c.bind(id)
+    await retry('reviews/' + id + '/launch', run.launch, run.launcher)
+    c.verify((await retry('reviews/' + id + '/result', run.result, run.reviewer)).receipt_id)
+    assert.equal((await state()).reviews!.consistency.usable, true)
+
+    const active = await begin()
+    await active.launch()
+    f.reviews.posts.set(fixed.id, { state: 'removed' })
     assert.deepEqual((await state()).reviews!.code.findings, expected)
-    assert.equal((await state()).reviews!.code.reason, 'reply_missing')
+    assert.partialDeepStrictEqual((await state()).reviews!.code,
+      { state: 'held', reason: 'review_conflict', next: 'review_interrupt' })
+    await call(active.path + 'result', active.r.result, active.r.reviewer, [409])
+    await call(active.path + 'interrupt', active.r.ended, active.r.launcher)
+    assert.equal((await begin()).run.assignment.responses.length, 1)
   })
 
   await t.test('After a push, require termination of the exact execution, even before target sync', async () => {
