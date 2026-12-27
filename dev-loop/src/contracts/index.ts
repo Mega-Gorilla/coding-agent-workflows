@@ -69,6 +69,11 @@ export const ReviewInterrupt = Type.Union([
   strict({ ...common, mode: Type.Literal('ended'), attempt_id: Id, termination_ref: Id }),
 ])
 
+export const Report = strict({
+  ...common, expected_report: Type.Union([Id, Type.Null()]), expected_plan: Id, basis_receipt: Id,
+  code_review_id: Id, consistency_review_id: Id, report_ref: Id,
+})
+export type Report = Static<typeof Report>
 export type Sync = Static<typeof Sync>
 export type RequestBody = Static<typeof RequestBody>
 export type Registration = Extract<RequestBody, { items: unknown }>
@@ -81,7 +86,7 @@ export type ReviewLaunch = Static<typeof ReviewLaunch>
 export type ReviewResult = Static<typeof ReviewResult>
 export type ReviewInterrupt = Static<typeof ReviewInterrupt>
 export type Body = Sync | RequestBody | Start | Finish | Answer | Plan
-  | ReviewStart | ReviewLaunch | ReviewResult | ReviewInterrupt
+  | ReviewStart | ReviewLaunch | ReviewResult | ReviewInterrupt | Report
 
 const action = Type.Union([Type.Literal('withdraw'), Type.Literal('reissue')])
 const receiptAction = Type.Union([
@@ -113,7 +118,8 @@ export const Receipt = strict({
   review_id: Type.Optional(Id), review_kind: Type.Optional(Id), code_review_id: Type.Optional(Id),
   attempt_id: Type.Optional(Id), execution_id: Type.Optional(Id), mode: Type.Optional(Id),
   assignment_ref: Type.Optional(Id), launch_ref: Type.Optional(Id), termination_ref: Type.Optional(Id),
-  result_ref: Type.Optional(Id),
+  result_ref: Type.Optional(Id), report_ref: Type.Optional(Id), report_id: Type.Optional(Id),
+  consistency_review_id: Type.Optional(Id),
 })
 const ref = strict({ repo_id: RepoId, ref: text, sha })
 // Input from the trusted source only. Never accept a revision from the CLI.
@@ -144,6 +150,15 @@ export const Status = strict({
     target_epoch: Type.Optional(PositiveInt),
   })),
   reviews: Type.Optional(strict({ code: reviewStatus, consistency: reviewStatus })),
+  report: strict({
+    report_id: Type.Union([Id, Type.Null()]), report_ref: Type.Optional(Id), version: Type.Optional(Id),
+    state: Type.Union([Type.Literal('none'), Type.Literal('valid'), Type.Literal('held'), Type.Literal('stale')]),
+    usable: Type.Boolean(), reason: Id, next: Id,
+    blockers: Type.Array(strict({ code: Id, source: text, until: Id })),
+    target_epoch: Type.Optional(PositiveInt), head: Type.Optional(ref), base: Type.Optional(ref),
+    merge_base: Type.Optional(sha), plan_id: Type.Optional(Id), plan_version: Type.Optional(PositiveInt),
+    code_review_id: Type.Optional(Id), consistency_review_id: Type.Optional(Id),
+  }),
   requests: Type.Array(strict({
     request_id: Id, kind, receipt_id: Id, expected_seq: PositiveInt,
     items: Type.Array(strict({ item_id: Id, item_epoch: PositiveInt, required: Type.Boolean(),
@@ -183,6 +198,7 @@ export const updates = [
   { op: 'result', path: 'measurements/:id/result', body: Finish },
   { op: 'answer', path: 'answers', body: Answer },
   { op: 'plan', path: 'plans', body: Plan },
+  { op: 'report', path: 'reports', body: Report },
   { op: 'review_start', path: 'reviews/start', body: ReviewStart },
   { op: 'review_launch', path: 'reviews/:id/launch', body: ReviewLaunch },
   { op: 'review_result', path: 'reviews/:id/result', body: ReviewResult },

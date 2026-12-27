@@ -1,7 +1,7 @@
 import { isDeepStrictEqual as same } from 'node:util'
 import type { PoolClient } from 'pg'
 import type { Status } from '../contracts/index.js'
-import { ownerKey } from '../rules/plans.js'
+import { ownerKey, type Point } from '../rules/plans.js'
 import type { Access, Item, Snapshot } from '../rules/sources.js'
 import { Fault } from './common.js'
 import { decisions } from './decisions.js'
@@ -28,7 +28,7 @@ const key = (item: Selection) => item.request_id + '/' + item.item_id
 
 // checkWrite verifies every decision source. Also require the same meaning
 // all the way back to the original receipt, including intermediate corrections.
-function continuous(state: Answers, prior?: Reply, current?: Reply) {
+export function continuous(state: Answers, prior?: Reply, current?: Reply) {
   if (!prior || !current) return prior === current
   const meaning = ({ receipt_id, decision_ref, corrects_receipt, ...rest }: Reply) => rest
   for (const answer of state.replyChain(current)) {
@@ -60,6 +60,12 @@ function observations(a: Access, answers: Answers, before: Snapshot, sync: Sync,
   }
   if (!same(before, sync.snapshot)) unavailable()
   return changes
+}
+
+export function changedInputs(first: Point, point: Point) {
+  return point.target_epoch !== first.target_epoch || point.premise !== first.premise ||
+    !same(new Set(point.items), new Set(first.items)) || !same(new Set(point.sources), new Set(first.sources)) ||
+    !same(new Set(point.decisions), new Set(first.decisions))
 }
 
 async function checkApplications(db: PoolClient, a: Access, answers: Answers, prior: ReviewBasis, now: ReviewBasis) {
@@ -95,9 +101,7 @@ async function checkApplications(db: PoolClient, a: Access, answers: Answers, pr
     const observed = advance(step.basis_receipt)
     let requirements = first.requirements
     for (const point of rest) {
-      if (point.target_epoch !== first.target_epoch || point.premise !== first.premise ||
-          !same(new Set(point.items), new Set(first.items)) || !same(new Set(point.sources), new Set(first.sources)) ||
-          !same(new Set(point.decisions), new Set(first.decisions))) stale()
+      if (changedInputs(first, point)) stale()
       if (!same(requirements, point.requirements) && !same(observed.shift(), point.requirements)) unavailable()
       requirements = point.requirements
     }

@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Identity } from '../src/rules/access.js'
 import type { PlanSources } from '../src/rules/plans.js'
-import type { ReviewSources } from '../src/rules/reviews.js'
+import type { Post, ReviewSources } from '../src/rules/reviews.js'
+import { sameChecks, type Checks, type ReportSources } from '../src/rules/reports.js'
 import { Fault } from '../src/operations/common.js'
 import type { Access, Amendment, ChangeSet, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
 import type { Registration, Status } from '../src/contracts/index.js'
@@ -26,6 +27,7 @@ export function answer(choice: Decision, ref: string) {
 // Only the parent test process can register a decision. Values are captured
 // after IDs have been returned by the real API, never inferred from a request.
 export class Fixtures {
+  readonly reports: ReportSources = { records: new Map(), revoked: new Set(), checks: new Map() }
   readonly reviews: ReviewSources = { records: new Map(), replies: new Map(), posts: new Map(), decisions: new Map() }
   readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map() }
   readonly launchers = new Map<string, Identity>()
@@ -79,12 +81,34 @@ export class Fixtures {
     return { basis_receipt, change_ref }
   }
 
+  // Publisher-side observations survive API restarts. A transient outage
+  // removes only the current observation, not the last confirmed edition.
+  readonly originalPosts = new Map<string, Post>()
+  readonly invalidated = new Set<string>()
+  readonly lastChecks = new Map<number, Checks>()
+  observeReports(pr: number) {
+    for (const [id, original] of this.originalPosts) {
+      if (original.pr !== pr) continue
+      const p = this.reviews.posts.get(id)
+      if (p?.state === 'removed' || p?.state === 'changed' || (p?.state === 'matched' &&
+          (!isDeepStrictEqual(p.original, original) || !isDeepStrictEqual(p.observed, original))))
+        this.invalidated.add(id)
+      if (this.invalidated.has(id) && p?.state !== 'removed') this.reviews.posts.set(id, { state: 'changed' })
+    }
+    const now = this.reports.checks.get(pr), previous = this.lastChecks.get(pr)
+    if (now) {
+      if (previous && !sameChecks(now, previous)) now.revision = randomUUID()
+      this.lastChecks.set(pr, structuredClone(now))
+    }
+  }
+
   resolve: Resolve = async (credential, repoId, pr) => {
     if (credential !== token && !this.launchers.has(credential)) throw new Fault(401, 'unauthorized')
     if (!this.reachable) throw new Fault(503, 'unavailable')
     if (!this.readable || repoId !== repo) throw new Fault(403, 'forbidden')
     this.observeTarget(pr)
-    const observe = () => ({ ...this.state, pr, plans: this.plans, reviews: this.reviews,
+    this.observeReports(pr)
+    const observe = () => ({ ...this.state, pr, plans: this.plans, reviews: this.reviews, reports: this.reports,
       planOwnerAuthorized: this.state.identity.write && this.state.identity.role === 'implementer',
       identity: credential === token ? this.state.identity : this.launchers.get(credential)!,
       snapshot: { ...this.state.snapshot, source_revision: this.targets.get(pr)!.source_revision },

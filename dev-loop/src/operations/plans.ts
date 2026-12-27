@@ -205,9 +205,16 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
   return { ...at, state, reason: state, next, ...(state === 'approved' && { approval_receipt: result!.id }) }
 }
 
+// Keep the accepted cursor even when verification of the plan is on hold.
+export async function planContext(db: PoolClient, a: Access, current: Revision, answers: Answers) {
+  const h = history(await records(db, a), a)
+  return { plan: await position(db, a, current, h, answers), request: h.request?.id,
+    approval: h.result?.id, point: h.recorded.at(-1),
+    applications: [...h.needed].flatMap(({ id, proof }) => proof.kind === 'apply' ? [{ id, ...proof }] : []) }
+}
+
 export async function planStatus(db: PoolClient, a: Access, current: Revision, answers: Answers) {
-  const rows = await records(db, a)
-  return position(db, a, current, history(rows, a), answers)
+  return (await planContext(db, a, current, answers)).plan
 }
 
 // Only for a currently approved plan. path() begins at the recorded end,

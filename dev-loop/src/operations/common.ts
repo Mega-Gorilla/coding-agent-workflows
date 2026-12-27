@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { Identity } from '../rules/access.js'
 
@@ -6,6 +7,13 @@ export class Fault extends Error {
 }
 
 export class CommitUnknown extends Error {}
+
+export function digest(value: object) {
+  const ordered = JSON.stringify(value,
+    (_, v) => v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
+  return createHash('sha256').update(ordered).digest('hex')
+}
 
 // Never return a connection of uncertain state to the pool. Recovery must
 // query the receipt, not rerun the callback on a different connection.
