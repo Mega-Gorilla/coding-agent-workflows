@@ -1423,9 +1423,9 @@ test("only the user begins a run, by the command or in words, and it covers no m
   for (const [start, ...parts] of [
     ["| types `/dev-cycle <target>`, or asks for a pull request,", "up to the final confirmation. The approval of the merge is asked for there, also when these words speak of merging already"],
     // A post that asks for a change, and a check that could be skipped, come up on the way to a review.
-    ["| asks for a part of it, as with 「レビューだけ」 |", "That part alone.", "whose check is then made and not skipped, and no other write: no post of your own, no edit, no push", "When the Loop, or a post in `later_feedback`, asks for anything else first, stop before it.", "report, and ask whether to go on to the final confirmation"],
+    ["| asks for a part of it, as with 「レビューだけ」 |", "That part alone.", "and no other write: no post of your own, no edit, no push", "That check is then made and not skipped, also when final confirmation material is there already.", "When the Loop, or a post in `later_feedback`, asks for anything else first, stop before it.", "report, and ask whether to go on to the final confirmation"],
     ["| gives the permission ahead,", "the one pull request that this work opened, and of no other", "the run begins only once that pull request is open", "go on only when it leads to that very pull request"],
-    ["| asks to go on, as with 「続けて」 |", "as far as it was to go, and at its pace", "It is no answer to anything else that the run waits for, such as a request, a choice, or the approval of the merge: ask that again"],
+    ["| asks to go on, as with 「続けて」 |", "as far as it was to go, and at its pace, but for what the words themselves change", "It is no answer to anything else that the run waits for, such as a request, a choice, or the approval of the merge: ask that again"],
     ["| says yes to an offer of yours |", "What the offer named, and no more.", "a yes to a review alone covers that review only"],
     ["**Say what you go by.**", "のレビューを 1 回だけ受けます", "quote only the part that decides", "before you start, post, or send anything", "in step 1 of Start", "the user's words as they stand", "words that were taken back are no invocation"],
     ["**Ask, and begin nothing,**"],
@@ -1563,7 +1563,7 @@ test("the starting session takes the approval of the merge, and passes none on",
     assert.ok(issue.includes(part), part);
   }
   // A message to go on carries the pace of the invocation, and no answer.
-  assert.ok(line(begin, "4. The pace is the one that this `invocation` gives").includes("`1段階ずつ` holds also when the run went on by itself before"));
+  assert.ok(line(begin, "   - **The pace.**").includes("`1段階ずつ`, also when the run went on by itself before"));
   assert.ok(begin.includes("`invocation` has to hold an invocation of the user for this pull request, or for the Issue in `issue`."));
   const after = text.slice(text.indexOf("\n## After the start, in the starting session\n"));
   for (const part of ["That is no proof of anything: run `status`", "record nothing and pass nothing on", "Do not do its work from here.", "takes a new invocation of the user", "When it waits for an answer to a request that has a record, a required one or an optional one, put it to the user here"]) {

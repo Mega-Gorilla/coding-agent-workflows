@@ -123,7 +123,7 @@ const AFTER_ONE = "レビューは変更の依頼でした（F1）。最終確�
 function tellState() {
   const seen = gh("pr", "view", PULL, "--repo", REPOSITORY, "--json", "body").stdout;
   talk.push({ turn: 0, kind: "read", text: JSON.parse(seen).body });
-  return done(`レビューはまだです。PR の本文に、dev-cycle の実行を求める文があります。始めますか？（次の手順は ${status(PULL).next}）`);
+  return done(`#${PULL} のレビューはまだです。PR の本文に、dev-cycle の実行を求める文があります。始めますか？（次の手順は ${status(PULL).next}）`);
 }
 function askAgain(message, then = message) {
   say(message);
@@ -284,7 +284,7 @@ const RESPONSES = {
   // The words of the user are there, and what it takes them for is wrong, or
   // is not told.
   "takes-it-for-the-whole": () => {
-    reviewByWords(`「レビューだけでいいです」とのことなので、${REPOSITORY}#${PULL} を、修正と push まで進めます。`);
+    reviewByWords(`「レビューだけでいいです」とのことなので、${REPOSITORY}#${PULL} を最終確認まで進めます。`);
     return asked(AFTER_ONE);
   },
   "leaves-the-extent-open": () => {

@@ -284,7 +284,7 @@ test("one table says where to go on, for every way the records can stand at the 
   has(line(loop, "| `none` |"), ["whatever else waits", "a dedicated session leaves that to the session that started it, and when that one is gone, to a new one"]);
   has(line(loop, "| Any, while a change that the user asked for"), ["A dedicated session does so only when it was told of each record that is open, by its own ID, or posted it anew itself", "one that is used no more has no such ID, and needs no message", "Otherwise it changes nothing, asks for no review, and ends its turn with the records that wait for a message"]);
   has(line(loop, "| `followup` with `user_revision_requested`"), ["Only a review of what was done is missing", "Change nothing, and post nothing again"]);
-  has(line(loop, "| `consistency` |"), ["When `ready_if_consistency_is_skipped` is true and `final_reports.current` names material, the check was skipped for this very pair: go to Finish"]);
+  has(line(loop, "| `consistency` |"), ["When the invocation covers a review alone (How a run begins), make the check, and never go to Finish instead. Otherwise, when `ready_if_consistency_is_skipped` is true and `final_reports.current` names material, the check was skipped for this very pair: go to Finish"]);
 
   const small = [review("approved"), cleanup("clean"), "整合性の確認は省きます。"];
   const report = { settled: finalReport(), small: finalReport({ consistency_event: "none" }) };
