@@ -9,6 +9,7 @@ import { service } from '../src/operations/service.js'
 import { Fixtures, answer, current, decision, item, one, repo, request, token, two } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
+import { report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
 test('Review dependencies on PostgreSQL', async t => {
@@ -55,6 +56,13 @@ test('Review dependencies on PostgreSQL', async t => {
       assert.equal((await status()).reviews![kind].usable, true)
       return id
     }
+    async function finalize() {
+      await review('consistency')
+      const d1 = await post('reports', report(f, await status()))
+      const before = await status()
+      assert.partialDeepStrictEqual(before.report, { report_id: d1.receipt_id, state: 'valid', usable: true })
+      return before
+    }
     async function measure(req: Receipt, item_id = one.item_id) {
       const m = await post('measurements/start', { request_id: req.request_id, ...item, item_id })
       return (await post('measurements/' + m.measurement_id + '/result', { result: 'pass' })).receipt_id
@@ -69,7 +77,14 @@ test('Review dependencies on PostgreSQL', async t => {
       const decision_ref = f.register({ ...scope, ...link, action, request_id: req.request_id! })
       return { ...link, decision_ref, ...(action === 'reissue' ? request([one, two]) : { action }) }
     }
-    return { post, status, review, scope, close, measure, accept, plan, approval, trail: f.plans.trails.get(input.plan_ref)! }
+    return { post, status, review, finalize, scope, close, measure, accept, plan, approval,
+      trail: f.plans.trails.get(input.plan_ref)! }
+  }
+
+  function stale(before: Status, after: Status, code: string, source: string) {
+    assert.partialDeepStrictEqual(after.report, { report_id: before.report.report_id, state: 'stale', usable: false })
+    assert.ok(after.report.blockers.some(b => b.code === code && b.source === source))
+    assert.ok(after.blocked.includes('report'))
   }
 
   await t.test('A → B → X → withdrawn still needs both the first and final decisions at each step', async () => {
@@ -109,9 +124,10 @@ test('Review dependencies on PostgreSQL', async t => {
     assert.equal((await status()).reviews!.code.usable, true)
   })
 
-  for (const both of [false, true]) await t.test('B/V1 revision invalidates ' +
-    (both ? 'both reviews' : 'only consistency'), async () => {
-    const pr = both ? 42 : 43, issue = pr + 100
+  const selections = [[42, 'both reviews'], [43, 'consistency'], [45, 'report'], [46, 'none']] as const
+  for (const [pr, by] of selections) await t.test('B/V1 revision, selected by ' + by, async () => {
+    const issue = pr + 100
+    const both = by === 'both reviews', reviewed = both || by === 'consistency'
     const { post, status, scope, review, measure, accept, plan, approval, trail } = await setup(pr, issue)
     const a = await post('requests', request([{ ...one, issue }]))
     const b = await post('requests', request([{ ...one, issue, required: false }, { ...two, issue }]))
@@ -120,40 +136,60 @@ test('Review dependencies on PostgreSQL', async t => {
     await accept(b, source)
     const b2 = await accept(b, await measure(b, two.item_id), undefined, two.item_id)
     const selected = [{ request_id: b.request_id!, item_id: one.item_id }]
-    await review('code', both ? selected : [])
-    await review('consistency', selected)
+    const code = await review('code', both ? selected : [])
+    const consistency = await review('consistency', reviewed ? selected : [])
+    const d1 = await post('reports', report(f, await status(), by === 'report' ? selected : []))
+    function check(s: Status, canUseCode: boolean, canUseConsistency: boolean, state: 'held' | 'stale' | 'valid') {
+      assert.partialDeepStrictEqual(s.reviews, {
+        code: { review_id: code, usable: canUseCode },
+        consistency: { review_id: consistency, code_review_id: code, usable: canUseConsistency },
+      })
+      assert.partialDeepStrictEqual(s.report, { report_id: d1.receipt_id, state, usable: state === 'valid' })
+      assert.equal(s.allowed.includes('report'), canUseCode && canUseConsistency)
+      assert.equal(s.blocked.includes('report'), !(canUseCode && canUseConsistency))
+      if (state === 'stale') assert.deepEqual(s.report.blockers.find(b => b.code === 'item_revised'),
+        { code: 'item_revised', source: sync.receipt_id, until: reviewed ? 'review_start' : 'report' })
+    }
     const before = await status()
+    check(before, true, true, 'valid')
     const change = { ...selected[0], item_epoch: 1, expected_seq: b2.event_seq, issue, condition_version: 'v2',
       proposal_ref: 'proposal', definition: one.definition, version: one.version, conditions: 'new' }
     const decision_ref = f.register({ ...scope, action: 'revise', ...change })
     f.state.snapshot.requirements = { [issue]: 'v2' }
     trail.push({ ...trail[0], evidence_revision: 'S2', requirements: { [issue]: 'v2' } })
     const edit = f.amend(pr, before, [{ ...change, decision_ref }])
-    assert.equal((await status()).reviews!.code.usable, false)
+    check(await status(), false, false, 'held')
     const sync = await post('targets/sync', edit)
     const pending = await status()
     assert.equal(pending.plan?.next, 'apply')
-    assert.equal(pending.reviews!.code.usable, false)
+    check(pending, false, false, by === 'none' ? 'held' : 'stale')
     const applied = await post('plans', apply(f, pr, plan, approval, sync.receipt_id, trail))
+    check(await status(), !both, !reviewed, by === 'none' ? 'valid' : 'stale')
     // A later application cannot hide the earlier Issue transition.
     trail.push({ ...trail[1], evidence_revision: 'S3' })
     await post('plans', apply(f, pr, plan, approval, sync.receipt_id, trail.slice(1), applied.receipt_id))
     const after = await status()
     assert.equal(after.target_epoch, before.target_epoch)
     assert.deepEqual(after.answers.map(r => r.receipt_id), [a1.receipt_id, b2.receipt_id])
-    assert.equal(after.reviews!.code.usable, !both)
-    assert.equal(after.reviews!.consistency.usable, false)
-    assert.equal(after.reviews![both ? 'code' : 'consistency'].reason, 'stale_review_basis')
+    check(after, !both, !reviewed, by === 'none' ? 'valid' : 'stale')
+    assert.equal(after.report.next, reviewed ? 'review_start' : by === 'report' ? 'report' : 'present')
+    if (reviewed) assert.equal(after.reviews![both ? 'code' : 'consistency'].reason, 'stale_review_basis')
     const other = await service(peer, f.resolve)({ op: 'status', repo_id: repo, pr, token })
     assert.equal(other.status, 200)
     assert.deepEqual((other.data as Status).reviews, after.reviews)
-    if (!both) {
+    assert.deepEqual((other.data as Status).report, after.report)
+    if (by === 'consistency') {
       const saved = f.changes.get(edit.change_ref)!
       f.changes.delete(edit.change_ref)
-      assert.partialDeepStrictEqual((await status()).reviews!.code,
+      const missing = await status()
+      check(missing, false, false, 'stale')
+      assert.ok(missing.report.blockers.some(b => b.source === code && b.until === 'restore_evidence'))
+      assert.partialDeepStrictEqual(missing.reviews!.code,
         { state: 'held', usable: false, next: 'restore_evidence' })
       f.changes.set(edit.change_ref, saved)
-      assert.deepEqual((await status()).reviews, after.reviews)
+      const restored = await status()
+      assert.deepEqual(restored.reviews, after.reviews)
+      assert.deepEqual(restored.report, after.report)
       // A fresh review can start under the applied plan. Closing the old
       // execution needs its termination record, even when sync is unavailable.
       const run = round(f, after, 'consistency', selected)
@@ -167,8 +203,29 @@ test('Review dependencies on PostgreSQL', async t => {
     }
   })
 
+  for (const [pr, by] of [[53, 'report'], [54, 'both reviews']] as const) await t.test(
+    'Report waits for a declined revision of an optional measurement selected by ' + by, async () => {
+    const { post, status, scope, review, measure, accept } = await setup(pr)
+    const req = await post('requests', request([{ ...one, required: false }]))
+    const accepted = await accept(req, await measure(req))
+    const selected = [{ request_id: req.request_id!, item_id: one.item_id }]
+    const reviewed = by === 'both reviews' ? selected : []
+    await review('code', reviewed)
+    await review('consistency', reviewed)
+    const saved = await post('reports', report(f, await status(), by === 'report' ? selected : []))
+    assert.equal((await status()).report.state, 'valid')
+    const decline = { ...scope, ...item, request_id: req.request_id!, kind: 'test', answer: 'decline',
+      reason_code: 'user_declined', corrects_receipt: accepted.receipt_id, proposal_ref: randomUUID() } as const
+    const refusal = await post('answers', answer(decline, f.register(decline)))
+    const after = await status()
+    assert.partialDeepStrictEqual(after.report, { report_id: saved.receipt_id, state: 'held', usable: false,
+      next: 'accept_revision_or_withdraw' })
+    assert.deepEqual(after.report.blockers.filter(b => b.code === 'declined'),
+      [{ code: 'declined', source: refusal.receipt_id, until: 'accept_revision_or_withdraw' }])
+  })
+
   await t.test('Continuous re-adoption preserves the original receipt. A decline or different source breaks it', async () => {
-    const { post, status, scope, review, measure, accept, close } = await setup(44)
+    const { post, status, scope, review, finalize, measure, accept, close } = await setup(44)
     const req = await post('requests', request())
     const m = await measure(req)
     const first = await accept(req, m)
@@ -193,8 +250,81 @@ test('Review dependencies on PostgreSQL', async t => {
     await accept(req, m, different)
     assert.equal((await status()).reviews!.code.usable, false)
     await review('code')
+    const before = await finalize()
     const extra = await post('requests', request())
+    stale(before, await status(), 'required_added', extra.receipt_id)
     await post('requests', close(extra, 'withdraw'))
-    assert.equal((await status()).reviews!.code.usable, false)
+    const after = await status()
+    assert.equal(after.reviews!.code.usable, false)
+    stale(before, after, 'required_added', extra.receipt_id)
+  })
+
+  await t.test('Requesting another review of the same plan invalidates the report immediately', async () => {
+    const { post, status, review, finalize, plan, approval } = await setup(47)
+    await review('code')
+    const before = await finalize()
+    const q = assignment(f, before.pr, plan, approval)
+    const renewed = await post('plans', q)
+    stale(before, await status(), 'plan_replaced', renewed.receipt_id)
+    const result = completion(f, q.assignment_ref, renewed.receipt_id)
+    await post('plans', result.body, 201, result.credential)
+    stale(before, await status(), 'plan_replaced', renewed.receipt_id)
+  })
+
+  await t.test('An applied change of sources survives a return to identical sources', async () => {
+    const { post, status, review, finalize, trail, plan, approval } = await setup(52)
+    await review('code')
+    const before = await finalize()
+    trail.push({ ...trail[0], evidence_revision: 'S2', sources: [{ source: 'docs', version: '2' }] })
+    const change = await post('plans', apply(f, 52, plan, approval, before.basis_receipt, trail))
+    stale(before, await status(), 'plan_inputs_changed', change.receipt_id)
+    trail.push({ ...trail[0], evidence_revision: 'S3' })
+    await post('plans', apply(f, 52, plan, approval, before.basis_receipt, trail.slice(1), change.receipt_id))
+    stale(before, await status(), 'plan_inputs_changed', change.receipt_id)
+  })
+
+  await t.test('Interrupting a new code review at the same SHA cannot restore the report', async () => {
+    const { post, status, review, finalize } = await setup(48)
+    await review('code')
+    const before = await finalize()
+    const run = round(f, before)
+    const id = (await post('reviews/start', run.start)).receipt_id
+    stale(before, await status(), 'review_replaced', id)
+    const r = run.bind(id)
+    await post('reviews/' + id + '/launch', r.launch, 201, r.launcher)
+    await post('reviews/' + id + '/interrupt', r.ended, 201, r.launcher)
+    const after = await status()
+    assert.equal(after.head.sha, before.head.sha)
+    assert.partialDeepStrictEqual(after.reviews!.code, { review_id: id, state: 'interrupted', usable: false })
+    stale(before, after, 'review_replaced', id)
+  })
+
+  for (const [i, field] of (['head', 'base', 'merge_base'] as const).entries()) await t.test(
+    'Changing the ' + field + ' SHA invalidates the report on sync', async () => {
+    const { post, status, review, finalize } = await setup(49 + i)
+    await review('code')
+    const before = await finalize()
+    const saved = structuredClone(f.state.snapshot)
+    try {
+      const sha = 'd'.repeat(40)
+      if (field === 'merge_base') f.state.snapshot.merge_base = sha
+      else f.state.snapshot[field].sha = sha
+      assert.partialDeepStrictEqual((await status()).report, { report_id: before.report.report_id, state: 'held' })
+      const sync = await post('targets/sync', f.amend(before.pr, before, []))
+      const after = await status()
+      assert.equal(after.target_epoch, 2)
+      assert.partialDeepStrictEqual(after.report, { head: before.head, base: before.base, merge_base: before.merge_base })
+      stale(before, after, 'target_replaced', sync.receipt_id)
+
+      // Linking a reference advances the sync basis without replacing the target.
+      const issue = before.pr + 100
+      await admin.query("INSERT INTO issues VALUES ($1,$2,'v1')", [repo, issue])
+      const link = f.amend(before.pr, after, [], undefined, { [issue]: 'reference' })
+      const reference = await post('targets/sync', { ...link, target_epoch: after.target_epoch })
+      const linked = await status()
+      assert.equal(linked.basis_receipt, reference.receipt_id)
+      assert.equal(linked.target_epoch, after.target_epoch)
+      stale(before, linked, 'target_replaced', sync.receipt_id)
+    } finally { f.state.snapshot = saved }
   })
 })

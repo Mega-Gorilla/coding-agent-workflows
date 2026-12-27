@@ -5,6 +5,7 @@ import { Id, PositiveInt, strict, TargetSnapshot, TestSpec, type Answer, type In
 import { Fault } from '../operations/common.js'
 import type { PlanSources } from './plans.js'
 import type { ReviewSources } from './reviews.js'
+import type { ReportSources } from './reports.js'
 import type { Identity } from './access.js'
 
 // The source assigns a fresh revision for each observed change, even A -> B -> A.
@@ -36,6 +37,7 @@ export type Access = {
   identity: Identity
   plans?: PlanSources
   reviews?: ReviewSources
+  reports?: ReportSources
   planOwnerAuthorized?: boolean
   owner: Pick<Identity, 'actor' | 'session' | 'device' | 'expires' | 'restore_id'> & { generation: number }
   pr: number

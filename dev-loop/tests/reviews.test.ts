@@ -147,29 +147,36 @@ test('Formal reviews on PostgreSQL', async t => {
 
   await t.test('Post identity, cleanup, late confirmation and interrupted replacement never select older approvals', async () => {
     const { call, state, begin, plan, approval } = await setup(14)
-    const first = await begin()
-    await first.launch()
-    const receipt = await first.finish()
-    const post = f.reviews.posts.get(first.id)!
+    const sample = await begin()
+    await sample.launch()
+    await sample.finish()
+    const samplePost = f.reviews.posts.get(sample.id)!
     for (const reason of ['unattempted', 'unknown', 'ambiguous', 'unavailable', 'removed', 'changed'] as const) {
-      f.reviews.posts.set(first.id, { state: reason })
+      f.reviews.posts.set(sample.id, { state: reason })
       const s = await state()
       assert.equal(s.reviews!.code.reason, 'post_' + reason)
       await call('reviews/start', round(f, s, 'consistency').start, token, [reason === 'unavailable' ? 503 : 409])
     }
-    assert.ok(post.state === 'matched')
+    assert.ok(samplePost.state === 'matched')
     for (const change of [{ publisher: 'other' }, { post_id: 'new' }, { version: 'v2' }, { pr: 15 }]) {
-      f.reviews.posts.set(first.id, { ...post, observed: { ...post.observed, ...change } })
+      f.reviews.posts.set(sample.id, { ...samplePost, observed: { ...samplePost.observed, ...change } })
       assert.equal((await state()).reviews!.code.reason, 'post_mismatch')
     }
-    f.reviews.posts.set(first.id, post)
+    const first = await begin()
+    await first.launch()
+    const receipt = await first.finish()
+    const post = f.reviews.posts.get(first.id)!
     const c = await begin('consistency')
     await c.launch()
     await c.finish()
-    first.run.verify(receipt.receipt_id)
+    f.reviews.posts.set(first.id, { state: 'unknown' })
     assert.equal((await state()).reviews!.consistency.usable, false)
     f.reviews.posts.set(first.id, post)
     assert.equal((await state()).reviews!.consistency.usable, true)
+    first.run.verify(receipt.receipt_id)
+    assert.equal((await state()).reviews!.consistency.usable, false)
+    f.reviews.posts.set(first.id, post)
+    assert.equal((await state()).reviews!.consistency.usable, false)
     const reuse = round(f, await state())
     reuse.assignment.reviewer.session = first.run.assignment.reviewer.session
     await call('reviews/start', reuse.start, token, [422])
@@ -178,12 +185,15 @@ test('Formal reviews on PostgreSQL', async t => {
     await call(next.path + 'interrupt', next.r.ended, next.r.launcher)
     assert.equal((await state()).reviews!.code.state, 'interrupted')
     assert.equal((await state()).reviews!.consistency.usable, false)
-    f.reviews.posts.set(first.id, { state: 'unknown' })
+    const earlier = await begin()
+    await earlier.launch()
+    await earlier.finish()
+    f.reviews.posts.set(earlier.id, { state: 'unknown' })
     const fresh = await begin()
     await fresh.launch()
     await fresh.finish()
     assert.partialDeepStrictEqual((await state()).reviews!.code, { usable: true,
-      blockers: [{ code: 'post_unknown', source: first.id, until: 'verify_post' }] })
+      blockers: [{ code: 'post_unknown', source: earlier.id, until: 'verify_post' }] })
     assert.equal((await state()).plan?.expected_plan, approval.receipt_id)
     await call('plans', assignment(f, 14, plan, approval.receipt_id))
     assert.equal((await state()).reviews!.code.usable, false)
@@ -198,14 +208,15 @@ test('Formal reviews on PostgreSQL', async t => {
     await first.finish()
     const prior = await begin()
     await prior.launch()
-    const resolution = await prior.finish()
+    await prior.finish()
+    const resolution = f.reviews.posts.get(prior.id)!
     f.reviews.posts.set(prior.id, { state: 'unknown' })
     const latest = await begin()
     await latest.launch()
     latest.proof.verdict = 'changes_requested'
     latest.proof.checks[0].resolved = false
     await latest.finish()
-    prior.run.verify(resolution.receipt_id)
+    f.reviews.posts.set(prior.id, resolution)
     const s = await state()
     assert.deepEqual(s.reviews!.code.findings, [{ origin_id: first.id, finding_id: 'F1' }])
     const omitted = round(f, s)
@@ -220,8 +231,13 @@ test('Formal reviews on PostgreSQL', async t => {
     initial.proof.verdict = 'changes_requested'
     initial.proof.findings = [{ finding_id: 'F1', reason: 'version' }]
     await initial.finish()
+    // First observation after migration can itself be a confirmed removal.
+    const originalPost = f.reviews.posts.get(initial.id)!
+    f.originalPosts.delete(initial.id)
     f.reviews.posts.set(initial.id, { state: 'removed' })
     const pos = await state()
+    f.reviews.posts.set(initial.id, originalPost)
+    assert.equal((await state()).reviews!.code.reason, 'post_changed')
     const expected = [{ origin_id: initial.id, finding_id: 'F1' }]
     assert.deepEqual(pos.reviews!.code.findings, expected)
     const incomplete = round(f, pos)
@@ -244,13 +260,14 @@ test('Formal reviews on PostgreSQL', async t => {
     await call(fixed.path + 'launch', fixed.r.launch, fixed.r.launcher, [503])
     recorded.parts.push(part)
     await fixed.launch()
-    const response = await fixed.finish()
+    await fixed.finish()
+    const response = f.reviews.posts.get(fixed.id)!
     const usable = (await state()).reviews!.code
     assert.equal(usable.usable, true)
     assert.deepEqual(usable.findings, [])
     f.reviews.posts.set(fixed.id, { state: 'unknown' })
     assert.deepEqual((await state()).reviews!.code.findings, expected)
-    fixed.run.verify(response.receipt_id)
+    f.reviews.posts.set(fixed.id, response)
     async function retry(path: string, body: { command_id: string }, who = token) {
       recorded.parts.pop()
       assert.equal((await state()).reviews!.code.reason, 'reply_missing')
@@ -275,7 +292,7 @@ test('Formal reviews on PostgreSQL', async t => {
       const held = (await state()).reviews!
       for (const review of [held.code, held.consistency])
         assert.deepEqual(review.blockers, [{ code: 'post_unavailable', source: fixed.id, until: 'restore_evidence' }])
-      fixed.run.verify(response.receipt_id)
+      f.reviews.posts.set(fixed.id, response)
     }
 
     const active = await begin()

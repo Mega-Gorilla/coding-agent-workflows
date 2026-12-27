@@ -213,9 +213,6 @@ test('Private plans on PostgreSQL', async t => {
       checks: [{ ...question, resolved: true, evidence: 'same terms' }],
     })
     const delivery = { ...result.body, command_id: randomUUID() }
-    f.plans.decisions.set(decision.source, { ...decision, version: 'd2' })
-    assert.equal((await status()).plan?.next, 'register')
-    await finish(result, 409)
     f.plans.decisions.delete(decision.source)
     assert.equal((await status()).plan?.next, 'restore_source')
     await call(delivery, 503, result.credential)
@@ -229,6 +226,19 @@ test('Private plans on PostgreSQL', async t => {
     assert.equal((await status()).plan?.state, 'approved')
     f.plans.decisions.delete(decision.source)
     assert.equal((await status()).plan?.state, 'held')
+    f.plans.decisions.set(decision.source, decision)
+    const approvedAgain = await status()
+    assert.equal(approvedAgain.plan?.state, 'approved')
+    const retryReview = assignment(f, pr, plan, approvedAgain.plan!.expected_plan, { evidence_revision: 'S2' })
+    const attempt = await call(retryReview)
+    const original = f.plans.records.get(again.assignment_ref)!
+    f.plans.records.delete(again.assignment_ref)
+    f.plans.decisions.set(decision.source, { ...decision, version: 'd2' })
+    assert.equal((await status()).plan?.next, 'register')
+    f.plans.records.set(again.assignment_ref, original)
+    await finish(completion(f, retryReview.assignment_ref, attempt.receipt_id), 409)
+    f.plans.decisions.set(decision.source, decision)
+    assert.partialDeepStrictEqual((await status()).plan, { reason: 'decision_changed', next: 'register' })
   })
 
   await t.test('Answer order may vary across observations, but request, question and evidence must match', async () => {

@@ -13,11 +13,12 @@ import type { Decision, Snapshot, UserDecision } from '../src/rules/sources.js'
 import { Fixtures, repo, current, answer, request, one, two, token } from './fixtures.js'
 import { examplePlan, assignment, completion, apply } from './plan-fixtures.js'
 import { round } from './review-fixtures.js'
+import { report } from './report-fixtures.js'
 
 const env = { SystemRoot: process.env.SystemRoot, TEMP: process.env.DL_TMP, TMP: process.env.DL_TMP }
 
-function evidence({ plans, launchers, reviews, state }: Fixtures) {
-  return { plans, launchers, reviews, owner: state.owner }
+function evidence({ plans, launchers, reviews, reports, state }: Fixtures) {
+  return { plans, launchers, reviews, reports, owner: state.owner }
 }
 
 // Drop the reply after the real API has committed, then pass the CLI's lookup through.
@@ -314,9 +315,28 @@ test('W: a lost launch response never triggers execution, and verified reviews s
   const before = (await api.cli('status')).reviews
   assert.equal(before.consistency.code_review_id, before.code.review_id)
   assert.notEqual(before.code.review_id, grant.review_id)
+  const body = report(upstream, await api.cli('status') as Status)
+  await api.send(sources)
+  const saved = await api.cli('report', body)
+  const bundle = upstream.reports.records.get(body.report_ref)!
+  upstream.reports.records.delete(body.report_ref)
   api = await restart()
+  assert.equal((await api.cli('status')).report.state, 'held')
+  upstream.reports.records.set(body.report_ref, bundle)
+  await api.send(sources)
+  assert.deepEqual(await api.cli('report', body), { ...saved, duplicate: true })
+  assert.partialDeepStrictEqual((await api.cli('status')).report, { state: 'valid', report_id: saved.receipt_id })
   assert.deepEqual((await api.cli('status')).reviews, before)
   assert.partialDeepStrictEqual(await api.cli('receipt', undefined, ['--id', grant.receipt_id]), {
     receipt_id: grant.receipt_id, command_id: grant.command_id, operation: 'review_launch', outcome: 'accepted',
   })
+  const original = upstream.reviews.posts.get(body.code_review_id)!
+  upstream.reviews.posts.set(body.code_review_id, { state: 'removed' })
+  upstream.observeReports(42)
+  await api.send(sources)
+  assert.equal((await api.cli('status')).report.state, 'stale')
+  upstream.reviews.posts.set(body.code_review_id, original)
+  upstream.observeReports(42)
+  api = await restart()
+  assert.equal((await api.cli('status')).report.state, 'stale')
 })

@@ -52,6 +52,8 @@ export type PlanSources = {
   // Ordered observation history per plan reference, including the registration.
   trails: Map<string, Point[]>
   decisions: Map<string, Static<typeof decision>>
+  // Confirmed changes are independent of temporary gaps in request records.
+  replacedDecisions: Static<typeof decision>[]
 }
 
 export function matches(access: Access, p: Proof) {
@@ -100,9 +102,14 @@ export function authorizeOperation(access: Access, input: Input, write = false) 
       owner.restore_id !== i.restore_id || !(owner.expires > Date.now()))) throw new Fault(409, 'stale_owner')
 }
 
+export function decisionChanged(access: Access, d: Static<typeof decision>) {
+  const observed = access.plans?.decisions.get(d.source)
+  return (observed && !same(observed, d)) || access.plans?.replacedDecisions.some(old => same(old, d))
+}
+
 export function decisionCurrent(access: Access, d: Static<typeof decision>, epoch: number) {
   return d.repo_id === access.identity.repo_id && d.pr === access.pr && d.target_epoch === epoch &&
-    same(access.plans?.decisions.get(d.source), d)
+    !!access.plans?.decisions.has(d.source) && !decisionChanged(access, d)
 }
 
 export function refOf(body: Plan) {

@@ -7,7 +7,10 @@ import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import { Fixtures, answer, current, decision, item, one, repo, request, token, two } from './fixtures.js'
+import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
+import { report } from './report-fixtures.js'
+import { round } from './review-fixtures.js'
 
 type Route = 'pr' | 'linked' | 'issue'
 type Legacy = 'none' | 'answered' | 'declined' | 'withdrawn'
@@ -34,16 +37,16 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
     const pr = nextPr++
     const issue = 100 + pr // Each case can advance its own requirement.
     const scope = { repo_id: repo, pr, target_epoch: 1 }
-    async function call<T>(path: string, body?: object, expected = body ? 201 : 200) {
+    async function call<T>(path: string, body?: object, expected = body ? 201 : 200, credential = token) {
       const res = await api.inject({
         url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
-        method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + token },
+        method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + credential },
         payload: body && { command_id: randomUUID(), ...current, ...body },
       })
       assert.equal(res.statusCode, expected, path + ' ' + res.body)
       return res.json<T>()
     }
-    const post = (path: string, body: object, code?: number) => call<Receipt>(path, body, code)
+    const post = call<Receipt>
     fixtures.state.snapshot.requirements = {}
     if (route !== 'pr') {
       await pool.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,$2)', [repo, pr])
@@ -94,12 +97,27 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
       return { ...key, receipt, proof: { ...body, receipt_id: receipt.receipt_id, origin_request: key.request_id } }
     }
 
+    type Phase = 'sync' | 'apply' | 'plan_confirmed'
+    function permissions(state: Status, phase: 'none' | Phase, canReport: boolean) {
+      const allowed = ['inspect', 'sync'], blocked = ['review', 'post', 'merge']
+      const list = (enabled: boolean) => enabled ? allowed : blocked
+      list(phase !== 'sync').push('request', 'start', 'result', 'answer')
+      if (phase === 'none') assert.equal(state.plan, undefined)
+      else {
+        assert.equal(state.plan?.next, phase)
+        list(phase === 'plan_confirmed' && !state.blockers.length).push('review_start')
+        blocked.push('review_interrupt', 'review_launch', 'review_result')
+      }
+      list(canReport).push('report')
+      assert.deepEqual(state.allowed, allowed)
+      assert.deepEqual(state.blocked, blocked)
+    }
+
     // Each row is a destination with its expected proof, or just the key while unanswered.
-    async function check(...rows: Row[]) {
+    async function checkAnswers(...rows: Row[]) {
       const state = await status()
       assert.equal(state.target_epoch, 1)
       assert.equal(state.head.sha, sha)
-      assert.deepEqual(state.blocked, ['review', 'post', 'merge'])
       const answers: Status['answers'] = [], declines: Status['declines'] = [], blockers: Status['blockers'] = []
       const expected = rows.map(({ request_id, item_id, item_epoch, proof }) => {
         const code = !proof ? 'unanswered' : proof.answer === 'decline' ? 'declined' : 'answered'
@@ -124,6 +142,12 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
       return state
     }
 
+    async function check(...rows: Row[]) {
+      const state = await checkAnswers(...rows)
+      permissions(state, 'none', false)
+      return state
+    }
+
     const first = await register()
     const m1 = await measure(first.v1), m2 = await measure(first.v2)
     await check(first.v1, first.v2)
@@ -143,9 +167,69 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
     const b = origin === 'A' ? later.v1 : first.v1
     const [a, old] = origin === 'A' ? [firstV1, laterV1] : [laterV1, firstV1]
     const unchanged = [a, firstV2, laterV2]
-    await check(...unchanged, old)
+    const answersWith = (row: Row) => checkAnswers(...unchanged, row)
+    const answered = await check(...unchanged, old)
     const sources = await pool.query('SELECT start_receipt FROM measurements WHERE repo_id=$1 AND pr=$2', [repo, scope.pr])
     assert.deepEqual(new Set(sources.rows.map(r => r.start_receipt)), new Set([m1.start_receipt, m2.start_receipt]))
+
+    const input = examplePlan(fixtures, scope.pr, answered.basis_receipt)
+    const plan = (await post('plans', input)).receipt_id
+    const q = assignment(fixtures, scope.pr, plan)
+    const result = completion(fixtures, q.assignment_ref, (await post('plans', q)).receipt_id)
+    const approval = (await post('plans', result.body, 201, result.credential)).receipt_id
+    const trail = fixtures.plans.trails.get(input.plan_ref)!
+    async function review(kind: 'code' | 'consistency', state: Status) {
+      const run = round(fixtures, state, kind)
+      const id = (await post('reviews/start', run.start)).receipt_id
+      const r = run.bind(id)
+      await post('reviews/' + id + '/launch', r.launch, 201, r.launcher)
+      run.verify((await post('reviews/' + id + '/result', r.result, 201, r.reviewer)).receipt_id)
+      return { review_id: id, usable: true, plan_id: plan, verdict: 'approved',
+        ...(kind === 'consistency' && { code_review_id: state.reviews!.code.review_id }) }
+    }
+    async function registerReport(state: Status, expected_report: string | null, reviews: typeof original) {
+      const ids = { code_review_id: reviews.code.review_id, consistency_review_id: reviews.consistency.review_id }
+      const body = report(fixtures, state)
+      assert.partialDeepStrictEqual(body, { ...ids, expected_report })
+      const receipt = await post('reports', body)
+      const document = { report_id: receipt.receipt_id, ...ids }
+      assert.partialDeepStrictEqual(receipt, document)
+      return document
+    }
+
+    const code = await review('code', await status())
+    const consistency = await review('consistency', await status())
+    const original = { code, consistency }
+    const invalid = { code: { ...code, usable: false }, consistency: { ...consistency, usable: false } }
+    const d1 = await registerReport(await status(), null, original)
+    // Each report keeps the four answers used at registration, even after re-adoption.
+    async function stored(...reports: [typeof d1, Status][]) {
+      const { rows } = await pool.query(`SELECT r.report_id, r.previous_id, r.code_review_id, r.consistency_review_id,
+        ARRAY(SELECT DISTINCT i.receipt_id FROM report_inputs i JOIN answers a USING(repo_id,pr,receipt_id)
+          WHERE (i.repo_id,i.pr,i.report_id)=(r.repo_id,r.pr,r.report_id) ORDER BY i.receipt_id) AS answers
+        FROM receipts e LEFT JOIN reports r ON (e.repo_id,e.pr,e.receipt_id)=(r.repo_id,r.pr,r.report_id)
+        WHERE e.repo_id=$1 AND e.pr=$2 AND e.operation='report' ORDER BY e.event_seq`, [repo, scope.pr])
+      assert.deepEqual(rows, reports.map(([document, state], i) => ({
+        ...document, previous_id: reports[i - 1]?.[0].report_id ?? null,
+        answers: state.answers.map(a => a.receipt_id).sort(),
+      })))
+    }
+    function compare(state: Status, reviews: typeof original, document: typeof d1, expected: 'valid' | 'held' | 'stale',
+                     blocker?: { code: string, source: string, until?: string }, phase: Phase = 'plan_confirmed') {
+      permissions(state, phase, reviews.code.usable && reviews.consistency.usable)
+      assert.partialDeepStrictEqual(state.plan, { plan_id: plan, state: phase === 'plan_confirmed' ? 'approved' : 'held' })
+      assert.partialDeepStrictEqual(state.reviews, reviews)
+      assert.partialDeepStrictEqual(state.report, { ...document, plan_id: plan, state: expected,
+        usable: expected === 'valid' })
+      if (blocker) {
+        const cause = state.report.blockers.find(b => b.code === blocker.code && b.source === blocker.source)
+        assert.partialDeepStrictEqual(cause, blocker)
+      } else assert.deepEqual(state.report.blockers, [])
+      return state
+    }
+    const valid = async (row: Row) => compare(await answersWith(row), original, d1, 'valid')
+    const initial = await valid(old)
+    assert.deepEqual(initial.requests, answered.requests)
 
     async function replayResult() {
       const replay = await post(path(m1), { result: 'pass', command_id: m1.command_id }, 200)
@@ -153,12 +237,14 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
     }
     if (action === 'replay') {
       await replayResult()
+      await valid(old)
       const same = await post('answers', { ...old.body, command_id: old.receipt.command_id }, 200)
       assert.deepEqual(same, { ...old.receipt, duplicate: true })
-      await check(...unchanged, old)
+      await valid(old)
       const again = await accept(b, m1, old.receipt)
       assert.notEqual(again.receipt.receipt_id, old.receipt.receipt_id)
-      await check(...unchanged, again)
+      await valid(again)
+      await stored([d1, answered])
       assert.deepEqual(await call('receipts/' + old.receipt.receipt_id), old.receipt)
       return
     }
@@ -167,21 +253,34 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
     const proposal_ref = randomUUID()
     const refusal = action === 'reconsider'
       ? await decline(b, { proposal_ref, corrects_receipt: old.receipt.receipt_id }) : undefined
+    let before: Status
     if (refusal) {
-      await check(...unchanged, refusal)
+      const blocker = { code: 'declined', source: refusal.receipt.receipt_id, until: 'accept_revision_or_withdraw' }
+      const held = async () => compare(await answersWith(refusal), invalid, d1, 'held', blocker)
+      await held()
+      // Re-adopting the same measurement for A cannot lift B's refusal.
+      unchanged[0] = await accept(origin === 'A' ? first.v1 : later.v1, m1, a.receipt)
+      await held()
       const ordinary = { ...choice(b), measurement_receipt: m1.receipt_id, corrects_receipt: refusal.receipt.receipt_id }
       await post('answers', { ...ordinary, decision_ref: fixtures.register({ ...scope, ...ordinary }) }, 409)
-    }
-    const before = await check(...unchanged, refusal ?? old)
+      before = await held()
+    } else before = await valid(old)
     const revision = { ...b, proposal_ref, definition: one.definition, version: one.version, conditions,
       expected_seq: before.requests.find(r => r.request_id === b.request_id)!.expected_seq,
       ...(refusal && { corrects_receipt: refusal.receipt.receipt_id }),
       ...(route === 'issue' && { issue, condition_version: 'v2' }) }
     const decision_ref = fixtures.register({ ...scope, action: 'revise', ...revision })
-    if (route === 'issue') fixtures.state.snapshot.requirements = { [issue]: 'v2' }
+    if (route === 'issue') {
+      fixtures.state.snapshot.requirements = { [issue]: 'v2' }
+      trail.push({ ...trail[0], evidence_revision: 'S2', requirements: { [issue]: 'v2' } })
+      compare(await status(), invalid, d1, 'held', { code: 'target_changed', source: 'target' }, 'sync')
+    }
     const sync = await post('targets/sync', fixtures.amend(scope.pr, before, [{ ...revision, decision_ref }]))
     const revised = { ...b, item_epoch: 2 }
-    const after = await check(...unchanged, revised)
+    const change = { code: 'item_revised', source: sync.receipt_id, until: 'review_start' }
+    const pending = async (row: Row) => compare(await answersWith(row), invalid, d1, 'stale',
+      change, route === 'issue' ? 'apply' : 'plan_confirmed')
+    const after = await pending(revised)
     assert.equal(after.basis_receipt, sync.receipt_id)
     const updated = after.requests.find(r => r.request_id === b.request_id)!
     assert.equal(updated.expected_seq, sync.event_seq)
@@ -194,14 +293,34 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
     }))
     assert.deepEqual(new Set(rows), new Set(history))
     assert.equal((await post(path(delayed), { result: 'pass' }, 409)).error, 'stale_source')
+    await pending(revised)
     await replayResult()
+    await pending(revised)
     const stale = { ...choice(revised), measurement_receipt: m1.receipt_id }
     const rejected = await post('answers', { ...stale, decision_ref: fixtures.register({ ...scope, ...stale }) }, 409)
     assert.equal(rejected.error, 'stale_source')
-    await check(...unchanged, revised)
+    await pending(revised)
     const fresh = await measure(revised)
-    await check(...unchanged, revised)
-    await check(...unchanged, await accept(revised, fresh))
+    await pending(revised)
+    const adopted = await accept(revised, fresh)
+    let ready = await pending(adopted)
+    if (route === 'issue') {
+      const applied = await post('plans', apply(fixtures, scope.pr, plan, approval, sync.receipt_id, trail))
+      ready = compare(await answersWith(adopted), invalid, d1, 'stale', change)
+      assert.equal(ready.plan?.applied_receipt, applied.receipt_id)
+    }
+    const code2 = await review('code', ready)
+    assert.notEqual(code2.review_id, code.review_id)
+    const next = compare(await answersWith(adopted), { ...invalid, code: code2 }, d1, 'stale', change)
+    const consistency2 = await review('consistency', next)
+    assert.notEqual(consistency2.review_id, consistency.review_id)
+    const currentReviews = { code: code2, consistency: consistency2 }
+    const reviewed = compare(await answersWith(adopted), currentReviews, d1, 'stale', change)
+    const d2 = await registerReport(reviewed, d1.report_id, currentReviews)
+    assert.notEqual(d2.report_id, d1.report_id)
+    const final = compare(await answersWith(adopted), currentReviews, d2, 'valid')
+    assert.deepEqual(final.requests, reviewed.requests)
+    await stored([d1, answered], [d2, reviewed])
     assert.deepEqual(await call('receipts/' + old.receipt.receipt_id), old.receipt)
     if (refusal) assert.deepEqual(await call('receipts/' + refusal.receipt.receipt_id), refusal.receipt)
   }

@@ -50,6 +50,8 @@ const reviews = {
   consistency: { review_id: null, state: 'pending', usable: false, reason: 'code_required', next: 'review_start',
     findings: [], blockers: [] },
 } satisfies Status['reviews']
+const report = { ...common, expected_report: null, expected_plan: 'p1', basis_receipt: 't1',
+  code_review_id: 'r1', consistency_review_id: 'c1', report_ref: 'd1' }
 const now = '2026-12-24T01:00:00Z'
 const receipt: Receipt = {
   receipt_id: 'r1', command_id: 'c1', operation: 'sync', duplicate: false, outcome: 'accepted',
@@ -60,6 +62,7 @@ const status: Status = {
   repo_id, pr, target_epoch: 1, head: { repo_id, ref: 'feature', sha }, base: { repo_id, ref: 'main', sha },
   merge_base: sha, checked_at: now, generation: 1, owner: 'tester',
   basis_receipt: 'r1', basis_revision: 's1', accepted_seq: 1,
+  report: { report_id: null, state: 'none', reason: 'not_registered', next: 'register', usable: false, blockers: [] },
   requests: [], closures: [], answers: [], declines: [], blockers: [], allowed: ['inspect'], blocked: ['merge'],
 }
 
@@ -75,7 +78,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
   const doc = app.swagger()
   const prefix = '/v1/repos/{repo_id}/pulls/{pr}/'
   assert.ok('openapi' in doc && doc.openapi === '3.0.3' && doc.paths)
-  assert.equal(Object.keys(doc.paths).length, 13)
+  assert.equal(Object.keys(doc.paths).length, 14)
   const json = (schema: object) => ({ content: { 'application/json': { schema } } })
   for (const [op, path, payload] of [
     ['sync', 'targets/sync', common], ['sync', 'targets/sync', { ...common, basis_receipt: 'r1', change_ref: 'x1' }],
@@ -90,6 +93,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
     ['answer', 'answers', { ...decline, kind: 'decision', corrects_receipt: 'r1' }],
     ...plans.map(body => ['plan', 'plans', body] as const),
     ['plan', 'plans', { ...register, expected_plan: 'ok1', previous_plan_id: 'p1', plan_ref: 'v2' }],
+    ['report', 'reports', report], ['report', 'reports', { ...report, expected_report: 'd0' }],
     ['review_start', 'reviews/start', code], ['review_start', 'reviews/start', consistency],
     ['review_launch', 'reviews/m1/launch', launch], ['review_result', 'reviews/m1/result', reviewResult],
     ['review_interrupt', 'reviews/m1/interrupt', cancel], ['review_interrupt', 'reviews/m1/interrupt', ended],
@@ -108,7 +112,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
       },
     }
     assert.partialDeepStrictEqual(route, {
-      requestBody: { required: true, ...json(['start', 'result', 'review_launch', 'review_result'].includes(op)
+      requestBody: { required: true, ...json(['start', 'result', 'review_launch', 'review_result', 'report'].includes(op)
         ? shape : { anyOf: [shape] }) },
       responses: {
         201: json({ required: Object.keys(receipt), properties: { event_seq: { type: 'integer' } } }),
@@ -291,8 +295,9 @@ test('C: CLI requires the review ID only on routes scoped to a previous start', 
   const id = ['--id', 'm1']
   for (const [op, body] of [
     ['review_start', code], ['review_launch', launch], ['review_result', reviewResult], ['review_interrupt', ended],
+    ['report', report],
   ] as const) {
-    const start = op === 'review_start'
+    const start = op === 'review_start' || op === 'report'
     const bad = await cli(url, start ? id : [], body, op)
     assert.equal(bad.code, 1)
     assert.deepEqual(JSON.parse(bad.err), { error: 'invalid_input' })

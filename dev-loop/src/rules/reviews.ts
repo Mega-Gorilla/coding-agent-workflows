@@ -55,6 +55,8 @@ export type ReviewSources = {
   records: Map<string, Record>
   replies: Map<string, Static<typeof reply>>
   decisions: Map<string, Static<typeof waiver>>
+  // Confirmed replacements stay invalid even when an old observation arrives.
+  changedReplies: Map<string, 'reply_changed' | 'decision_changed'>
   // Trusted observation history. A changed or removed post never becomes
   // an unchanged original simply because its last text was restored.
   posts: Map<string, { state: 'matched', original: Post, observed: Post } |
@@ -69,7 +71,27 @@ export function evidence(a: Access, ref: string, type: Record['type']) {
   return proof
 }
 
+export function replyChange(s: ReviewSources | undefined, r: Static<typeof reply>) {
+  const known = s?.changedReplies.get(r.ref)
+  if (known) return known
+  const decision = r.decision && s?.decisions.get(r.decision.source)
+  if (decision && !same(decision, r.decision)) return 'decision_changed'
+  const observed = s?.replies.get(r.ref)
+  if (!observed || same(r, observed)) return
+  // Only missing pieces of the same reply can be restored. A different
+  // piece, version or decision requires a new explicit finding check.
+  const { parts, ...content } = observed
+  const { parts: original, ...expected } = r
+  if (parts.length < original.length && same(content, expected)) {
+    let index = 0
+    for (const part of original) if (same(parts[index], part)) index++
+    if (index === parts.length) return
+  }
+  return 'reply_changed'
+}
+
 export function replyCurrent(a: Access, r: Static<typeof reply>, epoch: number) {
+  if (a.reviews?.changedReplies.has(r.ref)) return false
   if (r.repo_id !== a.identity.repo_id || r.pr !== a.pr || !same(r, a.reviews?.replies.get(r.ref))) return false
   const d = r.decision
   if (r.action !== 'deferred') return !d

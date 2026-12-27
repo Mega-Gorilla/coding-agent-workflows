@@ -1,15 +1,16 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
-import type { Input, Plan, Receipt, Result, Service, Status } from '../contracts/index.js'
+import type { Input, Plan, Receipt, Report, Result, Service, Status } from '../contracts/index.js'
 import { authorizeOperation, returnScope } from '../rules/plans.js'
-import { checkPlanReceipt, planStatus, preparePlan } from './plans.js'
+import { checkPlanReceipt, preparePlan } from './plans.js'
 import { checkTarget, currentOwner, type Access, type Observation, type Resolve } from '../rules/sources.js'
-import { atomic, checkRestore, CommitUnknown, Fault } from './common.js'
-import { checkReceipt, decisions, describe } from './decisions.js'
+import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
+import { checkReceipt } from './decisions.js'
 import { applyChange, revision } from './revisions.js'
 import { prepare } from './records.js'
-import { checkReviewGrant, checkReviewReceipt, prepareReview, reviewStatus } from './reviews.js'
+import { checkReviewGrant, checkReviewReceipt, prepareReview } from './reviews.js'
+import { checkReportReceipt, prepareReport, reportContext, reportStatus } from './reports.js'
 
 type ReturnScope = NonNullable<ReturnType<typeof returnScope>>
 type Details = Partial<Receipt> & {
@@ -28,13 +29,6 @@ function view(row: Stored, duplicate: boolean): Receipt {
     recorded_at: row.recorded_at.toISOString(),
     outcome: row.status === 201 ? 'accepted' : 'rejected', ...details,
   }
-}
-
-function digest(value: object) {
-  const ordered = JSON.stringify(value,
-    (_, v) => v && typeof v === 'object' && !Array.isArray(v)
-      ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
-  return createHash('sha256').update(ordered).digest('hex')
 }
 
 function fingerprint(input: Input, access: Access) {
@@ -78,7 +72,8 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
   }
   if (body && row.fingerprint !== fingerprint(input, access)) throw new Fault(409, 'conflict')
   if (row.status === 201) {
-    if (row.operation === 'plan') await checkPlanReceipt(db, access, row.receipt_id)
+    if (row.operation === 'report') await checkReportReceipt(db, access, row.receipt_id)
+    else if (row.operation === 'plan') await checkPlanReceipt(db, access, row.receipt_id)
     else if (row.operation.startsWith('review_')) await checkReviewReceipt(db, access, row.receipt_id)
     else await checkReceipt(db, access, row)
   }
@@ -87,14 +82,13 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
 
 async function status(db: PoolClient, input: Input, access: Access,
                       current: Awaited<ReturnType<typeof revision>>): Promise<Status> {
-  const { epoch, changed, basis, accepted, pending } = current
+  const { epoch, changed, basis, accepted } = current
   if (!basis) throw new Fault(404, 'not_found')
   const { repo_id, pr } = input
   const { identity, owner, snapshot, checked_at } = access
-  const answers = await decisions(db, access, epoch)
-  const state = describe(answers, changed, pending)
-  const plan = await planStatus(db, access, current, answers)
-  const { reviews, canCancel, busy } = await reviewStatus(db, access, current, answers, plan)
+  const ctx = await reportContext(db, access, current)
+  const { state, position: { plan }, review: { reviews, canCancel, busy } } = ctx
+  const report = await reportStatus(db, access, current, ctx)
   const canSync = currentOwner(access) && identity.write && identity.role === 'implementer'
   const canWrite = canSync && !changed
   const writes = ['request', 'start', 'result', 'answer']
@@ -107,10 +101,12 @@ async function status(db: PoolClient, input: Input, access: Access,
     grant('review_interrupt', canSync && canCancel)
     blocked.push('review_launch', 'review_result')
   }
+  if (canWrite && ctx.ready) allowed.push('report')
+  else blocked.push('report')
   return { repo_id, pr, target_epoch: epoch, head: snapshot.head, base: snapshot.base,
     basis_receipt: basis.receipt_id, basis_revision: basis.snapshot.source_revision, accepted_seq: accepted,
     merge_base: snapshot.merge_base, checked_at, generation: owner.generation, owner: owner.actor,
-    ...state, ...(plan && { plan }), reviews, allowed, blocked }
+    ...state, ...(plan && { plan }), reviews, report, allowed, blocked }
 }
 
 class ObservationChanged extends Error {}
@@ -162,6 +158,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
     const change = op.startsWith('review_') ? await prepareReview(db, input, access, current, id)
       : update ? await applyChange(db, access, current!, body, id)
       : op === 'plan' ? await preparePlan(db, access, current!, body as Plan, id)
+      : op === 'report' ? await prepareReport(db, access, current!, body as Report, id)
       : await prepare(db, input, access, epoch, id, current!.pending)
     if ('epoch' in change && change.epoch) acceptedEpoch = change.epoch
     details = change.details
@@ -220,7 +217,7 @@ export function service(pool: Pool, resolve: Resolve): Service {
       try {
         return await atomic(pool, async db => {
           const result = await execute(db, input, observed, lookupOnly)
-          if ((input.op === 'plan' || input.op.startsWith('review_')) && result.status !== 200)
+          if ((input.op === 'report' || input.op === 'plan' || input.op.startsWith('review_')) && result.status !== 200)
             await checkRestore(db, access.identity)
           if (!observed.stillCurrent()) throw new ObservationChanged()
           // The insert itself may have waited after the first ownership check.

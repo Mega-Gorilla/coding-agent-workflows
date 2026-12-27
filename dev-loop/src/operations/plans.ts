@@ -3,7 +3,8 @@ import { Value } from 'typebox/value'
 import type { PoolClient } from 'pg'
 import type { Plan, Receipt, Status } from '../contracts/index.js'
 import type { Access } from '../rules/sources.js'
-import { decisionCurrent, matches, maxIssues, ownerKey, point, refOf, type Point, type Proof, type ProofOf } from '../rules/plans.js'
+import { decisionChanged, decisionCurrent, matches, maxIssues, ownerKey, point, refOf,
+  type Point, type Proof, type ProofOf } from '../rules/plans.js'
 import { Fault } from './common.js'
 import { decisions } from './decisions.js'
 import type { revision } from './revisions.js'
@@ -172,6 +173,11 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
   const base = { expected_plan: h.cursor!, plan_id: plan.id, plan_version: plan.version }
   const held = (reason: string, next: string): Position => ({ ...base, state: 'held', reason, next })
   if (current.changed || current.pending.size) return held('target_changed', 'sync')
+  // Check the decisions fixed in the DB before reading their external containers.
+  const from = h.recorded.at(-1)!
+  if (from.decisions.some(d => decisionChanged(a, d)) || [...h.needed].some(({ proof }) =>
+      proof.kind === 'request' && proof.responses.some(r => r.decision && decisionChanged(a, r.decision))))
+    return held('decision_changed', 'register')
   const trail = a.plans?.trails.get(plan.ref)
   const target = trail?.at(-1)
   if (!trail || !target || !trail.every(p => Value.Check(point, p))) return held('plan_evidence', 'restore_source')
@@ -186,7 +192,6 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
   if (request && (!a.planOwnerAuthorized || !same(request.p.owner, ownerKey(a)) || !(a.owner.expires > Date.now()))) {
     return held('assignment_changed', 'register')
   }
-  const from = h.recorded.at(-1)!
   if (trail.length < h.recorded.length) return held('plan_evidence', 'restore_source')
   const interval = path(trail, h.recorded)
   if (!interval || interval.some(p => p.premise !== plan.p.point.premise)) return held('premise_changed', 'register')
@@ -205,9 +210,16 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
   return { ...at, state, reason: state, next, ...(state === 'approved' && { approval_receipt: result!.id }) }
 }
 
+// Keep the accepted cursor even when verification of the plan is on hold.
+export async function planContext(db: PoolClient, a: Access, current: Revision, answers: Answers) {
+  const h = history(await records(db, a), a)
+  return { plan: await position(db, a, current, h, answers), request: h.request?.id,
+    approval: h.result?.id, point: h.recorded.at(-1),
+    applications: [...h.needed].flatMap(({ id, proof }) => proof.kind === 'apply' ? [{ id, ...proof }] : []) }
+}
+
 export async function planStatus(db: PoolClient, a: Access, current: Revision, answers: Answers) {
-  const rows = await records(db, a)
-  return position(db, a, current, history(rows, a), answers)
+  return (await planContext(db, a, current, answers)).plan
 }
 
 // Only for a currently approved plan. path() begins at the recorded end,

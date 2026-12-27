@@ -57,6 +57,7 @@ export function round(f: Fixtures, s: Status, kind: 'code'|'consistency' = 'code
     const post = { repo_id, pr, target_epoch, receipt_id, publisher: assignment.publisher,
       review_id: returned.review_id, content_id: returned.content_id, post_id: uuid(), version: 'v1' }
     f.reviews.posts.set(returned.review_id, { state: 'matched', original: post, observed: structuredClone(post) })
+    f.observeReports(pr)
   }
   return { start, bind, verify, assignment }
 }
