@@ -53,7 +53,8 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
       const s = partial ? undefined : await status()
       const rows = await atomic(pool, async db => {
         await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        return prHistory(db, repo, pr, s)
+        const facts = await prHistory(db, repo, pr, s)
+        return facts.map(row => ({ ...row, sources: row.sources.map(source => source.receipt_id) }))
       })
       const items = rows.map(({ sources, ...item }) => item)
       assert.ok(validPage({ total: items.length, items, next: null, as_of: new Date().toISOString() }, 100))
@@ -175,6 +176,33 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     assert.deepEqual((await limitedSearch()).items, limited.items)
     f.decisions.delete(edits.find(e => e.request_id === b.request_id)!.decision_ref)
     assert.equal((await limitedSearch()).total, 0)
+  })
+
+  await t.test('Adopting a measurement requires both revisions even when they share one receipt', async () => {
+    const { read, write, status, search, f, scope, full } = await setup(74)
+    const a = await write('request', request()), b = await write('request', request())
+    const before = await status()
+    const edits = before.requests.map(({ request_id, expected_seq }) => {
+      const edit = { ...item, request_id, expected_seq, definition: one.definition,
+        conditions: one.conditions, version: '2', proposal_ref: uuid() }
+      return { ...edit, decision_ref: f.register({ ...scope, ...edit, action: 'revise' }) }
+    })
+    await write('sync', f.amend(scope.pr, before, edits))
+    const start = await write('start', { ...item, request_id: a.request_id, item_epoch: 2 })
+    const result = await write('result', { result: 'pass' }, start.measurement_id)
+    const choice = { ...decision(scope.pr, b.request_id!, result.receipt_id), item_epoch: 2 }
+    await write('answer', answer(choice, f.register(choice)))
+    const grants = new Set((await read(true)).rows.map(r => r.receipt_id))
+    const view = await full.resolve(token, repo)
+    const partial = { ...full, resolve: async () => ({ ...view, pr: () => grants }) }
+    const adopted = () => search({ kind: 'answer' }, partial)
+    assert.equal((await adopted()).total, 1)
+    for (const { decision_ref } of edits) {
+      const proof = f.decisions.get(decision_ref)!
+      f.decisions.delete(decision_ref)
+      assert.equal((await adopted()).total, 0)
+      f.decisions.set(decision_ref, proof)
+    }
   })
 
   await t.test('A hidden sibling does not hide an independently readable decision', async () => {
@@ -358,6 +386,16 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
       if (input.op === 'status') assert.equal((control.data as Status).reviews!.code.review_id, id)
       else if (input.op === 'receipt') assert.deepEqual(control.data, result)
       else assert.deepEqual(control.data, { ...start, duplicate: true })
+    }
+    // The grant narrows after the initial check, even on a lookup miss.
+    for (const key of [{ id: result.receipt_id }, { id: uuid() }, { command: result.command_id }, { command: uuid() }]) {
+      let checks = 0
+      const narrowed = service(pool, guarded(f.resolve, { ...full, resolve: async (...args) => {
+        if (checks) return partial.resolve(...args)
+        return { ...await full.resolve(...args), stillCurrent: () => ++checks === 1 }
+      } }))
+      assert.deepEqual(await narrowed({ ...scope, token, op: 'receipt', ...key }),
+        { status: 403, data: { error: 'forbidden' } })
     }
     allowed.delete(first.launch_receipt!)
     assert.deepEqual((await search({ kind: 'review' }, partial)).items.map(r => r.action), ['start'])

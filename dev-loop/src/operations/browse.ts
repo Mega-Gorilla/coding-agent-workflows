@@ -79,7 +79,7 @@ async function permitted(db: PoolClient, facts: Facts, view: Visibility, access:
   if (!scope) return []
   const visible = (id: string) => scope === 'full' || scope.has(id)
   const allowed = (r: HistoryRow) => visible(r.receipt_id) && !r.issues?.some(i => !view.issue(i))
-  const ids = [...new Set(facts.filter(allowed).flatMap(r => [r.receipt_id, ...r.sources]).filter(visible))]
+  const ids = [...new Set(facts.filter(allowed).flatMap(r => [r.receipt_id, ...r.sources.map(s => s.receipt_id)]).filter(visible))]
   if (!ids.length) return []
   const { lost, lostItems } = await unavailableSources(db, access, ids)
   const readable = (r: HistoryRow) => allowed(r) && !lost.has(r.receipt_id) &&
@@ -88,15 +88,11 @@ async function permitted(db: PoolClient, facts: Facts, view: Visibility, access:
   // reference to one item does not require visibility of its siblings.
   const candidates = facts.filter(readable)
   const hidden = new Set(facts.filter(r => !readable(r)).map(r => r.receipt_id))
-  const shared = new Set(candidates.filter(r => hidden.has(r.receipt_id) && r.request_id && r.item_id)
-    .map(r => itemKey(r.receipt_id, r.request_id!, r.item_id!)))
-  const kept = candidates.filter(row => row.sources.every(id => {
-    if (!visible(id) || lost.has(id)) return false
-    if (!hidden.has(id)) return true
-    const { item_id, request_id, previous_request, origin_request } = row
-    return item_id && [request_id, previous_request, origin_request].some(request =>
-      request && shared.has(itemKey(id, request, item_id)))
-  }))
+  const items = new Set(candidates.flatMap(r => r.request_id && r.item_id
+    ? [itemKey(r.receipt_id, r.request_id, r.item_id)] : []))
+  const kept = candidates.filter(row => row.sources.every(({ receipt_id: id, request_id, item_id }) =>
+    request_id && item_id ? items.has(itemKey(id, request_id, item_id))
+      : visible(id) && !lost.has(id) && !hidden.has(id)))
   const shown = new Set(kept.map(r => r.request_id && r.item_id
     ? itemKey(r.receipt_id, r.request_id, r.item_id) : r.receipt_id))
   // A correction after reissue can belong to a different request. Follow

@@ -231,7 +231,11 @@ export function service(pool: Pool, resolve: Resolve): Service {
           return result
         })
       } catch (error) {
-        if (refresh && error instanceof ObservationChanged) return attempt(lookupOnly, false)
+        // A lookup miss can reveal existence just as a successful lookup can.
+        if (error instanceof ObservationChanged || (error instanceof Fault && !observed.stillCurrent())) {
+          if (refresh) return attempt(lookupOnly, false)
+          throw new Fault(503, 'unavailable')
+        }
         throw error
       }
     }

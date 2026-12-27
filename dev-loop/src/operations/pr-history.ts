@@ -4,8 +4,9 @@ import type { Answer, Status } from '../contracts/index.js'
 
 type Event = Pick<HistoryRow, 'receipt_id' | 'recorded_at' | 'event_seq' | 'actor' | 'target_epoch' | 'sha'>
 type Fact = Omit<HistoryRow, keyof Event | 'pr'>
-type Projection = HistoryRow & { sources: string[] }
-type Emit = (receipt: string, fact: Fact, sources: (string | null)[]) => void
+type Reference = { receipt_id: string, request_id?: string, item_id?: string }
+type Projection = HistoryRow & { sources: Reference[] }
+type Emit = (receipt: string, fact: Fact, sources: (string | Item | null)[]) => void
 type ItemKey = { request_id: string, item_id: string, item_epoch: number }
 type Item = ItemKey & {
   issue: number | null, request_kind: string, registration: string,
@@ -77,17 +78,17 @@ async function itemFacts(db: PoolClient, scope: [string, number], status: Status
     if (revision && prior_epoch) {
       const previous = items.get(key({ ...i, item_epoch: prior_epoch }))!
       emit(revision, { ...entry, kind: 'revision', action: 'revise', prior_epoch, summary: '項目を改訂',
-        ...(corrects_receipt && { corrects_receipt }) }, [registration, previous.revision, corrects_receipt])
+        ...(corrects_receipt && { corrects_receipt }) }, [previous, corrects_receipt])
     } else if (predecessor && previous_request) {
       const prior = items.get(key({ ...i, request_id: previous_request }))!
       emit(registration, { ...entry, kind: 'request', action: 'reissue', summary: '依頼を再発行',
-        previous_request, corrects_receipt: predecessor }, [predecessor, prior.revision])
+        previous_request, corrects_receipt: predecessor }, [prior])
     } else {
       emit(registration, { ...entry, kind: 'request', action: 'register', summary: '依頼を登録' }, [])
     }
     if (closure && !successor_id && !next) {
       emit(closure, { ...identity(i), kind: 'request', action: 'withdraw', summary: '依頼を取り下げ',
-        corrects_receipt: registration, state: state(i) }, [registration, revision])
+        corrects_receipt: registration, state: state(i) }, [i])
     }
   }
 
@@ -97,11 +98,11 @@ async function itemFacts(db: PoolClient, scope: [string, number], status: Status
     const i = items.get(key(m))!
     const entry = { ...identity(i), kind: 'measurement' as const, run_kind: 'measurement' as const,
       run_id: measurement_id, start_receipt, state: status ? result ?? 'running' : 'unknown' }
-    emit(start_receipt, { ...entry, action: 'start', summary: '実測を開始' }, [i.registration, i.revision])
+    emit(start_receipt, { ...entry, action: 'start', summary: '実測を開始' }, [i])
     if (!measurement_receipt || !result) continue
     results.set(measurement_receipt, m)
     emit(measurement_receipt, { ...entry, action: 'result', measurement_receipt, result,
-      summary: result === 'pass' ? '実測に合格' : '実測に不合格' }, [i.registration, i.revision, start_receipt])
+      summary: result === 'pass' ? '実測に合格' : '実測に不合格' }, [i, start_receipt])
   }
 
   for (const r of replies) {
@@ -120,8 +121,7 @@ async function itemFacts(db: PoolClient, scope: [string, number], status: Status
       ...(corrects_receipt && { corrects_receipt }), ...(successor && { successor_receipt: successor }),
       ...(m && measurement_receipt && { run_kind: 'measurement', run_id: m.measurement_id,
         start_receipt: m.start_receipt, measurement_receipt, origin_request: m.request_id }) },
-    [i.registration, i.revision, corrects_receipt, measurement_receipt, ...(m && origin ?
-      [m.start_receipt, origin.registration, origin.revision] : [])])
+    [i, corrects_receipt, measurement_receipt, ...(m && origin ? [m.start_receipt, origin] : [])])
   }
 }
 
@@ -265,8 +265,19 @@ export async function prHistory(db: PoolClient, repo: string, pr: number, status
   const projected: Projection[] = []
   const emit: Emit = (receipt, fact, evidence) => {
     const stored = accepted.get(receipt)
-    const sources = [...new Set(evidence.filter((id): id is string => id !== null && id !== receipt))]
-    if (!stored || !sources.every(id => accepted.has(id))) return
+    // Multiple items can be revised by the same sync. Preserve each binding,
+    // including both the measurement origin and the destination of an answer.
+    const sources: Reference[] = []
+    for (const ref of evidence) {
+      if (typeof ref === 'string') {
+        if (ref !== receipt) sources.push({ receipt_id: ref })
+      } else if (ref) {
+        for (const id of [ref.registration, ref.revision]) {
+          if (id && id !== receipt) sources.push({ receipt_id: id, request_id: ref.request_id, item_id: ref.item_id })
+        }
+      }
+    }
+    if (!stored || !sources.every(s => accepted.has(s.receipt_id))) return
     const { requirements, checked_at: checked, sha, ...event } = stored
     // Historic observations may use explicit offsets. Never infer a missing
     // time zone from the API host or replace the check time by the receipt.
