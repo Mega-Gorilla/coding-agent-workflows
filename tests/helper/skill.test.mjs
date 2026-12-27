@@ -1527,7 +1527,7 @@ test("a session that is there already is matched on four things, without reading
     assert.ok(look.includes(part), part);
   }
   for (const [start, part] of [
-    ["| The session, it is idle, and it waits for nothing that a row below names, only asked whether to go on, or stands still for an instruction (An instruction arrives, below) |", "Send it the message to go on"],
+    ["| The session, it is idle, and it waits for nothing that a row below names, only asked whether to go on, or stands still for an instruction (An instruction arrives, below) |", "When the user's words end the stop it is at (`stop`, in The message to go on, below), send it that message"],
     ["| The session, and it is working |", "Send nothing."],
     ["| The session, it is idle, and its material is ready", "Send nothing. Take the final confirmation here"],
     ["| The session, and it waits for the user otherwise", "Send nothing."],
