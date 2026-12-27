@@ -86,44 +86,54 @@ class MissingReply extends Fault {
 // Replay in start order. Each check supersedes the previous decision on
 // that finding, even when an older post becomes readable much later.
 function pending(a: Access, rows: Row[], kind: Kind) {
-  const open = new Map<string, Finding>()
+  const open = new Map<string, { finding: Finding, missing?: Fault }>()
   for (const row of rows) {
     const result = row.terminal
     if (row.kind !== kind || result?.type !== 'result') continue
     for (const { finding_id } of result.findings) {
       const f = { origin_id: row.review_id, finding_id }
-      open.set(findingKey(f), f)
+      open.set(findingKey(f), { finding: f })
     }
     if (!result.checks.length) continue
-    for (const { origin_id, finding_id } of result.checks) {
-      const f = { origin_id, finding_id }
-      open.set(findingKey(f), f)
-    }
+    let failure: Fault | undefined
     try {
       sources(a, row)
       posted(a, row)
-      const replies = new Map(row.proof.assignment.responses.map(r => [findingKey(r), r]))
-      for (const check of result.checks) {
-        const reply = replies.get(findingKey(check))
-        if (check.resolved && reply && replyCurrent(a, reply, row.proof.basis.target_epoch))
-          open.delete(findingKey(check))
-      }
     } catch (e) {
       if (!(e instanceof Fault)) throw e
+      failure = e
+    }
+    const replies = new Map(row.proof.assignment.responses.map(r => [findingKey(r), r]))
+    for (const { origin_id, finding_id, resolved } of result.checks) {
+      const finding = { origin_id, finding_id }
+      const key = findingKey(finding)
+      const reply = replies.get(key)
+      if (!resolved || !reply) open.set(key, { finding })
+      else if (failure) open.set(key, { finding, missing: failure.status === 503 ? failure : undefined })
+      else if (!replyCurrent(a, reply, row.proof.basis.target_epoch))
+        open.set(key, { finding, missing: new MissingReply(reply.ref) })
+      else open.delete(key)
     }
   }
-  return [...open.values()]
+  // A fresh round may explicitly recheck a finding. Only operations relying
+  // on its prior resolution need to wait for the missing evidence.
+  function matches(responses: Finding[]) {
+    const ids = new Set(responses.map(findingKey))
+    for (const [key, entry] of open)
+      if (entry.missing && !ids.has(key)) throw entry.missing
+    return ids.size === open.size && [...open.keys()].every(key => ids.has(key))
+  }
+  return { findings: [...open.values()].map(entry => entry.finding), matches }
 }
 
 // The read model and both writes must agree on whether this round can
 // continue. A missing reply may be restored. A changed scope needs a new ID.
-function checkInputs(a: Access, row: Row, findings: Finding[]) {
+function checkInputs(a: Access, row: Row, open: ReturnType<typeof pending>) {
   sources(a, row)
   const { assignment, basis } = row.proof
   for (const r of assignment.responses)
     if (!replyCurrent(a, r, basis.target_epoch)) throw new MissingReply(r.ref)
-  if (!row.mode && !same(new Set(findings.map(findingKey)), new Set(assignment.responses.map(findingKey))))
-    conflict()
+  if (!row.mode && !open.matches(assignment.responses)) conflict()
 }
 
 type Evaluation = { status: Reviews[Kind], post?: Post, unavailable?: Fault }
@@ -139,7 +149,8 @@ async function evaluate(db: PoolClient, a: Access, current: Current, rows: Row[]
                         answers: Awaited<ReturnType<typeof decisions>>, plan?: Status['plan'],
                         code?: Evaluation): Promise<Evaluation> {
   const r = rows.findLast(r => r.kind === kind)
-  const findings = pending(a, rows, kind)
+  const open = pending(a, rows, kind)
+  const { findings } = open
   const result = r?.terminal?.type === 'result' ? r.terminal : undefined
   function describe(state: string, reason: string, next: string, post?: Post, source?: string) {
     const usable = Boolean(post)
@@ -159,11 +170,12 @@ async function evaluate(db: PoolClient, a: Access, current: Current, rows: Row[]
   try {
     if (kind === 'consistency') requireCode(code, r.proof.code)
     await reviewBasis(db, a, current, r.proof.assignment.optional, r.proof.basis, answers, plan)
-    checkInputs(a, r, findings)
+    checkInputs(a, r, open)
     if (!result) return r.launch ? describe('running', 'await_result', 'review_result')
       : describe('ready', 'await_launch', 'review_launch')
     const post = posted(a, r)
-    if (result.verdict !== 'approved' || findings.length)
+    // An approval relies on every earlier finding being verifiably closed.
+    if (result.verdict !== 'approved' || !open.matches([]))
       return describe('changes_requested', 'open_findings', 'respond')
     return describe('approved', 'verified', kind === 'code' ? 'check_consistency' : 'final_inputs', post)
   } catch (e) {
@@ -263,7 +275,8 @@ export async function prepareReview(db: PoolClient, input: Input, a: Access, cur
     if (active || (rows.findLast(r => r.kind === kind)?.review_id ?? null) !== b.expected_review ||
         b.basis_receipt !== current.basis?.receipt_id ||
         (b.kind === 'consistency' && b.code_review_id !== code?.review_id)) conflict()
-    const assignment = checkAssignment(a, b, open)
+    const assignment = checkAssignment(a, b)
+    if (!open.matches(assignment.responses)) invalid()
     if (rows.some(r => (kind === 'code' || r.kind === 'code') &&
         r.proof.assignment.reviewer.session === assignment.reviewer.session)) invalid()
     const basis = await reviewBasis(db, a, current, assignment.optional)

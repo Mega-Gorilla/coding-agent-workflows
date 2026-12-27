@@ -251,7 +251,6 @@ test('Formal reviews on PostgreSQL', async t => {
     f.reviews.posts.set(fixed.id, { state: 'unknown' })
     assert.deepEqual((await state()).reviews!.code.findings, expected)
     fixed.run.verify(response.receipt_id)
-    const c = round(f, await state(), 'consistency')
     async function retry(path: string, body: { command_id: string }, who = token) {
       recorded.parts.pop()
       assert.equal((await state()).reviews!.code.reason, 'reply_missing')
@@ -260,14 +259,22 @@ test('Formal reviews on PostgreSQL', async t => {
       recorded.parts.push(part)
       return call(path, body, who)
     }
-    const id = (await retry('reviews/start', c.start)).receipt_id
-    const run = c.bind(id)
-    await retry('reviews/' + id + '/launch', run.launch, run.launcher)
-    c.verify((await retry('reviews/' + id + '/result', run.result, run.reviewer)).receipt_id)
-    assert.equal((await state()).reviews!.consistency.usable, true)
+    for (const intervening of [false, true]) {
+      if (intervening) {
+        const newer = await begin()
+        await newer.launch()
+        await newer.finish()
+      }
+      const c = round(f, await state(), 'consistency')
+      const id = (await retry('reviews/start', c.start)).receipt_id
+      const run = c.bind(id)
+      await retry('reviews/' + id + '/launch', run.launch, run.launcher)
+      c.verify((await retry('reviews/' + id + '/result', run.result, run.reviewer)).receipt_id)
+      assert.equal((await state()).reviews!.consistency.usable, true)
+    }
 
     const active = await begin()
-    await active.launch()
+    await retry(active.path + 'launch', active.r.launch, active.r.launcher)
     f.reviews.posts.set(fixed.id, { state: 'removed' })
     assert.deepEqual((await state()).reviews!.code.findings, expected)
     assert.partialDeepStrictEqual((await state()).reviews!.code,

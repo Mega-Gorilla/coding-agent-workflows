@@ -77,7 +77,7 @@ export function replyCurrent(a: Access, r: Static<typeof reply>, epoch: number) 
     findingKey(d) === findingKey(r) && same(d, a.reviews?.decisions.get(d.source))
 }
 
-export function checkAssignment(a: Access, b: ReviewStart, pending: Finding[]) {
+export function checkAssignment(a: Access, b: ReviewStart) {
   const p = evidence(a, b.assignment_ref, 'assignment')
   if (p.type !== 'assignment' || !same(p.owner, ownerKey(a)) || p.target_epoch !== b.target_epoch ||
       p.expected_plan !== b.expected_plan || p.basis_receipt !== b.basis_receipt ||
@@ -89,8 +89,7 @@ export function checkAssignment(a: Access, b: ReviewStart, pending: Finding[]) {
         p.context.code_review_id !== b.code_review_id || p.context.cleanup_basis !== b.basis_receipt ||
         p.context.registered_session !== p.reviewer.session)) invalid()
   const ids = new Set(p.responses.map(findingKey))
-  if (ids.size !== p.responses.length || ids.size !== pending.length ||
-      !pending.every(f => ids.has(findingKey(f))) || p.responses.some(r =>
+  if (ids.size !== p.responses.length || p.responses.some(r =>
         !replyCurrent(a, r, p.target_epoch) ||
         new Set(r.parts.map(part => part.id)).size !== r.parts.length)) invalid()
   return p
