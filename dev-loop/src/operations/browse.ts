@@ -7,6 +7,7 @@ import { sameViewer, type ReadOptions, type Visibility } from '../rules/read.js'
 import { checkTarget, type Access, type Observation, type Resolve } from '../rules/sources.js'
 import { page } from './browse-page.js'
 import { atomic, checkRestore, Fault } from './common.js'
+import { checkRevision, syncRevisions } from './decisions.js'
 import { prHistory } from './pr-history.js'
 import { research, attachment } from './research.js'
 import { revision } from './revisions.js'
@@ -43,27 +44,9 @@ async function boundaries(db: PoolClient, input: BrowseInput, view: Visibility, 
 
 type Facts = Awaited<ReturnType<typeof prHistory>>
 
-async function permitted(db: PoolClient, facts: Facts, view: Visibility, access: Access) {
-  const scope = view.pr(access.pr)
-  if (!scope) return []
-  const visible = (id: string) => scope === 'full' || scope.has(id)
-  const allowed = (r: HistoryRow) => visible(r.receipt_id) && !r.issues?.some(i => !view.issue(i))
-  // One registration or sync may cover multiple requests and Issues. A
-  // reference to one item does not require visibility of its siblings.
-  const candidates = facts.filter(allowed)
-  const hidden = new Set(facts.filter(r => !allowed(r)).map(r => r.receipt_id))
-  const itemKey = (receipt: string, request: string, item: string) => [receipt, request, item].join('/')
-  const shared = new Set(candidates.filter(r => hidden.has(r.receipt_id) && r.request_id && r.item_id)
-    .map(r => itemKey(r.receipt_id, r.request_id!, r.item_id!)))
-  const direct = candidates.filter(row => row.sources.every(id => {
-    if (!visible(id)) return false
-    if (!hidden.has(id)) return true
-    const { item_id, request_id, previous_request, origin_request } = row
-    return item_id && [request_id, previous_request, origin_request].some(request =>
-      request && shared.has(itemKey(id, request, item_id)))
-  }))
-  const ids = [...new Set(direct.flatMap(r => [r.receipt_id, ...r.sources]))]
-  if (!ids.length) return []
+const itemKey = (receipt: string, request: string, item: string) => [receipt, request, item].join('/')
+
+async function unavailableSources(db: PoolClient, access: Access, ids: string[]) {
   // Apply the same source checks as a receipt lookup, including old answers
   // no longer needed by status. Details stay inside the verifier.
   const { rows } = await db.query<Parameters<typeof checkAccepted>[2]>(`
@@ -72,17 +55,59 @@ async function permitted(db: PoolClient, facts: Facts, view: Visibility, access:
     FROM receipts WHERE repo_id=$1 AND pr=$2 AND receipt_id=ANY($3::text[]) AND status=201
       AND operation NOT IN ('start','result')`, [access.identity.repo_id, access.pr, ids])
   const lost = new Set<string>()
+  const lostItems = new Set<string>()
   for (const r of rows) {
-    try { await checkAccepted(db, access, r) }
-    catch (error) {
+    try {
+      if (r.operation !== 'sync') await checkAccepted(db, access, r)
+      else for (const v of await syncRevisions(db, access, r)) {
+        try { checkRevision(access, v) }
+        catch (error) {
+          if (!(error instanceof Fault) || error.status !== 503) throw error
+          lostItems.add(itemKey(r.receipt_id, v.request_id, v.item_id))
+        }
+      }
+    } catch (error) {
       if (!(error instanceof Fault) || error.status !== 503) throw error
       lost.add(r.receipt_id)
     }
   }
-  const kept = direct.filter(r => !lost.has(r.receipt_id) && !r.sources.some(id => lost.has(id)))
-  const shown = new Set(kept.map(r => r.receipt_id))
+  return { lost, lostItems }
+}
+
+async function permitted(db: PoolClient, facts: Facts, view: Visibility, access: Access) {
+  const scope = view.pr(access.pr)
+  if (!scope) return []
+  const visible = (id: string) => scope === 'full' || scope.has(id)
+  const allowed = (r: HistoryRow) => visible(r.receipt_id) && !r.issues?.some(i => !view.issue(i))
+  const ids = [...new Set(facts.filter(allowed).flatMap(r => [r.receipt_id, ...r.sources]).filter(visible))]
+  if (!ids.length) return []
+  const { lost, lostItems } = await unavailableSources(db, access, ids)
+  const readable = (r: HistoryRow) => allowed(r) && !lost.has(r.receipt_id) &&
+    !(r.request_id && r.item_id && lostItems.has(itemKey(r.receipt_id, r.request_id, r.item_id)))
+  // One registration or sync may cover multiple requests and Issues. A
+  // reference to one item does not require visibility of its siblings.
+  const candidates = facts.filter(readable)
+  const hidden = new Set(facts.filter(r => !readable(r)).map(r => r.receipt_id))
+  const shared = new Set(candidates.filter(r => hidden.has(r.receipt_id) && r.request_id && r.item_id)
+    .map(r => itemKey(r.receipt_id, r.request_id!, r.item_id!)))
+  const kept = candidates.filter(row => row.sources.every(id => {
+    if (!visible(id) || lost.has(id)) return false
+    if (!hidden.has(id)) return true
+    const { item_id, request_id, previous_request, origin_request } = row
+    return item_id && [request_id, previous_request, origin_request].some(request =>
+      request && shared.has(itemKey(id, request, item_id)))
+  }))
+  const shown = new Set(kept.map(r => r.request_id && r.item_id
+    ? itemKey(r.receipt_id, r.request_id, r.item_id) : r.receipt_id))
+  // A correction after reissue can belong to a different request. Follow
+  // its explicit link to the answer, not the original request's item key.
+  const corrections = new Set(kept.filter(r => r.corrects_receipt).map(r => r.receipt_id + '/' + r.corrects_receipt))
+  function showsSuccessor(row: HistoryRow, next: string) {
+    if (row.kind === 'answer') return corrections.has(next + '/' + row.receipt_id)
+    return shown.has(row.request_id && row.item_id ? itemKey(next, row.successor_id ?? row.request_id, row.item_id) : next)
+  }
   return kept.map(({ sources, ...row }) => {
-    if (row.successor_receipt && !shown.has(row.successor_receipt)) {
+    if (row.successor_receipt && !showsSuccessor(row, row.successor_receipt)) {
       delete row.successor_receipt
       delete row.successor_id
       row.state = 'unknown'

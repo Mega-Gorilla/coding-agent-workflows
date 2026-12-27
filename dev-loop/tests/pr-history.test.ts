@@ -116,6 +116,7 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     const past = await search({ q: '辞退', from: time, to: '2025-10-13T02:03:04.123457Z' })
     assert.equal(past.total, 1)
     assert.equal(past.items[0].receipt_id, original.receipt_id)
+    assert.equal(past.items[0].successor_receipt, next.receipt_id)
     assert.equal((await search({ q: 'private' })).total, 0)
     assert.deepEqual((await read(true)).at(original).sources, [a.receipt_id])
     f.state.snapshot.head.sha = 'd'.repeat(40)
@@ -163,12 +164,17 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     const partial = f.readOptions(process.env.DL_TMP!)
     const view = await partial.resolve(token, repo)
     const grants = new Set(rows.flatMap(r => [r.receipt_id, ...r.sources]))
-    const limited = await search(query, { ...partial, resolve: async () => ({
+    const limitedSearch = () => search(query, { ...partial, resolve: async () => ({
       ...view, pr: () => grants, issue: n => n !== 7,
     }) })
+    const limited = await limitedSearch()
     assert.equal(limited.total, 1)
     assert.equal(limited.items[0].request_id, b.request_id)
     assert.ok(!JSON.stringify(limited).includes(original.receipt_id))
+    f.decisions.delete(edits.find(e => e.request_id === a.request_id)!.decision_ref)
+    assert.deepEqual((await limitedSearch()).items, limited.items)
+    f.decisions.delete(edits.find(e => e.request_id === b.request_id)!.decision_ref)
+    assert.equal((await limitedSearch()).total, 0)
   })
 
   await t.test('A hidden sibling does not hide an independently readable decision', async () => {
