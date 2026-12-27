@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict'
+import { randomUUID as uuid } from 'node:crypto'
+import { test } from 'node:test'
+import { Pool } from 'pg'
+import { migrate } from '../src/adapters/migrations.js'
+import { validPage, type HistoryQuery } from '../src/contracts/browse.js'
+import type { Body, Input, Op, Receipt, Status } from '../src/contracts/index.js'
+import { reader } from '../src/operations/browse.js'
+import { atomic } from '../src/operations/common.js'
+import { prHistory } from '../src/operations/pr-history.js'
+import { service } from '../src/operations/service.js'
+import { guarded, type ReadOptions } from '../src/rules/read.js'
+import { answer, current, decision, Fixtures, item, one, repo, request, token } from './fixtures.js'
+import { apply, assignment, examplePlan } from './plan-fixtures.js'
+import { cluster } from './postgres.js'
+import { approved, report } from './report-fixtures.js'
+import { round } from './review-fixtures.js'
+
+test('H2–H4 PR history retains accepted evidence separately from present applicability', async t => {
+  const pg = await cluster()
+  const pool = new Pool(pg.app), admin = new Pool(pg.admin)
+  t.after(async () => {
+    try { await pool.end(); await admin.end() }
+    finally { await pg.close() }
+  })
+  await migrate(pg.migrator)
+  await pool.query('INSERT INTO repositories VALUES ($1)', [repo])
+  await pool.query("INSERT INTO issues VALUES ($1,7,'v1'),($1,8,'v1'),($1,9,'v1')", [repo])
+
+  async function setup(pr: number) {
+    const f = new Fixtures()
+    f.state.snapshot.requirements = { 7: 'v1', 8: 'v1' }
+    await pool.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,$2)', [repo, pr])
+    await pool.query(`INSERT INTO issue_pr VALUES ($1,7,$2,'requirement','explicit'),
+      ($1,8,$2,'requirement','explicit'),($1,9,$2,'reference','explicit')`, [repo, pr])
+    const perform = service(pool, f.resolve)
+    const scope = { repo_id: repo, pr, target_epoch: 1 }
+    async function call<T = Receipt>(op: Op, body?: Body, id?: string, who = token, expected = body ? 201 : 200) {
+      const result = await perform({ repo_id: repo, pr, token: who, op, body, id })
+      assert.equal(result.status, expected, op + ' ' + JSON.stringify(result.data))
+      return result.data as T
+    }
+    const status = () => call<Status>('status')
+    const full = f.readOptions(process.env.DL_TMP!)
+    async function search(query: HistoryQuery, options = full) {
+      const page = await reader(pool, f.resolve, options)({ op: 'history', token, repo_id: repo, query: { pr, ...query } })
+      assert.ok(validPage(page, query.limit))
+      return page
+    }
+    const write = (op: Op, body: object, id?: string) =>
+      call(op, { ...current, command_id: uuid(), ...body } as Body, id)
+    async function read(partial = false) {
+      const s = partial ? undefined : await status()
+      const rows = await atomic(pool, async db => {
+        await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+        return prHistory(db, repo, pr, s)
+      })
+      const items = rows.map(({ sources, ...item }) => item)
+      assert.ok(validPage({ total: items.length, items, next: null, as_of: new Date().toISOString() }, 100))
+      assert.ok(items.every(r => r.pr === pr && !r.issues?.includes(9)))
+      if (partial) assert.ok(items.every(r => r.state === 'unknown' && !r.successor_receipt && !r.successor_id && !r.sha))
+      const at = (receipt: Receipt) => rows.find(r => r.receipt_id === receipt.receipt_id)!
+      return { rows, at }
+    }
+    await write('sync', { target_epoch: 0 })
+    return { call, write, status, read, search, full, f, scope }
+  }
+
+  await t.test('The destination, origin, carried decline and explicit correction remain distinct', async () => {
+    const { read, write, search, f, scope, call } = await setup(42)
+    const registration = request([{ ...one, issue: 7, version: 'private version', definition: 'private definition' }])
+    const a = await write('request', registration), b = await write('request', registration)
+    const start = await write('start', { ...item, request_id: a.request_id })
+    const result = await write('result', { result: 'pass' }, start.measurement_id)
+    const decline = { ...item, request_id: a.request_id!, kind: 'test', answer: 'decline',
+      reason_code: 'user_declined' } as const
+    const original = await write('answer', { ...decline, decision_ref: f.register({ ...scope, ...decline }) })
+    async function accept(target: Receipt, corrects?: Receipt) {
+      const intent = { ...decision(scope.pr, target.request_id!, result.receipt_id),
+        ...(corrects && { corrects_receipt: corrects.receipt_id }) }
+      return write('answer', answer(intent, f.register(intent)))
+    }
+    const accepted = await accept(b)
+    const rejected = await call('answer', { ...current, ...decline, command_id: uuid(), decision_ref: uuid() },
+      undefined, token, 409)
+    const time = '2025-10-13T02:03:04.123456Z'
+    await admin.query('UPDATE receipts SET recorded_at=$1 WHERE repo_id=$2 AND pr=$3 AND receipt_id=$4',
+      [time, repo, scope.pr, original.receipt_id])
+    const before = await read()
+    assert.equal(before.at(rejected), undefined)
+    assert.equal(before.rows.length, 6)
+    assert.partialDeepStrictEqual(before.at(original), { recorded_at: time, state: 'declined', summary: '辞退',
+      issues: [7], reason: 'user_declined', actor: 'dev' })
+    assert.equal(before.at(original).checked_at, undefined)
+    assert.partialDeepStrictEqual(before.at(accepted), { request_id: b.request_id, origin_request: a.request_id,
+      start_receipt: start.receipt_id, measurement_receipt: result.receipt_id, state: 'answered' })
+    assert.deepEqual(new Set(before.at(accepted).sources),
+      new Set([a.receipt_id, b.receipt_id, start.receipt_id, result.receipt_id]))
+    assert.deepEqual(new Set(before.rows.filter(r => r.run_id === start.measurement_id).map(r => r.receipt_id)),
+      new Set([start.receipt_id, result.receipt_id, accepted.receipt_id]))
+    assert.ok(!JSON.stringify(before.rows).includes('private'))
+
+    const correction = { corrects_receipt: a.receipt_id, expected_seq: original.event_seq }
+    const decision_ref = f.register({ ...scope, ...correction, action: 'reissue', request_id: a.request_id! })
+    const c = await write('request', { ...registration, ...correction, decision_ref })
+    const carried = await read()
+    assert.partialDeepStrictEqual(carried.at(a), { successor_id: c.request_id, successor_receipt: c.receipt_id })
+    assert.partialDeepStrictEqual(carried.at(c), { action: 'reissue', previous_request: a.request_id, state: 'declined' })
+    assert.equal(carried.at(original).state, 'declined')
+    const next = await accept(c, original)
+    const after = await read()
+    assert.partialDeepStrictEqual(after.at(original), { state: 'superseded', successor_receipt: next.receipt_id })
+    assert.partialDeepStrictEqual(after.at(next), { state: 'answered', corrects_receipt: original.receipt_id })
+    assert.equal(after.rows.some(r => r.state === 'declined'), false)
+    assert.equal((await search({ answer: 'decline', state: 'declined' })).total, 0)
+    const past = await search({ q: '辞退', from: time, to: '2025-10-13T02:03:04.123457Z' })
+    assert.equal(past.total, 1)
+    assert.equal(past.items[0].receipt_id, original.receipt_id)
+    assert.equal((await search({ q: 'private' })).total, 0)
+    assert.deepEqual((await read(true)).at(original).sources, [a.receipt_id])
+    f.state.snapshot.head.sha = 'd'.repeat(40)
+    assert.equal((await read()).at(next).state, 'unanswered')
+  })
+
+  await t.test('Two revisions at the same sync retain their original Issues and edition links', async () => {
+    const { read, write, status, search, f, scope } = await setup(43)
+    const a = await write('request', request([{ ...one, issue: 7 }]))
+    const b = await write('request', request())
+    const proposal_ref = uuid()
+    const decline = { ...item, request_id: a.request_id!, kind: 'test', answer: 'decline',
+      reason_code: 'user_declined', proposal_ref } as const
+    const original = await write('answer', { ...decline, decision_ref: f.register({ ...scope, ...decline }) })
+    const before = await status()
+    const edits = before.requests.map(({ request_id, expected_seq }) => {
+      const edit = { ...item, request_id, expected_seq, definition: one.definition, conditions: one.conditions,
+        version: '2', issue: 8, condition_version: 'v1', ...(request_id === a.request_id
+          ? { proposal_ref, corrects_receipt: original.receipt_id } : { proposal_ref: uuid() }) }
+      return { ...edit, decision_ref: f.register({ ...scope, ...edit, action: 'revise' }) }
+    })
+    f.state.checked_at = '2026-12-09T12:00:00+09:00'
+    const sync = await write('sync', f.amend(scope.pr, before, edits))
+    const close = { action: 'withdraw', expected_seq: sync.event_seq, corrects_receipt: a.receipt_id } as const
+    const decision_ref = f.register({ ...scope, ...close, request_id: a.request_id! })
+    const end = await write('request', { ...close, decision_ref })
+    const { rows, at } = await read()
+    assert.deepEqual(at(a).issues, [7])
+    assert.equal(at(b).issues, undefined)
+    assert.partialDeepStrictEqual(at(original), { issues: [7], successor_receipt: sync.receipt_id, state: 'superseded' })
+    const amended = rows.filter(r => r.receipt_id === sync.receipt_id)
+    assert.equal(amended.length, 2)
+    assert.deepEqual(new Set(amended.map(r => r.request_id)), new Set([a.request_id, b.request_id]))
+    for (const r of amended) assert.partialDeepStrictEqual(r, { kind: 'revision', checked_at: '2026-12-09T03:00:00.000Z',
+      prior_epoch: 1, item_epoch: 2, issues: [8], state: r.request_id === a.request_id ? 'withdrawn' : 'unanswered' })
+    assert.partialDeepStrictEqual(at(end), { issues: [8], action: 'withdraw', item_epoch: 2, state: 'withdrawn' })
+    const query = { kind: 'revision', issue: 8, limit: 1 } as const
+    const first = await search(query)
+    assert.equal(first.total, 2)
+    assert.ok(first.next)
+    const second = await search({ ...query, after: first.next })
+    assert.equal(second.next, null)
+    assert.deepEqual(new Set([...first.items, ...second.items].map(r => r.request_id)),
+      new Set([a.request_id, b.request_id]))
+    const partial = f.readOptions(process.env.DL_TMP!)
+    const view = await partial.resolve(token, repo)
+    const grants = new Set(rows.flatMap(r => [r.receipt_id, ...r.sources]))
+    const limited = await search(query, { ...partial, resolve: async () => ({
+      ...view, pr: () => grants, issue: n => n !== 7,
+    }) })
+    assert.equal(limited.total, 1)
+    assert.equal(limited.items[0].request_id, b.request_id)
+    assert.ok(!JSON.stringify(limited).includes(original.receipt_id))
+  })
+
+  await t.test('Plan, review and report editions retain verdicts through a hold and replacement', async t => {
+    const { read, write, call, status, f, scope, search, full } = await setup(44)
+    await approved(f, call, status)
+    const s = await status()
+    const registration = report(f, s)
+    const accepted = await call('report', registration)
+    const initial = await read()
+    const plan = initial.rows.filter(r => r.kind === 'plan')
+    assert.equal(plan.length, 3)
+    assert.ok(plan.every(r => r.state === 'approved' && r.plan_version === 1))
+    assert.equal(plan.filter(r => r.run_kind === 'plan').length, 1)
+    assert.equal(plan.find(r => r.verdict)?.actor, 'launcher')
+    for (const kind of ['code', 'consistency'] as const) {
+      const review = s.reviews![kind]
+      const phases = initial.rows.filter(r => r.review_kind === kind)
+      assert.equal(phases.length, 3)
+      assert.equal(phases.find(r => r.action === 'start')!.run_id, undefined)
+      const returned = phases.find(r => r.action === 'result')!
+      assert.equal(returned.run_id, phases.find(r => r.action === 'launch')!.run_id)
+      assert.partialDeepStrictEqual(returned, { review_id: review.review_id, run_kind: 'review', verdict: 'approved',
+        actor: 'codex', state: review.state, plan_id: s.plan!.plan_id, plan_version: 1, issues: [7, 8] })
+      assert.ok(initial.at(accepted).sources.includes(returned.receipt_id))
+    }
+    assert.partialDeepStrictEqual(initial.at(accepted), { state: 'valid', report_id: accepted.receipt_id,
+      code_review_id: s.reviews!.code.review_id, consistency_review_id: s.reviews!.consistency.review_id })
+    assert.doesNotMatch(JSON.stringify(initial.rows), /allowed|content_hash|launch-process|publisher|agent|proof/)
+    const now = Date.now()
+    const expires = f.state.owner.expires
+    t.mock.timers.enable({ apis: ['Date'], now })
+    try {
+      f.state.owner.expires = now + 1000
+      const view = await full.resolve(token, repo)
+      view.excerpt = () => { t.mock.timers.setTime(now + 1001); return undefined }
+      await assert.rejects(search({ kind: 'plan' }, { ...full, resolve: async () => view }), { code: 'unavailable' })
+      assert.equal((await search({ kind: 'plan', state: 'approved' })).total, 0)
+    } finally {
+      t.mock.timers.reset()
+      f.state.owner.expires = expires
+    }
+    const checks = f.reports.checks.get(scope.pr)!
+    f.reports.checks.delete(scope.pr)
+    assert.equal((await read()).at(accepted).state, 'held')
+    f.reports.checks.set(scope.pr, checks)
+    f.reports.revoked.add(registration.report_ref)
+    assert.equal((await read()).at(accepted).state, 'stale')
+    const replacement = await call('report', report(f, await status()))
+    const review = round(f, await status())
+    const started = await call('review_start', review.start)
+    await write('review_interrupt', { mode: 'cancel' }, started.receipt_id)
+    const old = s.plan!
+    const next = await write('plan', examplePlan(f, scope.pr, s.basis_receipt, old.plan_id, old.expected_plan))
+    const after = await read()
+    assert.partialDeepStrictEqual(after.at(accepted), { state: 'superseded', successor_receipt: replacement.receipt_id })
+    assert.partialDeepStrictEqual(after.at(next), { state: 'registered', plan_version: 2, corrects_receipt: old.plan_id })
+    assert.partialDeepStrictEqual(after.at(started), { state: 'interrupted', corrects_receipt: s.reviews!.code.review_id })
+    assert.ok(after.rows.filter(r => r.plan_id === old.plan_id && r.kind === 'plan').every(r =>
+      r.state === 'superseded' && r.successor_receipt === next.receipt_id))
+    await read(true)
+  })
+
+  await t.test('An application cites the approved execution. A later round supersedes it on the same plan', async () => {
+    const { read, write, status, f, scope, call } = await setup(45)
+    const original = await approved(f, call, status)
+    const trail = f.plans.trails.get(original.plan_ref)!
+    const { plan, basis_receipt } = await status()
+    const { plan_id, approval_receipt } = plan!
+    trail.push({ ...trail[0], evidence_revision: 'S2', sources: [{ source: 'docs', version: '2' }] })
+    const applied = await write('plan', apply(f, scope.pr, plan_id, approval_receipt!, basis_receipt, trail))
+    const before = await read()
+    const result = before.rows.find(r => r.receipt_id === approval_receipt)!
+    assert.partialDeepStrictEqual(before.at(applied), { action: 'apply', state: 'approved', run_kind: 'plan',
+      run_id: result.run_id, result_receipt: approval_receipt })
+    const next = await write('plan', assignment(f, scope.pr, plan_id, applied.receipt_id, { evidence_revision: 'S2' }))
+    const after = await read()
+    assert.equal(after.at(next).state, 'pending')
+    assert.equal(after.at(applied).state, 'superseded')
+    assert.equal(after.rows.find(r => r.receipt_id === approval_receipt)!.state, 'superseded')
+    f.state.snapshot.head.sha = 'f'.repeat(40)
+    const held = await read()
+    assert.equal(held.at(next).state, 'held')
+    assert.equal(held.at(applied).state, 'superseded')
+  })
+
+  await t.test('A hidden successor is inaccessible through history, status, receipt, command and replay', async () => {
+    const { f, scope, full, call, status, read, search } = await setup(46)
+    await approved(f, call, status)
+    const initial = await status()
+    const first = initial.reviews!.code
+    const visible = (await read()).rows.filter(r => r.review_id === first.review_id)
+    const allowed = new Set(visible.flatMap(r => [r.receipt_id, ...r.sources]))
+    const partial: ReadOptions = { ...full, resolve: async (...args) =>
+      ({ ...await full.resolve(...args), pr: () => new Set(allowed) }) }
+    const next = round(f, initial)
+    const start = await call('review_start', next.start)
+    const id = start.receipt_id
+    const run = next.bind(id)
+    const launch = await call('review_launch', run.launch, id, run.launcher)
+    const proof = f.reviews.records.get(run.result.result_ref)!
+    assert.ok(proof.type === 'result')
+    proof.verdict = 'changes_requested'
+    proof.findings = [{ finding_id: 'F1', reason: 'private finding' }]
+    const result = await call('review_result', run.result, id, run.reviewer)
+    next.verify(result.receipt_id)
+    const limited = await search({ kind: 'review' }, partial)
+    assert.equal(limited.total, 3)
+    assert.ok(limited.items.every(r => r.review_id === first.review_id && !r.successor_receipt && r.state === 'unknown'))
+    for (const hidden of [id, launch.receipt_id, result.receipt_id, proof.execution_id, 'changes_requested'])
+      assert.ok(!JSON.stringify(limited).includes(hidden))
+    assert.equal((await search({ run_kind: 'review', run_id: proof.execution_id }, partial)).total, 0)
+    const unrestricted = await search({ run_kind: 'review', run_id: proof.execution_id })
+    assert.equal(unrestricted.total, 2)
+    assert.ok(unrestricted.items.every(r => r.state === 'changes_requested'))
+    assert.doesNotMatch(JSON.stringify(unrestricted), /private finding/)
+    const denied = service(pool, guarded(f.resolve, partial))
+    const normal = service(pool, guarded(f.resolve, full))
+    const calls: Input[] = [
+      { ...scope, token, op: 'status' },
+      { ...scope, token, op: 'receipt', id: result.receipt_id },
+      { ...scope, token, op: 'receipt', command: result.command_id },
+      { ...scope, token, op: 'review_start', body: next.start },
+    ]
+    for (const input of calls) {
+      assert.deepEqual(await denied(input), { status: 403, data: { error: 'forbidden' } })
+      const control = await normal(input)
+      assert.equal(control.status, 200)
+      if (input.op === 'status') assert.equal((control.data as Status).reviews!.code.review_id, id)
+      else if (input.op === 'receipt') assert.deepEqual(control.data, result)
+      else assert.deepEqual(control.data, { ...start, duplicate: true })
+    }
+    allowed.delete(first.launch_receipt!)
+    assert.deepEqual((await search({ kind: 'review' }, partial)).items.map(r => r.action), ['start'])
+  })
+})

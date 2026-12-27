@@ -5,6 +5,7 @@ import type { PlanSources } from '../src/rules/plans.js'
 import { replyChange, type Post, type Proof, type ReviewSources } from '../src/rules/reviews.js'
 import { sameChecks, type Checks, type ReportSources } from '../src/rules/reports.js'
 import { Fault } from '../src/operations/common.js'
+import type { ReadOptions } from '../src/rules/read.js'
 import type { Access, Amendment, ChangeSet, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
 import type { Registration, Status } from '../src/contracts/index.js'
 
@@ -128,6 +129,18 @@ export class Fixtures {
       if (previous && !sameChecks(now, previous)) now.revision = randomUUID()
       this.lastChecks.set(pr, structuredClone(now))
     }
+  }
+
+  readOptions(root: string): ReadOptions {
+    return { root, resolve: async (credential, repoId) => {
+      const principal = () => credential === token ? this.state.identity : this.launchers.get(credential)
+      const identity = structuredClone(principal())
+      if (!identity) throw new Fault(401, 'unauthorized')
+      if (!this.reachable) throw new Fault(503, 'unavailable')
+      if (!this.readable || repoId !== repo) throw new Fault(403, 'forbidden')
+      return { identity, pr: () => 'full', issue: () => true, research: () => true, file: () => true,
+        stillCurrent: () => this.readable && this.reachable && isDeepStrictEqual(identity, principal()) }
+    } }
   }
 
   resolve: Resolve = async (credential, repoId, pr) => {

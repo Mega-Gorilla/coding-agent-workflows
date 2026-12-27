@@ -1,18 +1,21 @@
 import { Pool, type ClientConfig } from 'pg'
 import { guard } from '../adapters/migrations.js'
 import { service } from '../operations/service.js'
+import { reader } from '../operations/browse.js'
+import { guarded, type ReadOptions } from '../rules/read.js'
 import type { Resolve } from '../rules/sources.js'
 import { makeApi } from './index.js'
 
 // 2A has no public production entry point. The launcher provides the actual
 // credential and authority adapters. The HTTP client cannot select them.
-export async function listen(config: ClientConfig, resolve: Resolve) {
+export async function listen(config: ClientConfig, resolve: Resolve, read?: ReadOptions) {
   const pool = new Pool({ ...config, max: 4, connectionTimeoutMillis: 5000 })
   let available = true
-  const run = service(pool, resolve)
+  const run = service(pool, read ? guarded(resolve, read) : resolve)
   const api = await makeApi(input => available
     ? run(input)
-    : Promise.resolve({ status: 503, data: { error: 'unavailable' } }))
+    : Promise.resolve({ status: 503, data: { error: 'unavailable' } }),
+    read && reader(pool, resolve, read, () => available))
   let release: (() => Promise<void>) | undefined
   let closing: Promise<void> | undefined
   function stop() {

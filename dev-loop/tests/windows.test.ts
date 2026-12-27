@@ -3,12 +3,17 @@ import assert from 'node:assert/strict'
 import { execFile, fork } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { createServer, request as forward } from 'node:http'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { ClientConfig } from 'pg'
+import { promisify } from 'node:util'
+import { Client, Pool, type ClientConfig } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
+import { History } from '../src/operations/history.js'
 import { cluster } from './postgres.js'
 import type { Status } from '../src/contracts/index.js'
+import type { Identity } from '../src/rules/access.js'
 import type { Decision, Snapshot, UserDecision } from '../src/rules/sources.js'
 import { Fixtures, repo, current, answer, request, one, two, token } from './fixtures.js'
 import { examplePlan, assignment, completion, apply } from './plan-fixtures.js'
@@ -46,7 +51,7 @@ async function dropReply(url: string) {
     close: () => new Promise<void>(resolve => proxy.close(() => resolve())) }
 }
 
-async function launch(db: ClientConfig, target: Snapshot, decisions: [string, UserDecision][] = []) {
+async function launch(db: ClientConfig, target: Snapshot, decisions: [string, UserDecision][] = [], root?: string) {
   const child = fork(new URL('./server.js', import.meta.url), [], { env, execArgv: [], serialization: 'advanced' })
   const ended = once(child, 'exit')
   async function send(message: object): Promise<string> {
@@ -56,16 +61,25 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Us
     assert.equal(typeof value, 'string', 'API process terminated during setup')
     return value
   }
-  const url = await send({ db, target, decisions })
+  const url = await send({ db, target, decisions, root })
+  const cmd = fileURLToPath(new URL('../src/cli/index.js', import.meta.url))
   return {
-    send,
+    send, url,
     async close() {
       if (child.connected) child.send({ stop: true })
       assert.deepEqual(await ended, [0, null])
     },
+    async file(issue: number, run_id: string, receipt: string, file: string) {
+      const args = [cmd, '--repo', repo, '--pr', '42', '--op', 'file', '--issue', String(issue),
+        '--run-id', run_id, '--receipt', receipt, '--file', file]
+      const { stdout, stderr } = await promisify(execFile)(process.execPath, args, {
+        timeout: 15000, windowsHide: true, encoding: 'buffer', env: { ...env, DL_URL: url, DL_TOKEN: token },
+      })
+      assert.equal(stderr.length, 0)
+      return stdout
+    },
     async cli(op: string, body?: object, extra: string[] = [], ok = true, credential = token,
               expectedLaunch?: 'simulated' | 'observed' | 'lost') {
-      const cmd = fileURLToPath(new URL('../src/cli/index.js', import.meta.url))
       const proxy = expectedLaunch === 'lost' ? await dropReply(url) : undefined
       return new Promise<Record<string, any>>((resolve, reject) => {
         const proc = execFile(process.execPath, [cmd, '--repo', repo, '--pr', '42', '--op', op, ...extra],
@@ -94,16 +108,41 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Us
   }
 }
 
-test('W: separate CLI and API, explicit reuse, decline and plan approval survive a cold API restart', async t => {
+async function attachResearch(db: ClientConfig, root: string, who: Identity) {
+  const scope = { repo_id: repo, issue: 7 }
+  const steps = Array.from({ length: 1000 }, (_, i) => i)
+  const artifact = Buffer.from([0, 10, 255, 13, 128])
+  const pool = new Pool(db)
+  const history = new History(pool, root, () => steps)
+  try {
+    await pool.query("INSERT INTO issues VALUES ($1,7,'v1')", [repo])
+    const link = { op: 'link', pr_repo_id: repo, pr: 42, role: 'reference' } as const
+    await history.record(who, scope, randomUUID(), link)
+    const { run_id } = await history.record(who, scope, randomUUID(), { op: 'start', condition_version: 'v1' })
+    assert.ok(run_id)
+    const done = await history.record(who, scope, randomUUID(), { op: 'result', run_id, outcome: 'found', artifact })
+    await history.record(who, scope, randomUUID(), { op: 'attach', run_id, pr: 42 })
+    const expected = steps.map(step => JSON.stringify({ event: 'progress', run_id, step }) + '\n').join('') +
+      JSON.stringify({ event: 'finished', run_id, outcome: 'found' }) + '\n'
+    return { run_id, receipt_id: done.receipt_id, artifact, jsonl: Buffer.from(expected) }
+  } finally { await pool.end() }
+}
+
+test('W/H6: separate CLI and API, reuse, decline, research and plan approval survive a cold API restart', async t => {
   const pg = await cluster()
   let running: Awaited<ReturnType<typeof launch>> | undefined
   t.after(async () => {
     try { await running?.close() } finally { await pg.close() }
   })
   await migrate(pg.migrator)
+  const root = await mkdtemp(join(await realpath(process.env.DL_TMP!), 'windows-'))
+  t.after(async () => {
+    assert.equal(await realpath(root), root)
+    await rm(root, { recursive: true, maxRetries: 3 })
+  })
   const upstream = new Fixtures()
   const { access } = await upstream.resolve(token, repo, 42)
-  const server = running = await launch(pg.app, access.snapshot)
+  const server = running = await launch(pg.app, access.snapshot, [], root)
   const { cli } = server
   const sync = await cli('sync', { ...current, target_epoch: 0 })
   assert.ok(Number.isFinite(Date.parse(sync.checked_at)))
@@ -154,9 +193,41 @@ test('W: separate CLI and API, explicit reuse, decline and plan approval survive
   assert.deepEqual(before.blockers, [
     { code: 'declined', source: b.request_id + '/V2', until: 'explicit_answer_or_withdraw' },
   ])
+  const { run_id, receipt_id, artifact, jsonl } = await attachResearch(pg.app, root, access.identity)
+  const search = ['--kind', 'answer', '--state', 'declined', '--q', '辞退']
+  const matches = await cli('history', undefined, search)
+  assert.partialDeepStrictEqual(matches, { total: 1, items: [{ receipt_id: declined.receipt_id }] })
   await server.close()
   running = undefined
-  running = await launch(pg.app, access.snapshot, decisions)
+  running = await launch(pg.app, access.snapshot, decisions, root)
+  assert.deepEqual((await running.cli('history', undefined, search)).items, matches.items)
+  const found = await running.cli('history', undefined, ['--issue', '7', '--run-kind', 'research', '--run-id', run_id])
+  assert.equal(found.total, 1)
+  assert.partialDeepStrictEqual(found.items[0], { issue: 7, pr: 42, run_id, receipt_id, state: 'found' })
+  const [binary, log] = found.items[0].file_ids
+  assert.deepEqual(await running.file(7, run_id, receipt_id, binary), artifact)
+  assert.deepEqual(await running.file(7, run_id, receipt_id, log), jsonl)
+
+  // Block the real API's snapshot while the test adapter withdraws access.
+  const lock = new Client(pg.admin)
+  await lock.connect()
+  try {
+    await lock.query('BEGIN; LOCK TABLE work_receipts IN ACCESS EXCLUSIVE MODE')
+    const pending = fetch(running.url + '/v1/repos/' + repo + '/history?kind=research', {
+      headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000),
+    })
+    try {
+      await t.waitFor(async () => {
+        const waiting = await lock.query("SELECT FROM pg_locks WHERE relation='work_receipts'::regclass AND NOT granted")
+        assert.ok(waiting.rowCount)
+      }, { timeout: 5000 })
+      await running.send({ readable: false })
+    } finally { await lock.query('ROLLBACK') }
+    const denied = await pending
+    assert.equal(denied.status, 503)
+    assert.deepEqual(await denied.json(), { error: 'unavailable' })
+    await running.send({ readable: true })
+  } finally { await lock.end() }
   const after = await running.cli('status')
   assert.deepEqual({ ...after, checked_at: before.checked_at }, before)
   assert.ok(after.allowed.includes('answer') && after.blocked.includes('merge'))

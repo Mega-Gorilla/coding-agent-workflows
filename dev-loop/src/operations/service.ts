@@ -80,7 +80,7 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
   return { status: 200, data: view(row, Boolean(body)) }
 }
 
-async function status(db: PoolClient, input: Input, access: Access,
+export async function status(db: PoolClient, input: Input, access: Access,
                       current: Awaited<ReturnType<typeof revision>>): Promise<Status> {
   const { epoch, changed, basis, accepted } = current
   if (!basis) throw new Fault(404, 'not_found')

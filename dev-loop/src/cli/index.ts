@@ -7,23 +7,32 @@ import { Value } from 'typebox/value'
 import {
   Id, PositiveInt, PrParam, Receipt, RepoId, ReviewLaunch, receiptResponses, statusResponses, updateResponses, updates,
 } from '../contracts/index.js'
+import { browse, browseOptions } from './browse.js'
 
 class Unavailable extends Error {}
 
 function options() {
   const string = { type: 'string' } as const
   const { values, tokens } = parseArgs({
-    options: { repo: string, pr: string, op: string, id: string, command: string },
+    options: {
+      repo: string, pr: string, op: string, id: string, command: string,
+      issue: string, from: string, to: string, actor: string, kind: string, answer: string, state: string,
+      'run-kind': string, 'run-id': string, q: string, limit: string, after: string, receipt: string, file: string,
+    },
     tokens: true,
   })
   // All options are single-valued. parseArgs otherwise keeps the last one.
   if (tokens.length !== Object.keys(values).length) throw new Error()
 
-  const { repo, pr, op, id, command } = values
+  const { repo, op, ...args } = values
   const { DL_URL: url, DL_TOKEN: token } = process.env
   const port = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/.exec(url ?? '')?.[1]
   if (!port || Number(port) > 65535 || !token || /[\s,]/.test(token) ||
-      !Value.Check(RepoId, repo) || !Value.Check(PrParam, pr) || !Value.Check(PositiveInt, Number(pr)) ||
+      !Value.Check(RepoId, repo)) throw new Error()
+  const base = url + '/v1/repos/' + repo
+  if (op === 'history' || op === 'file') return { base, token, read: browseOptions(op, args) }
+  const { pr, id, command, ...extra } = args
+  if (Object.keys(extra).length || !Value.Check(PrParam, pr) || !Value.Check(PositiveInt, Number(pr)) ||
       (id !== undefined && !Value.Check(Id, id)) ||
       (command !== undefined && !Value.Check(Id, command))) {
     throw new Error()
@@ -32,7 +41,7 @@ function options() {
   if (op === 'receipt') {
     if (Boolean(id) === Boolean(command)) throw new Error()
   } else if (command || Boolean(id) !== Boolean(update?.path.includes(':id'))) throw new Error()
-  return { base: url + '/v1/repos/' + repo + '/pulls/' + pr + '/', repo, pr: Number(pr), token, op, id, command, update }
+  return { base: base + '/pulls/' + pr + '/', repo, pr: Number(pr), token, op, id, command, update }
 }
 
 // The test launcher has no subprocess or posting capability.
@@ -41,7 +50,12 @@ function simulateLaunch() {
 }
 
 async function main() {
-  const { base, repo, pr, token, op, id, command, update } = options()
+  const parsed = options()
+  if (parsed.read) {
+    try { return await browse(parsed.base, parsed.token, parsed.read) }
+    catch { throw new Unavailable() }
+  }
+  const { base, repo, pr, token, op, id, command, update } = parsed
   async function send(path: string, responses: Record<number, TSchema>, body?: object) {
     const headers = new Headers({ authorization: 'Bearer ' + token })
     if (body) headers.set('content-type', 'application/json')
@@ -103,7 +117,8 @@ async function main() {
 }
 
 try {
-  console.log(JSON.stringify(await main()))
+  const result = await main()
+  if (result !== undefined) console.log(JSON.stringify(result))
 } catch (error) {
   console.error(JSON.stringify({ error: error instanceof Unavailable ? 'unavailable' : 'invalid_input' }))
   process.exitCode = 1

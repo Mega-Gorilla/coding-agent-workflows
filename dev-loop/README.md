@@ -1,6 +1,6 @@
 # Dev Loop の記録 API と CLI
 
-[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A〜2B-3 ③](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画](#計画レビューを記録する)・[両審査](#コード審査と整合性確認を記録する)・[最終資料](#最終資料を登録する)は、過去の受付と今の対象に使えるかを分けて確認する。
+[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A〜2C](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画](#計画レビューを記録する)・[両審査](#コード審査と整合性確認を記録する)・[最終資料](#最終資料を登録する)は、過去の受付と今の対象に使えるかを分けて確認する。
 
 ```mermaid
 flowchart LR
@@ -55,7 +55,30 @@ npm test
 | `receipt --command <command_id>` または `receipt --id <receipt_id>` | その操作の結果を確認。照会と同一再送は HTTP 200。元が拒否なら `outcome: rejected` と拒否理由を維持 |
 | `status` | 回答から開始・完了・本人判断をたどり、未回答の項目、停止理由、次にできる操作を確認 |
 
-[CLI](src/cli/index.ts) は `--repo`、`--pr`、`--op`、環境変数 `DL_URL`（ループバック）と `DL_TOKEN` を使う。更新時は標準入力に [JSON](src/contracts/index.ts) を渡す。初回送信前に標準エラーへ `command_id`、結果は標準出力へ JSON で返す。通信断では同じ ID を照会する。成否不明時は別 ID で再送しない。呼び出し側指定の ID で通信断になった場合、照会だけでは元の入力との一致を証明できないため終了コードを失敗にする。CLI に DB 資格は渡さない。
+[CLI](src/cli/index.ts) は `--repo`、`--op`、PR 単位の操作では `--pr`、環境変数 `DL_URL`（ループバック）と `DL_TOKEN` を使う。更新時は標準入力に [JSON](src/contracts/index.ts) を渡す。初回送信前に標準エラーへ `command_id`、結果は標準出力へ JSON で返す。通信断では同じ ID を照会する。成否不明時は別 ID で再送しない。呼び出し側指定の ID で通信断になった場合、照会だけでは元の入力との一致を証明できないため終了コードを失敗にする。CLI に DB 資格は渡さない。
+
+## 過去の判断を調べ、必要なログだけを開く
+
+[試験用サーバー](tests/server.ts)が照合元と非公開のファイル領域を設定する。単独で本番環境に接続する機能はない。下の合成例は、起動側が `DL_URL` と `DL_TOKEN` を渡した Windows の CLI で使う。
+
+```powershell
+# 当時の辞退と、訂正後も有効な辞退を区別する
+node dist/src/cli/index.js --op history --repo 123 --pr 42 --answer decline
+node dist/src/cli/index.js --op history --repo 123 --pr 42 --answer decline --state declined
+# PR 作成前に Issue 7 で行った調査も対象にできる
+node dist/src/cli/index.js --op history --repo 123 --issue 7 --kind research --limit 20
+```
+
+一覧の `total` は閲覧できる一致件数。`next` があれば同じ条件に `--after` を加える。対象が変わり `restart_search` が返ったら先頭から読み直す。現在の実行可否は `status` で確認する。
+
+ログの取得には同じ調査結果の `run_id`・`result_receipt`・許可された `file_ids` の一つを使う。PR から参照するときは同じ `--pr` も指定する。次は呼び出し元が各変数を設定し、PowerShell 7.7 でバイト列を受け取って長さを表示する例。
+
+```powershell
+node dist/src/cli/index.js --op file --repo 123 --issue 7 --run-id $run --receipt $receipt --file $id |
+  node -e "let n=0; process.stdin.on('data', b => n+=b.length).on('end', () => console.log(n))"
+```
+
+ファイルは検証後にのみ出力する。対話端末への直接出力は拒否する。失敗時は標準エラーと終了コードを確認する。取得できなくても任意ログの欠落で本人の回答を変えない。[入力とエラー](../docs/dev-loop/design/api.md#履歴検索とログ取得)・[Windows の測定](../docs/dev-loop/design/testing/records.md#段階-2c-の測定)を参照。
 
 ## 条件が変わったとき
 
@@ -185,15 +208,16 @@ npm test
 | 区分 | 試験 |
 | --- | --- |
 | [M](tests/migrations.test.ts) | 空 DB と履歴入りの旧版から 007 への移行、旧受付の照会と再送、途中失敗、再実行、未知版・構造差、権限、別 PR の参照拒否、API と移行の排他 |
-| [C](tests/contract.test.ts) | HTTP 14 経路の OpenAPI、型・余分な項目の拒否、応答の制限、CLI の通信断 |
+| [C](tests/contract.test.ts) | 既存 14 経路と検索・取得の計 16 経路の OpenAPI、型・余分な項目の拒否、応答の制限、CLI の通信断 |
 | [A・R・P](tests/records.test.ts) | 実測と本人判断を個別に照合。並行再送、確定応答の消失、権限の失効、要件と参考の区別 |
 | [L](tests/history.test.ts) | Issue と PR の双方向照会、PR 前調査の関連付け、短い合成ログと成果物の実ファイルを照合。試験用の期限は 1 日 |
+| H1〜H6 | [履歴・共有と取得](tests/browse.test.ts)、[PR の判断・訂正](tests/pr-history.test.ts)、[ログと成果物](tests/files.test.ts)。既存の契約・競合・再起動試験を共用 |
 | [試験 01〜03](tests/decisions.test.ts) | PR 単体・要件連携 PR・Issue 所属の 3 経路で実測元と改訂・再送を入れ替える。辞退と訂正、旧回答の有無、方針辞退後の別種の回答も比較 |
 | [計画レビュー](tests/plans.test.ts) | 最新依頼への独立判定、所見・本人判断の引き継ぎ、再依頼と旧結果の競合、出典の変更と適用、返却資格の範囲 |
 | [コード審査・整合性確認](../docs/dev-loop/design/testing.md#コード審査と整合性確認の対照試験) | 開始・起動・結果・中断の競合、参照する版と本人判断の変更、投稿の照合、未解決指摘の引き継ぎ |
 | [最終資料](tests/reports.test.ts) | 根拠の欠落と復旧、条件変更、登録の競合。[試験 01・02](../docs/dev-loop/verification.md#試験-01-と-02-の判定範囲)でも両審査と資料の有効性を追う |
 | [W](tests/windows.test.ts) | 空 DB から API 再起動まで。1 実測・2 回答と B の V2 の辞退、計画の適用先、起動許可の応答消失と再送、両審査と資料の再照合 |
 
-段階 2A の Windows 環境と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査履歴の操作は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、長大なログの処理、保全先からの復元、複数 PC、投稿・マージは未検証。
+段階 2A の Windows 環境と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査の登録は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、本番規模の負荷、保全先からの復元、複数 PC、投稿・マージは未検証。
 
 2B-3 ② の起動は試験用。③ までの投稿、最終資料と照合用の実行結果は合成記録に限る。資料が有効でも編集・push・担当解放の権限は得られず、実運用の `review`・`post`・`merge` も無効のまま。[投稿予約と復元後の外部照合は 3B、資料公開と本人評価は 4](../docs/dev-loop/design/testing.md#小さく通す順序)で扱う。

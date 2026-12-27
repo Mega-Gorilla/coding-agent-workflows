@@ -22,9 +22,14 @@ type Receipt = {
 type Change = Partial<Pick<Receipt, 'reason' | 'work_id' | 'run_id' | 'pr' | 'outcome'>> & { owns_work?: boolean }
 const projection = 'receipt_id, event_seq, reason, work_id, run_id, pr, outcome, log_error'
 
-// Repository operations are called only by the synthetic adapter in stage 2A.
+// s is a start receipt. A shared run does not confer access to a later retry.
+export const sharedWith = (pr: string) => `EXISTS (SELECT 1 FROM work_receipts a
+  WHERE (a.repo_id,a.issue,a.work_id)=(s.repo_id,s.issue,s.work_id)
+    AND a.operation='attach' AND a.pr=${pr} AND (a.owns_work OR a.run_id=s.run_id))`
+
 export class History {
-  constructor(private pool: Pool, private root: string) {}
+  constructor(private pool: Pool, private root: string,
+              private events?: (run: string) => Iterable<number>) {}
 
   private async read<T>(who: Identity, repo: string, query: (db: PoolClient) => Promise<T>) {
     authorize(who, repo, false)
@@ -54,9 +59,7 @@ export class History {
       FROM work_receipts s JOIN work_items w USING (repo_id, issue, work_id)
       LEFT JOIN work_receipts r ON r.repo_id=s.repo_id AND r.run_id=s.run_id AND r.operation='result'
       WHERE s.repo_id=$1 AND s.operation='start' AND
-        ${'issue' in by ? 's.issue=$2' : `EXISTS (SELECT 1 FROM work_receipts a
-          WHERE (a.repo_id,a.issue,a.work_id)=(s.repo_id,s.issue,s.work_id)
-            AND a.operation='attach' AND a.pr=$2 AND (a.owns_work OR a.run_id=s.run_id))`}
+        ${'issue' in by ? 's.issue=$2' : sharedWith('$2')}
       ORDER BY s.issue, s.event_seq`, [repo, 'issue' in by ? by.issue : by.pr])).rows)
   }
 
@@ -93,7 +96,10 @@ export class History {
       if (prior) return accepted(prior)
       authorize(who, repo, true)
       try {
-        pending = await stage(this.root, action.run_id, action.outcome, action.artifact)
+        const { run_id } = action
+        const events = this.events
+        pending = await stage(this.root, run_id, action.outcome, action.artifact,
+          events && { [Symbol.iterator]: () => events(run_id)[Symbol.iterator]() })
       } catch {
         throw new Fault(503, 'evidence_unavailable')
       }

@@ -6,17 +6,20 @@ import { Fixtures } from './fixtures.js'
 
 const sources = new Fixtures()
 let server: Awaited<ReturnType<typeof listen>> | undefined
-type Message = { db: ClientConfig, decisions: [string, UserDecision][], target: Snapshot }
+type Message = { db: ClientConfig, decisions: [string, UserDecision][], target: Snapshot, root?: string }
   | (Pick<Fixtures, 'plans' | 'launchers' | 'reviews' | 'reports'> & { owner: Fixtures['state']['owner'] })
-  | { decision: UserDecision } | { status: Status, item: Amendment } | { stop: true }
+  | { decision: UserDecision } | { status: Status, item: Amendment } | { readable: boolean } | { stop: true }
 process.on('message', async (message: Message) => {
   if ('db' in message) {
     const { source_revision, ...snapshot } = message.target
     sources.state.snapshot = snapshot
     sources.targets.set(42, message.target)
     sources.decisions = new Map(message.decisions)
-    server = await listen(message.db, sources.resolve)
+    server = await listen(message.db, sources.resolve, message.root ? sources.readOptions(message.root) : undefined)
     process.send!(server.address)
+  } else if ('readable' in message) {
+    sources.readable = message.readable
+    process.send!('ready')
   } else if ('plans' in message) {
     Object.assign(sources.plans, message.plans)
     Object.assign(sources.reviews, message.reviews)
