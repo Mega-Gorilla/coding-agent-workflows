@@ -35,7 +35,7 @@ function amendment(v: Revision) {
     ...(issue && { issue, condition_version }), ...(corrects_receipt && { corrects_receipt }) }
 }
 
-function checkRevision(access: Access, v: Revision) {
+export function checkRevision(access: Access, v: Revision) {
   requireSource(access, v.basis_epoch, v.decision_ref, { action: 'revise', ...amendment(v) })
 }
 
@@ -318,6 +318,17 @@ export function describe(state: Awaited<ReturnType<typeof decisions>>, changed: 
   return { requests, answers, declines, closures: state.closures, blockers }
 }
 
+// The change header belongs to the whole sync, but each revision has its own decision.
+export async function syncRevisions(db: PoolClient, access: Access,
+                                    { receipt_id, details }: { receipt_id: string, details: Partial<Receipt> }) {
+  const { repo_id } = access.identity
+  const { rows: [change] } = await db.query(
+    'SELECT basis_receipt, change_ref FROM sync_changes WHERE repo_id=$1 AND pr=$2 AND receipt_id=$3',
+    [repo_id, access.pr, receipt_id])
+  if (change?.basis_receipt !== details.basis_receipt || change?.change_ref !== details.change_ref) unavailable()
+  return change ? revisions(db, repo_id, access.pr, receipt_id) : []
+}
+
 // A historical receipt represents only the decision at that time. In 2A
 // details omitted the kind and answer. Resolve them from that exact DB row.
 export async function checkReceipt(db: PoolClient, access: Access,
@@ -326,10 +337,7 @@ export async function checkReceipt(db: PoolClient, access: Access,
   const { operation, target_epoch, receipt_id, details } = row
   const key = [access.identity.repo_id, access.pr, receipt_id]
   if (operation === 'sync') {
-    const { rows: [change] } = await db.query(
-      'SELECT basis_receipt, change_ref FROM sync_changes WHERE repo_id=$1 AND pr=$2 AND receipt_id=$3', key)
-    if (change?.basis_receipt !== details.basis_receipt || change?.change_ref !== details.change_ref) unavailable()
-    if (change) for (const v of await revisions(db, access.identity.repo_id, access.pr, receipt_id)) checkRevision(access, v)
+    for (const v of await syncRevisions(db, access, row)) checkRevision(access, v)
   } else if (operation === 'answer') {
     const { rows: [proof] } = await db.query(`
       SELECT jsonb_strip_nulls(jsonb_build_object('request_id',a.request_id,'item_id',a.item_id,

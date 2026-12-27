@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { Pool } from 'pg'
+import { Pool, type PoolClient } from 'pg'
+import { reader } from '../src/operations/browse.js'
 import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
@@ -108,7 +109,7 @@ test('PR-scoped records', async t => {
     }
   })
 
-  await t.test('L: a shared issue holds only unchecked dependencies and preserves reference links', async () => {
+  await t.test('L: a shared issue holds only unchecked dependencies and preserves reference links', async t => {
     const writer = calls(16), peer = calls(17), ref = calls(18)
     const history = new History(pool, process.env.DL_TMP!)
     const roles = async () => (await history.links(fixture.state.identity, repo, { issue: 116 }))
@@ -133,9 +134,39 @@ test('PR-scoped records', async t => {
       const original = await peer.accept(req, await peer.measure(req))
       const independent = await peer.post('requests', request())
       const before = await writer.status()
-      fixture.state.snapshot.requirements = { 116: 'v2' }
-      const update = fixture.amend(16, before, [])
-      assert.equal((await writer.post('targets/sync', update)).target_epoch, 1)
+
+      // H2. Queue an exclusive turn on the reader connection after projection,
+      // before its fresh snapshot. Commit through a separate writer pool.
+      const readers = new Pool({ ...pg.app, max: 1 })
+      t.after(() => readers.end())
+      const options = fixture.readOptions(process.env.DL_TMP!)
+      const view = await options.resolve(token, repo)
+      const search = reader(readers, fixture.resolve, { ...options, resolve: async () => view })
+      const answers = async (pr = 17) => {
+        const page = await search({ repo_id: repo, token, op: 'history', query: { pr, kind: 'answer', state: 'answered' } })
+        assert.ok('items' in page)
+        return page.items.map(r => r.receipt_id).sort()
+      }
+      assert.deepEqual(await answers(), [original.receipt_id])
+      const locked = new Promise<PoolClient>((resolve, reject) => {
+        view.excerpt = () => {
+          delete view.excerpt
+          readers.connect().then(resolve, reject)
+          return undefined
+        }
+      })
+      const interrupted = answers()
+      const connection = await Promise.race([locked, interrupted.then(() => assert.fail('missed the race'))])
+      try {
+        fixture.state.snapshot.requirements = { 116: 'v2' }
+        const update = fixture.amend(16, before, [])
+        assert.equal((await writer.post('targets/sync', update)).target_epoch, 1)
+      } finally {
+        fixture.state.snapshot.requirements = { 116: 'v1' }
+        connection.release()
+      }
+      await assert.rejects(interrupted, { code: 'unavailable' })
+      assert.deepEqual(await answers(), [])
 
       // No write on behalf of the peer. Its own upstream view still says v1.
       fixture.state.snapshot.requirements = { 116: 'v1' }
@@ -149,8 +180,10 @@ test('PR-scoped records', async t => {
       const other = await peer.accept(independent, await peer.measure(independent))
       const pending = await peer.status()
       assert.deepEqual(pending.answers.map(a => a.receipt_id), [other.receipt_id])
+      assert.deepEqual(await answers(), [other.receipt_id])
       fixture.state.snapshot.requirements = {}
       assert.equal((await ref.status()).answers[0].receipt_id, retained.receipt_id)
+      assert.deepEqual(await answers(18), [retained.receipt_id])
 
       // Explicitly confirming no impact keeps both original item definitions and proofs.
       fixture.state.snapshot.requirements = { 116: 'v2' }
@@ -160,6 +193,7 @@ test('PR-scoped records', async t => {
       const resumed = await peer.status()
       assert.deepEqual(resumed.blockers, [])
       assert.deepEqual(resumed.answers.map(x => x.receipt_id).sort(), [original.receipt_id, other.receipt_id].sort())
+      assert.deepEqual(await answers(), [original.receipt_id, other.receipt_id].sort())
       assert.ok(resumed.requests.every(r => r.items[0].item_epoch === 1))
       await peer.start(req.request_id!)
 
@@ -398,6 +432,10 @@ test('PR-scoped records', async t => {
     fixture.decisions.delete(v1.decision_ref!)
     await c.call('receipts/' + v1.receipt_id, undefined, 503)
     assert.equal((await c.status()).declines[0].receipt_id, d.receipt_id)
+    const search = reader(pool, fixture.resolve, fixture.readOptions(process.env.DL_TMP!))
+    const visible = await search({ repo_id: repo, token, op: 'history', query: { pr, kind: 'answer' } })
+    assert.ok('items' in visible)
+    assert.deepEqual(visible.items.map(row => row.receipt_id), [d.receipt_id])
     const x = await c.post('requests', issue(b, b.event_seq))
     const state = await c.status()
     assert.deepEqual(state.answers, [])

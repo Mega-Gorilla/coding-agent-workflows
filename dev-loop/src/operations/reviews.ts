@@ -26,7 +26,7 @@ function conflict(): never { throw new Fault(409, 'review_conflict') }
 
 // Select starts, not returned or visible results. Even an interruption is
 // a newer start than the preceding approval. Never skip a row on source loss.
-async function history(db: PoolClient, a: Access) {
+async function history(db: PoolClient, a: Access, receipt?: string) {
   return (await db.query<Row>(`
     SELECT r.review_id,r.kind,r.assignment_ref,r.proof,l.receipt_id launch_receipt,l.launch_ref,
            l.proof AS launch,t.receipt_id terminal_receipt,t.mode,t.source_ref,t.proof AS terminal
@@ -34,7 +34,8 @@ async function history(db: PoolClient, a: Access) {
     LEFT JOIN review_launches l USING(repo_id,pr,review_id)
     LEFT JOIN review_terminals t USING(repo_id,pr,review_id)
     JOIN receipts e ON (r.repo_id,r.pr,r.review_id)=(e.repo_id,e.pr,e.receipt_id)
-    WHERE r.repo_id=$1 AND r.pr=$2 ORDER BY e.event_seq`, scope(a))).rows
+    WHERE r.repo_id=$1 AND r.pr=$2 AND ($3::text IS NULL OR $3 IN (r.review_id,l.receipt_id,t.receipt_id))
+    ORDER BY e.event_seq`, [...scope(a), receipt])).rows
 }
 
 export async function checkReviewGrant(db: PoolClient, a: Access) {
@@ -68,8 +69,7 @@ function sources(a: Access, row: Row, through = row.terminal_receipt) {
 }
 
 export async function checkReviewReceipt(db: PoolClient, a: Access, id: string) {
-  const row = (await history(db, a)).find(r =>
-    r.review_id === id || r.launch_receipt === id || r.terminal_receipt === id)
+  const [row] = await history(db, a, id)
   if (!row) unavailable()
   sources(a, row, id)
 }
