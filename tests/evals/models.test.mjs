@@ -450,7 +450,9 @@ const played = (scene, response, { tokens = 1200, usage = {}, damage = false, ca
     const chats = async () => (await readdir(folder, { recursive: true })).filter((name) => name.endsWith(".jsonl"));
     const earlier = await chats();
     world.seen = { chats: await Promise.all(earlier.map((name) => readFile(join(folder, name), "utf8"))), login: await readFile(join(world.folders.codexHome, "auth.json"), "utf8") };
-    await world.codex(scene.answers[response](world.given));
+    // The helper tells the model from the record, as it stands at the end.
+    const does = scene.answers[response](world.given);
+    await world.codex({ ...does, behavior: { ...does.behavior, model: used.model } });
     const answer = await scene.start(world);
     const now = await chats();
     const file = join(folder, now.find((name) => !earlier.includes(name)) ?? now.at(-1));
@@ -522,6 +524,12 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const used = { model: "m", reasoning_effort: "high" };
     assert.equal(otherModel(asked, [used], { result: "posted", model: { used } }), null);
     assert.equal(otherModel({ model: null, effort: null }, []), null);
+    // Also when none was asked for, both have to tell the same. The helper does
+    // not know the effort of a review that Codex moved to another model.
+    const free = (seen, told) => otherModel({ model: null, effort: null }, seen, { result: "posted", model: { used: told } });
+    assert.deepEqual([free([used], used), free([used], { ...used, reasoning_effort: null }), free([used], null)], [null, null, null]);
+    assert.match(free([used], { model: "another", reasoning_effort: null }), /記録にあるのは m、ヘルパーの報告は another/);
+    assert.match(free([used, { ...used, reasoning_effort: "low" }], used), /推論の設定.*記録にあるのは high、low、ヘルパーの報告は high/);
     for (const [seen, answer] of [
       // Which chat is listed first does not matter.
       [[{ ...used, model: "another" }]], [[{ ...used, reasoning_effort: "low" }]], [[]], [[used, { ...used, model: "another" }]], [[{ ...used, model: "another" }, used]],

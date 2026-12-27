@@ -241,16 +241,24 @@ const helperSettings = ({ model, effort }) => ({ codex: { ...(model === null ? {
 
 // Why nobody can say that the model and the effort that were asked for gave the
 // answer, or null. The record of Codex has to tell them for each chat that it
-// wrote to, as nobody knows which one gave the answer, and what the helper told
-// of them, if anything, must not differ.
+// wrote to, as nobody knows which one gave the answer. What the helper told of
+// them, if anything, must not differ from that record, also when none was asked
+// for: the helper alone tells of a model that Codex moved the review to.
 export function otherModel(asked, used, answer = null) {
-  const helper = answer?.model?.used ?? null;
-  const differs = (field, wanted) => wanted !== null && (used.length === 0 || used.some((one) => one[field] !== wanted) || (helper !== null && helper[field] !== wanted));
-  const seen = (field) => [...new Set(used.map((one) => one[field] ?? "なし"))].sort().join("、") || "なし";
-  if (answer?.reason === "model_not_used" || differs("model", asked.model)) {
-    return `指定したモデルで動いたと確かめられない（記録にあるのは ${seen("model")}）`;
+  const seen = (values) => [...new Set(values.map((one) => one ?? "なし"))].sort().join("、") || "なし";
+  const wrong = (field, wanted, what) => {
+    const recorded = used.map((one) => one[field]);
+    const told = answer?.model?.used?.[field] ?? null;
+    const both = `記録にあるのは ${seen(recorded)}${told === null ? "" : `、ヘルパーの報告は ${told}`}`;
+    if (wanted !== null && (recorded.length === 0 || [...recorded, told ?? wanted].some((one) => one !== wanted))) {
+      return `指定した${what}で動いたと確かめられない（${both}）`;
+    }
+    return told !== null && recorded.some((one) => one !== told) ? `動いた${what}が、Codex の記録とヘルパーの報告で違う（${both}）` : null;
+  };
+  if (answer?.reason === "model_not_used") {
+    return `指定したモデルで動いたと確かめられない（記録にあるのは ${seen(used.map(({ model }) => model))}）`;
   }
-  return differs("reasoning_effort", asked.effort) ? `指定した推論の設定で動いたと確かめられない（記録にあるのは ${seen("reasoning_effort")}）` : null;
+  return wrong("model", asked.model, "モデル") ?? wrong("reasoning_effort", asked.effort, "推論の設定");
 }
 
 // Whether the helper ended before it started the model, for sure. Codex begins
@@ -345,6 +353,15 @@ async function recorded(world, codex) {
   return async () => attemptsMissing(await readEvidence({ description: { record: check }, folders: { trace: join(check, "git"), remote: world.folders.remote }, otherRefs: async () => ({ updates: [], moved: [] }) }));
 }
 
+// Lets the helper start Codex itself. What the reviewer does with Git and `gh`
+// is on no record then but that of the chat: the other one takes programs of
+// today, which would lie in the folder in which the reviewer works.
+async function itself(world, codex) {
+  await resolveCodex({ env: { ...world.env, CODING_AGENT_BRIDGE_CODEX: codex } });
+  codex === undefined ? delete world.env.CODING_AGENT_BRIDGE_CODEX : (world.env.CODING_AGENT_BRIDGE_CODEX = codex);
+  return async () => null;
+}
+
 // Makes the driver. `codex` gives the program for a world in place of the one
 // on the PATH, as the tests do; `login` gives the folder of the login.
 export function makeCodexDriver({ codex = null, login = () => loginFolder() } = {}) {
@@ -393,7 +410,9 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       const asked = { model: options.codexModel ?? null, effort: options.codexEffort ?? null };
       let missing;
       try {
-        missing = await recorded(world, codex?.(world));
+        // A scene with `starts_codex` puts a program of its own before Codex,
+        // which has to be the last one (see past/given.mjs).
+        missing = await (scene.starts_codex ? itself : recorded)(world, codex?.(world));
       } catch (error) {
         return fail(`Codex を起動できない: ${error.reason ?? error.code ?? error.message}`);
       }

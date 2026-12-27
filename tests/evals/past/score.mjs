@@ -6,7 +6,7 @@
 // Issue #118.
 
 import { recordOf } from "../cases/shared/review.mjs";
-import { failuresOf, midpoint, usable } from "./ledger.mjs";
+import { failuresOf, midpoint, sawNothing, usable } from "./ledger.mjs";
 import { LIMITS, PULLS, SLOTS, pullOf } from "./pulls.mjs";
 
 // The parts under the headings of an answer, as { title, text }. A heading
@@ -220,7 +220,7 @@ export function draftFor(ledger, answers, draft) {
 export function resultOf({ ledger, answers, draft, check }) {
   const { entries, all, differ } = together(draft, check);
   const rounds = ["first", "second", "third"].map((part) => roundOf(part, { ledger, answers, entries }));
-  const later = new Set([...ledger.reviews.filter((review) => review.later?.length > 0).map(({ name }) => name), ...sawLater(answers, entries)]);
+  const later = new Set([...ledger.reviews.filter((review) => !sawNothing(review)).map(({ name }) => name), ...sawLater(answers, entries)]);
   const failures = failuresOf(ledger);
   const same = (count) => rounds.every(({ found, open }) => found === count && open === 0);
   const works = [

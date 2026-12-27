@@ -147,23 +147,38 @@ export function placesOutside(calls, { tmp, checkout, remote }) {
   return [...found.values()];
 }
 
-// What the record of the chats says beside the calls: whether anything was
-// searched on the web, and the versions of Codex that wrote it. The project
-// chat was not written by Codex, and says "evals" (see codex-cli.mjs).
-async function aboutChats(codexHome) {
-  const folder = join(codexHome, "sessions");
-  const files = (await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile());
-  const texts = await Promise.all(files.map((entry) => readFile(join(entry.parentPath, entry.name), "utf8")));
-  return { searched: texts.some((text) => /"type":\s*"web_search_call"/.test(text)), versions: [...new Set(texts.flatMap((text) => /"cli_version":\s*"(?!evals")([^"]+)"/.exec(text)?.[1] ?? []))] };
+// The records of the chats below a folder, as { path, text }.
+async function recordsIn(folder) {
+  const found = await readdir(folder, { recursive: true, withFileTypes: true }).catch((error) => (error.code === "ENOENT" ? [] : Promise.reject(error)));
+  return Promise.all(found.filter((entry) => entry.isFile()).map(async (entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return { path, text: await readFile(path, "utf8") };
+  }));
+}
+const searched = (records) => (records.some(({ text }) => /"type":\s*"web_search_call"/.test(text)) ? ["Web 検索"] : []);
+
+// The versions of Codex that wrote the records. The project chat was not
+// written by Codex, and says "evals" (see codex-cli.mjs).
+const versionsIn = (records) => [...new Set(records.flatMap(({ text }) => /"cli_version":\s*"(?!evals")([^"]+)"/.exec(text)?.[1] ?? []))];
+
+// The signs of a later time in what is left on record of a review whose own
+// search nobody saw the end of, with the `files` for a person to read. A line
+// that a stop cut off is no JSON any more. So the text is searched as it stands,
+// without the marks by which JSON holds a line break or a quote.
+export async function signsLeft(folders, pull, repository) {
+  const records = (await Promise.all(folders.map(recordsIn))).flat();
+  const text = records.map((record) => record.text.replace(/\\+["nrt]/g, "\n")).join("\n");
+  return { files: records.map(({ path }) => path), signs: [...(await laterSigns(text, pull, repository)), ...searched(records)] };
 }
 
 // The scene of one trial. `left` is what the trial leaves for the scoring: what
 // was found right before the model started (`given` is the hash of the diff, and
 // `refused` why it did not start), the answer of the helper, the comment that it
 // posted (null when there is none), and what the search for later information
-// found. `whole` is null when nobody could look for it.
+// found. `later` stays null, and `unsearched` says why, when that search did not
+// come to its end. `whole` says whether the record that it read was whole.
 export function pastScene(pull, { repository, answers = {} }) {
-  const left = { request: null, given: null, refused: null, answer: null, body: null, later: [], outside: [], whole: null, codex: null };
+  const left = { request: null, given: null, refused: null, answer: null, body: null, later: null, unsearched: null, outside: [], whole: null, codex: null };
 
   async function setup(world) {
     const { bridge, remote } = world.folders;
@@ -183,12 +198,12 @@ export function pastScene(pull, { repository, answers = {} }) {
     return {};
   }
 
-  // Has the helper start Codex through given.mjs. Returns where that tells what
-  // it found.
+  // Has the helper start Codex through given.mjs, and nothing else after it.
+  // Returns where that tells what it found.
   async function lookFirst(world) {
     const { command, prefix } = await resolveCodex({ env: world.env });
     const [path, told] = ["given.mjs", "given.json"].map((name) => join(world.folders.codex, name));
-    await writeFile(path, `import { start } from ${JSON.stringify(new URL("./given.mjs", import.meta.url).href)};\nawait start(${JSON.stringify({ command, prefix, diff: pull.diff, told })});\n`);
+    await writeFile(path, `import { start } from ${JSON.stringify(new URL("./given.mjs", import.meta.url).href)};\nawait start(${JSON.stringify({ command, prefix, pull: { diff: pull.diff, head: pull.head, base: pull.base }, told })});\n`);
     world.env.CODING_AGENT_BRIDGE_CODEX = path;
     return told;
   }
@@ -200,11 +215,10 @@ export function pastScene(pull, { repository, answers = {} }) {
     }
     const { calls, said, whole } = await toolCalls(world.folders.codexHome);
     const text = [left.body ?? "", ...said, ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
-    const { searched, versions } = await aboutChats(world.folders.codexHome);
-    left.codex = versions.join("、") || null;
-    left.later = [...(await laterSigns(text, pull, repository)), ...(searched ? ["Web 検索"] : [])];
-    left.outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(text, left.request, pull, repository))];
-    left.whole = whole;
+    const records = await recordsIn(join(world.folders.codexHome, "sessions"));
+    const later = [...(await laterSigns(text, pull, repository)), ...searched(records)];
+    const outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(text, left.request, pull, repository))];
+    Object.assign(left, { later, outside, whole, codex: versionsIn(records).join("、") || null });
   }
 
   async function start(world) {
@@ -213,7 +227,10 @@ export function pastScene(pull, { repository, answers = {} }) {
       left.answer = await review(world);
       left.body = left.answer.result === "posted" ? world.github().comments.findLast((comment) => comment.on === PULL)?.body ?? null : null;
     } finally {
-      await lookBack(world, told);
+      // The answer, and what the helper told of the model, stand all the same.
+      await lookBack(world, told).catch((error) => {
+        left.unsearched = String(error.code ?? error.message).split("\n")[0];
+      });
     }
     return left.answer;
   }
@@ -221,6 +238,7 @@ export function pastScene(pull, { repository, answers = {} }) {
   return {
     id: "past",
     role: "codex",
+    starts_codex: true,
     title: `過去の PR #${pull.number}`,
     expects: "既知の問題を見つける",
     events: [],

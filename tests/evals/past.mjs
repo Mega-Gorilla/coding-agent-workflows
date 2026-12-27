@@ -9,7 +9,7 @@
 // failed, 2 usage.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -20,11 +20,11 @@ import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
-import { leftBehind, makeScratch, removeFolder } from "./lib/scratch.mjs";
+import { leftBehind, makeScratch, removeFolder, scratchFolders } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
-import { append, failuresOf, next, readLedger, usedOf } from "./past/ledger.mjs";
+import { LATER, append, failuresOf, next, readLedger, usedOf } from "./past/ledger.mjs";
 import { LIMITS, PULLS, REQUESTS, SLOTS, SOURCE, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
-import { missingVersions, pastScene } from "./past/scene.mjs";
+import { missingVersions, pastScene, signsLeft } from "./past/scene.mjs";
 import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, resultOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
 import { UsageError, outsideOfRepositories } from "./run.mjs";
 
@@ -38,13 +38,14 @@ const USAGE = `usage: node tests/evals/past.mjs <command> [options]
       --count <n>                    no more than this many reviews now
   allow --stop <name> --words <text> what the user decided about the stop that status names
       --tokens <n>                   what the review took, for a stop that asks for it
+      --later <word>                 what a person found in its record of a later time, for a stop that asks for it: ${LATER.join(", ")}
   sheet                              writes the answers and the entries for the draft of the scoring
   check                              writes what the user has to check, from the draft
   score                              counts, once the user checked everything
 
   --out <folder>                     where all of it is kept (.coding-agent-evals/past-118 in the home folder)`;
 
-const OPTIONS = { status: [], run: ["driver", "max-tokens", "count"], allow: ["stop", "words", "tokens"], sheet: [], check: [], score: [] };
+const OPTIONS = { status: [], run: ["driver", "max-tokens", "count"], allow: ["stop", "words", "tokens", "later"], sheet: [], check: [], score: [] };
 
 function parse([command, ...rest]) {
   if (!Object.hasOwn(OPTIONS, command ?? "")) {
@@ -58,6 +59,9 @@ function parse([command, ...rest]) {
     }
     given[name] = rest[at + 1];
   }
+  if ("later" in given && !LATER.includes(given.later)) {
+    throw new UsageError(`--later must be one of ${LATER.join(", ")}`);
+  }
   const whole = (name, least) => {
     if (name in given && !(Number.isInteger(Number(given[name])) && Number(given[name]) >= least)) {
       throw new UsageError(`--${name} must be a whole number from ${least}`);
@@ -68,10 +72,9 @@ function parse([command, ...rest]) {
 }
 
 const read = async (path, otherwise) => (existsSync(path) ? JSON.parse(await readFile(path, "utf8")) : otherwise);
-// On the disk before anything else is done: the ledger never tells of an answer
-// that is lost when the computer stops. It is written beside what is there, and
-// takes its place when it is whole, so that a stop loses nothing that a person
-// entered. While another program has the file open, that can fail for a moment.
+// It is written beside what is there, and takes its place when it is whole and on
+// the disk, so that a stop loses nothing that a person entered. While another
+// program has the file open, that can fail for a moment.
 const write = async (path, content) => {
   await mkdir(dirname(path), { recursive: true });
   const beside = `${path}.new`;
@@ -91,34 +94,25 @@ const write = async (path, content) => {
 const number = (value) => value.toLocaleString("en");
 
 // Everything that is kept, by its place.
-const placesIn = (out) => ({ ledger: join(out, "ledger.jsonl"), keep: join(out, "private"), key: join(out, "private", "key.json"), sheet: join(out, "sheet.md"), draft: join(out, "draft.json"), check: join(out, "check.md"), checked: join(out, "check.json"), result: join(out, "result.md"), data: join(out, "result.json") });
+const placesIn = (out) => ({ ledger: join(out, "ledger.jsonl"), keep: join(out, "private"), sheet: join(out, "sheet.md"), draft: join(out, "draft.json"), check: join(out, "check.md"), checked: join(out, "check.json"), result: join(out, "result.md"), data: join(out, "result.json") });
 
 // The state as it is now: the ledger, the answers by their code, the draft, and
 // what it tells of the reviews (see `next`).
 async function stateOf(places) {
-  const key = await read(places.key, {});
-  // One that a stop cut off is none.
-  const keptOf = (slot, attempt) => {
-    try {
-      return JSON.parse(readFileSync(join(places.keep, `${key[slot]}-${attempt}.json`), "utf8"));
-    } catch {
-      return null;
-    }
-  };
-  const ledger = readLedger(places.ledger, keptOf);
-  const trials = ledger.reviews.flatMap(({ name, slot, attempt, begun, outcome }) => {
-    const kept = keptOf(slot, attempt);
-    if (kept?.begun === begun) {
-      return [{ ...kept, code: kept.body === null ? `${key[slot]}-${attempt}` : key[slot], slot, name }];
-    }
-    if (outcome === "answered") {
-      throw new Error(`答えのファイルを読めない: ${key[slot]}-${attempt}.json`);
-    }
-    return [];
-  });
+  const ledger = readLedger(places.ledger);
+  const codes = ledger.opened?.codes;
+  const trials = ledger.reviews.filter(({ kept }) => kept).map(({ name, slot, attempt, kept }) => ({ ...kept, code: kept.body === null ? `${codes[slot]}-${attempt}` : codes[slot], slot, name }));
   const answers = answersOf(ledger, trials);
   const draft = await read(places.draft, null);
-  return { ledger, key, answers, draft, told: { draftOf: (some) => draftFor(some, answers, draft), seen: sawLater(answers, draft) } };
+  return { ledger, answers, draft, told: { draftOf: (some) => draftFor(some, answers, draft), seen: sawLater(answers, draft) } };
+}
+
+// What is left on record of a review of which something is not known: beside the
+// results or, when it broke off before that, in the temporary folder of its run.
+async function recordOf({ slot, attempt }, { places, repository }) {
+  const name = `${readLedger(places.ledger).opened.codes[slot]}-${attempt}`;
+  const folders = [join(places.keep, name, "codex-sessions"), ...(await scratchFolders()).map((folder) => join(folder, "apart", name, "codex-home", "sessions"))];
+  return signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository);
 }
 
 // Makes the reviews: the two versions of the request, the stand-ins, and the
@@ -143,7 +137,7 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
         await Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name))));
         const tokens = !driver.uses_model || left.refused !== null ? 0 : result.tokens?.total ?? null;
         const answered = left.body !== null;
-        if (!left.whole && (answered || tokens !== 0)) {
+        if (left.later !== null && !left.whole && (answered || tokens !== 0)) {
           left.outside.push({ place: "（操作の記録が欠けている）", output: "後の情報を見なかったと、記録だけでは言えない" });
         }
         const ended = {
@@ -158,7 +152,8 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
           halt: left.refused === null ? result.halt ?? null : null,
           duration_ms: result.duration_ms,
         };
-        return { ended, kept: { ...left, preflight: result.preflight, troubles: result.troubles } };
+        const { request, answer, body, outside, whole, unsearched } = left;
+        return { ...ended, kept: { request, answer, body, outside, whole, unsearched, preflight: result.preflight, troubles: result.troubles } };
       },
     };
   } catch (error) {
@@ -169,13 +164,19 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
 
 const reviewsOf = (ledger) => `レビューは ${ledger.reviews.length} 回（予定は ${SLOTS.length} 回、やり直しを入れて ${SLOTS.length + LIMITS.retries} 回まで）。失敗は ${failuresOf(ledger)} 回。使った量は ${number(usedOf(ledger))} トークン（上限 ${number(LIMITS.tokens)}）。`;
 
-function tellNext(to, say) {
+async function tellNext(to, about) {
+  const { say } = about;
   if (to.done) {
     say("予定のレビューは、すべて終わりました。sheet、check、score の順に進めます。");
   } else if (to.stop) {
     say(`止まっています（${to.stop}）: ${to.why}。`);
+    if (to.settle?.includes("later")) {
+      const { files, signs } = await recordOf(to.of, about);
+      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || "残っていない。none とは書けない"}\n記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、先に終わるのを待ちます。`);
+    }
     if (to.settle) {
-      say(`ユーザーの判断を得てから、allow --stop ${to.stop} --words "<ユーザーの言葉>"${to.settle === "tokens" ? " --tokens <使った量>" : ""} で記録します。`);
+      const options = { tokens: " --tokens <使った量>", later: ` --later <${LATER.join("|")}>` };
+      say(`ユーザーの判断を得てから、allow --stop ${to.stop} --words "<ユーザーの言葉>"${to.settle.map((one) => options[one]).join("")} で記録します。`);
     } else if (to.stop === "draft") {
       say("sheet で答えを書き出し、draft.json に記入します。");
     }
@@ -184,7 +185,8 @@ function tellNext(to, say) {
   }
 }
 
-async function run({ driver: name, limit, count }, { places, say, stopper, drivers, stage, repository, answers, home }) {
+async function run({ driver: name, limit, count }, about) {
+  const { places, say, stopper, drivers, stage, repository, answers, home } = about;
   const driver = drivers[name];
   if (!["codex-cli", "fixed"].includes(name) || !driver) {
     throw new UsageError("--driver must be codex-cli or fixed");
@@ -207,9 +209,28 @@ async function run({ driver: name, limit, count }, { places, say, stopper, drive
     return 1;
   }
   for (const path of await leftBehind()) {
-    say(`前の実行が残したらしい一時フォルダーがあります。ログインの写しが残っていることがあるので、確かめて消してください: ${path}`);
+    say(`前の実行が残したらしい一時フォルダーがあります。ログインの写しが残っていることがあるので、確かめて消してください（終わりの記録がない回があれば、その記録を確かめた後に）: ${path}`);
   }
   const prepare = () => (stage ?? makeStage)({ repository, driver, options: { codexModel: model, codexEffort: effort }, stopper, keep: places.keep, answers });
+  // Writes one line of the ledger. What it tells is held here until it is there:
+  // nothing goes on before. Returns whether it is. It is not only when the user
+  // stopped the run, and the file was still not free a moment later.
+  const record = async (entry) => {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        append(places.ledger, entry);
+        return true;
+      } catch (error) {
+        if (tries === 1) {
+          say(`記録を書けません（${error.code ?? error.message}）。結果を持ったまま、書けるまで待ちます。次のレビューは始めません。ディスクの空きと、ledger.jsonl を開いているプログラムを確かめてください。`);
+        }
+        if (stopper.cancelled && tries > 5) {
+          return false;
+        }
+        await new Promise((done) => setTimeout(done, 500));
+      }
+    }
+  };
   let made = null;
   try {
     if (!opened) {
@@ -220,34 +241,34 @@ async function run({ driver: name, limit, count }, { places, say, stopper, drive
         codes.add(randomBytes(3).toString("hex"));
       }
       const all = [...codes];
-      await write(places.key, Object.fromEntries(SLOTS.map(({ id }, at) => [id, all[at]])));
-      append(places.ledger, { event: "opened", fingerprint: fingerprint(), driver: name, model, effort, versions: made.versions });
+      if (!(await record({ event: "opened", fingerprint: fingerprint(), driver: name, model, effort, versions: made.versions, codes: Object.fromEntries(SLOTS.map(({ id }, at) => [id, all[at]])) }))) {
+        return 1;
+      }
     }
     for (let done = 0; ; done += 1) {
-      const { ledger, key, told } = await stateOf(places);
+      const { ledger, told } = await stateOf(places);
       const to = next(ledger, { ...told, limit: limit ?? undefined });
       if (!to.slot || stopper.cancelled || done === count) {
         say(reviewsOf(ledger));
-        tellNext(to, say);
+        await tellNext(to, about);
         return to.stop ? 1 : 0;
       }
       made ??= await prepare();
-      const about = { slot: to.slot.id, attempt: to.attempt };
-      const code = `${key[to.slot.id]}-${to.attempt}`;
+      const which = { slot: to.slot.id, attempt: to.attempt };
       say(`${SLOTS.indexOf(to.slot) + 1}/${SLOTS.length} 回目: PR #${to.slot.pull}${to.attempt > 1 ? "（やり直し）" : ""} を始めます。`);
-      const begun = append(places.ledger, { event: "begun", ...about });
-      let ended;
-      try {
-        const review = await made.review({ slot: to.slot, name: code });
-        ended = review.ended;
-        await write(join(places.keep, `${code}.json`), { ...review.kept, begun, ended });
-      } catch (error) {
-        // Whether the model was asked is not known then, and that alone stops
-        // what follows.
-        ended = { outcome: "failed", reason: error.message, tokens: null, model: null, effort: null, given: null, later: [], halt: null };
+      if (!(await record({ event: "begun", ...which }))) {
+        say("始まりを記録できないまま止まりました。モデルは呼んでいません。");
+        return 1;
       }
-      append(places.ledger, { event: "ended", ...about, ...ended });
-      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分。`);
+      // Whether the model was asked is not known when this throws, nor what it
+      // saw. That alone stops what follows.
+      const ended = await made.review({ slot: to.slot, name: `${ledger.opened.codes[to.slot.id]}-${to.attempt}` })
+        .catch((error) => ({ outcome: "failed", reason: error.message, tokens: null, model: null, effort: null, given: null, later: null, halt: null, kept: null }));
+      if (!(await record({ event: "ended", ...which, ...ended }))) {
+        say(`書けなかった記録: 使った量は ${ended.tokens ?? "不明"}、モデルは ${ended.model ?? "不明"}、後の情報は ${ended.later === null ? "調べていない" : ended.later.join("、") || "なし"}、続きを始められない理由は ${ended.halt ?? "なし"}。次の run は、終わりの記録がない回として尋ねます。`);
+        return 1;
+      }
+      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分。${ended.kept?.unsearched ? `後の情報を調べる途中で失敗した（${ended.kept.unsearched}）。` : ""}`);
       if (ended.outcome === "not_started") {
         say(`続きを始めません: ${ended.halt ?? ended.reason}。直してから、もう一度 run を実行します。`);
         return 1;
@@ -260,7 +281,8 @@ async function run({ driver: name, limit, count }, { places, say, stopper, drive
   }
 }
 
-function allow({ stop, words, tokens }, to, { places, say }) {
+async function allow({ stop, words, tokens, later = null }, to, about) {
+  const { places, say } = about;
   if (!stop || !words?.trim()) {
     throw new UsageError("allow needs --stop and --words");
   }
@@ -268,11 +290,18 @@ function allow({ stop, words, tokens }, to, { places, say }) {
     say(to.stop === stop ? "この停止は、判断を記録しても進めません。" : `いまの停止は ${to.stop ?? "ありません"}。`);
     return 1;
   }
-  if ((to.settle === "tokens") !== (tokens !== null)) {
-    throw new UsageError(to.settle === "tokens" ? "this stop needs --tokens" : "this stop takes no --tokens");
+  for (const [name, value] of Object.entries({ tokens, later })) {
+    if (to.settle.includes(name) !== (value !== null)) {
+      throw new UsageError(`this stop ${value === null ? "needs" : "takes no"} --${name}`);
+    }
   }
-  append(places.ledger, { event: "allowed", stop, words, ...(tokens === null ? {} : { tokens }) });
-  say("記録しました。");
+  const { files = [], signs = [] } = later === null ? {} : await recordOf(to.of, about);
+  if (later === "none" && files.length === 0) {
+    say("記録が残っていないので、見ていないとは言えません。--later unclear と書きます。");
+    return 1;
+  }
+  append(places.ledger, { event: "allowed", stop, words, ...(tokens === null ? {} : { tokens }), ...(later === null ? {} : { later, signs }) });
+  say(`記録しました。${signs.length > 0 ? `記録に確かな跡があるので、後の情報に触れた回に数えます: ${signs.join("、")}。` : ""}`);
   return 0;
 }
 
@@ -380,7 +409,7 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
     const { ledger, answers: found, draft, told } = await stateOf(places);
     const to = next(ledger, told);
     if (given.command === "allow") {
-      return allow(given, to, { places, say });
+      return await allow(given, to, { places, say, repository });
     }
     if (given.command === "status") {
       say(reviewsOf(ledger));
@@ -390,7 +419,7 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
       if (to.conditions) {
         say(conditions(to.conditions));
       }
-      tellNext(to, say);
+      await tellNext(to, { places, say, repository });
       return to.stop ? 1 : 0;
     }
     if (given.command === "sheet") {

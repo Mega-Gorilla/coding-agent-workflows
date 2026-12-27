@@ -32,7 +32,7 @@ flowchart LR
 | ヘルパー | 実物 | 比べる側の版の `bridge.mjs` を、そのまま動かす |
 | Git | 実物 | 使い捨てのローカルのリポジトリを、GitHub の代わりの送り先にする |
 | GitHub（`gh`） | 差し替え | `tests/evals/stand-ins/`。ネットワークを使わない。決まった書き込みだけを行い、ほかは拒否する。拒否したものも記録する |
-| Codex | 差し替え。`codex-cli` では実物 | 差し替えは `tests/helper/fake-codex.mjs` で、決まった答えを返す。`codex-cli` でも、場面を作るための前のレビューは差し替えが答える。ヘルパーと実物の間に `codex-recorded.mjs` を挟み、レビュアーが動かした Git と `gh` を記録する。ヘルパーの制限と引数は変えない |
+| Codex | 差し替え。`codex-cli` では実物 | 差し替えは `tests/helper/fake-codex.mjs` で、決まった答えを返す。`codex-cli` でも、場面を作るための前のレビューは差し替えが答える。ヘルパーと実物の間に `codex-recorded.mjs` を挟み、レビュアーが動かした Git と `gh` を記録する。ヘルパーの制限と引数は変えない。過去の PR の試験だけは、これを挟まない（[理由](evals-past-prs.md#レビュアーに渡すもの)） |
 | Claude | 差し替え。`claude-cli` では実物 | 差し替えは固定の応答で、実際にヘルパー、`gh`、Git を起動する |
 
 ## 実行する

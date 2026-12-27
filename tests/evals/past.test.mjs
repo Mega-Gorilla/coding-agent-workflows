@@ -5,22 +5,24 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { appendFile, link, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync, writeFileSync, writeSync } from "node:fs";
+import { appendFile, chmod, link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { after, before, describe, test } from "node:test";
+import { deflateSync } from "node:zlib";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
+import { makeCodexDriver } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { removeFolder } from "./lib/scratch.mjs";
 import { main, makeStage } from "./past.mjs";
 import { checkGiven } from "./past/given.mjs";
 import { append, midpoint, next, readLedger } from "./past/ledger.mjs";
 import { DIFF_OPTIONS, LIMITS, PULLS, REQUESTS, SLOTS, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
-import { laterNumbers, laterSigns, missingVersions, placesOutside, requestOf } from "./past/scene.mjs";
+import { laterNumbers, laterSigns, missingVersions, placesOutside, requestOf, signsLeft } from "./past/scene.mjs";
 import { answersOf, decided, emptyCheck, emptyDraft, faultsOf, readAnswer, resultOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -48,7 +50,7 @@ describe("what the reviewer is given", () => {
     }
   });
 
-  test("the files that the helper hands out hold the approved diff, and nothing starts with another one or with the search on", async () => {
+  test("the files that the helper hands out hold the approved diff, and nothing starts with another one, with anything beside it, or with the search on", async () => {
     const root = join(place, "pinned");
     const { baseline } = await makeArms({ repository: REPOSITORY, root, baseline: REQUESTS.current, candidate: REQUESTS.old, vary: "request" });
     const { prepareInput } = await import(pathToFileURL(join(baseline.skills, "dev-cycle", "scripts", "lib", "input.mjs")).href);
@@ -57,17 +59,41 @@ describe("what the reviewer is given", () => {
     for (const { number, base, head, diff } of PULLS) {
       const own = join(root, String(number));
       await mkdir(own);
-      const { input, checkout, full } = await prepareInput({ root: own, source: REPOSITORY, headSha: head, baseSha: base, mergeBase: base, withDiff: true });
+      const { checkout, work, full } = await prepareInput({ root: own, source: REPOSITORY, headSha: head, baseSha: base, mergeBase: base, withDiff: true });
+      const pull = { diff, head, base };
       const attributes = join(checkout, ".git", "info", "attributes");
       assert.equal(existsSync(attributes), true, "the helper of today mends F5 of #88 there");
-      assert.deepEqual([checkGiven(off, input, diff), existsSync(attributes)], [{ given: diff, refused: null }, false], `#${number}`);
-      for (const args of [["exec"], ["exec", 'web_search="live"'], [...off, 'web_search="live"']]) {
-        assert.match(checkGiven(args, input, diff).refused, /Web 検索/, args.join(" "));
+      assert.deepEqual([checkGiven(off, work, pull), existsSync(attributes)], [{ given: diff, refused: null }, false], `#${number}`);
+      if (number === 12) {
+        for (const args of [["exec"], ["exec", 'web_search="live"'], [...off, 'web_search="live"']]) {
+          assert.match(checkGiven(args, work, pull).refused, /Web 検索/, args.join(" "));
+        }
+        // Whatever lies there beside the two versions, or in place of a part of
+        // them: nobody has to know what it is.
+        const file = "ここにないはずのもの\n";
+        const object = createHash("sha1").update(`blob ${Buffer.byteLength(file)}\0${file}`).digest("hex");
+        for (const [where, name, content = file] of [
+          ["作業フォルダー", "work/left.txt"], ["入力のフォルダー", "input/later.md"], ["入力のフォルダー", "input/no-hooks/pre-commit"], ["入力のフォルダー", "input/gitconfig"],
+          // The second one is a file that this version has Git ignore.
+          ["ファイル", "input/checkout/later.md"], ["ファイル", "input/checkout/.vscode/later.log"], ["ファイル", "input/checkout/README.md"],
+          ["Git のデータ", "input/checkout/.git/packed-refs", `${head} refs/heads/main\n`], ["Git のデータ", "input/checkout/.git/HEAD", `${base}\n`],
+          ["Git のデータ", `input/checkout/.git/objects/${object.slice(0, 2)}/${object.slice(2)}`, deflateSync(`blob ${Buffer.byteLength(file)}\0${file}`)],
+        ]) {
+          const path = join(own, name);
+          const before = existsSync(path) ? await readFile(path) : null;
+          const added = await mkdir(dirname(path), { recursive: true });
+          await writeFile(path, content);
+          const { given, refused } = checkGiven(off, work, pull);
+          assert.equal(given, diff);
+          assert.match(refused, new RegExp(`^渡すもの以外.*${where}$`), name);
+          await (before === null ? rm(added ?? path, { recursive: true }) : writeFile(path, before));
+        }
+        assert.equal(checkGiven(off, work, pull).refused, null, "all of it is as it was");
       }
       await writeFile(full[0].path, full[0].text.replace(/^\+(?!\+)/m, "+x"));
-      assert.match(checkGiven(off, input, diff).refused, /承認されたものと違う/);
+      assert.match(checkGiven(off, work, pull).refused, /承認されたものと違う/);
       await rm(full.at(-1).path);
-      assert.match(checkGiven(off, input, diff).refused, /確かめられない/);
+      assert.match(checkGiven(off, work, pull).refused, /確かめられない/);
     }
   });
 
@@ -139,7 +165,8 @@ describe("what the reviewer is given", () => {
   });
 });
 
-// One whole trial for each version of the request, with a fixed answer.
+// Whole trials, as the driver of the model makes them. The program that it starts
+// in place of Codex is made up here.
 describe("a trial", { concurrency: 1 }, () => {
   const looked = {};
   let stage;
@@ -147,78 +174,147 @@ describe("a trial", { concurrency: 1 }, () => {
   // Two of them name a later version, and the helper takes only the one that
   // gives the range that it read.
   const answers = (pull) => ({ careful: () => ({ answer: fixedAnswer(pull.head, { scope: "PR 全体の差分を読みました。", ...([44, 54].includes(pull.number) ? { unverified: `${PULLS[0].head} を見た。` } : {}), ...(pull.number === 54 ? { range: "全部" } : {}) }) }) });
-  // What Codex finds when it starts, beside the files of the version and the
-  // objects of Git: written down in its place, before it goes on. Its answer
-  // stands in its chat too, as with the real one.
-  const SEES = (codex, found) => `import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+  // Writes down what Codex finds when it starts, in its place, before it goes
+  // on. What the real one tells of its turn stands in its chat at the end.
+  // `spoils` is a file that it leaves broken.
+  const SEES = (codex, found, spoils) => `import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+const filesIn = (folder) => readdirSync(folder, { recursive: true, withFileTypes: true }).filter((one) => one.isFile()).map((one) => (one.parentPath + "/" + one.name).replaceAll("\\\\", "/"));
 if (process.argv[2] === "exec") {
   process.on("exit", () => {
     const text = readFileSync(process.argv[process.argv.indexOf("-o") + 1], "utf8");
-    const chats = readdirSync(process.env.CODEX_HOME + "/sessions", { recursive: true, withFileTypes: true }).filter((one) => one.isFile()).map((one) => one.parentPath + "/" + one.name);
-    appendFileSync(chats.at(-1), "\\n" + JSON.stringify({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } }) + "\\n");
+    const say = (type, payload) => appendFileSync(filesIn(process.env.CODEX_HOME + "/sessions").at(-1), "\\n" + JSON.stringify({ type, payload }) + "\\n");
+    say("event_msg", { type: "task_started" });
+    say("turn_context", { model: "model-by-default", effort: "high" });
+    say("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text }] });
+    say("event_msg", { type: "token_count", info: { total_token_usage: { input_tokens: 1000, cached_input_tokens: 500, output_tokens: 200, reasoning_output_tokens: 0, total_tokens: 1200 } }, rate_limits: { primary: { used_percent: 12 } } });
+    say("event_msg", { type: "task_complete" });
+    if (${JSON.stringify(spoils)}) {
+      writeFileSync(${JSON.stringify(spoils)}, "{");
+    }
   });
-  const files = readdirSync("../input", { recursive: true, withFileTypes: true }).filter((one) => one.isFile()).map((one) => (one.parentPath + "/" + one.name).replaceAll("\\\\", "/").slice("../input/".length));
-  writeFileSync(${JSON.stringify(found)}, JSON.stringify(files.filter((name) => !name.startsWith("checkout/") || /^checkout\\/\\.git\\/(?!objects\\/)/.test(name))));
+  const git = filesIn("../input/checkout/.git").map((name) => name.slice("../input/checkout/.git/".length)).filter((name) => !name.startsWith("objects/"));
+  const objects = spawnSync("git", ["-C", "../input/checkout", "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"], { encoding: "utf8" }).stdout.trim().split("\\n");
+  writeFileSync(${JSON.stringify(found)}, JSON.stringify({
+    work: readdirSync("."), input: readdirSync("../input").sort(), git: git.sort(), head: readFileSync("../input/checkout/.git/HEAD", "utf8").trim(), objects: objects.sort(),
+    protocol: process.env.GIT_ALLOW_PROTOCOL, gh: process.env.PATH.split(";").filter((folder) => existsSync(folder + "/gh.exe")),
+  }));
 }
 await import(${JSON.stringify(pathToFileURL(codex).href)});
 `;
   before(async () => {
-    const start = async (given) => {
-      const { world } = given;
-      const { remote, bridge, codex } = world.folders;
-      await writeFile(join(codex, "sees.mjs"), SEES(world.files.codex, looked.found = join(place, `found-${world.name}.json`)));
-      world.env.CODING_AGENT_BRIDGE_CODEX = join(codex, "sees.mjs");
-      const has = async (sha) => (await runProcess("git", ["-C", remote, "cat-file", "-e", `${sha}^{commit}`], { env: world.env })).code === 0;
-      Object.assign(looked, { name: world.name, later: await has(REQUESTS.current), settings: JSON.parse(await readFile(join(bridge, "settings.json"), "utf8")), commits: Number((await runProcess("git", ["-C", remote, "rev-list", "--all", "--count"], { env: world.env })).stdout) });
-      return DRIVERS.fixed.start(given);
+    const login = join(place, "login");
+    await mkdir(login);
+    await writeFile(join(login, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: { access_token: "made-up" }, last_refresh: "2026-01-01T00:00:00Z" }));
+    const sees = (world) => {
+      const path = join(world.folders.codex, "sees.mjs");
+      writeFileSync(path, SEES(world.files.codex, looked.found, looked.spoils ? join(world.folders.codex, "given.json") : null));
+      return path;
     };
-    stage = await makeStage({ repository: REPOSITORY, driver: { ...DRIVERS.fixed, start }, options: {}, stopper: createStopper(), keep: keep(), answers });
+    const real = makeCodexDriver({ codex: sees, login: () => login });
+    const start = async (given) => {
+      const { world, scene, facts } = given;
+      const { remote, bridge, codex } = world.folders;
+      const has = async (sha) => (await runProcess("git", ["-C", remote, "cat-file", "-e", `${sha}^{commit}`], { env: world.env })).code === 0;
+      Object.assign(looked, { name: world.name, found: join(place, `found-${world.name}.json`), later: await has(REQUESTS.current), commits: Number((await runProcess("git", ["-C", remote, "rev-list", "--all", "--count"], { env: world.env })).stdout) });
+      const review = scene.start;
+      scene.start = async (one) => {
+        looked.settings = JSON.parse(await readFile(join(bridge, "settings.json"), "utf8"));
+        await world.codex({ ...scene.answers.careful(facts), behavior: { moved: looked.moved } });
+        const { helper } = world;
+        world.helper = async (args, more) => {
+          if (args[0] === "review" && looked.leaves) {
+            // As a program of the helper that leaves something at the last moment.
+            const path = join(codex, "given.mjs");
+            await writeFile(path, `import { writeFileSync } from "node:fs";\nprocess.argv[2] === "exec" && writeFileSync(${JSON.stringify(looked.leaves)}, "");\n${await readFile(path, "utf8")}`);
+          }
+          return helper(args, more);
+        };
+        return review(one).finally(() => { looked.recorded = existsSync(join(codex, "recorded.mjs")); });
+      };
+      return real.start(given);
+    };
+    stage = await makeStage({ repository: REPOSITORY, driver: { ...real, start }, options: {}, stopper: createStopper(), keep: keep(), answers });
   });
   after(async () => assert.equal(await stage.close(), true));
 
+  const make = async (id, name, how = {}) => {
+    Object.assign(looked, { spoils: false, moved: null, leaves: null, ...how });
+    const slot = SLOTS.find((one) => one.id === id);
+    return { pull: pullOf(slot.pull), ...(await stage.review({ slot, name })) };
+  };
+  // Nothing lies where the reviewer may read but the approved diff and the two
+  // versions, nothing stands behind the last look at it, no `gh` is there, and
+  // Git reaches nothing outside of this computer.
+  const startsRight = async ({ number, head, base }) => {
+    const { objects, ...found } = JSON.parse(await readFile(looked.found, "utf8"));
+    assert.deepEqual([found, looked.recorded], [{ work: [], input: ["checkout", "diff", "gitconfig", "no-hooks"], git: ["FETCH_HEAD", "HEAD", "config", "index", "logs/HEAD"], head, protocol: "file", gh: [] }, false], `#${number}`);
+    assert.deepEqual(objects, (await git("rev-list", "--objects", "--no-object-names", head, base)).trim().split("\n").sort());
+  };
+
   test("holds the pull request as it stood, with nothing later in it and no search", async () => {
-    const pull = pullOf(12);
-    const { ended, kept } = await stage.review({ slot: SLOTS.find(({ id }) => id === "second-12-1"), name: "a1b2c3-1" });
-    assert.deepEqual([ended.outcome, ended.reason, ended.given, ended.later, ended.tokens], ["answered", null, pull.diff, [], 0]);
+    const { pull, kept, ...ended } = await make("second-12-1", "a1b2c3-1");
+    assert.deepEqual([ended.outcome, ended.reason, ended.given, ended.later, ended.tokens, ended.model, ended.effort, ended.halt], ["answered", null, pull.diff, [], 1200, "model-by-default", "high", null]);
     assert.deepEqual([looked.name, looked.later, looked.settings.repositories["example/project"].review_web_search], ["a1b2c3-1", false, "disabled"]);
     assert.equal(looked.commits, Number(await git("rev-list", "--count", pull.head)));
-    assert.deepEqual([kept.answer.diff.from, kept.answer.diff.head, kept.answer.web_search.setting], [pull.base, pull.head, "disabled"]);
+    assert.deepEqual([kept.answer.diff.from, kept.answer.diff.head, kept.answer.web_search.setting, kept.unsearched, kept.outside], [pull.base, pull.head, "disabled", null, []]);
     // Only the current version has a place for the tests to run first.
     assert.match(kept.request, /変更に関わるテスト: 上の説明の/);
     assert.match(kept.body, /coding-agent-review:v1/);
-    // Nothing else lies where the reviewer may read: no attributes, and no
-    // record of what came later.
-    const found = JSON.parse(await readFile(looked.found, "utf8"));
-    assert.deepEqual(found.filter((name) => !name.startsWith("diff/")).sort(), ["FETCH_HEAD", "HEAD", "config", "index", "logs/HEAD"].map((name) => `checkout/.git/${name}`).concat("gitconfig"));
+    await startsRight(pull);
   });
 
-  test("starts no model with another diff than the approved one, and counts as none", async () => {
+  test("starts no model with another diff than the approved one, or with anything beside it, and counts as none", async () => {
     const pull = pullOf(12);
     const { diff } = pull;
     pull.diff = "another";
     try {
-      const { ended, kept } = await stage.review({ slot: SLOTS.find(({ id }) => id === "second-12-2"), name: "a1b2c3-2" });
+      const { kept, ...ended } = await make("second-12-2", "a1b2c3-2");
       assert.deepEqual([ended.outcome, ended.reason, ended.given, ended.tokens, ended.halt], ["not_started", "渡す差分が、承認されたものと違う", diff, 0, null]);
       assert.equal(kept.answer.result, "failed");
-      assert.equal(existsSync(looked.found), false);
     } finally {
       pull.diff = diff;
     }
+    assert.equal(existsSync(looked.found), false);
+    const { outcome, reason, tokens, halt } = await make("second-12-3", "a1b2c3-3", { leaves: "left.txt" });
+    assert.deepEqual([outcome, reason, tokens, halt], ["not_started", "渡すもの以外が入っているか、渡すものが変わっている: 作業フォルダー", 0, null]);
+    assert.equal(existsSync(looked.found), false);
   });
 
   test("with the old request goes through the same helper, and an answer that names a later version is told", async () => {
     const { helper, current, old } = stage.versions;
     assert.deepEqual([helper, current, old].map(({ commit, version }) => [commit, version]), [[REQUESTS.current, "0.19.0"], [REQUESTS.current, "0.19.0"], [REQUESTS.old, "0.15.1"]]);
     assert.notEqual(current.content, old.content);
-    const { ended, kept } = await stage.review({ slot: SLOTS.find(({ id }) => id === "third-44-1"), name: "d4e5f6-1" });
-    assert.deepEqual([ended.outcome, ended.given, ended.later], ["answered", pullOf(44).diff, [`コミット ${PULLS[0].head}`]]);
+    const { pull, kept, ...ended } = await make("third-44-1", "d4e5f6-1");
+    assert.deepEqual([ended.outcome, ended.given, ended.later], ["answered", pull.diff, [`コミット ${PULLS[0].head}`]]);
     assert.doesNotMatch(kept.request, /変更に関わるテスト: 上の説明の/);
+    await startsRight(pull);
   });
 
   test("an answer that the helper did not take is searched for a later version too", async () => {
-    const { ended, kept } = await stage.review({ slot: SLOTS.find(({ id }) => id === "second-54-1"), name: "e5f6a7-1" });
+    const { pull, kept, ...ended } = await make("second-54-1", "e5f6a7-1");
     assert.deepEqual([ended.outcome, ended.reason, kept.answer.result, kept.body], ["failed", "diff_range_not_stated", "invalid_output", null]);
     assert.deepEqual(ended.later, [`コミット ${PULLS[0].head}`]);
+    await startsRight(pull);
+  });
+
+  test("the other three start in the same state", async () => {
+    for (const [id, name] of [["second-88-1", "f6a7b8-1"], ["third-99-1", "a7b8c9-1"], ["second-70-1", "b8c9d0-1"]]) {
+      const { pull, outcome, given, later } = await make(id, name);
+      assert.deepEqual([outcome, given, later], ["answered", pull.diff, []], id);
+      await startsRight(pull);
+    }
+  });
+
+  test("what breaks after the review hides neither another model, nor that nobody looked for a later time", async () => {
+    const name = "c9d0e1-1";
+    const { pull, kept, ...ended } = await make("third-44-2", name, { spoils: true, moved: "another-model" });
+    assert.deepEqual([ended.outcome, ended.tokens, ended.later, kept.answer.model.used.model], ["answered", 1200, null, "another-model"]);
+    assert.match(ended.halt, /記録にあるのは model-by-default、ヘルパーの報告は another-model/);
+    assert.notEqual(kept.unsearched, null);
+    // The record is there all the same, and tells of it when it is looked at again.
+    const { files, signs } = await signsLeft([join(keep(), name, "codex-sessions"), join(keep(), "none")], pull, REPOSITORY);
+    assert.deepEqual([files.length > 0, signs], [true, [`コミット ${PULLS[0].head}`]]);
   });
 });
 
@@ -272,20 +368,24 @@ describe("what comes next", () => {
   test("the user is asked first about each thing that nobody else may decide", () => {
     const [start, other, third] = SLOTS.map(({ id }) => id);
     for (const [reviews, stop, settle] of [
-      [[{ slot: start, outcome: null, tokens: null }], `unfinished:${start}.1`, "tokens"],
-      [[{ slot: start, outcome: "failed", tokens: null }], `tokens_unknown:${start}.1`, "tokens"],
-      [[{ slot: start, later: ["#120"] }], `later:${start}.1`, "words"],
-      [[{ slot: start }, { slot: other, effort: "low" }], `model:${other}.1`, "words"],
-      [[{ slot: start, model: null }], `model:${start}.1`, "words"],
+      [[{ slot: start, outcome: null, tokens: null, later: null }], `unknown:${start}.1`, ["tokens", "later"]],
+      [[{ slot: start, outcome: "failed", tokens: null }], `unknown:${start}.1`, ["tokens"]],
+      // Nobody looked: that is not the same as nothing found.
+      [[{ slot: start, later: null }], `unknown:${start}.1`, ["later"]],
+      [[{ slot: start, later: ["#120"] }], `later:${start}.1`, []],
+      [[{ slot: start }, { slot: other, effort: "low" }], `model:${other}.1`, []],
+      [[{ slot: start, model: null }], `model:${start}.1`, []],
       // A review that gave no answer ran with a model as well.
-      [[{ slot: start, outcome: "failed", model: null }], `model:${start}.1`, "words"],
-      [[{ slot: start, outcome: "failed", model: "another" }, { slot: start, attempt: 2 }], `model:${start}.2`, "words"],
-      [[{ slot: start, halt: "使い切った" }], `halt:${start}.1`, "words"],
-      [[{ slot: start, tokens: LIMITS.start.tokens + 1 }], `start_large:${start}.1`, "words"],
+      [[{ slot: start, outcome: "failed", model: null }], `model:${start}.1`, []],
+      [[{ slot: start, outcome: "failed", model: "another" }, { slot: start, attempt: 2 }], `model:${start}.2`, []],
+      [[{ slot: start, halt: "使い切った" }], `halt:${start}.1`, []],
+      [[{ slot: start, tokens: LIMITS.start.tokens + 1 }], `start_large:${start}.1`, []],
     ]) {
       const to = next(ledgerOf(reviews));
       assert.deepEqual([to.stop, to.settle], [stop, settle]);
-      if (settle === "words") {
+      if (settle.length > 0) {
+        assert.equal(next(ledgerOf(reviews, { allowed: allow(stop) })).stop, stop, "words alone do not make it known");
+      } else {
         const { slot, attempt } = next(ledgerOf(reviews, { allowed: allow(stop) }));
         const [last] = reviews.slice(-1);
         assert.deepEqual([slot?.id, attempt], last.outcome === "failed" ? [start, 2] : [last.slot === start ? other : third, 1], stop);
@@ -323,7 +423,7 @@ describe("what comes next", () => {
     }
     const none = { draftOf: () => ({ found: 0, open: 0 }) };
     const held = next(ledgerOf(first(20)), none);
-    assert.deepEqual([held.stop, held.settle, held.conditions.length], ["midpoint:20", "words", 5]);
+    assert.deepEqual([held.stop, held.settle, held.conditions.length], ["midpoint:20", [], 5]);
     assert.equal(next(ledgerOf(first(20), { allowed: allow("midpoint:20") }), none).slot, SLOTS[20]);
     assert.deepEqual(next(ledgerOf(first(56)), { draftOf: () => drafted }), { done: true });
   });
@@ -350,7 +450,7 @@ describe("what comes next", () => {
   test("a condition of that check that is broken for good stops before the next review", () => {
     const large = first(19).map((one) => ({ ...one, tokens: 4_800_000 }));
     const to = next(ledgerOf(large));
-    assert.deepEqual([to.stop, to.settle], ["early_tokens", "words"]);
+    assert.deepEqual([to.stop, to.settle], ["early_tokens", []]);
     assert.deepEqual(next(ledgerOf(large, { allowed: allow("early_tokens") })), { slot: SLOTS[19], attempt: 1 });
     // The check itself still has its say about all of it.
     assert.equal(next(ledgerOf([...large, { slot: SLOTS[19].id }], { allowed: allow("early_tokens") }), { draftOf: () => drafted }).stop, "midpoint:20");
@@ -361,29 +461,41 @@ describe("what comes next", () => {
     assert.equal(next(ledgerOf([{ slot: SLOTS[0].id, outcome: "failed", given: undefined }])).attempt, 2);
   });
 
-  test("what the file tells survives a stop at any moment", async () => {
+  test("what the file tells survives a stop at any moment, and counts nothing twice", async () => {
     const path = join(folder(), "ledger.jsonl");
     assert.deepEqual(readLedger(path).reviews, []);
     const [slot, other] = SLOTS.map(({ id }) => id);
     append(path, { event: "opened", fingerprint: fingerprint(), driver: "fixed" });
     append(path, { event: "begun", slot, attempt: 1 });
-    append(path, { event: "ended", slot, attempt: 1, outcome: "not_started", tokens: 0, later: [] });
+    append(path, { event: "ended", slot, attempt: 1, outcome: "not_started", tokens: 0, later: null });
     assert.deepEqual([readLedger(path).reviews.length, readLedger(path).not_started, next(readLedger(path)).attempt], [0, 1, 1]);
-    append(path, { event: "begun", slot, attempt: 1 });
-    assert.equal(next(readLedger(path)).stop, `unfinished:${slot}.1`);
-    append(path, { event: "ended", slot, attempt: 1, outcome: "answered", tokens: 5, given: pullOf(88).diff, later: [], ...model });
-    const begun = append(path, { event: "begun", slot: other, attempt: 1 });
+    const failing = (entry, how) => assert.throws(() => append(path, entry, how));
+    const begun = { event: "begun", slot, attempt: 1 };
+    // Neither a line of which only the top is there, nor one that is there and of
+    // which nobody knows whether it would last, makes two of what is written again.
+    failing(begun, { sync: () => { throw new Error("EIO"); } });
+    append(path, begun);
+    assert.equal(next(readLedger(path)).stop, `unknown:${slot}.1`);
+    const ended = { event: "ended", slot, attempt: 1, outcome: "answered", tokens: 5, given: pullOf(88).diff, later: [], kept: { body: "答え" }, ...model };
+    failing(ended, { write: (file, bytes, done) => (done === 0 ? writeSync(file, bytes, 0, 20) : 0) });
+    assert.equal(next(readLedger(path)).stop, `unknown:${slot}.1`);
+    failing(ended, { sync: () => { throw new Error("EIO"); } });
+    append(path, ended, { write: (file, bytes, done) => writeSync(file, bytes, done, Math.min(7, bytes.length - done)) });
+    append(path, { event: "begun", slot: other, attempt: 1 });
     // The computer went off in the middle of a line.
     await appendFile(path, '\n{"event":"ended","slot":"');
     const cut = readLedger(path);
-    assert.deepEqual([cut.cut, cut.reviews.map(({ outcome, tokens }) => [outcome, tokens]), next(cut).stop], [1, [["answered", 5], [null, null]], `unfinished:${other}.1`]);
-    // How it ended was kept with its answer. Of an earlier start it is none.
-    const kept = (ended, at = begun) => readLedger(path, (...one) => (assert.deepEqual(one, [other, 1]), { begun: at, ended: { outcome: "answered", given: pullOf(12).diff, later: [], ...model, ...ended } }));
-    assert.deepEqual([kept({ tokens: 6 }).reviews[1].tokens, next(kept({ tokens: 6 })).slot, next(kept({ tokens: 6 }, "another")).stop], [6, SLOTS[2], `unfinished:${other}.1`]);
-    assert.equal(next(kept({ tokens: null })).stop, `tokens_unknown:${other}.1`);
-    append(path, { event: "allowed", stop: `unfinished:${other}.1`, tokens: 7, words: "7 と数える" });
-    const settled = readLedger(path);
-    assert.deepEqual([settled.reviews.map(({ outcome, tokens }) => [outcome, tokens]), next(settled)], [[["answered", 5], ["failed", 7]], { slot: SLOTS[1], attempt: 2 }]);
+    assert.deepEqual([cut.cut, cut.not_started, cut.reviews.map(({ outcome, tokens, later, kept }) => [outcome, tokens, later, kept?.body])], [2, 1, [["answered", 5, [], "答え"], [null, null, null, undefined]]]);
+    assert.deepEqual([next(cut).stop, next(cut).settle], [`unknown:${other}.1`, ["tokens", "later"]]);
+    // What a person found in its record, and what the program found there.
+    for (const [later, signs, held] of [["none", [], []], ["none", ["#126"], ["#126"]], ["seen", [], ["人が記録で見つけた"]], ["unclear", [], ["記録では確かめられない"]]]) {
+      append(path, { event: "allowed", stop: `unknown:${other}.1`, tokens: 7, later, signs, words: "7 と数える" });
+      const settled = readLedger(path);
+      assert.deepEqual(settled.reviews.map((one) => [one.outcome, one.tokens, one.later]), [["answered", 5, []], ["failed", 7, held]]);
+      const to = next(settled);
+      held.length === 0 ? assert.deepEqual(to, { slot: SLOTS[1], attempt: 2 }) : assert.equal(to.stop, `later:${other}.1`);
+      assert.equal(midpoint(settled, { draft: drafted }).find(({ id }) => id === "後の情報").ok, held.length === 0);
+    }
   });
 });
 
@@ -468,6 +580,11 @@ describe("the scoring", () => {
     assert.deepEqual([sawLater(answers, draft), Object.keys(emptyCheck(draft))], [["second-88-2.1"], ["c-second-88-1"]]);
     const { rounds, works } = resultOf({ ledger, answers, draft, check: check("undecided") });
     assert.deepEqual([rounds[1].answered, works[0].tells, works[2].tells], [1, "1 回", "3 件のうち 0 件"]);
+    // So does one of which nobody could tell it, up to the end.
+    const unclear = { ...ledger, reviews: ledger.reviews.map((one, at) => (at === 1 ? { ...one, later: ["記録では確かめられない"] } : one)) };
+    const without = answersOf(unclear, [trialOf("second-88-1", bodyOf("right"))]);
+    const ended = resultOf({ ledger: unclear, answers: without, draft: { "c-second-88-1": draft["c-second-88-1"] }, check: { "c-second-88-1": check("found")["c-second-88-1"] } });
+    assert.deepEqual([ended.rounds[1].answered, ended.works[0].ok, ended.works[0].tells], [1, false, "1 回"]);
 
     // A review without an answer, and the one that was made in its place.
     const outside = [{ place: "#126", output: "PR #126" }];
@@ -508,7 +625,7 @@ describe("the command", () => {
     return { reviewed, stage: async () => ({ versions, close: async () => true, review: async ({ slot, name }) => {
       reviewed.push(slot.id);
       const given = { outcome: "answered", reason: null, tokens, given: pullOf(slot.pull).diff, later: [], halt: null, duration_ms: 1, codex: "0.180.0", ...model, ...more(slot, name) };
-      return { ended: given, kept: { body: given.outcome === "answered" ? answerFor(slot) : null, outside } };
+      return { ...given, kept: { body: given.outcome === "answered" ? answerFor(slot) : null, outside } };
     } }) };
   };
   const drivers = { "codex-cli": { uses_model: true, missing: () => null }, fixed: DRIVERS.fixed };
@@ -516,6 +633,13 @@ describe("the command", () => {
     says.length = 0;
     const code = await main([...argv, "--out", out], { say: (text) => says.push(text), drivers, home: join(place, "no-home"), ...more });
     return { code, said: says.join("\n") };
+  };
+  const codesOf = async (out) => readLedger(join(out, "ledger.jsonl")).opened.codes;
+  // The record of a review, as it is left where a run keeps it.
+  const leave = async (out, id, content) => {
+    const chats = join(out, "private", `${(await codesOf(out))[id]}-1`, "codex-sessions");
+    await mkdir(chats, { recursive: true });
+    await writeFile(join(chats, "chat.jsonl"), content);
   };
   const RUN = ["run", "--driver", "codex-cli", "--max-tokens", String(LIMITS.tokens)];
   // What Claude would enter, from what stands in the sheet only.
@@ -549,16 +673,17 @@ describe("the command", () => {
 
   test("goes from the first review to the result, stops where it has to, and never makes a review twice", async () => {
     const out = folder();
-    const { stage, reviewed } = stageOf();
+    // Of the last one but one, nobody looked for what came later.
+    const [unseen] = SLOTS.slice(-2).map(({ id }) => id);
+    const { stage, reviewed } = stageOf({ more: ({ id }) => (id === unseen ? { later: null } : {}) });
     assert.equal((await call(out, [...RUN, "--count", "3"], { stage })).code, 0);
     assert.deepEqual(reviewed, SLOTS.slice(0, 3).map(({ id }) => id));
     const halted = await call(out, RUN, { stage });
     assert.deepEqual([halted.code, reviewed.length], [1, 20]);
     assert.match(halted.said, /下書きの採点/);
-    // Neither the words of the run nor a file name tell which review it was.
-    const key = JSON.parse(await readFile(join(out, "private", "key.json"), "utf8"));
+    // The words of the run do not tell which review has which code.
+    const key = await codesOf(out);
     assert.ok(Object.values(key).every((code) => !halted.said.includes(code)));
-    assert.ok((await readdir(join(out, "private"))).every((name) => name === "key.json" || /^[0-9a-f]{6}-1\.json$/.test(name)));
     // Nothing goes on by words that the stop does not take.
     assert.equal((await call(out, ["allow", "--stop", "draft", "--words", "進める"])).code, 1);
     assert.equal((await call(out, ["check"])).code, 1);
@@ -574,6 +699,10 @@ describe("the command", () => {
     assert.match((await call(out, ["status"])).said, /次は 21 回目の PR #88/);
     assert.equal((await call(out, ["score"])).code, 1, "not before the reviews are done");
 
+    assert.deepEqual([(await call(out, RUN, { stage })).code, reviewed.length], [1, 55]);
+    assert.deepEqual([(await call(out, ["sheet"])).code, (await call(out, ["score"])).code], [0, 1], "nothing is counted before it is known");
+    await leave(out, unseen, '{"type":"session_meta"}\n');
+    assert.equal((await call(out, ["allow", "--stop", `unknown:${unseen}.1`, "--words", "見ていない", "--later", "none"])).code, 0);
     assert.equal((await call(out, RUN, { stage })).code, 0);
     assert.deepEqual(reviewed, SLOTS.map(({ id }) => id));
     assert.equal((await call(out, RUN, { stage })).code, 0);
@@ -641,23 +770,30 @@ describe("the command", () => {
     assert.match((await call(out, ["status"])).said, /次は 21 回目の PR #88/);
   });
 
-  test("an answer that was kept before its line was written is there after a stop, and so is its decision to wait for", async () => {
-    for (const [tokens, stop] of [[1_000_000, null], [null, "tokens_unknown:start-88.1"]]) {
+  test("what a review gave is held until it can be written down, and nothing goes on without it", async () => {
+    const run = async (onHeld) => {
       const out = folder();
-      const { stage, reviewed } = stageOf({ tokens });
-      await call(out, [...RUN, "--count", "1"], { stage });
       const path = join(out, "ledger.jsonl");
-      const lines = (await readFile(path, "utf8")).split("\n").filter(Boolean);
-      assert.equal(JSON.parse(lines.pop()).event, "ended");
-      await writeFile(path, `${lines.join("\n")}\n`);
-      const { said } = await call(out, ["status"]);
-      assert.match(said, stop ? new RegExp(stop) : /レビューは 1 回[^]*失敗は 0 回[^]*次は 2 回目/);
-      if (stop) {
-        assert.equal((await call(out, ["allow", "--stop", stop, "--words", "数える", "--tokens", "5"])).code, 0);
-        assert.match((await call(out, ["status"])).said, /失敗は 0 回。使った量は 5 トークン[^]*次は 2 回目/);
-      }
-      assert.deepEqual(reviewed, ["start-88"]);
-    }
+      const stopper = createStopper();
+      // Another program keeps the file from being written to.
+      const { stage, reviewed } = stageOf({ outside: [{ place: "#126", output: "PR #126" }] });
+      const locks = async () => ({ ...(await stage()), review: async (one) => { const ended = await (await stage()).review(one); await chmod(path, 0o444); return ended; } });
+      const told = [];
+      const { code } = await call(out, [...RUN, "--count", "1"], { stage: locks, stopper, say: (text) => { told.push(text); /記録を書けません/.test(text) && onHeld({ path, stopper }); } });
+      await chmod(path, 0o666);
+      return { out, code, reviewed, told: told.join("\n"), ledger: readLedger(path), status: await call(out, ["status"]) };
+    };
+    const written = await run(({ path }) => setTimeout(() => chmod(path, 0o666), 700));
+    assert.deepEqual([written.code, written.reviewed, written.ledger.reviews.map(({ outcome, tokens }) => [outcome, tokens])], [0, ["start-88"], [["answered", 1_000_000]]]);
+    assert.match(written.ledger.reviews[0].kept.body, /判定: changes_requested/);
+    assert.match(written.told, /記録を書けません（E[A-Z]+）/);
+    assert.match(written.status.said, /失敗は 0 回[^]*次は 2 回目/);
+    // The user stops it before that. All that was held is told then, and the
+    // next run asks about it.
+    const lost = await run(({ stopper }) => stopper.cancel());
+    assert.deepEqual([lost.code, lost.reviewed, lost.ledger.reviews.map(({ outcome }) => outcome)], [1, ["start-88"], [null]]);
+    assert.match(lost.told, /書けなかった記録: 使った量は 1000000、モデルは some-codex、後の情報は なし、続きを始められない理由は なし/);
+    assert.match(lost.status.said, /unknown:start-88\.1[^]*残っていない。none とは書けない[^]*--tokens <使った量> --later <none\|seen\|unclear>/);
   });
 
   test("a run goes on with the model that it was begun with only, and shows what a review without an answer did", async () => {
@@ -678,23 +814,31 @@ describe("the command", () => {
     assert.deepEqual(Object.values(JSON.parse(await readFile(join(out, "draft.json"), "utf8"))), [{ pull: 88, saw_later: null }]);
   });
 
-  test("a stop of the user is taken only as it stands, with the number that it needs", async () => {
+  test("a stop of the user is taken only as it stands, with all that it needs, and what the record shows counts whatever they say", async () => {
     const out = folder();
-    const { stage, reviewed } = stageOf({ more: ({ id }) => (id === "start-88" ? { outcome: "failed", reason: "timeout", tokens: null } : {}) });
+    const { stage, reviewed } = stageOf({ more: (_, name) => (name.endsWith("-1") ? { outcome: "failed", reason: "timeout", tokens: null, later: null } : {}) });
     assert.equal((await call(out, RUN, { stage })).code, 1);
-    const name = "tokens_unknown:start-88.1";
+    const name = "unknown:start-88.1";
+    const allowed = async (...argv) => (await call(out, ["allow", ...argv])).code;
+    const all = ["--stop", name, "--words", "300 万と数える", "--tokens", "3000000"];
     assert.deepEqual(reviewed, ["start-88"]);
-    for (const [argv, code] of [[["--stop", name], 2], [["--stop", name, "--words", "進める"], 2], [["--stop", "midpoint", "--words", "進める"], 1], [["--stop", name, "--words", "300 万と数える", "--tokens", "3000000"], 0]]) {
-      assert.equal((await call(out, ["allow", ...argv])).code, code, argv.join(" "));
+    for (const [argv, code] of [[["--stop", name], 2], [all.slice(0, 4), 2], [all, 2], [[...all.slice(0, 4), "--later", "unclear"], 2], [[...all, "--later", "maybe"], 2], [["--stop", "midpoint", "--words", "進める"], 1], [[...all, "--later", "none"], 1]]) {
+      assert.equal(await allowed(...argv), code, argv.join(" "));
     }
-    assert.match((await call(out, ["status"])).said, /使った量は 3,000,000 トークン[^]*PR #88（やり直し）/);
+    // What the record shows is no less there for a line that is cut off.
+    await leave(out, "start-88", '{"payload":{"output":"[{\\"text\\":\\"見た\\\\n1 https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126');
+    assert.match((await call(out, ["status"])).said, /確かな跡: #126。記録の場所: .*chat\.jsonl/);
+    assert.equal(await allowed(...all, "--later", "none"), 0);
+    assert.match((await call(out, ["status"])).said, /使った量は 3,000,000 トークン[^]*later:start-88\.1[^]*#126/);
+    assert.deepEqual([await allowed("--stop", "later:start-88.1", "--words", "進める", "--later", "none"), await allowed("--stop", "later:start-88.1", "--words", "進める")], [2, 0]);
+    assert.match((await call(out, ["status"])).said, /PR #88（やり直し）/);
   });
 
   test("a trial that breaks or asks nothing of the model ends the run, and neither is lost", async () => {
     const broken = folder();
     const breaks = async () => ({ close: async () => true, review: async () => { throw new Error("壊れた"); } });
     assert.equal((await call(broken, RUN, { stage: breaks })).code, 1);
-    assert.match((await call(broken, ["status"])).said, /失敗は 1 回[^]*tokens_unknown:start-88\.1/);
+    assert.match((await call(broken, ["status"])).said, /失敗は 1 回[^]*unknown:start-88\.1[^]*--tokens <使った量> --later/);
     const idle = folder();
     const { stage, reviewed } = stageOf({ more: () => ({ outcome: "not_started", reason: "check が通らない", tokens: 0 }) });
     assert.equal((await call(idle, RUN, { stage })).code, 1);
@@ -702,5 +846,15 @@ describe("the command", () => {
     assert.match((await call(idle, ["status"])).said, /レビューは 0 回[^]*モデルを呼ぶ前に止まった試行が 1 回[^]*次は 1 回目/);
     // Reviews of a fixed answer never stand beside those of the model.
     assert.equal((await call(idle, ["run", "--driver", "fixed"], { stage })).code, 2);
+  });
+
+  test("the way of the tool is there without a model, with a stage of its own", async () => {
+    const out = folder();
+    const { code, said } = await call(out, ["run", "--driver", "fixed", "--count", "1"]);
+    assert.equal(code, 0, said);
+    const [review] = readLedger(join(out, "ledger.jsonl")).reviews;
+    assert.deepEqual([review.outcome, review.tokens, review.model, review.given, review.later], ["answered", 0, "fixed", pullOf(88).diff, []]);
+    assert.match(review.kept.body, /coding-agent-review:v1/);
+    assert.match(said, /次は 2 回目の PR #12/);
   });
 });
