@@ -1,6 +1,6 @@
 # Dev Loop の記録 API と CLI
 
-[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A〜2C](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画](#計画レビューを記録する)・[両審査](#コード審査と整合性確認を記録する)・[最終資料](#最終資料を登録する)は、過去の受付と今の対象に使えるかを分けて確認する。
+[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A〜2D](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画](#計画レビューを記録する)・[両審査](#コード審査と整合性確認を記録する)・[最終資料](#最終資料を登録する)は、過去の受付と今の対象に使えるかを分けて確認する。
 
 ```mermaid
 flowchart LR
@@ -25,10 +25,12 @@ $env:DL_TMP = (New-Item -ItemType Directory -Force -Path '../.local-work/tmp/pg-
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm run build
-npm test
+node --test --test-concurrency=1 --test-timeout=360000 'dist/tests/*.test.js'
 ```
 
 各コマンドが成功してから次に進む。変更中に通し試験だけを再実行する場合はビルド後に `node --test dist/tests/windows.test.js` を使う。試験は [専用クラスタ](tests/postgres.ts) を一時領域に作り、ランダムな資格とループバックの空きポートを使う。終了時に停止して作成したクラスタを消す。中断した場合は、今回の一時領域内の該当データディレクトリを特定し、`pg_ctl status -D <data>` で確認する。稼働中なら同じ場所を指定して停止し、他の作業が使っていないことを確かめてから片付ける。
+
+**段階 2D は別に実行する。** [保全・復元・切り戻しの準備とコマンド](../docs/dev-loop/design/deployment.md#2d-の再現手順)に従い、旧版の配布先と PostgreSQL 17 の退避・復元ツールを指定する。通常の全件試験を終えてから、専用試験を直列で動かす。新規の常駐サービスは不要。
 
 ## 通し試験で何を確かめるか
 

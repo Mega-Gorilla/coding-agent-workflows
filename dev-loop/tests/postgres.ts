@@ -1,67 +1,133 @@
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, realpath, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, statfs, unlink, writeFile } from 'node:fs/promises'
 import { createServer, type AddressInfo } from 'node:net'
-import { isAbsolute, join } from 'node:path'
-import { Client } from 'pg'
+import { isAbsolute, join, resolve } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { Pool, type Client } from 'pg'
 
 const host = '127.0.0.1'
 const password = () => randomBytes(24).toString('hex')
 
-async function freePort() {
+async function freePort(requested = 0) {
   const server = createServer()
   await new Promise<void>((resolve, reject) => {
-    server.on('error', reject).listen(0, host, resolve)
+    server.on('error', reject).listen(requested, host, resolve)
   })
   const { port } = server.address() as AddressInfo
   await new Promise<void>(resolve => server.close(() => resolve()))
   return port
 }
 
-// Each test file owns one cluster. Never fall back to a developer's PGDATA or server.
-export async function cluster() {
+async function settings() {
   const { DL_PG_BIN: bin, DL_TMP: tmp } = process.env
   if (!bin || !tmp || !isAbsolute(bin) || !isAbsolute(tmp)) {
     throw new Error('Set DL_PG_BIN and DL_TMP to absolute directories for disposable PostgreSQL 17 tests')
   }
+  const tools = await realpath(bin)
+  const exe = (name: string) => join(tools, name + (process.platform === 'win32' ? '.exe' : ''))
+  const env = (dir: string) => ({
+    SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, TEMP: dir, TMP: dir, LC_ALL: 'C',
+  })
+  return { exe, env, root: await realpath(tmp) }
+}
+
+// Only the recovery exercise needs the client tools as well as the server.
+export async function preflight() {
+  const { exe, env, root } = await settings()
+  if (process.platform !== 'win32' || !process.versions.node.startsWith('26.') || root !== resolve(process.env.DL_TMP!)) {
+    throw new Error('Recovery tests require Windows, Node.js 26 and a dedicated, non-redirected DL_TMP')
+  }
+  const versions = []
+  for (const name of ['initdb', 'postgres', 'pg_ctl', 'pg_dump', 'pg_restore']) {
+    if (versions.length) await wait(1000)
+    versions.push(execFileSync(exe(name), ['--version'], { cwd: root, env: env(root), windowsHide: true, encoding: 'utf8' })
+      .match(/\(PostgreSQL\) (17\.\d+)\b/)?.[1])
+  }
+  const version = versions[0]
+  if (!version || versions.some(v => v !== version)) throw new Error('Expected one PostgreSQL 17 distribution')
+  const { bavail, bsize } = await statfs(root)
+  const freeBytes = bavail * bsize
+  if (freeBytes <= 0) throw new Error('No free space for PostgreSQL tests')
+  return { version, freeBytes }
+}
+
+// Each test file owns one cluster. Never fall back to a developer's PGDATA or server.
+export async function cluster() {
+  const { exe, env, root } = await settings()
   const port = await freePort()
-  const dir = await mkdtemp(join(await realpath(tmp), 'pg-'))
+  const dir = await mkdtemp(join(root, 'pg-'))
   const data = join(dir, 'data')
   const pw = join(dir, 'password')
   // PostgreSQL on Windows inherits pg_ctl's handles. Do not pipe them back to Node.
   const run = (name: string, ...args: string[]) => execFileSync(
-    join(bin, name + (process.platform === 'win32' ? '.exe' : '')),
-    ['-D', data, ...args],
-    { cwd: dir, windowsHide: true, stdio: 'ignore', env: { ...process.env, TEMP: dir, TMP: dir } }
+    exe(name), ['-D', data, ...args],
+    { cwd: dir, windowsHide: true, stdio: 'ignore', env: env(dir) }
   )
-  const close = async () => {
-    if (await realpath(dir) !== dir) throw new Error('Refusing to remove a redirected test cluster')
+  const stop = async () => {
+    if (!adminPool.ended) await adminPool.end()
+    if (await realpath(dir) !== dir || (existsSync(data) && await realpath(data) !== data)) {
+      throw new Error('Refusing to stop a redirected test cluster')
+    }
     const pid = join(data, 'postmaster.pid')
-    if (existsSync(pid)) run('pg_ctl', 'stop', '-m', 'fast', '-w')
+    if (!existsSync(pid)) return
+    run('pg_ctl', 'stop', '-m', 'fast', '-w')
     if (existsSync(pid)) throw new Error('PostgreSQL is still running')
+    await freePort(port)
+  }
+  const close = async () => {
+    await stop()
     await rm(dir, { recursive: true, maxRetries: 5 })
   }
 
-  const config = (user: string) => ({ host, port, user, database: 'postgres', password: password(), ssl: false })
+  const config = (user: string) => ({
+    host, port, user, database: 'postgres', password: password(), ssl: false,
+    options: '-c timezone=UTC', application_name: 'dev-loop-test', client_encoding: 'UTF8',
+  })
   const admin = config('dl_admin')
   const migrator = config('dl_migrator')
   const app = config('dl_api')
+  const backup = config('dl_backup')
+  // On Windows every new connection starts another backend process. Keep a
+  // single admin session for consecutive checks, except at isolation boundaries.
+  const adminPool = new Pool({ ...admin, max: 1, connectionTimeoutMillis: 5000, idleTimeoutMillis: 0 })
+  const withAdmin = async <T>(operation: (db: Client) => Promise<T>, reconnect = false) => {
+    const db = await adminPool.connect()
+    try {
+      const { rows: [server] } = await db.query(`
+        SELECT current_setting('data_directory') AS path FROM pg_database
+        WHERE datname=current_database() AND datname='postgres' AND current_user='dl_admin'
+          AND inet_server_addr()=$1 AND inet_server_port()=$2
+          AND current_setting('server_version_num')::int / 10000=17
+          AND pg_encoding_to_char(encoding)='UTF8' AND datcollate='C' AND datctype='C'`, [host, port])
+      if (!server || await realpath(server.path) !== data) throw new Error('Unexpected PostgreSQL cluster')
+      return await operation(db)
+    } catch (error) {
+      reconnect = true
+      throw error
+    } finally {
+      db.release(reconnect)
+    }
+  }
+  const client = (name: 'pg_dump' | 'pg_restore', args: string[]) => {
+    const role = name === 'pg_dump' ? backup : admin
+    execFileSync(exe(name), [
+      '--host', host, '--port', String(port), '--username', role.user, '--dbname=postgres', '--no-password', ...args,
+    ], { cwd: dir, windowsHide: true, stdio: 'ignore', env: { ...env(dir), PGPASSWORD: role.password, PGSSLMODE: 'disable' } })
+  }
   try {
     await writeFile(pw, admin.password + '\n', { mode: 0o600, flag: 'wx' })
     run('initdb', '-U', admin.user, '--auth=scram-sha-256', '--pwfile=' + pw, '-E', 'UTF8', '--locale=C')
     await unlink(pw)
     run('pg_ctl', 'start', '-w', '-l', join(dir, 'pg.log'), '-o', `-h ${host} -p ${port}`)
 
-    const db = new Client({ ...admin, connectionTimeoutMillis: 5000 })
-    await db.connect()
-    try {
-      const { rows: [server] } = await db.query('show data_directory')
-      if (await realpath(server.data_directory) !== await realpath(data)) throw new Error('Unexpected PostgreSQL cluster')
+    await withAdmin(async db => {
+      await db.query('SET log_min_error_statement = panic')
       await db.query(`
         create role dl_api login password '${app.password}';
         create role dl_migrator login password '${migrator.password}';
-        create role dl_backup login password '${password()}';
+        create role dl_backup login password '${backup.password}';
         revoke all on database postgres from public;
         grant connect on database postgres to dl_api, dl_migrator, dl_backup;
         revoke all on schema public from public;
@@ -70,12 +136,12 @@ export async function cluster() {
         alter default privileges for role dl_migrator in schema public grant select on tables to dl_backup;
         alter default privileges for role dl_migrator in schema public grant select on sequences to dl_backup;
       `)
-    } finally {
-      await db.end()
-    }
-    return { admin, migrator, app, close }
+    }, true)
+    return { admin, migrator, app, root, withAdmin, client, stop, close }
   } catch (error) {
     await close()
     throw error
   }
 }
+
+export type Cluster = Awaited<ReturnType<typeof cluster>>
