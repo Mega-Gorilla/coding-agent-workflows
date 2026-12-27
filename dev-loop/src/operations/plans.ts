@@ -3,7 +3,8 @@ import { Value } from 'typebox/value'
 import type { PoolClient } from 'pg'
 import type { Plan, Receipt, Status } from '../contracts/index.js'
 import type { Access } from '../rules/sources.js'
-import { decisionCurrent, matches, maxIssues, ownerKey, point, refOf, type Point, type Proof, type ProofOf } from '../rules/plans.js'
+import { decisionChanged, decisionCurrent, matches, maxIssues, ownerKey, point, refOf,
+  type Point, type Proof, type ProofOf } from '../rules/plans.js'
 import { Fault } from './common.js'
 import { decisions } from './decisions.js'
 import type { revision } from './revisions.js'
@@ -172,8 +173,11 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
   const base = { expected_plan: h.cursor!, plan_id: plan.id, plan_version: plan.version }
   const held = (reason: string, next: string): Position => ({ ...base, state: 'held', reason, next })
   if (current.changed || current.pending.size) return held('target_changed', 'sync')
-  for (const row of h.needed)
-    if (row.proof.kind === 'request' && a.plans?.changedRequests.has(row.ref)) return held('decision_changed', 'register')
+  // Check the decisions fixed in the DB before reading their external containers.
+  const from = h.recorded.at(-1)!
+  if (from.decisions.some(d => decisionChanged(a, d)) || [...h.needed].some(({ proof }) =>
+      proof.kind === 'request' && proof.responses.some(r => r.decision && decisionChanged(a, r.decision))))
+    return held('decision_changed', 'register')
   const trail = a.plans?.trails.get(plan.ref)
   const target = trail?.at(-1)
   if (!trail || !target || !trail.every(p => Value.Check(point, p))) return held('plan_evidence', 'restore_source')
@@ -188,7 +192,6 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
   if (request && (!a.planOwnerAuthorized || !same(request.p.owner, ownerKey(a)) || !(a.owner.expires > Date.now()))) {
     return held('assignment_changed', 'register')
   }
-  const from = h.recorded.at(-1)!
   if (trail.length < h.recorded.length) return held('plan_evidence', 'restore_source')
   const interval = path(trail, h.recorded)
   if (!interval || interval.some(p => p.premise !== plan.p.point.premise)) return held('premise_changed', 'register')
@@ -275,7 +278,7 @@ export async function preparePlan(db: PoolClient, a: Access, current: Revision, 
   if (p.evidence_revision !== trail.at(-1)!.evidence_revision) conflict()
   Object.assign(details, { plan_id: plan.id, plan_version: plan.version, evidence_revision: p.evidence_revision })
   if (p.kind === 'request') {
-    if (a.plans!.changedRequests.has(ref) || !same(p.owner, ownerKey(a)) || p.reviewer === a.owner.actor ||
+    if (!same(p.owner, ownerKey(a)) || p.reviewer === a.owner.actor ||
         p.reviewer === a.owner.session || p.launcher === a.owner.actor ||
         p.reviewer === p.launcher || !complete(open, p.responses) || answerState(a, p) !== 'confirmed' ||
         p.responses.some(r => open.get(key(r))!.question !== Boolean(r.decision))) invalid()

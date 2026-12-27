@@ -231,8 +231,13 @@ test('Formal reviews on PostgreSQL', async t => {
     initial.proof.verdict = 'changes_requested'
     initial.proof.findings = [{ finding_id: 'F1', reason: 'version' }]
     await initial.finish()
+    // First observation after migration can itself be a confirmed removal.
+    const originalPost = f.reviews.posts.get(initial.id)!
+    f.originalPosts.delete(initial.id)
     f.reviews.posts.set(initial.id, { state: 'removed' })
     const pos = await state()
+    f.reviews.posts.set(initial.id, originalPost)
+    assert.equal((await state()).reviews!.code.reason, 'post_changed')
     const expected = [{ origin_id: initial.id, finding_id: 'F1' }]
     assert.deepEqual(pos.reviews!.code.findings, expected)
     const incomplete = round(f, pos)

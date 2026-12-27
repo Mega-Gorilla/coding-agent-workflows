@@ -31,7 +31,7 @@ export class Fixtures {
   readonly reviews: ReviewSources = { records: new Map(), replies: new Map(), posts: new Map(), decisions: new Map(),
     changedReplies: new Map() }
   readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map(),
-    changedRequests: new Set() }
+    replacedDecisions: [] }
   readonly launchers = new Map<string, Identity>()
   decisions = new Map<string, UserDecision>()
   readable = true
@@ -89,17 +89,17 @@ export class Fixtures {
   readonly originalReplies = new Map<string, Proof<'assignment'>['responses'][number]>()
   readonly invalidated = new Set<string>()
   readonly lastChecks = new Map<number, Checks>()
+  readonly lastDecisions: PlanSources['decisions'] = new Map()
   observeReports(pr: number) {
-    for (const [ref, p] of this.plans.records) {
-      if (p.kind !== 'request' || p.pr !== pr) continue
-      for (const { decision } of p.responses) {
-        const observed = decision && this.plans.decisions.get(decision.source)
-        if (observed && !isDeepStrictEqual(observed, decision)) this.plans.changedRequests.add(ref)
-      }
+    for (const [source, current] of this.plans.decisions) {
+      const prior = this.lastDecisions.get(source)
+      if (prior && !isDeepStrictEqual(prior, current)) this.plans.replacedDecisions.push(prior)
+      this.lastDecisions.set(source, structuredClone(current))
     }
     // The first observation can come from a restored publisher (including
     // pre-007 reviews), without another verification or a new publication.
     for (const [id, p] of this.reviews.posts) {
+      if (p.state === 'removed' || p.state === 'changed') this.invalidated.add(id)
       if (p.state === 'matched' && p.original.pr === pr && !this.originalPosts.has(id))
         this.originalPosts.set(id, structuredClone(p.original))
     }
@@ -111,8 +111,8 @@ export class Fixtures {
     for (const [id, original] of this.originalPosts) {
       if (original.pr !== pr) continue
       const p = this.reviews.posts.get(id)
-      if (p?.state === 'removed' || p?.state === 'changed' || (p?.state === 'matched' &&
-          (!isDeepStrictEqual(p.original, original) || !isDeepStrictEqual(p.observed, original))))
+      if (p?.state === 'matched' &&
+          (!isDeepStrictEqual(p.original, original) || !isDeepStrictEqual(p.observed, original)))
         this.invalidated.add(id)
       if (this.invalidated.has(id) && p?.state !== 'removed' &&
           !(p?.state === 'matched' && !isDeepStrictEqual(p.original, p.observed)))
