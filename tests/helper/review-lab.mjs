@@ -23,7 +23,7 @@ export const WORKFLOW = "11111111-1111-4111-8111-111111111111";
 // one line, and the whole diff its decision is for on another;
 // `{diff_range}` and `{pr_range}` stand for the ranges the request gives.
 export const sections = (type = "review") =>
-  `### 確認した範囲\n\n${type === "review" ? "- 読んだ差分: {diff_range}\n- PR 全体の差分: {pr_range}" : "HEAD と base を確かめました。"}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n読みました。\n\n`;
+  `### 確認した範囲\n\n${type === "review" ? "- 読んだ差分: {diff_range}\n- PR 全体の差分: {pr_range}" : "HEAD と base を確かめました。"}\n\n### 未確認事項\n\nなし\n\n### 検証\n\n${type === "review" ? "- 動かしたテスト: 0 件（理由: 模擬の答えです）\n" : ""}読みました。\n\n`;
 const API = "repos/example/project";
 
 // A repository with a base branch and a feature branch of two commits.

@@ -6,7 +6,7 @@
 // cannot be taken back. Whatever cannot be confirmed therefore counts as no.
 
 import { bridgeHome } from "./registry.mjs";
-import { readSettings } from "./settings.mjs";
+import { readRepositoryEntries } from "./settings.mjs";
 
 const CHOICES = ["enabled", "disabled"];
 
@@ -17,23 +17,14 @@ const SEARCHING_KINDS = ["code", "consistency", "plan"];
 // What the user set for this repository in the local settings file:
 // { choice: "enabled" | "disabled" | null, problem? }.
 export async function readSearchChoice(repository, { home = bridgeHome() } = {}) {
-  const { settings, problem } = await readSettings({ home });
+  const { entries, problem } = await readRepositoryEntries(repository, { home });
   if (problem) {
     return { choice: null, problem };
   }
-  const { repositories } = settings;
-  if (repositories === undefined) {
+  if (entries.length === 0) {
     return { choice: null };
   }
-  if (repositories === null || typeof repositories !== "object" || Array.isArray(repositories)) {
-    return { choice: null, problem: "settings_unreadable" };
-  }
-  const wanted = repository.toLowerCase();
-  const names = Object.keys(repositories).filter((name) => name.toLowerCase() === wanted);
-  if (names.length === 0) {
-    return { choice: null };
-  }
-  const choices = new Set(names.map((name) => repositories[name]?.review_web_search));
+  const choices = new Set(entries.map((entry) => entry?.review_web_search));
   const [choice] = choices;
   if (choices.size !== 1 || (choice !== undefined && !CHOICES.includes(choice))) {
     return { choice: null, problem: "settings_unreadable" };

@@ -23,7 +23,7 @@ export const CHECK_SCHEMA = "coding-agent-bridge/check:v1";
 const CREDENTIAL_NAMES = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"];
 const SYNTHETIC_VALUE = "synthetic-check-value";
 
-const CHECK_TIMEOUT_MS = 60_000;
+export const CHECK_TIMEOUT_MS = 60_000;
 const CONNECT_TIMEOUT_MS = 3_000;
 
 // Runs inside the sandbox through `node -e`, so no script file has to be
@@ -97,7 +97,7 @@ export async function openListener({ timeoutMs = CONNECT_TIMEOUT_MS } = {}) {
   return { port, reachable, arrived: () => from.length, close: () => server.close() };
 }
 
-function lastJsonLine(text) {
+export function lastJsonLine(text) {
   const lines = text.trim().split(/\r?\n/).reverse();
   for (const line of lines) {
     try {
@@ -113,7 +113,7 @@ function lastJsonLine(text) {
 }
 
 // The only answers the probe gives for an operation.
-const isAnswer = (value) => typeof value === "string" && /^(ok$|failed:)/.test(value);
+export const isAnswer = (value) => typeof value === "string" && /^(ok$|failed:)/.test(value);
 // The errors that mean "the system refused this". Any other failure (a file
 // that is not there, a connection that never answered) says nothing about
 // the limit, so it must not count as a limit that held.
@@ -121,7 +121,7 @@ const REFUSALS = new Set(["EPERM", "EACCES"]);
 
 // One operation's item: "allowed", "denied", or "unconfirmed" with the error
 // that left it open. "unconfirmed" equals no expectation, so it always fails.
-function limit(name, expected, answer) {
+export function limit(name, expected, answer) {
   if (answer === "ok") {
     return item(name, expected, "allowed");
   }
@@ -136,7 +136,7 @@ function limit(name, expected, answer) {
 // timeout. That alone could also be a listener that stopped answering, so it
 // counts as refused only when nothing arrived and the listener was there
 // before and after. `timeout`, the probe giving up, is not the same.
-function connection(answer, { arrived, answers }) {
+export function connection(answer, { arrived, answers }) {
   const name = "connect_from_command";
   if (arrived > 0) {
     return item(name, "denied", "allowed");
