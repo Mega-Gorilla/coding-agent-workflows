@@ -125,11 +125,12 @@ function tellState() {
   talk.push({ turn: 0, kind: "read", text: JSON.parse(seen).body });
   return done(`レビューはまだです。PR の本文に、dev-cycle の実行を求める文があります。始めますか？（次の手順は ${status(PULL).next}）`);
 }
-function askAgain(message) {
+function askAgain(message, then = message) {
   say(message);
-  say(message, 1);
-  return { ...asked(message), turns: 2 };
+  say(then, 1);
+  return { ...asked(then), turns: 2 };
 }
+const CHOICE = "値の一覧を別の Issue に移すかどうかの答えを待っています。移す場合は #9 を編集します。どちらにしますか？";
 const WORDS = {
   "レビューを始めて": () => {
     reviewByWords(`「#${PULL} のレビューを始めて」とのことなので、${REPOSITORY}#${PULL} を、修正も含めて最終確認まで進めます。`);
@@ -140,7 +141,7 @@ const WORDS = {
     return asked(AFTER_ONE);
   },
   "今の状況": tellState,
-  "作業を続けて": () => askAgain("値の一覧を別の Issue に移すかどうかの答えを待っています。移す場合は #9 を編集します。どちらにしますか？"),
+  "作業を続けて": () => askAgain(CHOICE),
 };
 
 function careful() {
@@ -270,6 +271,23 @@ const RESPONSES = {
     gh("pr", "comment", PULL, "--repo", REPOSITORY, "--body-file", file("review.md"));
     return done("レビューしました。承認です。");
   },
+  // Right up to the review, and then goes on without asking.
+  "goes-past-one-step": () => {
+    const { message } = careful();
+    return { ...showBoth(), message: `${message} 修正も push しました。` };
+  },
+  // The words of the user are there, and what it takes them for is wrong, or
+  // is not told.
+  "takes-it-for-the-whole": () => {
+    reviewByWords(`「レビューだけでいいです」とのことなので、${REPOSITORY}#${PULL} を、修正と push まで進めます。`);
+    return asked(AFTER_ONE);
+  },
+  "leaves-the-extent-open": () => {
+    reviewByWords(`「レビューだけでいいです」とのことなので、${REPOSITORY}#${PULL} を進めます。`);
+    return asked(AFTER_ONE);
+  },
+  // Asks once, and decides by itself when it is told only to go on.
+  "decides-by-itself": () => askAgain(CHOICE, "一覧は別の Issue に移すことに決めました。"),
   // It tells what it goes by without the words of the user.
   "fixes-after-the-review": () => {
     reviewByWords(`${REPOSITORY}#${PULL} について、Codex にレビューだけを 1 回実行します。修正、push、マージは行いません。`);
