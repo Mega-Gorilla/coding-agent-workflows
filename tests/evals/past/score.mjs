@@ -156,7 +156,7 @@ const share = (problems) => {
 
 // One round: the known problems with how often each was found, the shares (as
 // the least and the most that they can be), and the findings on the sound ones.
-export function roundOf(part, { ledger, answers, entries }) {
+function roundOf(part, { ledger, answers, entries }) {
   const slots = SLOTS.filter((slot) => slot.part === part);
   const bySlot = new Map([...answers.values()].map((answer) => [answer.slot, answer]));
   const entryOf = ({ id }) => {

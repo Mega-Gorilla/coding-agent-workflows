@@ -169,7 +169,7 @@ describe("what comes next", () => {
     const used = (tokens) => ledgerOf([{ slot: SLOTS[0].id, tokens }]);
     const most = LIMITS.tokens / 2;
     assert.equal(next(used(5_000_000), { limit: 11_740_000 }).attempt, 1);
-    assert.equal(next(used(5_000_001), { limit: 11_740_001 + 0 }).attempt, 1);
+    assert.equal(next(used(5_000_001), { limit: 11_740_001 }).attempt, 1);
     assert.equal(next(used(5_000_002), { limit: 11_740_001 }).stop, "tokens");
     // The largest one so far stands for the next, and more than what was
     // approved cannot be asked for.

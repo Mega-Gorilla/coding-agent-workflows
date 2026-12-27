@@ -2,8 +2,8 @@
 // Has the reviewer review six past pull requests again, to see how many of the
 // known problems it finds and how much it asks for on sound ones (Issue #118,
 // stage 1). Started by hand only. What it does, in which order, and what it
-// may use is fixed in past/pulls.mjs, as the user approved it; docs/evals.md
-// tells how to use it.
+// may use is fixed in past/pulls.mjs, as the user approved it;
+// docs/evals-past-prs.md tells how to use it.
 //
 // Exit codes: 0 done, 1 something has to be looked at or decided first, or it
 // failed, 2 usage.
@@ -68,9 +68,11 @@ function parse([command, ...rest]) {
 }
 
 const read = async (path, otherwise) => (existsSync(path) ? JSON.parse(await readFile(path, "utf8")) : otherwise);
+// On the disk before anything else is done: the ledger never tells of an answer
+// that is lost when the computer stops.
 const write = async (path, content) => {
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`);
+  await writeFile(path, typeof content === "string" ? content : `${JSON.stringify(content, null, 2)}\n`, { flush: true });
   return path;
 };
 const number = (value) => value.toLocaleString("en");

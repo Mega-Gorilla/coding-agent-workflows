@@ -6,7 +6,7 @@
 //   { event: "opened", at, fingerprint, driver }
 //   { event: "begun", at, slot, attempt }
 //   { event: "ended", at, slot, attempt, outcome, reason, tokens, model,
-//     effort, given, later, outside, halt, duration_ms }
+//     effort, codex, given, later, halt, duration_ms }
 //   { event: "allowed", at, stop, tokens?, words }
 //
 // `outcome` is `answered`, `failed` (a review that gave no answer), or
@@ -53,7 +53,7 @@ export function readLedger(path) {
     const from = entries.findLastIndex((entry) => entry.event === "begun" && `${entry.slot}.${entry.attempt}` === name);
     const to = entries.findLastIndex((entry) => entry.event === "ended" && `${entry.slot}.${entry.attempt}` === name);
     const open = to < from;
-    return { name, slot, attempt: Number(attempt), ...(open ? { outcome: settled ? "failed" : null, reason: "途中で止まった", later: [], outside: [] } : end), tokens: (open ? null : end.tokens) ?? settled?.tokens ?? null };
+    return { name, slot, attempt: Number(attempt), ...(open ? { outcome: settled ? "failed" : null, reason: "途中で止まった", later: [] } : end), tokens: (open ? null : end.tokens) ?? settled?.tokens ?? null };
   });
   return { opened: named("opened")[0] ?? null, allowed, reviews: reviews.filter(({ outcome }) => outcome !== "not_started"), not_started: named("ended").filter(({ outcome }) => outcome === "not_started").length, cut: lines.length - entries.length };
 }
