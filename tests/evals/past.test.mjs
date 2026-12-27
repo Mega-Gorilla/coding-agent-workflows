@@ -402,9 +402,11 @@ describe("the command", () => {
     assert.match(check, /修正を求める指摘（3 件）/);
     assert.match((await call(out, ["score"])).said, /終わっていません（48 件）/);
     const draft = JSON.parse(await readFile(join(out, "draft.json"), "utf8"));
-    // The user agrees with everything but one row.
+    // The user agrees with everything but one row. The codes are drawn anew each
+    // time, and with them which row comes first. Any row of #88 leaves the
+    // numbers below as they are; one of #54 or #44 may not.
     let changed = 0;
-    await enter(out, "check.json", (ids, code) => Object.fromEntries(Object.keys(ids).map((id) => [id, draft[code].known ? ((changed += 1) === 1 ? "undecided" : draft[code].known[id].verdict) : draft[code].findings[id].real])));
+    await enter(out, "check.json", (ids, code) => Object.fromEntries(Object.keys(ids).map((id) => [id, draft[code].known ? (draft[code].pull === 88 && (changed += 1) === 1 ? "undecided" : draft[code].known[id].verdict) : draft[code].findings[id].real])));
     assert.equal((await call(out, ["score"])).code, 0);
     const { rounds, works, used_tokens: used } = JSON.parse(await readFile(join(out, "result.json"), "utf8"));
     assert.equal(used, 56_000_000);
