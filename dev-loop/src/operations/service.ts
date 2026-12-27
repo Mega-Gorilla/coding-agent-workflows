@@ -9,6 +9,7 @@ import { atomic, checkRestore, CommitUnknown, Fault } from './common.js'
 import { checkReceipt, decisions, describe } from './decisions.js'
 import { applyChange, revision } from './revisions.js'
 import { prepare } from './records.js'
+import { checkReviewGrant, checkReviewReceipt, prepareReview, reviewStatus } from './reviews.js'
 
 type ReturnScope = NonNullable<ReturnType<typeof returnScope>>
 type Details = Partial<Receipt> & {
@@ -44,6 +45,16 @@ function fingerprint(input: Input, access: Access) {
 
 // Never let a rejected submission depend on a reference outside the caller's grant.
 function rejectedResult(access: Access, scope: ReturnScope, ref: string) {
+  if (scope.purpose !== 'plan_result') {
+    const proof = access.reviews?.records.get(ref)
+    if (!proof || proof.type === 'assignment' || proof.pr !== scope.pr || proof.repo_id !== access.identity.repo_id ||
+        proof.attempt_id !== scope.attempt_id || proof.review_id !== scope.review_request_id ||
+        proof.assignment_ref !== scope.assignment_ref ||
+        (scope.purpose === 'review_return') !== (proof.type === 'result')) return null
+    const who = proof.type === 'result' ? proof.reviewer : proof.launcher
+    if (who.actor !== scope.actor || who.device !== scope.device || who.session !== scope.session) return null
+    return { ref, fingerprint: digest(proof) }
+  }
   const p = access.plans?.records.get(ref)
   if (p?.kind !== 'result' || p.repo_id !== access.identity.repo_id || p.pr !== scope.pr || p.launcher !== scope.actor ||
       p.assignment_ref !== scope.assignment_ref || p.review_request_id !== scope.review_request_id) return null
@@ -68,6 +79,7 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
   if (body && row.fingerprint !== fingerprint(input, access)) throw new Fault(409, 'conflict')
   if (row.status === 201) {
     if (row.operation === 'plan') await checkPlanReceipt(db, access, row.receipt_id)
+    else if (row.operation.startsWith('review_')) await checkReviewReceipt(db, access, row.receipt_id)
     else await checkReceipt(db, access, row)
   }
   return { status: 200, data: view(row, Boolean(body)) }
@@ -82,14 +94,23 @@ async function status(db: PoolClient, input: Input, access: Access,
   const answers = await decisions(db, access, epoch)
   const state = describe(answers, changed, pending)
   const plan = await planStatus(db, access, current, answers)
+  const { reviews, canCancel, busy } = await reviewStatus(db, access, current, answers, plan)
   const canSync = currentOwner(access) && identity.write && identity.role === 'implementer'
   const canWrite = canSync && !changed
   const writes = ['request', 'start', 'result', 'answer']
+  const allowed = ['inspect', ...canSync ? ['sync'] : [], ...canWrite ? writes : []]
+  const blocked = ['review', 'post', 'merge', ...canSync ? [] : ['sync'], ...canWrite ? [] : writes]
+  if (plan) {
+    const ready = canWrite && !busy && plan.state === 'approved' && !state.blockers.length
+    const grant = (op: string, enabled: boolean) => (enabled ? allowed : blocked).push(op)
+    grant('review_start', ready)
+    grant('review_interrupt', canSync && canCancel)
+    blocked.push('review_launch', 'review_result')
+  }
   return { repo_id, pr, target_epoch: epoch, head: snapshot.head, base: snapshot.base,
     basis_receipt: basis.receipt_id, basis_revision: basis.snapshot.source_revision, accepted_seq: accepted,
     merge_base: snapshot.merge_base, checked_at, generation: owner.generation, owner: owner.actor,
-    ...state, ...(plan && { plan }), allowed: ['inspect', ...canSync ? ['sync'] : [], ...canWrite ? writes : []],
-    blocked: ['review', 'post', 'merge', ...canSync ? [] : ['sync'], ...canWrite ? [] : writes] }
+    ...state, ...(plan && { plan }), reviews, allowed, blocked }
 }
 
 class ObservationChanged extends Error {}
@@ -118,16 +139,17 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   if (!observed.stillCurrent()) throw new ObservationChanged()
   authorizeOperation(access, input)
   await checkRestore(db, identity)
+  await checkReviewGrant(db, access)
   if (op !== 'status') {
     const old = await previous(db, input, access)
     if (old) return old
     if (lookupOnly) throw new Fault(503, 'unavailable')
     if (op === 'receipt') throw new Fault(404, 'not_found')
   }
-  const current = await revision(db, input, access)
-  const { epoch, changed } = current
+  const current = op === 'review_interrupt' && body ? undefined : await revision(db, input, access)
+  const epoch = current?.epoch ?? body!.target_epoch
   let acceptedEpoch = epoch || 1
-  if (!body) return { status: 200, data: await status(db, input, access, current) }
+  if (!body) return { status: 200, data: await status(db, input, access, current!) }
   authorizeOperation(access, input, true)
   const id = randomUUID()
   let code = 201
@@ -135,11 +157,12 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   let save: (() => Promise<void>) | undefined
   try {
     const update = op === 'sync' && 'change_ref' in body
-    if (changed && !update) throw new Fault(409, 'target_changed')
+    if (current?.changed && !update) throw new Fault(409, 'target_changed')
     if (body.target_epoch !== epoch || (!epoch && op !== 'sync')) throw new Fault(409, 'stale_source')
-    const change = update ? await applyChange(db, access, current, body, id)
-      : op === 'plan' ? await preparePlan(db, access, current, body as Plan, id)
-      : await prepare(db, input, access, epoch, id, current.pending)
+    const change = op.startsWith('review_') ? await prepareReview(db, input, access, current, id)
+      : update ? await applyChange(db, access, current!, body, id)
+      : op === 'plan' ? await preparePlan(db, access, current!, body as Plan, id)
+      : await prepare(db, input, access, epoch, id, current!.pending)
     if ('epoch' in change && change.epoch) acceptedEpoch = change.epoch
     details = change.details
     save = change.save
@@ -151,8 +174,9 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   const scopeOfReturn = returnScope(access)
   const receiptDetails = () => {
     if (!scopeOfReturn) return details
-    const rejected_result = code !== 201 && 'result_ref' in body
-      ? rejectedResult(access, scopeOfReturn, body.result_ref) : undefined
+    const ref = 'result_ref' in body ? body.result_ref : 'launch_ref' in body ? body.launch_ref
+      : 'termination_ref' in body ? body.termination_ref : undefined
+    const rejected_result = code !== 201 && ref ? rejectedResult(access, scopeOfReturn, ref) : undefined
     return { ...details, return_scope: scopeOfReturn, rejected_result }
   }
   const insert = () => db.query<Stored>(`
@@ -163,7 +187,8 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
      code === 201 ? acceptedEpoch : epoch, code, receiptDetails()])
   // Global assignment and execution IDs can race under different PR locks.
   // Keep the losing command's authorized refusal, not an accepted receipt.
-  const reserved = op === 'plan' && (details.action === 'request' || details.action === 'result')
+  const reserved = op === 'review_start' || op === 'review_launch' ||
+    op === 'plan' && (details.action === 'request' || details.action === 'result')
   if (reserved) await db.query('SAVEPOINT plan_reservation')
   let row: Stored
   try {
@@ -171,7 +196,8 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
     await save?.()
   } catch (error) {
     if (!reserved || !(error instanceof Error) || !('code' in error) || error.code !== '23505' ||
-        !('constraint' in error) || !['plan_requests_assignment_ref_key', 'plan_results_execution_id_key']
+        !('constraint' in error) || !['plan_requests_assignment_ref_key', 'plan_results_execution_id_key',
+          'reviews_assignment_ref_key', 'review_launches_attempt_id_key', 'review_launches_execution_id_key']
           .includes(String(error.constraint))) throw error
     await db.query('ROLLBACK TO SAVEPOINT plan_reservation')
     code = 409
@@ -194,7 +220,8 @@ export function service(pool: Pool, resolve: Resolve): Service {
       try {
         return await atomic(pool, async db => {
           const result = await execute(db, input, observed, lookupOnly)
-          if (input.op === 'plan' && result.status !== 200) await checkRestore(db, access.identity)
+          if ((input.op === 'plan' || input.op.startsWith('review_')) && result.status !== 200)
+            await checkRestore(db, access.identity)
           if (!observed.stillCurrent()) throw new ObservationChanged()
           // The insert itself may have waited after the first ownership check.
           // Replays (200) only read a previous receipt, even after a handoff.

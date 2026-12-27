@@ -187,6 +187,7 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
     return held('assignment_changed', 'register')
   }
   const from = h.recorded.at(-1)!
+  if (trail.length < h.recorded.length) return held('plan_evidence', 'restore_source')
   const interval = path(trail, h.recorded)
   if (!interval || interval.some(p => p.premise !== plan.p.point.premise)) return held('premise_changed', 'register')
   const state = result?.p.verdict ?? (request ? 'pending' : 'registered')
@@ -207,6 +208,25 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
 export async function planStatus(db: PoolClient, a: Access, current: Revision, answers: Answers) {
   const rows = await records(db, a)
   return position(db, a, current, history(rows, a), answers)
+}
+
+// Only for a currently approved plan. path() begins at the recorded end,
+// whereas a review needs the already applied intervals after its own start.
+export async function planApplications(db: PoolClient, a: Access, approval: string, from: string, to: string) {
+  if (from === to) return []
+  const { needed, cursor, result } = history(await records(db, a), a)
+  if (cursor !== to || result?.id !== approval) unavailable()
+  const steps: ProofOf<'apply'>[] = []
+  for (const row of needed) {
+    const p = row.proof
+    if (p.kind !== 'apply' || p.from_receipt !== from) continue
+    if (p.approval_receipt !== approval || p.expected_plan !== from || !readable(a, row) ||
+        p.evidence_revision !== p.interval.at(-1)?.evidence_revision) unavailable()
+    steps.push(p)
+    from = row.id
+  }
+  if (from !== to) unavailable()
+  return steps
 }
 
 export async function preparePlan(db: PoolClient, a: Access, current: Revision, body: Plan, id: string) {

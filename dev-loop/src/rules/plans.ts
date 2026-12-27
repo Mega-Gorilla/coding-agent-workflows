@@ -63,9 +63,11 @@ export function ownerKey({ owner: { actor, device, session, generation, restore_
 }
 
 export function returnScope({ identity: i }: Access) {
-  if (i.role === 'plan_return' && i.grant) {
+  if (i.grant && (i.role === 'plan_return' || i.role === 'review_launcher' || i.role === 'review_return')) {
     return { actor: i.actor, device: i.device, session: i.session, restore_id: i.restore_id,
-      purpose: 'plan_result', pr: i.grant.pr, assignment_ref: i.grant.assignment_ref,
+      purpose: i.role === 'plan_return' ? 'plan_result' : i.role,
+      ...(i.role !== 'plan_return' && { attempt_id: i.grant.attempt_id }),
+      pr: i.grant.pr, assignment_ref: i.grant.assignment_ref,
       review_request_id: i.grant.review_request_id }
   }
 }
@@ -75,15 +77,24 @@ export function authorizeOperation(access: Access, input: Input, write = false) 
   const { identity: i, owner } = access
   const { body, repo_id, pr, op } = input
   const result = op === 'plan' && body && 'action' in body && body.action === 'result'
-  if (i.role !== 'plan_return') {
+  const ended = op === 'review_interrupt' && body && 'mode' in body && body.mode === 'ended'
+  const launch = op === 'review_launch' || ended
+  if (i.role === 'viewer' || i.role === 'implementer') {
     authorize(i, repo_id, write)
-    if (result) throw new Fault(403, 'forbidden')
+    if (result || launch || op === 'review_result') throw new Fault(403, 'forbidden')
     if (write && body) checkOwner(access, body)
     return
   }
   authenticate(i, repo_id)
-  if (!i.grant || i.grant.pr !== pr || (op !== 'receipt' &&
-      (!result || body.review_request_id !== i.grant.review_request_id))) throw new Fault(403, 'forbidden')
+  const g = i.grant
+  if (!g || g.pr !== pr) throw new Fault(403, 'forbidden')
+  if (i.role === 'plan_return') {
+    if (op !== 'receipt' && (!result || body.review_request_id !== g.review_request_id))
+      throw new Fault(403, 'forbidden')
+  } else if ((i.role !== 'review_launcher' && i.role !== 'review_return') || !access.planOwnerAuthorized ||
+      !(owner.expires > Date.now()) || !g.attempt_id || (op !== 'receipt' && (!body || !('attempt_id' in body) ||
+      input.id !== g.review_request_id || g.attempt_id !== body.attempt_id ||
+      !(i.role === 'review_launcher' ? launch : op === 'review_result')))) throw new Fault(403, 'forbidden')
   if (write && !access.planOwnerAuthorized) throw new Fault(403, 'forbidden')
   if (write && body && (owner.generation !== body.generation || owner.restore_id !== body.restore_id ||
       owner.restore_id !== i.restore_id || !(owner.expires > Date.now()))) throw new Fault(409, 'stale_owner')

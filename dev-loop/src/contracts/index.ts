@@ -55,6 +55,19 @@ export const Plan = Type.Union([
   strict({ ...plan, action: Type.Literal('result'), review_request_id: Id, result_ref: Id }),
   strict({ ...plan, action: Type.Literal('apply'), basis_receipt: Id, approval_receipt: Id, applicability_ref: Id }),
 ])
+const reviewStart = {
+  ...common, expected_review: Type.Union([Id, Type.Null()]), expected_plan: Id, basis_receipt: Id, assignment_ref: Id,
+}
+export const ReviewStart = Type.Union([
+  strict({ ...reviewStart, kind: Type.Literal('code') }),
+  strict({ ...reviewStart, kind: Type.Literal('consistency'), code_review_id: Id }),
+])
+export const ReviewLaunch = strict({ ...common, attempt_id: Id, launch_ref: Id })
+export const ReviewResult = strict({ ...common, attempt_id: Id, result_ref: Id })
+export const ReviewInterrupt = Type.Union([
+  strict({ ...common, mode: Type.Literal('cancel') }),
+  strict({ ...common, mode: Type.Literal('ended'), attempt_id: Id, termination_ref: Id }),
+])
 
 export type Sync = Static<typeof Sync>
 export type RequestBody = Static<typeof RequestBody>
@@ -63,13 +76,19 @@ export type Start = Static<typeof Start>
 export type Finish = Static<typeof Finish>
 export type Answer = Static<typeof Answer>
 export type Plan = Static<typeof Plan>
+export type ReviewStart = Static<typeof ReviewStart>
+export type ReviewLaunch = Static<typeof ReviewLaunch>
+export type ReviewResult = Static<typeof ReviewResult>
+export type ReviewInterrupt = Static<typeof ReviewInterrupt>
 export type Body = Sync | RequestBody | Start | Finish | Answer | Plan
+  | ReviewStart | ReviewLaunch | ReviewResult | ReviewInterrupt
 
 const action = Type.Union([Type.Literal('withdraw'), Type.Literal('reissue')])
 const receiptAction = Type.Union([
   ...action.anyOf, Type.Literal('register'), Type.Literal('request'), Type.Literal('result'), Type.Literal('apply'),
 ])
-const verdict = Type.Union([Type.Literal('approved'), Type.Literal('changes_requested'), Type.Literal('needs_user')])
+const reviewVerdict = Type.Union([Type.Literal('approved'), Type.Literal('changes_requested')])
+const verdict = Type.Union([...reviewVerdict.anyOf, Type.Literal('needs_user')])
 const review = {
   review_request_id: Type.Optional(Id), approval_receipt: Type.Optional(Id), reviewer: Type.Optional(Id),
   evidence_revision: Type.Optional(Id), verdict: Type.Optional(verdict),
@@ -90,6 +109,11 @@ export const Receipt = strict({
   action: Type.Optional(receiptAction), previous_request: Type.Optional(Id), expected_seq: Type.Optional(PositiveInt),
   items: Type.Optional(Type.Array(strict({ item_id: Id, item_epoch: PositiveInt }))),
   plan_id: Type.Optional(Id), plan_version: Type.Optional(PositiveInt), ...review,
+  repo_id: Type.Optional(RepoId), pr: Type.Optional(PositiveInt),
+  review_id: Type.Optional(Id), review_kind: Type.Optional(Id), code_review_id: Type.Optional(Id),
+  attempt_id: Type.Optional(Id), execution_id: Type.Optional(Id), mode: Type.Optional(Id),
+  assignment_ref: Type.Optional(Id), launch_ref: Type.Optional(Id), termination_ref: Type.Optional(Id),
+  result_ref: Type.Optional(Id),
 })
 const ref = strict({ repo_id: RepoId, ref: text, sha })
 // Input from the trusted source only. Never accept a revision from the CLI.
@@ -102,6 +126,13 @@ export type TargetSnapshot = Static<typeof TargetSnapshot>
 const currentAnswer = {
   ...item, kind, receipt_id: Id, decision_ref: Id, corrects_receipt: Type.Optional(Id),
 }
+const reviewStatus = strict({
+  review_id: Type.Union([Id, Type.Null()]), state: Id, usable: Type.Boolean(), reason: Id, next: Id,
+  launch_receipt: Type.Optional(Id), terminal_receipt: Type.Optional(Id), plan_id: Type.Optional(Id),
+  code_review_id: Type.Optional(Id), verdict: Type.Optional(reviewVerdict), reviewer: Type.Optional(Id),
+  findings: Type.Array(strict({ origin_id: Id, finding_id: Id })),
+  blockers: Type.Array(strict({ code: Id, source: text, until: Id })),
+})
 export const Status = strict({
   repo_id: RepoId, pr: PositiveInt, target_epoch: PositiveInt, head: ref, base: ref, merge_base: sha,
   checked_at: text, generation, owner: text,
@@ -112,6 +143,7 @@ export const Status = strict({
     reason: Id, next: Id, result_receipt: Type.Optional(Id), applied_receipt: Type.Optional(Id),
     target_epoch: Type.Optional(PositiveInt),
   })),
+  reviews: Type.Optional(strict({ code: reviewStatus, consistency: reviewStatus })),
   requests: Type.Array(strict({
     request_id: Id, kind, receipt_id: Id, expected_seq: PositiveInt,
     items: Type.Array(strict({ item_id: Id, item_epoch: PositiveInt, required: Type.Boolean(),
@@ -151,6 +183,10 @@ export const updates = [
   { op: 'result', path: 'measurements/:id/result', body: Finish },
   { op: 'answer', path: 'answers', body: Answer },
   { op: 'plan', path: 'plans', body: Plan },
+  { op: 'review_start', path: 'reviews/start', body: ReviewStart },
+  { op: 'review_launch', path: 'reviews/:id/launch', body: ReviewLaunch },
+  { op: 'review_result', path: 'reviews/:id/result', body: ReviewResult },
+  { op: 'review_interrupt', path: 'reviews/:id/interrupt', body: ReviewInterrupt },
 ] as const
 export type Op = (typeof updates)[number]['op'] | 'receipt' | 'status'
 export type Input = {
