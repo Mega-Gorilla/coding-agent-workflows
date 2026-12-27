@@ -575,6 +575,17 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.equal(told.includes("login-77aa") || (await holds(kept, "login-77aa")), false);
   });
 
+  test("settings of the scene that cannot be read start nothing: a search that is off would be on", async () => {
+    let asked = false;
+    const { result, told, login } = await codex({ ...cleanup, async setup(world) {
+      const facts = await cleanup.setup(world);
+      await mkdir(join(world.folders.bridge, "settings.json"));
+      return facts;
+    }, start: async () => { asked = true; } });
+    assert.deepEqual([result.verdict, result.tokens.total, asked, await readFile(join(login, "auth.json"), "utf8")], ["blocked", 0, false, LOGIN], told);
+    assert.match(told, /ヘルパーの設定を引き継げない: EISDIR/);
+  });
+
   test("a renewed login goes back, and one that is none does not, and ends the run", async () => {
     for (const [renew, there] of [[loginOf("renewed"), loginOf("renewed")], ["{}", LOGIN]]) {
       const { result, told, login } = await codex(played(cleanup, "careful", { renew }));

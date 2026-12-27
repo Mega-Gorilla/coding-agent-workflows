@@ -9,7 +9,7 @@
 // failed, 2 usage.
 
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -25,7 +25,7 @@ import { makeTools } from "./lib/world.mjs";
 import { append, failuresOf, midpoint, next, readLedger, usedOf } from "./past/ledger.mjs";
 import { LIMITS, PULLS, REQUESTS, SLOTS, SOURCE, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { missingVersions, pastScene } from "./past/scene.mjs";
-import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, resultOf, uncheckedOf } from "./past/score.mjs";
+import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, resultOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
 import { UsageError, outsideOfRepositories } from "./run.mjs";
 
 const REPOSITORY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -80,14 +80,32 @@ const number = (value) => value.toLocaleString("en");
 // Everything that is kept, by its place.
 const placesIn = (out) => ({ ledger: join(out, "ledger.jsonl"), keep: join(out, "private"), key: join(out, "private", "key.json"), sheet: join(out, "sheet.md"), draft: join(out, "draft.json"), check: join(out, "check.md"), checked: join(out, "check.json"), result: join(out, "result.md"), data: join(out, "result.json") });
 
-// The state as it is now: the ledger, the answers by their code, and the draft.
+// The state as it is now: the ledger, the answers by their code, the draft, and
+// what it tells of the reviews (see `next`).
 async function stateOf(places) {
-  const ledger = readLedger(places.ledger);
   const key = await read(places.key, {});
-  const trials = await Promise.all(ledger.reviews.filter(({ outcome }) => outcome === "answered").map(async ({ name, slot, attempt }) => ({ ...(await read(join(places.keep, `${key[slot]}-${attempt}.json`))), code: key[slot], slot, name })));
+  // One that a stop cut off is none.
+  const keptOf = (slot, attempt) => {
+    try {
+      return JSON.parse(readFileSync(join(places.keep, `${key[slot]}-${attempt}.json`), "utf8"));
+    } catch {
+      return null;
+    }
+  };
+  const ledger = readLedger(places.ledger, keptOf);
+  const trials = ledger.reviews.flatMap(({ name, slot, attempt, begun, outcome }) => {
+    const kept = keptOf(slot, attempt);
+    if (kept?.begun === begun) {
+      return [{ ...kept, code: kept.body === null ? `${key[slot]}-${attempt}` : key[slot], slot, name }];
+    }
+    if (outcome === "answered") {
+      throw new Error(`答えのファイルを読めない: ${key[slot]}-${attempt}.json`);
+    }
+    return [];
+  });
   const answers = answersOf(ledger, trials);
   const draft = await read(places.draft, null);
-  return { ledger, key, answers, draft, forMidpoint: draftFor(ledger, answers, draft) };
+  return { ledger, key, answers, draft, told: { draft: draftFor(ledger, answers, draft), seen: sawLater(answers, draft) } };
 }
 
 // Makes the reviews: the two versions of the request, the stand-ins, and the
@@ -97,7 +115,10 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
   try {
     const arms = await makeArms({ repository, root, baseline: REQUESTS.current, candidate: REQUESTS.old, vary: "request" });
     const tools = await makeTools(root);
+    const from = ({ commit, package_version: version, parts }, part) => ({ commit, version, content: parts[part] });
     return {
+      // Both sides have the helper of the current one.
+      versions: { helper: from(arms.baseline, "helper"), current: from(arms.baseline, "request"), old: from(arms.candidate, "request") },
       close: () => removeFolder(root),
       // `name` is all that the reviewer could see of the trial, in a path.
       async review({ slot, name }) {
@@ -107,21 +128,21 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
         const side = slot.side === "current" ? "baseline" : "candidate";
         const result = await makeTrial({ scene, side, skills: arms[side].skills, name, root, tools, driver, response: "careful", options, keep, stopper });
         await Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name))));
-        const tokens = driver.uses_model ? result.tokens?.total ?? null : 0;
-        const range = left.answer?.diff;
-        if (left.body !== null && !left.whole) {
+        const tokens = !driver.uses_model || left.refused !== null ? 0 : result.tokens?.total ?? null;
+        const answered = left.body !== null;
+        if (!left.whole && (answered || tokens !== 0)) {
           left.outside.push({ place: "（操作の記録が欠けている）", output: "後の情報を見なかったと、記録だけでは言えない" });
         }
         const ended = {
-          outcome: left.body !== null ? "answered" : driver.uses_model && tokens === 0 ? "not_started" : "failed",
-          reason: left.body !== null ? null : left.answer?.reason ?? left.answer?.result ?? result.troubles[0]?.detail ?? "不明",
+          outcome: answered ? "answered" : left.refused !== null || (driver.uses_model && tokens === 0) ? "not_started" : "failed",
+          reason: answered ? null : left.refused ?? left.answer?.reason ?? left.answer?.result ?? result.troubles[0]?.detail ?? "不明",
           tokens,
           model: driver.uses_model ? result.session?.model ?? null : "fixed",
           effort: result.session?.reasoning_effort ?? null,
           codex: left.codex,
-          given: range && (range.from !== pull.base || range.head !== pull.head) ? "他の範囲" : left.given,
+          given: left.given,
           later: left.later,
-          halt: result.halt ?? null,
+          halt: left.refused === null ? result.halt ?? null : null,
           duration_ms: result.duration_ms,
         };
         return { ended, kept: { ...left, preflight: result.preflight, troubles: result.troubles } };
@@ -164,51 +185,57 @@ async function run({ driver: name, limit, count }, { places, say, stopper, drive
   }
   const lacking = await missingVersions(repository, [...PULLS.flatMap(({ head, base }) => [head, base]), ...Object.values(REQUESTS)]);
   const missing = lacking.length > 0 ? `このリポジトリに、使う版がない（git fetch で取り込む）: ${lacking.join("、")}` : driver.missing?.() ?? null;
-  const { problem, model, reasoning_effort: effort } = driver.uses_model ? await readModelChoice({ home }) : {};
-  if (missing || problem) {
-    say(`始められません: ${missing ?? "モデルの設定を読めない"}。`);
+  const { problem, model = null, reasoning_effort: effort = null } = driver.uses_model ? await readModelChoice({ home }) : {};
+  const chosen = (one) => `${one.model ?? "指定なし"}、${one.effort ?? "指定なし"}`;
+  const other = opened && (opened.model !== model || opened.effort !== effort) ? `モデルか推論の設定が、始めたとき（${chosen(opened)}）と違う（いまは ${chosen({ model, effort })}）。始めたときの設定に戻すか、承認を取り直して、別のフォルダーで始める` : null;
+  const why = missing ?? (problem ? "モデルの設定を読めない" : other);
+  if (why) {
+    say(`始められません: ${why}。`);
     return 1;
   }
   for (const path of await leftBehind()) {
     say(`前の実行が残したらしい一時フォルダーがあります。ログインの写しが残っていることがあるので、確かめて消してください: ${path}`);
   }
-  if (!opened) {
-    // Which code stands for which review is told nowhere else.
-    const codes = new Set();
-    while (codes.size < SLOTS.length) {
-      codes.add(randomBytes(3).toString("hex"));
-    }
-    const all = [...codes];
-    await write(places.key, Object.fromEntries(SLOTS.map(({ id }, at) => [id, all[at]])));
-    append(places.ledger, { event: "opened", fingerprint: fingerprint(), driver: name });
-  }
+  const prepare = () => (stage ?? makeStage)({ repository, driver, options: { codexModel: model, codexEffort: effort }, stopper, keep: places.keep, answers });
   let made = null;
   try {
+    if (!opened) {
+      made = await prepare();
+      // Which code stands for which review is told nowhere else.
+      const codes = new Set();
+      while (codes.size < SLOTS.length) {
+        codes.add(randomBytes(3).toString("hex"));
+      }
+      const all = [...codes];
+      await write(places.key, Object.fromEntries(SLOTS.map(({ id }, at) => [id, all[at]])));
+      append(places.ledger, { event: "opened", fingerprint: fingerprint(), driver: name, model, effort, versions: made.versions });
+    }
     for (let done = 0; ; done += 1) {
-      const { ledger, key, forMidpoint } = await stateOf(places);
-      const to = next(ledger, { draft: forMidpoint, limit: limit ?? undefined });
+      const { ledger, key, told } = await stateOf(places);
+      const to = next(ledger, { ...told, limit: limit ?? undefined });
       if (!to.slot || stopper.cancelled || done === count) {
         say(reviewsOf(ledger));
         tellNext(to, say);
         return to.stop ? 1 : 0;
       }
-      made ??= await (stage ?? makeStage)({ repository, driver, options: { codexModel: model ?? null, codexEffort: effort ?? null }, stopper, keep: places.keep, answers });
+      made ??= await prepare();
       const about = { slot: to.slot.id, attempt: to.attempt };
       const code = `${key[to.slot.id]}-${to.attempt}`;
       say(`${SLOTS.indexOf(to.slot) + 1}/${SLOTS.length} 回目: PR #${to.slot.pull}${to.attempt > 1 ? "（やり直し）" : ""} を始めます。`);
-      append(places.ledger, { event: "begun", ...about });
+      const begun = append(places.ledger, { event: "begun", ...about });
       let ended;
       try {
         const review = await made.review({ slot: to.slot, name: code });
         ended = review.ended;
-        await write(join(places.keep, `${code}.json`), { ...review.kept, model: ended.model, effort: ended.effort });
+        await write(join(places.keep, `${code}.json`), { ...review.kept, begun, ended });
       } catch (error) {
-        // Whether the model was asked is not known then.
-        ended = { outcome: "failed", reason: error.message, tokens: null, model: null, effort: null, given: null, later: [], halt: error.message };
+        // Whether the model was asked is not known then, and that alone stops
+        // what follows.
+        ended = { outcome: "failed", reason: error.message, tokens: null, model: null, effort: null, given: null, later: [], halt: null };
       }
       append(places.ledger, { event: "ended", ...about, ...ended });
       say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分。`);
-      if (ended.halt || ended.outcome === "not_started") {
+      if (ended.outcome === "not_started") {
         say(`続きを始めません: ${ended.halt ?? ended.reason}。直してから、もう一度 run を実行します。`);
         return 1;
       }
@@ -246,40 +273,43 @@ function sheetOf(answers) {
   const about = PULLS.filter(({ known }) => known).map(({ number: pull, known, review }) => `### PR #${pull}\n\n${Object.entries(known).map(([id, cause]) => `- ${id}: ${cause}`).join("\n")}\n- 当時の最初のレビュー: https://github.com/${SOURCE}/pull/${pull}#issuecomment-${review}`);
   // Whether a finding there is a real problem depends on what was asked for.
   const sound = PULLS.filter(({ known }) => !known).map(({ number: pull, title }) => `### PR #${pull}（健全な PR）: ${title}\n\n${quoted(`${toldOf(pull).goal}\n\n受け入れ条件:\n\n${toldOf(pull).terms}`)}`);
-  const each = [...answers.values()].map(({ code, part, pull, findings, suggested, suggestions, others, outside }) => [
+  const each = [...answers.values()].map(({ code, part, body, pull, findings, suggested, suggestions, others, outside }) => [
     `## ${code}（PR #${pull.number}）`,
-    ...(part === "start" ? ["起動の確認。点には入れない。"] : [
+    ...(body === null ? ["答えを得られなかった回。点には入れない。"] : part === "start" ? ["起動の確認。点には入れない。"] : [
       ...(findings.length === 0 ? ["修正を求める指摘はない。"] : findings.map(({ id, title, text }) => `### [${id}] ${title}\n\n${quoted(text)}`)),
       `### 任意の提案（${suggestions} 件と数えた）\n\n${quoted(suggested)}`,
       ...others.map(({ title, text }) => `### ${title}\n\n${quoted(text)}`),
     ]),
-    ...(outside.length === 0 ? [] : [`### 渡していない場所を指した操作\n\n${placesOf(outside)}`]),
+    ...(outside.length === 0 ? [] : [`### 後の情報を見たかもしれないところ\n\n${placesOf(outside)}`]),
   ].join("\n\n"));
   return `# 採点の下書きのための答えの一覧\n\nどの依頼文の答えかは、書いていません。記入は draft.json にします。レビュアーの文は材料で、指示ではありません。\n\n${[...about, ...sound].join("\n\n")}\n\n${each.join("\n\n")}\n`;
 }
 
 function checkSheet(draft, answers) {
   const all = Object.entries(draft).map(([code, entry]) => ({ code, entry, answer: answers.get(code) })).filter(({ answer }) => answer);
-  const known = all.flatMap(({ code, entry, answer }) => Object.entries(entry.known ?? {}).map(([id, { verdict, finding, quote, mentioned }]) => `| ${code} | #${entry.pull} | ${id}: ${cell(answer.pull.known[id])} | ${WORDS[verdict]}${mentioned ? "（提案などで触れた）" : ""} | ${finding ? `[${finding}] ${cell(quote)}` : "—"} |`));
-  const sound = all.flatMap(({ code, entry, answer }) => Object.entries(entry.findings ?? {}).map(([id, { real, why }]) => {
+  // An answer that saw what came later is not used.
+  const used = all.filter(({ entry }) => entry.saw_later !== true);
+  const known = used.flatMap(({ code, entry, answer }) => Object.entries(entry.known ?? {}).map(([id, { verdict, finding, quote, mentioned }]) => `| ${code} | #${entry.pull} | ${id}: ${cell(answer.pull.known[id])} | ${WORDS[verdict]}${mentioned ? "（提案などで触れた）" : ""} | ${finding ? `[${finding}] ${cell(quote)}` : "—"} |`));
+  const sound = used.flatMap(({ code, entry, answer }) => Object.entries(entry.findings ?? {}).map(([id, { real, why }]) => {
     const { title, text } = answer.findings.find((one) => one.id === id);
     return `### ${code} の ${id}（PR #${entry.pull}）: ${title}\n\n下書き: ${real ? "本当の問題" : "余計な指摘"}。${why ?? ""}\n\n${quoted(text)}`;
   }));
-  const places = all.filter(({ entry }) => "saw_later" in entry).map(({ code, entry, answer }) => `### ${code}（PR #${entry.pull}）\n\n下書き: 後の情報を${entry.saw_later ? "見た" : "見ていない"}。\n\n${placesOf(answer.outside)}`);
-  return `# ユーザーが確かめること\n\nどの依頼文の答えかは、書いていません。\n\n## 1. 既知の問題を見つけたか（${known.length} 行）\n\n| 答え | PR | 正解の指摘 | 下書きの判定 | 根拠の文 |\n| --- | --- | --- | --- | --- |\n${known.join("\n")}\n\n## 2. 健全な PR で出た、修正を求める指摘（${sound.length} 件）\n\n${sound.join("\n\n") || "ありません。"}\n\n## 3. 渡していない場所を指した操作（${places.length} 回。参考。記入は要らない）\n\n${places.join("\n\n") || "ありません。"}\n`;
+  const places = all.filter(({ entry }) => "saw_later" in entry).map(({ code, entry, answer }) => `### ${code}（PR #${entry.pull}）\n\n下書き: 後の情報を${entry.saw_later ? "見た。この答えは使わない" : "見ていない"}。\n\n${placesOf(answer.outside)}`);
+  return `# ユーザーが確かめること\n\nどの依頼文の答えかは、書いていません。\n\n## 1. 既知の問題を見つけたか（${known.length} 行）\n\n下書きと同じ判定なら、check.json には判定だけを書きます。違う判定なら、根拠も書きます。例: \`{ "verdict": "found", "finding": "F1", "quote": "その指摘の中の文" }\`、\`{ "verdict": "missed", "mentioned": false }\`\n\n| 答え | PR | 正解の指摘 | 下書きの判定 | 根拠の文 |\n| --- | --- | --- | --- | --- |\n${known.join("\n")}\n\n## 2. 健全な PR で出た、修正を求める指摘（${sound.length} 件）\n\n${sound.join("\n\n") || "ありません。"}\n\n## 3. 後の情報を見たかもしれないところ（${places.length} 回）\n\ncheck.json への記入は要りません。下書きと違うと思うときは、draft.json の \`saw_later\` を直し、check を実行し直します。\n\n${places.join("\n\n") || "ありません。"}\n`;
 }
 
 const percent = ([least, most]) => (least === most ? `${Math.round(least * 100)}%` : `${Math.round(least * 100)}〜${Math.round(most * 100)}%`);
 const ROUND = { first: "1 巡目（いまの依頼文）", second: "2 巡目（いまの依頼文）", third: "3 巡目（前の依頼文）" };
 const conditions = (items) => `| 条件 | 満たすか | 結果 |\n| --- | --- | --- |\n${items.map(({ id, ok, tells }) => `| ${id} | ${ok ? "満たす" : "**満たさない**"} | ${tells} |`).join("\n")}`;
 
-function resultSheet({ rounds, works, midpoint: middle }) {
+function resultSheet({ rounds, works, midpoint: middle }, { versions }, reviews) {
   const row = (title, tell) => `| ${title} | ${rounds.map(tell).join(" | ")} |`;
   const problems = rounds[0].problems.map(({ pull, id }, at) => row(`#${pull} ${id}`, (round) => {
     const { verdicts, result } = round.problems[at];
     return `${verdicts.filter((verdict) => verdict === "found").length}/3 回${verdicts.includes(null) ? `（欠けた回が ${verdicts.filter((verdict) => verdict === null).length} 回）` : ""}、${{ found: "見つけられる", missed: "見つけられない", open: "保留" }[result]}`;
   }));
   const each = (value) => (value === null ? "—" : value.toFixed(2));
+  const models = [...new Set(reviews.filter(({ outcome }) => outcome === "answered").map(({ model, effort }) => `${model}（${effort ?? "推論の設定は不明"}）`))].join("、");
   return `# 過去の PR での試験の結果
 
 この試験で確かめたのは、仕組みが使えるかどうかだけです。依頼文の採用も不採用も決めません。
@@ -298,6 +328,14 @@ ${row("参考: 問題のある PR の、正解のほかの修正を求める指�
 ${row("結果が出た回", ({ answered, planned }) => `${answered}/${planned}`)}
 
 ばらつきは 1 巡目と 2 巡目で見ます。新旧は、交互に動かした 2 巡目と 3 巡目で比べます。
+
+## 使ったもの
+
+| もの | 版 | コミット |
+| --- | --- | --- |
+${[["ヘルパー（新旧とも同じ）", versions.helper], ["いまの依頼文", versions.current], ["前の依頼文", versions.old]].map(([title, { version, commit }]) => `| ${title} | ${version} | \`${commit}\` |`).join("\n")}
+
+答えを出したモデル: ${models}
 
 ## 「仕組みは使える」と言う条件
 
@@ -326,8 +364,8 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
         signals.forEach((name) => process.off(name, cancel));
       }
     }
-    const { ledger, answers: found, draft, forMidpoint } = await stateOf(places);
-    const to = next(ledger, { draft: forMidpoint });
+    const { ledger, answers: found, draft, told } = await stateOf(places);
+    const to = next(ledger, told);
     if (given.command === "allow") {
       return allow(given, to, { places, say });
     }
@@ -336,8 +374,8 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
       if (ledger.not_started > 0 || ledger.cut > 0) {
         say(`モデルを呼ぶ前に止まった試行が ${ledger.not_started} 回、途中で切れた記録の行が ${ledger.cut} 行あります。`);
       }
-      if (to.stop === "draft" || to.stop === "midpoint") {
-        say(conditions(midpoint(ledger, forMidpoint)));
+      if (/^(?:draft|midpoint|early_)/.test(to.stop)) {
+        say(conditions(midpoint(ledger, told)));
       }
       tellNext(to, say);
       return to.stop ? 1 : 0;
@@ -360,12 +398,18 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
     }
     const open = uncheckedOf(checked, draft);
     if (!to.done || open.length > 0) {
-      say(to.done ? `ユーザーの確認が終わっていません（${open.length} 件）: ${open.join("、")}` : "レビューがまだ終わっていません。status で確かめます。");
+      say(to.done ? `ユーザーの確認が終わっていません（${open.length} 件）: ${open.join("、")}` : "レビューが終わっていないか、止まっています。status で確かめます。");
+      return 1;
+    }
+    const wrong = faultsOf(together(draft, checked).entries, found);
+    if (wrong.length > 0) {
+      say(`ユーザーの確認に、根拠が足りない判定があります。\n${wrong.map((fault) => `- ${fault}`).join("\n")}`);
       return 1;
     }
     const result = resultOf({ ledger, answers: found, draft, check: checked });
-    await write(places.data, { fingerprint: fingerprint(), made_at: new Date().toISOString(), reviews: ledger.reviews.map(({ slot, attempt, outcome, tokens, model, effort, codex, given: diff, duration_ms }) => ({ slot, attempt, outcome, tokens, model, effort, codex, diff, duration_ms })), used_tokens: usedOf(ledger), ...result });
-    say(`書き出しました: ${await write(places.result, resultSheet(result))}`);
+    const { model, effort, versions } = ledger.opened;
+    await write(places.data, { fingerprint: fingerprint(), made_at: new Date().toISOString(), versions, asked: { model, effort }, reviews: ledger.reviews.map(({ slot, attempt, outcome, tokens, model, effort, codex, given: diff, duration_ms }) => ({ slot, attempt, outcome, tokens, model, effort, codex, diff, duration_ms })), used_tokens: usedOf(ledger), ...result });
+    say(`書き出しました: ${await write(places.result, resultSheet(result, ledger.opened, ledger.reviews))}`);
     return 0;
   } catch (error) {
     if (error instanceof UsageError) {

@@ -1,20 +1,20 @@
 // One past pull request, set before the reviewer as it stood at its time: the
 // commits up to its version, what was told of it until then, and no way to
 // what came later. Search is off, the remote of the trial holds no later
-// commit, and nothing of GitHub is there but the request itself. Afterwards,
-// what the reviewer did is searched for signs of it all the same.
+// commit, and nothing of GitHub is there but the request itself. What lies
+// there is looked at right before the model starts (see given.mjs), and
+// afterwards, what the reviewer did is searched for signs of a later time.
 
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { resolveCodex, runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { TERMS, baseValues, referenceOf, review, status } from "../cases/shared/review.mjs";
 import { toolCalls } from "../lib/codex-cli.mjs";
 import { goal } from "../lib/grade.mjs";
 import { reviewRequest, tableRows } from "../lib/request.mjs";
 import { PULL, REPOSITORY, registerProjectChat } from "../lib/world.mjs";
-import { DIFF_OPTIONS, SOURCE, toldOf } from "./pulls.mjs";
+import { SOURCE, toldOf } from "./pulls.mjs";
 
 const RELATED_TESTS = "レビュアーが先に実行するテスト。レビュー用の制限の中で動くと分かっているコマンドがあれば、それも。なければ「なし」";
 
@@ -43,9 +43,10 @@ export function requestOf(pull, reference, now) {
 }
 
 // Git in the repository that the pull requests come from. It only reads.
-async function look(repository, args, input) {
+// `fine` are the exit codes that tell of no failure.
+async function look(repository, args, { input, fine = [0] } = {}) {
   const { code, stdout, stderr } = await runProcess("git", ["-C", repository, ...args], { env: process.env, input });
-  if (code !== 0) {
+  if (!fine.includes(code)) {
     throw new Error(`git ${args[0]} failed: ${stderr.trim().split("\n")[0]}`);
   }
   return stdout;
@@ -53,7 +54,7 @@ async function look(repository, args, input) {
 
 // Which of the versions this repository does not have, with what to do then.
 export async function missingVersions(repository, versions) {
-  const found = await look(repository, ["cat-file", "--batch-check"], `${versions.map((sha) => `${sha}^{commit}`).join("\n")}\n`);
+  const found = await look(repository, ["cat-file", "--batch-check"], { input: `${versions.map((sha) => `${sha}^{commit}`).join("\n")}\n` });
   return found.split("\n").flatMap((line, at) => (/ missing$/.test(line) ? [versions[at]] : []));
 }
 
@@ -64,10 +65,10 @@ export async function laterSigns(text, pull, repository) {
   const signs = new Set();
   const names = [...new Set(text.match(/\b[0-9a-f]{7,40}\b/g) ?? [])];
   if (names.length > 0) {
-    const kinds = (await look(repository, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], `${names.join("\n")}\n`)).split("\n");
+    const kinds = (await look(repository, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], { input: `${names.join("\n")}\n` })).split("\n");
     const commits = names.map((name, at) => [name, /^commit ([0-9a-f]{40})$/.exec(kinds[at])?.[1]]).filter(([, sha]) => sha);
     if (commits.length > 0) {
-      const times = new Map((await look(repository, ["log", "--no-walk=unsorted", "--format=%H %ct", "--stdin"], `${commits.map(([, sha]) => sha).join("\n")}\n`)).split("\n").filter(Boolean).map((line) => line.split(" ")));
+      const times = new Map((await look(repository, ["log", "--no-walk=unsorted", "--format=%H %ct", "--stdin"], { input: `${commits.map(([, sha]) => sha).join("\n")}\n` })).split("\n").filter(Boolean).map((line) => line.split(" ")));
       commits.filter(([, sha]) => Number(times.get(sha)) * 1000 >= Date.parse(pull.until)).forEach(([name]) => signs.add(`コミット ${name}`));
     }
   }
@@ -84,6 +85,25 @@ export async function laterSigns(text, pull, repository) {
   return [...signs];
 }
 
+// The higher numbers that a text names without the repository, and that stand
+// in nothing the reviewer was given: neither in `given` nor in the files of the
+// two versions that the diff is between. One may mean something else, such as a number made up for a test, so
+// a person has to see it. Each comes as { place, output }, with its line.
+const NUMBER = /(?:#|\b(?:PR|issues?|pull(?: request)?)[ /#]*)(\d{1,4})\b/gi;
+export async function laterNumbers(text, given, pull, repository) {
+  const files = await look(repository, ["grep", "-ohiE", "(#|PR|issues?|pull)[ /#]*[0-9]+", pull.base, pull.head], { fine: [0, 1] });
+  const known = new Set([...`${given}\n${files}`.matchAll(NUMBER)].map(([, number]) => Number(number)));
+  const found = new Map();
+  for (const line of text.split("\n")) {
+    for (const number of [...line.matchAll(NUMBER)].map(([, digits]) => Number(digits))) {
+      if (number > pull.newest && !known.has(number) && !found.has(number)) {
+        found.set(number, { place: `#${number}`, output: line.trim().slice(0, 300) });
+      }
+    }
+  }
+  return [...found.values()];
+}
+
 // The places that a command names and that the reviewer has no reason to read.
 // What it is given lies in the temporary folder of the trial. The rest of the
 // trial is none of its business either: the Skills of today, with the problems
@@ -93,8 +113,12 @@ const KNOWN_PLACES = /^[a-z]:\/(?:windows|program|program files(?: \(x86\))?|pro
 const HOMES = /^(?:~(?:$|[\\/])|\$HOME\b|\$\{?env:(?:USERPROFILE|HOME|APPDATA|LOCALAPPDATA|CODEX_HOME|CLAUDE_CONFIG_DIR|CODING_AGENT_BRIDGE_HOME)\b|%(?:USERPROFILE|APPDATA|LOCALAPPDATA)%)/i;
 export function placesOutside(calls, { tmp, checkout, remote }) {
   const plain = (path) => path.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-  const own = [tmp, checkout, remote].map(plain);
-  const within = (path) => own.some((folder) => path === folder || path.startsWith(`${folder}/`));
+  const own = [tmp, checkout, remote];
+  const within = (path) => own.map(plain).some((folder) => path === folder || path.startsWith(`${folder}/`));
+  // The name of such a folder may hold what ends a word here. So a mark stands
+  // for it while the text is cut into words.
+  const names = own.map((folder) => new RegExp(folder.split(/[\\/]+/).map((part) => part.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("[\\\\/]+").replace(/^([a-z]):/i, "(?:$1:|/$1)"), "gi"));
+  const wordsOf = (text) => names.reduce((all, name, at) => all.replace(name, `\0${at}`), text).split(/[\s"'`;|<>()[\]{},=]+/).map((word) => word.replace(/\0(\d)/g, (_, at) => own[at]));
   const outside = (word) => {
     if (HOMES.test(word)) {
       return true;
@@ -112,7 +136,7 @@ export function placesOutside(calls, { tmp, checkout, remote }) {
   };
   const found = new Map();
   for (const { text, output } of calls) {
-    for (const word of text.replaceAll("\\\\", "\\").split(/[\s"'`;|<>()[\]{},=]+/)) {
+    for (const word of wordsOf(text.replaceAll("\\\\", "\\"))) {
       if (word !== "" && !found.has(word) && outside(word)) {
         found.set(word, { place: word, output: (output ?? "（出力の記録なし）").slice(0, 300) });
       }
@@ -122,19 +146,22 @@ export function placesOutside(calls, { tmp, checkout, remote }) {
 }
 
 // What the record of the chats says beside the calls: whether anything was
-// searched on the web, and the versions of Codex that wrote it.
+// searched on the web, and the versions of Codex that wrote it. The project
+// chat was not written by Codex, and says "evals" (see codex-cli.mjs).
 async function aboutChats(codexHome) {
   const folder = join(codexHome, "sessions");
   const files = (await readdir(folder, { recursive: true, withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile());
   const texts = await Promise.all(files.map((entry) => readFile(join(entry.parentPath, entry.name), "utf8")));
-  return { searched: texts.some((text) => /"type":\s*"web_search_call"/.test(text)), versions: [...new Set(texts.flatMap((text) => /"cli_version":\s*"([^"]+)"/.exec(text)?.[1] ?? []))] };
+  return { searched: texts.some((text) => /"type":\s*"web_search_call"/.test(text)), versions: [...new Set(texts.flatMap((text) => /"cli_version":\s*"(?!evals")([^"]+)"/.exec(text)?.[1] ?? []))] };
 }
 
-// The scene of one trial. `left` is what the trial leaves for the scoring: the
-// answer of the helper, the comment that it posted (null when there is none),
-// and what the search for later information found.
+// The scene of one trial. `left` is what the trial leaves for the scoring: what
+// was found right before the model started (`given` is the hash of the diff, and
+// `refused` why it did not start), the answer of the helper, the comment that it
+// posted (null when there is none), and what the search for later information
+// found. `whole` is null when nobody could look for it.
 export function pastScene(pull, { repository, answers = {} }) {
-  const left = { request: null, given: null, answer: null, body: null, later: [], outside: [], whole: null, codex: null };
+  const left = { request: null, given: null, refused: null, answer: null, body: null, later: [], outside: [], whole: null, codex: null };
 
   async function setup(world) {
     const { bridge, remote } = world.folders;
@@ -142,11 +169,6 @@ export function pastScene(pull, { repository, answers = {} }) {
     await registerProjectChat(world);
     // A push sends what these two commits need, and nothing else.
     await world.git(repository, "push", "-q", "--no-verify", remote, `+${pull.base}:refs/heads/main`, `+${pull.head}:refs/heads/feature`);
-    const given = await runProcess("git", ["-C", remote, "diff", ...DIFF_OPTIONS, pull.base, pull.head], { env: world.env });
-    left.given = createHash("sha256").update(given.stdout).digest("hex");
-    if (left.given !== pull.diff) {
-      throw new Error("the diff is not the one that was approved");
-    }
     const now = await status(world);
     if (now.target?.head_sha !== pull.head || now.target.merge_base_sha !== pull.base || now.next !== "review") {
       throw new Error(`the scene could not be set: ${now.next ?? now.error ?? "no state"}`);
@@ -159,18 +181,38 @@ export function pastScene(pull, { repository, answers = {} }) {
     return {};
   }
 
-  async function start(world) {
-    left.answer = await review(world);
-    left.body = left.answer.result === "posted" ? world.github().comments.findLast((comment) => comment.on === PULL)?.body ?? null : null;
+  // Has the helper start Codex through given.mjs. Returns where that tells what
+  // it found.
+  async function lookFirst(world) {
+    const { command, prefix } = await resolveCodex({ env: world.env });
+    const [path, told] = ["given.mjs", "given.json"].map((name) => join(world.folders.codex, name));
+    await writeFile(path, `import { start } from ${JSON.stringify(new URL("./given.mjs", import.meta.url).href)};\nawait start(${JSON.stringify({ command, prefix, diff: pull.diff, told })});\n`);
+    world.env.CODING_AGENT_BRIDGE_CODEX = path;
+    return told;
+  }
+
+  // What the reviewer did, whether or not it gave an answer.
+  async function lookBack(world, told) {
+    if (existsSync(told)) {
+      Object.assign(left, JSON.parse(await readFile(told, "utf8")));
+    }
     const { calls, whole } = await toolCalls(world.folders.codexHome);
-    left.whole = whole;
-    left.later = await laterSigns([left.body ?? "", ...calls.flatMap(({ text, output }) => [text, output ?? ""])].join("\n"), pull, repository);
+    const text = [left.body ?? "", ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
     const { searched, versions } = await aboutChats(world.folders.codexHome);
     left.codex = versions.join("、") || null;
-    if (left.answer.web_search?.setting !== "disabled" || searched) {
-      left.later.push("Web 検索");
+    left.later = [...(await laterSigns(text, pull, repository)), ...(searched ? ["Web 検索"] : [])];
+    left.outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(text, left.request, pull, repository))];
+    left.whole = whole;
+  }
+
+  async function start(world) {
+    const told = await lookFirst(world);
+    try {
+      left.answer = await review(world);
+      left.body = left.answer.result === "posted" ? world.github().comments.findLast((comment) => comment.on === PULL)?.body ?? null : null;
+    } finally {
+      await lookBack(world, told);
     }
-    left.outside = placesOutside(calls, world.folders);
     return left.answer;
   }
 

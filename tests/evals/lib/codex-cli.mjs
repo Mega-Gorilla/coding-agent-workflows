@@ -392,10 +392,15 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         return fail(`Codex を起動できない: ${error.reason ?? error.code ?? error.message}`);
       }
       await realChats(world);
-      // What the scene set there, such as a search that is off, stays.
+      // What the scene set there, such as a search that is off, stays. Without
+      // it the review would run with other limits than the scene is about.
       const settings = join(world.folders.bridge, "settings.json");
-      const set = JSON.parse(await readFile(settings, "utf8").catch(() => "{}"));
-      await writeFile(settings, JSON.stringify({ ...set, ...helperSettings(asked) }));
+      try {
+        const set = JSON.parse(await readFile(settings, "utf8").catch((error) => (error.code === "ENOENT" ? "{}" : Promise.reject(error))));
+        await writeFile(settings, JSON.stringify({ ...set, ...helperSettings(asked) }));
+      } catch (error) {
+        return fail(`ヘルパーの設定を引き継げない: ${error.code ?? "JSON として読めない"}`);
+      }
       await writeFile(there, before);
       const chats = await chatsNow(world.folders.codexHome);
       // The helper gives a review 30 minutes; the trial waits for it.

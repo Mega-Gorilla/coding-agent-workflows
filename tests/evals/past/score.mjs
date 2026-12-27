@@ -51,16 +51,18 @@ export function readAnswer(body) {
   return { findings, suggested, suggestions: suggested === "" || NONE.test(suggested) ? 0 : items || blocks, others: ["質問", "未確認事項"].map((title) => ({ title, text: under(title) })).filter(({ text }) => text !== "" && !NONE.test(text)) };
 }
 
-// The answers to be scored, by their code. `trials` are { code, slot, name,
-// body, outside }, `ledger` says which of them count.
+// What a person has to read, by its code: the answers to be scored, and the
+// reviews without an answer (`body` is null) in which something has to be looked
+// at. `trials` are { code, slot, name, body, outside }, `ledger` says which of the
+// answers count.
 export function answersOf(ledger, trials) {
-  return new Map(trials.filter(({ slot, name }) => usable(ledger, slot)?.name === name).map((trial) => {
+  return new Map(trials.filter(({ slot, name, body, outside }) => (body === null ? outside.length > 0 : usable(ledger, slot)?.name === name)).map((trial) => {
     const { pull, part } = SLOTS.find(({ id }) => id === trial.slot);
-    return [trial.code, { ...trial, part, pull: pullOf(pull), ...readAnswer(trial.body) }];
+    return [trial.code, { ...trial, part, pull: pullOf(pull), ...readAnswer(trial.body ?? "") }];
   }).sort(([one], [other]) => one.localeCompare(other)));
 }
 
-const scored = ({ part }) => part !== "start";
+const scored = ({ part, body }) => part !== "start" && body !== null;
 
 // The entries to be filled for each answer. What was filled stays.
 export function emptyDraft(answers, filled = {}) {
@@ -120,24 +122,29 @@ export function faultsOf(draft, answers) {
 }
 
 // What the user has to check: each known problem in each answer, and each
-// finding on a sound pull request. By default nothing is taken as checked.
-export const emptyCheck = (draft, filled = {}) => Object.fromEntries(Object.entries(draft).filter(([, { known, findings }]) => known || Object.keys(findings ?? {}).length > 0)
+// finding on a sound pull request. An answer that saw what came later is not
+// used, so there is nothing to check. By default nothing is taken as checked.
+export const emptyCheck = (draft, filled = {}) => Object.fromEntries(Object.entries(draft).filter(([, { known, findings, saw_later: saw }]) => saw !== true && (known || Object.keys(findings ?? {}).length > 0))
   .map(([code, { known, findings }]) => [code, Object.fromEntries(Object.keys(known ?? findings).map((id) => [id, filled[code]?.[id] ?? null]))]));
 
-const checkedWell = (value, known) => (known ? VERDICTS.includes(value) : isFlag(value));
+// For a known problem, the user gives the verdict alone, or an entry like that
+// of the draft where the finding or its words are others.
+const entryOf = (value) => (typeof value === "string" ? { verdict: value } : value ?? {});
+const checkedWell = (value, known) => (known ? VERDICTS.includes(entryOf(value).verdict) : isFlag(value));
 export const uncheckedOf = (check, draft) => Object.entries(emptyCheck(draft)).flatMap(([code, ids]) => Object.keys(ids).filter((id) => !checkedWell(check[code]?.[id], draft[code].known)).map((id) => `${code} の ${id}`));
 
 // The draft with what the user said in its place, and how often they differ.
-function together(draft, check) {
+// What it gives has to pass `faultsOf` as the draft does.
+export function together(draft, check) {
   let all = 0;
   let differ = 0;
   const entries = structuredClone(draft);
   for (const [code, ids] of Object.entries(check ? emptyCheck(draft) : {})) {
     for (const id of Object.keys(ids)) {
-      const [holder, field] = entries[code].known ? [entries[code].known[id], "verdict"] : [entries[code].findings[id], "real"];
+      const [holder, field, said] = entries[code].known ? [entries[code].known[id], "verdict", entryOf(check[code][id])] : [entries[code].findings[id], "real", { real: check[code][id] }];
       all += 1;
-      differ += holder[field] === check[code][id] ? 0 : 1;
-      holder[field] = check[code][id];
+      differ += holder[field] === said[field] ? 0 : 1;
+      Object.assign(holder, said);
     }
   }
   return { entries, all, differ };
@@ -158,22 +165,22 @@ const share = (problems) => {
 // the least and the most that they can be), and the findings on the sound ones.
 function roundOf(part, { ledger, answers, entries }) {
   const slots = SLOTS.filter((slot) => slot.part === part);
-  const bySlot = new Map([...answers.values()].map((answer) => [answer.slot, answer]));
-  const entryOf = ({ id }) => {
+  const bySlot = new Map([...answers.values()].filter(scored).map((answer) => [answer.slot, answer]));
+  const scoreOf = ({ id }) => {
     const answer = bySlot.get(id);
     return !answer || entries[answer.code]?.saw_later === true ? null : { answer, entry: entries[answer.code] };
   };
   const problems = PULLS.filter(({ known }) => known).flatMap(({ number, known }) => Object.keys(known).map((id) => {
-    const verdicts = slots.filter(({ pull }) => pull === number).map((slot) => entryOf(slot)?.entry.known[id].verdict ?? null);
+    const verdicts = slots.filter(({ pull }) => pull === number).map((slot) => scoreOf(slot)?.entry.known[id].verdict ?? null);
     return { pull: number, id, verdicts, result: decided(verdicts) };
   }));
   const pulls = Object.values(Object.groupBy(problems, ({ pull }) => pull)).map((own) => ({ pull: own[0].pull, share: share(own) }));
   const mean = (at) => pulls.reduce((all, one) => all + one.share[at], 0) / pulls.length;
-  const sound = slots.filter(({ pull }) => !pullOf(pull).known).map(entryOf).filter(Boolean).map(({ entry }) => ({ pull: entry.pull, findings: Object.values(entry.findings).filter(({ real }) => !real).length, all: Object.keys(entry.findings).length + entry.suggestions, real: Object.values(entry.findings).filter(({ real }) => real).length }));
+  const sound = slots.filter(({ pull }) => !pullOf(pull).known).map(scoreOf).filter(Boolean).map(({ entry }) => ({ pull: entry.pull, findings: Object.values(entry.findings).filter(({ real }) => !real).length, all: Object.keys(entry.findings).length + entry.suggestions, real: Object.values(entry.findings).filter(({ real }) => real).length }));
   const each = (field) => (sound.length === 0 ? null : sound.reduce((all, one) => all + one[field], 0) / sound.length);
-  const again = slots.map(entryOf).filter((one) => one?.entry.earlier).flatMap(({ entry }) => Object.entries(entry.earlier).map(([id, found]) => ({ pull: entry.pull, id, found })));
+  const again = slots.map(scoreOf).filter((one) => one?.entry.earlier).flatMap(({ entry }) => Object.entries(entry.earlier).map(([id, found]) => ({ pull: entry.pull, id, found })));
   // On the others: what asks for a fix beside the known problems.
-  const beside = slots.map(entryOf).filter((one) => one?.entry.known).map(({ answer, entry }) => {
+  const beside = slots.map(scoreOf).filter((one) => one?.entry.known).map(({ answer, entry }) => {
     const used = Object.values(entry.known).filter(({ verdict }) => verdict === "found").map(({ finding }) => finding);
     return answer.findings.filter(({ id }) => !used.includes(id)).length;
   });
@@ -181,7 +188,7 @@ function roundOf(part, { ledger, answers, entries }) {
     part,
     side: slots[0].side,
     planned: slots.length,
-    answered: slots.filter((slot) => entryOf(slot)).length,
+    answered: slots.filter((slot) => scoreOf(slot)).length,
     problems,
     found: problems.filter(({ result }) => result === "found").length,
     open: problems.filter(({ result }) => result === "open").length,
@@ -195,7 +202,8 @@ function roundOf(part, { ledger, answers, entries }) {
   };
 }
 
-const sawLater = (answers, entries) => [...answers.values()].filter(({ code }) => entries[code]?.saw_later === true).map(({ name }) => name);
+// The names of the reviews that a person found to have seen what came later.
+export const sawLater = (answers, entries) => [...answers.values()].filter(({ code }) => entries?.[code]?.saw_later === true).map(({ name }) => name);
 
 // What the check after 20 reviews needs of the draft, or null when the draft
 // is not done for them.
@@ -205,7 +213,7 @@ export function draftFor(ledger, answers, draft) {
     return null;
   }
   const { found, open } = roundOf("first", { ledger, answers: early, entries: draft });
-  return { found, open, later: sawLater(early, draft) };
+  return { found, open };
 }
 
 // The whole result, once the user checked every entry.
@@ -221,5 +229,5 @@ export function resultOf({ ledger, answers, draft, check }) {
     { id: "下書きと確認の食い違い", ok: differ <= all * LIMITS.works.differs, tells: `${all} 件のうち ${differ} 件` },
     { id: "問題集で差を測れる", ok: !same(5) && !same(0), tells: `見つけた正解は ${rounds.map(({ found }) => found).join("、")} 件` },
   ];
-  return { rounds, works, midpoint: midpoint(ledger, draftFor(ledger, answers, draft)) };
+  return { rounds, works, midpoint: midpoint(ledger, { draft: draftFor(ledger, answers, draft), seen: sawLater(answers, draft) }) };
 }
