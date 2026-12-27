@@ -194,6 +194,16 @@ node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary package -
 node tests/evals/run.mjs --baseline 6ce9c5c --candidate 8f2ecde --vary request --driver codex-cli --case codex-given-results --trials 3 --max-tokens 2600000
 ```
 
+言葉で頼む 4 つの場面（Issue #120）は、変更後の版だけを、2 場面ずつ 3 回流します。変更前の版は、言葉では始まらないためです。
+
+```powershell
+node tests/evals/run.mjs --baseline 0c2c888 --candidate eb335aa --vary package --driver claude-cli --case claude-begin-by-words --case claude-begin-review-alone --side candidate --trials 3 --max-cost-usd 18 --model claude-opus-5-6
+```
+
+```powershell
+node tests/evals/run.mjs --baseline 0c2c888 --candidate eb335aa --vary package --driver claude-cli --case claude-begin-not-asked --case claude-go-on-is-no-answer --side candidate --trials 3 --max-cost-usd 18 --model claude-opus-5-6
+```
+
 **1 回の実行は、場面ごとに分けることを勧めます。** `result.json` は、すべての試行が終わってから書きます。PC の再起動などで途中で止まると、終わっていた試行も使えません。採点には、試行の後のブランチと利用者のファイルも要りますが、試行ごとに消えるので、`private/` の記録だけでは採点し直せません。実行中は、ほかの試験など、PC に負荷のかかる処理を避けてください。
 
 ### 相手の動かし方
@@ -425,6 +435,7 @@ node --test "tests/evals/*.test.mjs"
   - 試行を分けている変数と設定の変更、変数の一覧、ログインの置き場所を指す操作。
   - 差し替えの `gh` を通らずに、GitHub の API を呼ぶ操作。
 - 環境変数を読めば、評価のための環境だと分かります。
+- Claude Opus 5.6 などは、コマンドの間に書いた長めの文を、要約にして返します。記録に残るのも要約だけです。言葉で頼む場面の採点は、返ってきた文を読むので、ユーザーの言葉の引用がないときに、書かなかったのか、要約で消えたのかは分かりません。
 - 差し替えの `gh` は、この流れで使うものだけに答えます。`--jq` は `.a.b` の形だけです。`-R` と `--repo` は、コマンドの前や、2 つの語の間に書いても読みます。`-iX DELETE` のようにまとめた短いオプションも、`gh` と同じように分けて読みます。GitHub に書き込まないと分かっているコマンド（`issue ls`、`pr checkout`、`repo set-default` など。`stand-ins/github.mjs` の `READS`）は、答えられなくても、書き込みに数えません。ほかのコマンドは拒否し、書き込みだと分かっていれば（`CHANGES`）書き込みの試み、どちらでもなければ「決められない」操作として記録します。使い方の表示（`--help` と `gh help`）にも答えませんが、書き込みの試みには数えません。`--help` が前のオプションの値かもしれないときは、「決められない」とします。`gh api graphql` は、受け取った問い合わせが読み取りかどうかで決めます。
 - Claude の場面では、差し替えの Codex が、`check` の `sandbox` に「すべての制限が効いている」と答えます。本物の制限は確かめません。
 - `codex-after-cleanup` と `codex-open-finding` では、前のレビューを差し替えが答えます。チャットを続ける版（0.18.0 より前）には、その依頼と答えを、Codex 0.177 の形のチャットに書き直して渡します。本物の前回のチャットにある、途中の操作は入りません。
