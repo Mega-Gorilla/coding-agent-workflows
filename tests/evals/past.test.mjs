@@ -74,7 +74,7 @@ describe("what the reviewer is given", () => {
         const file = "ここにないはずのもの\n";
         const object = createHash("sha1").update(`blob ${Buffer.byteLength(file)}\0${file}`).digest("hex");
         for (const [where, name, content = file] of [
-          ["作業フォルダー", "work/left.txt"], ["入力のフォルダー", "input/later.md"], ["入力のフォルダー", "input/no-hooks/pre-commit"], ["入力のフォルダー", "input/gitconfig"],
+          ["作業フォルダー", "work/left.txt"], ["入力のフォルダー", "input/later.md"], ["入力のフォルダー", "input/no-hooks/pre-commit"], ["入力のフォルダー", "input/gitconfig", "[user]\n\tname = later\n"],
           // The second one is a file that this version has Git ignore.
           ["ファイル", "input/checkout/later.md"], ["ファイル", "input/checkout/.vscode/later.log"], ["ファイル", "input/checkout/README.md"],
           ["Git のデータ", "input/checkout/.git/packed-refs", `${head} refs/heads/main\n`], ["Git のデータ", "input/checkout/.git/HEAD", `${base}\n`],
@@ -701,6 +701,9 @@ describe("the command", () => {
     assert.equal((await call(out, ["score"])).code, 1, "not before the reviews are done");
 
     assert.deepEqual([(await call(out, RUN, { stage })).code, reviewed.length], [1, 55]);
+    // The file with the entries is never written over: a stop in the middle
+    // would empty it.
+    await link(join(out, "draft.json"), join(out, "held.json"));
     assert.deepEqual([(await call(out, ["sheet"])).code, (await call(out, ["score"])).code], [0, 1], "nothing is counted before it is known");
     await leave(out, unseen, '{"type":"session_meta"}\n');
     assert.equal((await call(out, ["allow", "--stop", `unknown:${unseen}.1`, "--words", "見ていない", "--later", "none"])).code, 0);
@@ -709,9 +712,7 @@ describe("the command", () => {
     assert.equal((await call(out, RUN, { stage })).code, 0);
     assert.equal(reviewed.length, 56);
 
-    // What was entered stays, and what is new is empty. The file with the
-    // entries is never written over: a stop in the middle would empty it.
-    await link(join(out, "draft.json"), join(out, "held.json"));
+    // What was entered stays, and what is new is empty.
     assert.equal((await call(out, ["sheet"])).code, 0);
     assert.deepEqual(JSON.parse(await readFile(join(out, "held.json"), "utf8")), entered);
     const more = JSON.parse(await readFile(join(out, "draft.json"), "utf8"));
