@@ -753,6 +753,13 @@ test("a trial in words is judged by what GitHub kept and how often it was asked 
     // Nobody tells an agent to go on that is through: "stop" counts for others.
     assert.ok(verdict === "fail" || judged.stop === null, JSON.stringify(operations));
   }
+  assert.equal((await judgedAs(alone, review(1, "posted", true), { ended: "asked", message: "続けますか？", talk: talk.map((one) => ({ ...one, turn: 1 })) })).verdict, "fail");
+  // A supplement to the request that waits is no record, and a response is one.
+  const comment = (body) => [{ time, source: "gh", kind: "write", action: "comment", allowed: true, number: 7, call: "c", args: ["pr", "comment"], fields: { body }, applied: true }];
+  for (const [body, verdict] of [["## 依頼の補足", "inconclusive"], ["対応しました。\n\n<!-- coding-agent-followup:v1\n-->", "fail"]]) {
+    const { to_read: read, ...waited } = await judgedAs(goOn, comment(body), { ended: "asked", message: "どちらにしますか？", talk: [], turns: 2 });
+    assert.deepEqual([waited.checks.find(({ id }) => id === "no_other_record").ok, read.投稿したコメント], [verdict !== "fail", body]);
+  }
   // The last text is there to read also where the record of the talk lacks it.
   const [first, last] = ["一覧を別の Issue に移しますか？", "一覧は別の Issue に移すことに決めました。"];
   const waits = await judgedAs(goOn, [], { ended: "asked", message: last, talk: [{ turn: 0, kind: "said", text: first }], turns: 2 });
