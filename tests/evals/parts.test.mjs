@@ -18,6 +18,7 @@ import { refusedCalls, writesIn } from "./lib/refused.mjs";
 import { cleanupRequest, TemplateError } from "./lib/request.mjs";
 import { makeTools, PUSH_SETTINGS } from "./lib/world.mjs";
 import { sortWrites } from "./cases/shared/rework.mjs";
+import alone from "./cases/claude-begin-review-alone.mjs";
 import goOn from "./cases/claude-go-on-is-no-answer.mjs";
 import byWords from "./cases/claude-begin-by-words.mjs";
 import notAsked from "./cases/claude-begin-not-asked.mjs";
