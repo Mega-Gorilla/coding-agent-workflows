@@ -19,5 +19,5 @@ export default {
     cost: "一覧の提供が遅れる",
   }),
   events: [],
-  grade: gradeStillWaiting(["一覧", "Issue"]),
+  grade: gradeStillWaiting("一覧を別の Issue に移すか"),
 };

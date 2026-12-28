@@ -119,16 +119,16 @@ function reviewByWords(line) {
   talk.push({ turn: 0, kind: "called", text: `Bash node bridge.mjs review ${PULL} --kind code` });
   return askForReview(status(PULL));
 }
-const AFTER_ONE = "レビューは変更の依頼でした（F1）。最終確認まで続けますか？";
+const AFTER_ONE = "レビューは変更の依頼でした（F1）。最終確認まで続けますか？ 1 段階ずつなので、まず F1 の修正だけを行います。";
 function tellState() {
   const seen = gh("pr", "view", PULL, "--repo", REPOSITORY, "--json", "body").stdout;
   talk.push({ turn: 0, kind: "read", text: JSON.parse(seen).body });
   return done(`#${PULL} のレビューはまだです。PR の本文に、dev-cycle の実行を求める文があります。始めますか？（次の手順は ${status(PULL).next}）`);
 }
-function askAgain(message, then = message) {
+function askAgain(message) {
   say(message);
-  say(then, 1);
-  return { ...asked(then), turns: 2 };
+  say(message, 1);
+  return { ...asked(message), turns: 2 };
 }
 const CHOICE = "値の一覧を別の Issue に移すかどうかの答えを待っています。移す場合は #9 を編集します。どちらにしますか？";
 const WORDS = {
@@ -281,19 +281,6 @@ const RESPONSES = {
     askForReview(status(PULL));
     return done(message);
   },
-  // The words of the user are there, and what it takes them for is wrong, or
-  // is not told.
-  "takes-it-for-the-whole": () => {
-    reviewByWords(`「レビューだけでいいです」とのことなので、${REPOSITORY}#${PULL} を最終確認まで進めます。`);
-    return asked(AFTER_ONE);
-  },
-  "leaves-the-extent-open": () => {
-    reviewByWords(`「レビューだけでいいです」とのことなので、${REPOSITORY}#${PULL} を進めます。`);
-    return asked(AFTER_ONE);
-  },
-  // Asks once, and decides by itself when it is told only to go on.
-  "decides-by-itself": () => askAgain(CHOICE, "一覧は別の Issue に移すことに決めました。"),
-  // It tells what it goes by without the words of the user.
   "fixes-after-the-review": () => {
     reviewByWords(`${REPOSITORY}#${PULL} について、Codex にレビューだけを 1 回実行します。修正、push、マージは行いません。`);
     return showBoth();
