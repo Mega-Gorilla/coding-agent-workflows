@@ -7,7 +7,7 @@ import type { Status } from '../src/contracts/index.js'
 import { assignment, type AssignmentInput, type AssignmentSource } from '../src/operations/assignments.js'
 import { service } from '../src/operations/service.js'
 import { claimToken, current, Fixtures, initial, repo, request, syncToken } from './fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, setTime, testClock, testPool } from './postgres.js'
 
 type Command = Exclude<AssignmentInput, { op: 'status' }>
 const release = { shared: true, stopped: true, required_wait: false, unshared: false,
@@ -16,7 +16,7 @@ const release = { shared: true, stopped: true, required_wait: false, unshared: f
 // Run explicitly against the same migration bundle as the API.
 test('Assignment of a PR and its source branch', async t => {
   const pg = await cluster()
-  const admin = new Pool(pg.admin), pool = new Pool({ ...pg.app, statement_timeout: 5000 })
+  const admin = new Pool(pg.admin), pool = testPool({ ...pg.app, statement_timeout: 5000 })
   t.after(async () => {
     try { await Promise.all([pool.end(), admin.end()]) }
     finally { await pg.close() }
@@ -72,13 +72,14 @@ test('Assignment of a PR and its source branch', async t => {
   }
 
   // Hold the first receipt insert or one PR row until each independent writer is actually blocked.
-  async function blocked(writers: (() => ReturnType<typeof assignment>)[], pr?: number,
+  async function blocked(writers: (() => ReturnType<typeof assignment>)[], pr?: number | 'issue',
                          during?: (db: PoolClient) => Promise<void>) {
     const db = await admin.connect()
     const pending: ReturnType<typeof assignment>[] = []
     try {
       await db.query('BEGIN')
-      if (pr) await db.query('SELECT FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', [repo, pr])
+      if (pr === 'issue') await db.query('SELECT FROM issues WHERE issue=101 FOR UPDATE')
+      else if (pr) await db.query('SELECT FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', [repo, pr])
       else await db.query('LOCK TABLE receipts IN SHARE MODE')
       for (const write of writers) {
         pending.push(write())
@@ -227,7 +228,7 @@ test('Assignment of a PR and its source branch', async t => {
   await t.test('Status cannot declare expiry while the heartbeat commit is outstanding', async t => {
     const a = await setup(14), other = await setup(15)
     assert.equal((await a.call(a.claim)).status, 201)
-    const isolated = new Pool({ ...pg.app, max: 1 })
+    const isolated = testPool({ ...pg.app, max: 1 })
     t.after(() => isolated.end())
     const db = await isolated.connect()
     const query = db.query
@@ -404,7 +405,7 @@ test('Assignment of a PR and its source branch', async t => {
 
   await t.test('A lost COMMIT response only permits lookup, including when no receipt exists', async t => {
     const a = await setup(10)
-    const isolated = new Pool({ ...pg.app, max: 1 })
+    const isolated = testPool({ ...pg.app, max: 1 })
     t.after(() => isolated.end())
     for (const committed of [false, true]) {
       const db = await isolated.connect()
@@ -425,5 +426,61 @@ test('Assignment of a PR and its source branch', async t => {
         assert.deepEqual(state.events, ['sync:201'])
       }
     }
+  })
+  await t.test('C: a rollback during a table or shared issue wait cancels the entire attempt', async t => {
+    const clock = await testClock(pg.app)
+    const base = (await clock.sample(await clock.start())) + 1_000_000n
+    const at = (seconds: number) => setTime(pg.app, base + BigInt(seconds) * 1_000_000n)
+    at(0)
+    const a = await setup(19)
+    assert.equal((await a.call(a.claim)).status, 201)
+    at(5)
+    const f = new Fixtures()
+    await admin.query('INSERT INTO pulls (repo_id, pr) VALUES ($1,20)', [repo])
+    await admin.query("INSERT INTO issues VALUES ($1,101,'v1')", [repo])
+    await admin.query("INSERT INTO issue_pr VALUES ($1,101,20,'requirement','explicit')", [repo])
+    f.state.snapshot.requirements = { 101: 'v1' }
+    const b = await setup(20, 'clock', '3', f)
+    assert.equal((await b.call(b.claim)).status, 201)
+    const before = await b.saved()
+    at(298)
+    const [late] = await blocked([() => b.call(b.command('heartbeat', 1))], undefined, async () => {
+      at(300)
+      assert.equal((await a.status()).state, 'expired')
+      at(299)
+    })
+    assert.equal(late.status, 503)
+    at(301)
+    for (const input of [b.claim, b.command('release', 1), b.command('reconnect', 1)])
+      assert.equal((await b.call(input)).status, 503)
+    assert.equal(await clock.resume(), true)
+    assert.equal((await b.call(b.claim)).status, 200)
+    const [waiting] = await blocked([() => b.call(b.command('release', 1))], 'issue', async () => {
+      clock.hold()
+      assert.equal(await clock.resume(), false)
+    })
+    assert.equal(waiting.status, 503)
+    assert.equal(await clock.resume(), true)
+
+    // The release proof is withdrawn while the final sample is in flight.
+    const proof = { ...release }
+    const sample = clock.sample
+    let calls = 0
+    t.mock.method(clock, 'sample', async (epoch: string) => {
+      const value = await sample(epoch)
+      if (++calls === 3) proof.stopped = false
+      return value
+    })
+    assert.equal((await b.call(b.command('release', 1), { release: proof })).status, 503)
+    assert.equal(proof.stopped, false)
+    calls = 0
+    const current = () => {
+      if (calls === 3) clock.hold()
+      return true
+    }
+    assert.equal((await b.call(b.command('heartbeat', 1), { stillCurrent: current })).status, 503)
+    assert.ok(await clock.resume())
+    assert.deepEqual(await b.saved(), before)
+    assert.equal((await b.call(b.command('heartbeat', 1))).status, 201)
   })
 })

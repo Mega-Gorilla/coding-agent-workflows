@@ -8,7 +8,7 @@ import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import { Fixtures, answer, current, decision, initial, item, one, repo, request, syncToken, two } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testPool } from './postgres.js'
 import { report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
@@ -22,7 +22,7 @@ const unanswered = (request: Receipt) => ({
 
 test('F252 and F253: explicit answers, revisions and refusals', async t => {
   const pg = await cluster()
-  const pool = new Pool(pg.app)
+  const pool = testPool(pg.app)
   const fixtures = new Fixtures()
   const api = await makeApi(service(pool, fixtures.resolve))
   t.after(async () => {

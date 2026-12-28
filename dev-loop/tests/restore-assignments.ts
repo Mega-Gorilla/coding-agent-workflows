@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { Pool } from 'pg'
 import { assignment, type AssignmentInput, type AssignmentSource } from '../src/operations/assignments.js'
 import { claimToken, current, type Fixtures, repo } from './fixtures.js'
-import type { Cluster } from './postgres.js'
+import { testPool, type Cluster } from './postgres.js'
 import { corrected as pr } from './restore-service.js'
 
 type Command = Exclude<AssignmentInput, { op: 'status' }>
@@ -23,7 +22,7 @@ async function source(f: Fixtures, op: AssignmentInput['op'], restore_id = curre
 }
 
 export async function assign(pg: Cluster, f: Fixtures) {
-  const pool = new Pool(pg.app)
+  const pool = testPool(pg.app)
   try {
     const call = async (input: AssignmentInput) => assignment(pool, input, await source(f, input.op))
     assert.partialDeepStrictEqual(await call(status), { status: 200, state: 'free', generation: 0 })
@@ -51,8 +50,18 @@ export async function assign(pg: Cluster, f: Fixtures) {
   } finally { await pool.end() }
 }
 
+export async function restoredDeadline(pg: Cluster) {
+  return pg.withAdmin(async db => {
+    const { rows } = await db.query<{ pr: number, deadline: string }>(`
+      SELECT pr, (extract(epoch FROM lease_expires_at) * 1000000)::bigint::text AS deadline
+      FROM assignments WHERE released_at IS NULL`)
+    assert.deepEqual(rows.map(row => row.pr), [pr])
+    return BigInt(rows[0].deadline)
+  })
+}
+
 export async function rejectRenewal(pg: Cluster, f: Fixtures, id: string, held: boolean) {
-  const pool = new Pool(pg.app)
+  const pool = testPool(pg.app)
   try {
     const unavailable = { status: 503, error: 'unavailable' }
     const stale = held ? unavailable : { status: 409, error: 'stale_owner' }

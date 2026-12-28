@@ -5,7 +5,33 @@ import { mkdtemp, realpath, rm, statfs, unlink, writeFile } from 'node:fs/promis
 import { createServer, type AddressInfo } from 'node:net'
 import { isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { Pool, type Client } from 'pg'
+import { Pool, type Client, type ClientConfig, type PoolConfig } from 'pg'
+import { openClock, type Authority } from '../src/adapters/clock.js'
+import { bindClock } from '../src/operations/time.js'
+
+// One authority per isolated database, including direct calls from the launcher.
+const key = (db: ClientConfig) => db.port + '/' + db.database
+const clocks = new Map<string, Promise<Authority>>()
+const times = new Map<string, bigint>()
+export function setTime(db: ClientConfig, at: bigint | undefined) {
+  if (at === undefined) times.delete(key(db))
+  else times.set(key(db), at)
+}
+export function testClock(db: ClientConfig) {
+  const id = key(db)
+  if (!clocks.has(id)) clocks.set(id, openClock(db, { trusted: () => true,
+    now: actual => times.get(id) ?? actual }))
+  return clocks.get(id)!
+}
+export async function closeClock(db: ClientConfig) {
+  const id = key(db)
+  const clock = clocks.get(id)
+  clocks.delete(id)
+  await (await clock)?.close()
+}
+export function testPool(db: PoolConfig) {
+  return bindClock(new Pool(db), () => testClock(db))
+}
 
 const host = '127.0.0.1'
 const password = () => randomBytes(24).toString('hex')
@@ -66,6 +92,10 @@ export async function cluster() {
     { cwd: dir, windowsHide: true, stdio: 'ignore', env: env(dir) }
   )
   const stop = async () => {
+    for (const id of clocks.keys()) {
+      if (id.startsWith(port + '/')) await closeClock({ port, database: id.slice(id.indexOf('/') + 1) })
+    }
+    for (const id of times.keys()) if (id.startsWith(port + '/')) times.delete(id)
     if (!adminPool.ended) await adminPool.end()
     if (await realpath(dir) !== dir || (existsSync(data) && await realpath(data) !== data)) {
       throw new Error('Refusing to stop a redirected test cluster')

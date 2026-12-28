@@ -8,11 +8,11 @@ import type { Plan, Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import { Fixtures, current, initial, one, repo, request, syncToken, token } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testClock, testPool } from './postgres.js'
 
 test('Private plans on PostgreSQL', async t => {
   const pg = await cluster()
-  const pool = new Pool(pg.app)
+  const pool = testPool(pg.app)
   const admin = new Pool(pg.admin)
   const f = new Fixtures()
   const api = await makeApi(service(pool, f.resolve))
@@ -54,7 +54,13 @@ test('Private plans on PostgreSQL', async t => {
     assert.deepEqual(await call(undefined, 200, approved.credential, 'receipts/' + missing.receipt_id), missing)
     await call(approved.body, 403)
     f.state.identity.write = false
-    try { await finish(approved, 403) } finally { f.state.identity.write = true }
+    try {
+      await finish(approved, 403)
+      const clock = await testClock(pg.app)
+      clock.hold()
+      await finish(approved, 403)
+      assert.ok(await clock.resume())
+    } finally { f.state.identity.write = true }
     await finish(completion(f, first.assignment_ref, round, {
       verdict: 'needs_user', questions: [{ id: 'Q', question: 'scope' }],
       findings: Array.from({ length: 100 }, (_, i) => ({ ...finding, id: String(i) })),
@@ -366,7 +372,7 @@ test('Private plans on PostgreSQL', async t => {
     const { plan, call, first, round, status } = await start(pr)
     const late = completion(f, first.assignment_ref, round)
     const newer = await call(assignment(f, pr, plan, round))
-    const isolated = new Pool({ ...pg.app, max: 1 })
+    const isolated = testPool({ ...pg.app, max: 1 })
     t.after(() => isolated.end())
     const db = await isolated.connect()
     const query = db.query

@@ -13,7 +13,7 @@ import { service } from '../src/operations/service.js'
 import { Fixtures, claimToken, current, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
 import { legacy, legacyDetails } from './legacy.js'
 import { assignment as task, completion, examplePlan } from './plan-fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testPool, testClock } from './postgres.js'
 import { report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
@@ -39,7 +39,7 @@ async function allRows(db: Client) {
 }
 
 async function open(t: TestContext, app: ClientConfig, fixture: Fixtures, pr: number) {
-  const server = await listen(app, fixture.resolve)
+  const server = await listen(app, fixture.resolve, undefined, await testClock(app))
   t.after(server.stop)
   return async function call<T = Receipt>(path: string, body?: object, code = body ? 201 : 200, credential = token) {
     const response = await fetch(server.address + '/v1/repos/' + repo + '/pulls/' + pr + '/' + path, {
@@ -313,7 +313,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     const { db, config, app } = await prepare(t, pending ? 'prefixpending' : 'prefixcompleted', 7)
     const { fixture: f, pr, records } = await legacy(db, 7, pending)
     await migrate(config)
-    const pool = new Pool({ ...app, max: 1 })
+    const pool = testPool({ ...app, max: 1 })
     t.after(() => pool.end())
     const call = await open(t, app, f, pr)
     const status = () => call<Status>('status', undefined, 200, f.token(pr))
@@ -564,7 +564,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
   await t.test('neither a pending listener nor a running one permits migration', async t => {
     const release = await guard(pg.app, assert.fail)
     try { await assert.rejects(upgrade(), /lock unavailable/) } finally { await release() }
-    const server = await listen({ ...pg.app, application_name: 'gate-test' }, new Fixtures().resolve)
+    const server = await listen({ ...pg.app, application_name: 'gate-test' }, new Fixtures().resolve, undefined, await testClock(pg.app))
     try {
       await assert.rejects(upgrade(), /lock unavailable/)
       assert.equal((await fetch(server.address)).status, 404)

@@ -17,7 +17,7 @@ export function digest(value: object) {
 
 // Never return a connection of uncertain state to the pool. Recovery must
 // query the receipt, not rerun the callback on a different connection.
-export async function atomic<T>(pool: Pool, work: (db: PoolClient) => Promise<T>): Promise<T> {
+export async function atomic<T>(pool: Pool, work: (db: PoolClient) => Promise<T>, beforeCommit?: () => void): Promise<T> {
   const db = await pool.connect()
   let discard = false
   const failed = () => { discard = true }
@@ -25,6 +25,7 @@ export async function atomic<T>(pool: Pool, work: (db: PoolClient) => Promise<T>
   try {
     await db.query('BEGIN')
     const result = await work(db)
+    beforeCommit?.()
     try {
       await db.query('COMMIT')
     } catch (cause) {

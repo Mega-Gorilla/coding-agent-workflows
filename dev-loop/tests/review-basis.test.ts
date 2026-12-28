@@ -8,13 +8,13 @@ import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import { Fixtures, answer, current, decision, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testPool } from './postgres.js'
 import { report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
 test('Review dependencies on PostgreSQL', async t => {
   const pg = await cluster()
-  const admin = new Pool(pg.admin), pool = new Pool(pg.app), peer = new Pool(pg.app)
+  const admin = new Pool(pg.admin), pool = testPool(pg.app), peer = testPool(pg.app)
   const f = new Fixtures()
   const api = await makeApi(service(pool, f.resolve))
   t.after(async () => {

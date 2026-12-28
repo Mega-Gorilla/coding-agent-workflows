@@ -12,13 +12,13 @@ import { service } from '../src/operations/service.js'
 import { guarded, type ReadOptions } from '../src/rules/read.js'
 import { age, answer, current, decision, Fixtures, initial, item, one, two, repo, request, syncToken, token } from './fixtures.js'
 import { apply, assignment, examplePlan } from './plan-fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testPool } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
 test('H2–H4 PR history retains accepted evidence separately from present applicability', async t => {
   const pg = await cluster()
-  const pool = new Pool(pg.app), admin = new Pool(pg.admin)
+  const pool = testPool(pg.app), admin = new Pool(pg.admin)
   t.after(async () => {
     try { await pool.end(); await admin.end() }
     finally { await pg.close() }
@@ -280,7 +280,7 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
       code_review_id: s.reviews!.code.review_id, consistency_review_id: s.reviews!.consistency.review_id })
     assert.doesNotMatch(JSON.stringify(initial.rows), /allowed|content_hash|launch-process|publisher|agent|proof/)
     // Queue expiry on the only connection, between projection and recheck.
-    const readers = new Pool({ ...pg.app, max: 1 })
+    const readers = testPool({ ...pg.app, max: 1 })
     t.after(() => readers.end())
     try {
       const view = await full.resolve(token, repo)
