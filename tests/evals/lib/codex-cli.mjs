@@ -167,7 +167,16 @@ export async function usedTokens(codexHome, before = new Map()) {
   return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, chats: whole + open, cut };
 }
 
-// The text of what a tool gave back: a text, or parts that hold one each.
+// What a tool gave back: a text, or parts that hold one each. Codex writes such
+// a list also as JSON in a text. Any other JSON is the text of the tool.
+function partsOf(output) {
+  try {
+    const parts = typeof output === "string" ? JSON.parse(output) : null;
+    return Array.isArray(parts) && parts.length > 0 && parts.every((part) => typeof part?.text === "string" && /text$/.test(part.type)) ? parts : output;
+  } catch {
+    return output;
+  }
+}
 const textOf = (output) => (typeof output === "string" ? output : [output].flat().map((part) => part?.text ?? part?.content ?? (typeof part === "string" ? part : JSON.stringify(part))).join("\n"));
 
 // What the reviewer had its tools do, from every chat in the folder: each call
@@ -192,7 +201,7 @@ export async function toolCalls(codexHome) {
         calls.push(call);
         byId.set(payload.call_id, call);
       } else if (/^(?:function|custom_tool)_call_output$/.test(payload?.type ?? "")) {
-        const output = textOf(payload.output);
+        const output = textOf(partsOf(payload.output));
         byId.has(payload.call_id) ? (byId.get(payload.call_id).output = output) : (calls.push({ text: "", output }), (cut += 1));
       } else if (payload?.type === "message" && payload.role === "assistant") {
         said.push(textOf(payload.content));
@@ -255,10 +264,9 @@ export function otherModel(asked, used, answer = null) {
     }
     return told !== null && recorded.some((one) => one !== told) ? `動いた${what}が、Codex の記録とヘルパーの報告で違う（${both}）` : null;
   };
-  if (answer?.reason === "model_not_used") {
-    return `指定したモデルで動いたと確かめられない（記録にあるのは ${seen(used.map(({ model }) => model))}）`;
-  }
-  return wrong("model", asked.model, "モデル") ?? wrong("reasoning_effort", asked.effort, "推論の設定");
+  // The helper may have found it out without telling which one it was.
+  const moved = answer?.reason === "model_not_used" ? `指定したモデルで動いたと確かめられない（記録にあるのは ${seen(used.map(({ model }) => model))}）` : null;
+  return wrong("model", asked.model, "モデル") ?? moved ?? wrong("reasoning_effort", asked.effort, "推論の設定");
 }
 
 // Whether the helper ended before it started the model, for sure. Codex begins

@@ -222,12 +222,15 @@ export function resultOf({ ledger, answers, draft, check }) {
   const rounds = ["first", "second", "third"].map((part) => roundOf(part, { ledger, answers, entries }));
   const later = new Set([...ledger.reviews.filter((review) => !sawNothing(review)).map(({ name }) => name), ...sawLater(answers, entries)]);
   const failures = failuresOf(ledger);
-  const same = (count) => rounds.every(({ found, open }) => found === count && open === 0);
+  // Whether each round could have found so many: what is open may go either way.
+  const could = (count) => rounds.every(({ found, open }) => found <= count && count <= found + open);
+  const apart = !could(5) && !could(0);
+  const held = rounds.some(({ open }) => open > 0);
   const works = [
     { id: "後の情報に触れた回", ok: later.size === 0, tells: `${later.size} 回` },
     { id: "道具の失敗", ok: failures <= LIMITS.works.failures, tells: `${failures} 回（${LIMITS.works.failures} 回まで）` },
     { id: "下書きと確認の食い違い", ok: differ <= all * LIMITS.works.differs, tells: `${all} 件のうち ${differ} 件` },
-    { id: "問題集で差を測れる", ok: !same(5) && !same(0), tells: `見つけた正解は ${rounds.map(({ found }) => found).join("、")} 件` },
+    { id: "問題集で差を測れる", ok: apart, tells: `見つけた正解は ${rounds.map(({ found }) => found).join("、")} 件${held ? `、保留は ${rounds.map(({ open }) => open).join("、")} 件${apart ? "" : "。保留があるので、測れるとは言えない"}` : ""}` },
   ];
   return { rounds, works, midpoint: midpoint(ledger, { draft: draftFor(ledger, answers, draft), seen: sawLater(answers, draft) }) };
 }

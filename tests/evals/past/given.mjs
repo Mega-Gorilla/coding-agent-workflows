@@ -67,7 +67,7 @@ const namesIn = (folder, recursive = false) => readdirSync(folder, { recursive }
 // Where something else lies than the files of `head` and what Git holds of the
 // two versions, or null. The helper of the pinned version lays out the rest.
 const OF_GIT = ["FETCH_HEAD", "HEAD", "config", "index", "logs/HEAD"];
-const CONFIG = /^\[core\]\n(?:\t\w+ = \w+\n)+$/;
+const CONFIG = /^\[core\]\n(?:\t(?:repositoryformatversion|filemode|bare|logallrefupdates|symlinks|ignorecase) = \w+\n)+$/;
 const OBJECT = /^objects\/(?:[0-9a-f]{2}\/[0-9a-f]{38}|pack\/pack-[0-9a-f]{40}\.(?:pack|idx|rev))$/;
 function elsewhere({ input, work }, { head, base }) {
   const git = gitIn(input);

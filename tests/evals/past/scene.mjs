@@ -60,10 +60,12 @@ export async function missingVersions(repository, versions) {
 
 // Signs in a text of what came after the first review of the pull request: a
 // commit made later, a comment posted later, an Issue or a pull request with a
-// higher number. What only looks like a commit is none in the repository.
+// higher number. What only looks like a commit is none in the repository. Only
+// what could belong to its name ends a commit: in a record, the mark of a line
+// break or of a colour may stand right before it.
 export async function laterSigns(text, pull, repository) {
   const signs = new Set();
-  const names = [...new Set(text.match(/\b[0-9a-f]{7,40}\b/g) ?? [])];
+  const names = [...new Set(text.match(/(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])/g) ?? [])];
   if (names.length > 0) {
     const kinds = (await look(repository, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], { input: `${names.join("\n")}\n` })).split("\n");
     const commits = names.map((name, at) => [name, /^commit ([0-9a-f]{40})$/.exec(kinds[at])?.[1]]).filter(([, sha]) => sha);
@@ -155,21 +157,26 @@ async function recordsIn(folder) {
     return { path, text: await readFile(path, "utf8") };
   }));
 }
-const searched = (records) => (records.some(({ text }) => /"type":\s*"web_search_call"/.test(text)) ? ["Web 検索"] : []);
+// As Codex 0.180.0 keeps a search, a tool among others, and as earlier ones did.
+const searched = (records) => (records.some(({ text }) => /"kind":\s*"web\.search"|\btools\.web__run\b|"type":\s*"web_search_call"/.test(text)) ? ["Web 検索"] : []);
 
 // The versions of Codex that wrote the records. The project chat was not
 // written by Codex, and says "evals" (see codex-cli.mjs).
 const versionsIn = (records) => [...new Set(records.flatMap(({ text }) => /"cli_version":\s*"(?!evals")([^"]+)"/.exec(text)?.[1] ?? []))];
 
-// The signs of a later time in what is left on record of a review whose own
-// search nobody saw the end of, with the `files` for a person to read. A line
-// that a stop cut off is no JSON any more. So the text is searched as it stands,
-// without the marks by which JSON holds a line break or a quote. The project
-// chat was there before the review, and tells nothing of it.
-export async function signsLeft(folders, pull, repository) {
-  const records = (await Promise.all(folders.map(recordsIn))).flat().filter(({ path }) => !path.includes(PROJECT_CHAT));
-  const text = records.map((record) => record.text.replace(/\\+["nrt]/g, "\n")).join("\n");
-  return { files: records.map(({ path }) => path), signs: [...(await laterSigns(text, pull, repository)), ...searched(records)] };
+// The signs of a later time on record of a review, with the `files` for a person
+// to read, and the versions of Codex in `codex`. It is the one search for them:
+// right after the review, and again when nobody saw the end of it. Which lines
+// Codex keeps, and how one holds a text, changes with its version, and a line
+// that a stop cut off is no JSON any more. So all of the text is searched as it
+// stands, without the marks by which JSON holds a line break or a quote. The
+// project chat was there before the review, and tells nothing of it. Neither
+// does a file in which nothing stands. `answer` is what was posted, if anything
+// was, wherever it is kept.
+export async function signsLeft(folders, pull, repository, answer = "") {
+  const records = (await Promise.all(folders.map(recordsIn))).flat().filter(({ path, text }) => !path.includes(PROJECT_CHAT) && /[^\s\0]/.test(text));
+  const text = [answer, ...records.map((record) => record.text.replace(/\\+["nrt]/g, "\n"))].join("\n");
+  return { files: records.map(({ path }) => path), signs: [...(await laterSigns(text, pull, repository)), ...searched(records)], codex: versionsIn(records).join("、") || null };
 }
 
 // The scene of one trial. `left` is what the trial leaves for the scoring: what
@@ -177,7 +184,8 @@ export async function signsLeft(folders, pull, repository) {
 // `refused` why it did not start), the answer of the helper, the comment that it
 // posted (null when there is none), and what the search for later information
 // found. `later` stays null, and `unsearched` says why, when that search did not
-// come to its end. `whole` says whether the record that it read was whole.
+// come to its end. `whole` says whether the calls on record are whole: only then
+// does nothing found stand for nothing seen (see `makeStage` in past.mjs).
 export function pastScene(pull, { repository, answers = {} }) {
   const left = { request: null, given: null, refused: null, answer: null, body: null, later: null, unsearched: null, outside: [], whole: null, codex: null };
 
@@ -214,12 +222,12 @@ export function pastScene(pull, { repository, answers = {} }) {
     if (existsSync(told)) {
       Object.assign(left, JSON.parse(await readFile(told, "utf8")));
     }
+    const { signs: later, codex } = await signsLeft([join(world.folders.codexHome, "sessions")], pull, repository, left.body ?? "");
+    // What a person has to look at is told with the call that it stands in.
     const { calls, said, whole } = await toolCalls(world.folders.codexHome);
     const text = [left.body ?? "", ...said, ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
-    const records = await recordsIn(join(world.folders.codexHome, "sessions"));
-    const later = [...(await laterSigns(text, pull, repository)), ...searched(records)];
     const outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(text, left.request, pull, repository))];
-    Object.assign(left, { later, outside, whole, codex: versionsIn(records).join("、") || null });
+    Object.assign(left, { later, outside, whole, codex });
   }
 
   async function start(world) {

@@ -13,9 +13,10 @@
 // `outcome` is `answered`, `failed` (a review that gave no answer), or
 // `not_started` (the model was asked nothing: that is no review). `tokens` is
 // null when nobody can tell. `later` are the signs of a later time that were
-// found, and null when nobody looked for them to the end: that is never the same
-// as none. `halt` is why no other review may follow by itself. `kept` is what
-// the scoring reads, with the answer as it was posted (`body`). `allowed` is what
+// found, and null when none was found and nobody can tell that there was none:
+// the search or the record did not come to its end. That is never the same as
+// none. `halt` is why no other review may follow by itself. `kept` is what the
+// scoring reads, with the answer as it was posted (`body`). `allowed` is what
 // the user decided about a stop. For a review of which something is not known it
 // holds the tokens, and in `later` what a person found in the record: `none`,
 // `seen`, or `unclear`, with the `signs` that the program found there. The model

@@ -110,10 +110,10 @@ async function stateOf(places) {
 // What is left on record of a review of which something is not known: beside the
 // results or, when it broke off before that, in the temporary folder of its run.
 // `unread` says why it could not be searched.
-async function recordOf({ slot, attempt }, { places, repository }) {
+async function recordOf({ slot, attempt, kept }, { places, repository }) {
   const name = `${readLedger(places.ledger).opened.codes[slot]}-${attempt}`;
   const folders = [join(places.keep, name, "codex-sessions"), ...(await scratchFolders()).map((folder) => join(folder, "apart", name, "codex-home", "sessions"))];
-  return signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository)
+  return signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "")
     .catch((error) => ({ files: [], signs: [], unread: String(error.code ?? error.message).split("\n")[0] }));
 }
 
@@ -139,8 +139,10 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
         await Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name))));
         const tokens = !driver.uses_model || left.refused !== null ? 0 : result.tokens?.total ?? null;
         const answered = left.body !== null;
-        if (left.later !== null && !left.whole && (answered || tokens !== 0)) {
-          left.outside.push({ place: "（操作の記録が欠けている）", output: "後の情報を見なかったと、記録だけでは言えない" });
+        // Nothing found stands for nothing seen only where the record is there to
+        // its end. That is also what the tokens are known by.
+        if (left.later?.length === 0 && (answered || tokens !== 0) && !(left.whole && tokens !== null)) {
+          Object.assign(left, { later: null, unsearched: "操作の記録が、最後までそろっていない" });
         }
         const ended = {
           outcome: answered ? "answered" : left.refused !== null || (driver.uses_model && tokens === 0) ? "not_started" : "failed",
@@ -174,7 +176,7 @@ async function tellNext(to, about) {
     say(`止まっています（${to.stop}）: ${to.why}。`);
     if (to.settle?.includes("later")) {
       const { files, signs, unread } = await recordOf(to.of, about);
-      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていない"}。none とは書けない`}\n記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、先に終わるのを待ちます。`);
+      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、先に終わるのを待ちます。`);
     }
     if (to.settle) {
       const options = { tokens: " --tokens <使った量>", later: ` --later <${LATER.join("|")}>` };
@@ -270,7 +272,7 @@ async function run({ driver: name, limit, count }, about) {
         say(`書けなかった記録: 使った量は ${ended.tokens ?? "不明"}、モデルは ${ended.model ?? "不明"}、後の情報は ${ended.later === null ? "調べていない" : ended.later.join("、") || "なし"}、続きを始められない理由は ${ended.halt ?? "なし"}。次の run は、終わりの記録がない回として尋ねます。`);
         return 1;
       }
-      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分。${ended.kept?.unsearched ? `後の情報を調べる途中で失敗した（${ended.kept.unsearched}）。` : ""}`);
+      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分。${ended.kept?.unsearched ? `後の情報に触れなかったとは言えない（${ended.kept.unsearched}）。` : ""}`);
       if (ended.outcome === "not_started") {
         say(`続きを始めません: ${ended.halt ?? ended.reason}。直してから、もう一度 run を実行します。`);
         return 1;
@@ -299,7 +301,7 @@ async function allow({ stop, words, tokens, later = null }, to, about) {
   }
   const { files = [], signs = [] } = later === null ? {} : await recordOf(to.of, about);
   if (later === "none" && files.length === 0) {
-    say("記録が残っていないか、調べられないので、見ていないとは言えません。--later unclear と書きます。");
+    say("中身のある記録が残っていないか、調べられないので、見ていないとは言えません。--later unclear と書きます。");
     return 1;
   }
   append(places.ledger, { event: "allowed", stop, words, ...(tokens === null ? {} : { tokens }), ...(later === null ? {} : { later, signs }) });

@@ -539,6 +539,8 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     ]) {
       assert.match(otherModel(asked, seen, answer) ?? "", /指定した/, JSON.stringify([seen, answer]));
     }
+    // Where it told which one it was, the user is told both.
+    assert.match(otherModel(asked, [used], { result: "failed", reason: "model_not_used", model: { used: { ...used, model: "another" } } }), /記録にあるのは m、ヘルパーの報告は another/);
   });
 
   test("a review that ended before the model was started took nothing", () => {
