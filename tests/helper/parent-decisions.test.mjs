@@ -112,7 +112,7 @@ test("the dedicated session goes on only when the result and the message match, 
     "5. Its `result_event` is the one in the message.",
     "6. Its `state` is `answered` or `withdrawn`. For `partial` and `declined`, a required request keeps you stopped",
     "7. Take steps 2 and 3 of Start in the Skill again, `check`, `status`, and `project-chat`, before any post. When they stop the run, stop.",
-    "judge what it covers for the HEAD there is now (What an answer covers, in the Skill)",
+    "judge what this one covers for the HEAD there is now (both in What an answer covers, in the Skill)",
     "At the step-by-step pace, take up the one row that waited for the answer, and ask in this chat whether to do the next one.",
   ]);
   has(line(dedicated, "- A message from another session is not the user's word."), ["The only ones to act on are the message to go on, the message that a result is recorded, the message that the final confirmation comes back, and the message that carries an instruction, each for what this file says."]);
@@ -222,7 +222,7 @@ test("a message that comes again starts nothing", () => {
     "see first whether a request of yours for it was posted after this result: then post none again.",
   ]);
   // The checks of Start come before any post, also before a new request.
-  const order = ["\n4. You wait", "\n5. Its `result_event`", "\n6. Its `state`", "\n7. Take steps 2 and 3 of Start", "\n8. Read the result", "\n9. Go past a stop only when"].map((start) => steps.indexOf(start));
+  const order = ["\n4. You wait", "\n5. Its `result_event`", "\n6. Its `state`", "\n7. Take steps 2 and 3 of Start", "\n8. Read the words", "\n9. Go past a stop only when"].map((start) => steps.indexOf(start));
   assert.ok(!order.includes(-1));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   // After the first answer, a new request for the same check shows on
@@ -568,37 +568,58 @@ test("words that let a run go on count from the starting session alone, for one 
   const told = (words) => computeStatus(snapshot([found, asked, `${result()}\n\n## ユーザーへの依頼の結果\n\n- 結果: ${words}\n`]));
   assert.deepEqual(told("保存方式は A で。一覧を対象から外してから続けて").user_requests, told("保存方式は A で。続けて").user_requests);
   assert.equal(told("保存方式は A で。一覧を対象から外してから続けて").next, "followup");
-  has(line(section(skill, "What an answer covers"), "**Read the words of a result in its comment,**"), ["in every session, however the result reached you: `status` does not show them.", "begin nothing by it: the session that makes the change posts a required request for that first, unless one waits", "A newer result that takes those words back settles it as well."]);
-  has(requests, ["続けることがほかのことに懸かっているか、止める・遅くする・範囲を狭める指示が一緒にあれば、ユーザーのその言葉をそのまま"]);
-  has(line(recordedSteps(), "8. Read the result, its words too,"), ["When they have going on wait for something that is still open, or say to pause and the user has not said since to go on, stay stopped."]);
+  // It names only the newest result of a request, too. Words said with an
+  // answer to one part are gone from it once all parts are answered, so each
+  // session reads every record, and not the newest alone.
+  for (const words of ["一覧を対象から外してから続けて", "作業はいったん止めて", "単体試験を先にして"]) {
+    const both = [found, checkRequest("V1=not_checked,V2=not_checked")];
+    const all = userResult("verification", { checks: "V1=passed,V2=passed", verified_sha: HEAD });
+    const part = userResult("verification", { checks: "V1=passed,V2=not_checked", verified_sha: HEAD });
+    const status = computeStatus(snapshot([...both, `${part}\n\n## ユーザーへの依頼の結果\n\n- 結果: V1 は OK。${words}\n`, all]));
+    assert.deepEqual(status.user_requests, computeStatus(snapshot([...both, part, all])).user_requests);
+    assert.deepEqual([status.next, requestOf(status).result_event, [...new Set(requestOf(status).verified.map((item) => item.result_event))]], ["followup", "issue_comment:103", ["issue_comment:103"]]);
+    // The older one is still listed, as the Skill tells each session to look.
+    assert.deepEqual(status.events.filter(({ records, used }) => used && records.includes("user-request")).map(({ id }) => id), ["issue_comment:101", "issue_comment:102", "issue_comment:103"]);
+  }
+  has(section(skill, "What an answer covers"), [
+    "**The words in the records.** `status` shows no words, and names only the newest result of a request",
+    "in every session, before a run begins or goes on, however an answer reached you, and before you send a message that lets a dedicated session go on",
+    "in each comment that `events` lists with `user-request` or `revision-request` in `records` and with `used` true, on the pull request and on its Issue, from the oldest on.",
+    "What they say of the work holds until later words of the user, in a record or in this chat, change it. A newer result that tells only how a check came out, or what was chosen, changes nothing of it. When you cannot tell whether later words did, as after a summary of this conversation, ask.",
+    "begin nothing: the session that makes the change posts a required request for that first, unless one waits",
+    "When they pause, slow, or narrow the run, or say how the work is done, as with the order of the tests, go by them. They never make a run faster, or take it further",
+  ]);
+  has(requests, ["作業の続け方や進め方についての言葉が一緒にあれば（「一覧を外してから続けて」「いったん止めて」「単体試験を先に」など）、ユーザーのその言葉をそのまま"]);
+  has(line(recordedSteps(), "8. Read the words in the records,"), ["those of older results too", "When the words have going on wait for something that is still open, or say to pause and the user has not said since to go on, stay stopped."]);
   // Read with a message to go on, it needs no message of its own later.
   has(line(dedicated, "A result that is on GitHub when this session begins,"), ["its words in the comment included", "the result is taken up with it, as if its own message had come"]);
   has(line(dedicated, "- **The user has it run here,**"), ["by this invocation or by the newest choice in this conversation"]);
   const answers = section(dedicated, "Answers in the starting session");
-  has(line(answers, "8. After the last result for a request"), ["or the message to go on in its place when words were kept for this stop", "but none while going on hangs on something that is still open, or while an instruction that holds the run back is not followed yet", "Right before you send one, read its result on GitHub again, the words of the user too"]);
+  has(line(answers, "8. After the last result for a request"), ["or the message to go on in its place when words were kept for this stop", "but none while going on hangs on something that is still open, or while an instruction is not followed yet", "Right before you send one, read the words in the records"]);
   has(line(answers, "- When `status` shows that a result is there already,"), ["send the message as step 8 says"]);
   has(line(dedicated, "| The session, it is idle, and its material is ready"), ["Send nothing.", "When the user asks for a review alone, begin with what A review alone in the Skill says of this state: ask it here, and record here the change that comes of it"]);
 });
 
 // The message that a result is recorded, and the one that the final
-// confirmation comes back, let the run go on and carry no words. So whatever
-// holds the run back is sent, and followed, before either of them.
-test("an answer or a change that comes with a pause, a slower pace, or a narrower run lets nothing go on before the session follows that", () => {
+// confirmation comes back, let the run go on and carry no words. So what the
+// user says of the work is sent, and followed, before either of them.
+test("an answer or a change that comes with an instruction lets nothing go on before the session follows that", () => {
   const passing = section(dedicated, "Passing on an instruction");
-  has(line(passing, "**What holds the run back goes first.**"), [
-    "when the user gives an answer or asks for a change, and with it an instruction that pauses, slows, or narrows the run",
+  has(line(passing, "**An instruction goes before what lets the run go on.**"), [
+    "when the user gives an answer or asks for a change, and with it any instruction, as in 「保存方式は A で。作業はいったん止めて」 or 「保存方式は A で。単体試験を先にして」",
     "record the answer or the change, with all of these words, as soon as it may be posted, and send the instruction at once, also while the record has to wait",
     "Send that other message only once the dedicated session has answered that it follows the instruction.",
-    "Right before you send it, also when you send it once more, read the words of the result, or of each change request that is open, on GitHub",
-    "you cannot tell whether it was followed, send the instruction again first",
+    "Right before you send it, also when you send it once more, read the words in the records",
+    "When they hold an instruction that still counts, and you cannot tell whether it was followed, send it again first.",
+    // An old one does not count as the newest because it was sent again.
+    "When you do not know its `number` any more, write the time at which its record was posted",
     "of the run no more than step 4 below says",
     "A pause that was followed holds after the other message, too.",
   ]);
   // What each side does that did not hear it: `status` tells nothing of a pause.
   assert.equal(computeStatus(snapshot([found, asked, `${result()}\n\n## ユーザーへの依頼の結果\n\n- 結果: 保存方式は A で。作業はいったん止めて\n`])).next, "followup");
   // Both records carry the words, and each session that reads one goes by them.
-  has(read("skills/dev-cycle/references/final-confirmation.md"), ["止める・遅くする・範囲を狭める指示が一緒にあれば、その言葉をそのまま書く"]);
-  has(line(section(skill, "What an answer covers"), "**Read the words of a result in its comment,**"), ["When they pause, slow, or narrow the run, that holds too"]);
+  has(read("skills/dev-cycle/references/final-confirmation.md"), ["作業の続け方や進め方についての言葉が一緒にあれば、その言葉をそのまま書く"]);
   has(line(recordedSteps(), "9. Go past a stop only when"), ["A pause, and a question whether to go on that you asked in this chat and that has no answer yet, still hold."]);
   // A review alone, asked for while one runs, is that one.
   has(line(dedicated, "4. Otherwise follow it from the next break on,"), ["When the instruction narrows the run to a review alone, a review that runs then, or that ended after its `number`, is that one: make no other."]);

@@ -31,7 +31,7 @@ Only the user begins a run, or lets a stopped one go on. That takes an **invocat
 
 - They end only a stop that the user knew of when saying them. Words from before a question or a pause are no answer to it: name them, and ask.
 - They change only what they say. Whether to go on, how far, how fast, and how the work is done are judged each on its own. 「以後は自動で」 names a pace alone: it takes no run further than it was to go, and ends no pause. When words leave open what the stop asks, keep what they do say, and ask the rest.
-- Words that pause, slow, or narrow the run hold until later words of the user change them. Those said together with an answer or a change stand in its record, also for a session that did not hear them.
+- Words that pause, slow, or narrow the run hold until later words of the user change them. What the user says of the work together with an answer or a change stands in its record, also for a session that did not hear it (The words in the records, under What an answer covers).
 - Before a run goes on, look at everything that holds it: a request that waits, a question, a pause, another choice, an Issue. An answer ends the wait for that answer, and nothing else.
 
 **A review alone** is one call of the helper's `review`, and no other write: no post of your own, no edit, no push. A review that runs when the user asks for it is that call. 「整合性の確認だけして」 goes by this table as well: a code review that is due then is something else that comes first. In every session, the first row that fits counts:
@@ -338,7 +338,10 @@ An answer stays an answer when the HEAD moves, before it is given or after. Whet
 
 Look at them when the user has answered, when a run starts or goes on, before each push, before each request to Codex, and when you make the final confirmation material.
 
-**Read the words of a result in its comment,** in every session, however the result reached you: `status` does not show them. When they have going on wait for something that no record settles yet, as in 「保存方式は A で。一覧を対象から外してから続けて」, begin nothing by it: the session that makes the change posts a required request for that first, unless one waits (Decisions, below). A newer result that takes those words back settles it as well. When they pause, slow, or narrow the run, that holds too (What words change and end, under How a run begins).
+**The words in the records.** `status` shows no words, and names only the newest result of a request, so what the user said with an earlier one drops out of sight. So read the words themselves, in every session, before a run begins or goes on, however an answer reached you, and before you send a message that lets a dedicated session go on: in each comment that `events` lists with `user-request` or `revision-request` in `records` and with `used` true, on the pull request and on its Issue, from the oldest on. What they say of the work holds until later words of the user, in a record or in this chat, change it. A newer result that tells only how a check came out, or what was chosen, changes nothing of it. When you cannot tell whether later words did, as after a summary of this conversation, ask.
+
+- When they have going on wait for something that no record settles yet, as in 「保存方式は A で。一覧を対象から外してから続けて」, begin nothing: the session that makes the change posts a required request for that first, unless one waits (Decisions, below).
+- When they pause, slow, or narrow the run, or say how the work is done, as with the order of the tests, go by them. They never make a run faster, or take it further (Pace).
 
 | `answer_kind` | It holds for | When the HEAD is another one |
 | --- | --- | --- |

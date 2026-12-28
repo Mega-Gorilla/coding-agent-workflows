@@ -1430,7 +1430,7 @@ test("only the user begins a run, by the command or in words, and it covers no m
     ["- They end only a stop that the user knew of when saying them.", "Words from before a question or a pause are no answer to it"],
     ["- They change only what they say.", "Whether to go on, how far, how fast, and how the work is done are judged each on its own.", "「以後は自動で」 names a pace alone: it takes no run further than it was to go, and ends no pause.", "keep what they do say, and ask the rest"],
     ["- Before a run goes on, look at everything that holds it:", "An answer ends the wait for that answer, and nothing else."],
-    ["- Words that pause, slow, or narrow the run hold until later words of the user change them.", "Those said together with an answer or a change stand in its record, also for a session that did not hear them."],
+    ["- Words that pause, slow, or narrow the run hold until later words of the user change them.", "What the user says of the work together with an answer or a change stands in its record, also for a session that did not hear it"],
     // In the order in which they count: what comes before a review stops it,
     // and a check that was left out is asked for as the change that it is.
     ["**A review alone** is one call of the helper's `review`, and no other write: no post of your own, no edit, no push.", "A review that runs when the user asks for it is that call.", "a code review that is due then is something else that comes first", "In every session, the first row that fits counts"],
