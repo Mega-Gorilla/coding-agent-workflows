@@ -356,7 +356,7 @@ PR 全体の差分は、`HEAD` と base ブランチの先頭の共通祖先（m
 - 読み戻し完了など、その段階で必要なハッシュを照合する。`checked_hash` をまだ持たない段階もある。ハッシュだけで完全とみなさず、検証すべき値の欠落・不一致は[破損時の停止と相談](stop-and-resume.md#手元の記録の破損)に回す。
 - 任意の診断情報がない場合、GitHub 上の記録が失効した場合、対象の JSON 自体が壊れている場合を分ける。送信成否の証拠に使う実行結果も検証する。破損したものを読み飛ばして古い記録を繰り上げない。
 
-将来の [SQLite 移行（#98）](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) は試験運用後に判断する。ローカルの複数更新をまとめられても、GitHub の受理と手元の保存は別に確認する。
+審査の記録を DB に移す検討（[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98)）は、2026-12-23 に Dev Loop へ移した（[1.1](README.md#11-現行-caw-と-dev-loop)）。現行 CAW では、手元の JSON を続ける。
 
 #### Issue を対象にした `status`（子 J、[#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45)）
 
@@ -541,7 +541,7 @@ Reviewer: Codex (<model>, reasoning effort: <level>)
 Implementer: <agent> (<model>)
 ```
 
-実装担当が Claude Code なら `Implementer: Claude`、[10.6](chats-and-sessions.md#106-codex-による実装) の Codex なら `Implementer: Codex` にモデルの情報を添える。署名は表示用であり、審査の独立性や投稿の信頼性を証明しない。
+実装担当が Claude Code なら `Implementer: Claude`、分離の前の計画（[10.6](chats-and-sessions.md#106-codex-による実装)）の Codex なら `Implementer: Codex` にモデルの情報を添える。署名は表示用であり、審査の独立性や投稿の信頼性を証明しない。
 
 | 決まり | 内容 |
 | --- | --- |

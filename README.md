@@ -110,7 +110,7 @@ https://github.com/owner/repository/pull/32
 
 実装担当のClaude Codeで、`/dev-cycle <PR番号>` と入力するか、チャットで「#32のレビューを始めて」のように頼むと始まります。小さなヘルパーがCodexをレビュアーとして起動し、結果をPRに投稿します。2つのセッションを開いて待つ必要はありません。
 
-0.18.0では依頼文と報告に「実装担当」と書きます。Codexからの `$dev-cycle` は引き続き停止します。既存PRをCodexに引き継ぐ機能は[#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81)の次の段階で追加する予定です。
+実装を担当するのはClaude Codeだけです。Codexからの `$dev-cycle` は、始めずに止まります。Codexを実装担当にする開発は、[Dev Loop](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108)として、`dev-loop` ブランチで別に進めています。依頼文と報告では、Claude Codeを「実装担当」と書きます。
 
 > **試験版です。** デスクトップアプリの自動モード（Auto）では、途中で尋ねずに、最後の判断まで続けて進みます。ユーザーの判断や操作が必要になったときは、止まって尋ねます。ほかの起動方法や権限モードでは、1段階（レビュー、修正など）ごとに結果を報告して止まります。操作が許可されなかったときの動きを、まだ確かめていないためです。
 

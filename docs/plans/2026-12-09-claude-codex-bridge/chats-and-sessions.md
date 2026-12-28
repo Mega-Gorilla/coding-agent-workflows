@@ -378,6 +378,8 @@ sequenceDiagram
 
 ### 10.6 Codex による実装
 
+**この節の計画は、2026-12-23 に [Dev Loop（#108）](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108) へ移した。`main` では実装しない**（[1.1](README.md#11-現行-caw-と-dev-loop)）。下は、分ける前の計画の記録である。「停止中」と書いた #84 と #89 は、マージせずに閉じた。
+
 [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の対象はネイティブ Windows の既存 PR 1 件である。PR 1（0.17.2）で役割と文面を共通にした。0.18.0 でコードレビューを毎回新しいチャットでの全差分確認に統一した。登録済みのプロジェクトのチャットは引き続き使う。Codex からの実装用起動はまだ有効にしていない。
 
 #84 と #89 は停止中。[#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) で投稿の記録を先に実装した（0.18.1）。[停止・再開条件](stop-and-resume.md)は段階 A の計画で、#89 の再開や実装用 Codex の起動は許可されていない。

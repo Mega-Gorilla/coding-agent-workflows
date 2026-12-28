@@ -4,14 +4,16 @@
 
 **通常、止めるのは、根拠が足りない操作と、それに依存する作業だけ。再開時は、止めた理由を一つずつ確かめ直す。** たとえば、回答先が分かれば、その回答を使って修正方針を検討できる。別の試験が失敗していれば、失敗は残る。 ただし、[照合に必要な JSON の破損](#手元の記録の破損)が分かったら対象 PR の自動処理を止める。
 
-[#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の段階 A の計画。2026-12-20 に [#92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) と [#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) が main にマージされ、0.18.1 で[投稿の記録](../../helper.md#投稿の記録)を実装した。以下の再開条件には未実装のものがある。#84・[#89](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89) は停止中。別環境で[試作との比較](acceptance-tests.md#段階-a-の判定)だけを行い、#89 の再審査やマージは行わない。
+[#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の段階 A の計画。2026-12-20 に [#92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) と [#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) が main にマージされ、0.18.1 で[投稿の記録](../../helper.md#投稿の記録)を実装した。以下の再開条件には未実装のものがある。
+
+**2026-12-23 に、#81 の開発は [Dev Loop（#108）](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108) へ移した**（[1.1](README.md#11-現行-caw-と-dev-loop)）。段階 A は分ける前の計画で、移した後の実装の範囲と合格の条件は #108 に従う。#84・[#89](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89)・[#96](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96) は、マージせずに閉じた。[試作との比較](acceptance-tests.md#段階-a-の判定)の計画は、記録として残す。この文書の責務と原則は、現行 CAW の判断の基準として残す。
 
 ## 誰が何を決めるか
 
 | 担当 | 責務 |
 | --- | --- |
 | ヘルパー | GitHub の記録と現在の版を照合し、確定した事実、矛盾や不足、止める操作、その理由と再開に必要な根拠を示す。起動・投稿など自分が行う操作では条件を強制する。 |
-| 実装担当（Claude Code または Codex） | 停止理由を読み、許可の範囲で調べる。合意した範囲で手順を工夫し、[条件変更や早期相談](flow.md#56-承認までの見直し)では、変更前に選択肢、勧めと影響を示してユーザーの明示判断を受け、回答を記録する。編集・push・マージの直前にも条件を確認する。 |
+| 実装担当（現行 CAW では Claude Code） | 停止理由を読み、許可の範囲で調べる。合意した範囲で手順を工夫し、[条件変更や早期相談](flow.md#56-承認までの見直し)では、変更前に選択肢、勧めと影響を示してユーザーの明示判断を受け、回答を記録する。編集・push・マージの直前にも条件を確認する。 |
 | 審査用 Codex | 変更の妥当性、試験の十分さ、残った指摘を独立に評価する。相談漏れを指摘し、ユーザーに代わって決定しない。コードは毎回新しいチャットで PR 全差分を読み、整合性は登録したプロジェクト用チャットで確認する。 |
 | ユーザー | 記録から決められない回答先や意図、要件の変更、許可が必要な操作を判断する。マージは最新の資料と完全な HEAD SHA を確かめて別に承認する。 |
 
@@ -168,4 +170,4 @@ Skill は既存の詳細出力を残し、次の 3 点を分けて要約する�
 
 [GitHub Squad の改善提案ワーカー](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/squad-improvement-worker.md#L127-L168) は、対象を絞った Markdown の下書き PR を作る。作業の開始前と、PR 作成を含む [`safe outputs` の実行直前](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/shared/squad-improvement-gate.mjs#L455-L474) に、指定の承認コメント、提案の版と対象パス、承認者の現在の権限、有効な撤回の有無を[照合する](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/workflows/shared/squad-improvement-gate.mjs#L337-L424)。[公開後の撤回は追跡しない](https://github.com/github/squad/blob/26654f0c4dadb2625d764c1c69ec61da6c518094/docs/src/content/docs/guide/gh-aw.md#L1327-L1330)。
 
-ここでは、操作ごとに必要な根拠を確かめ直す考え方を採用する。判断を受ける場所は [Claude Code の親セッション](chats-and-sessions.md#105-claude-側のセッション) と [Codex の実装用チャット](chats-and-sessions.md#106-codex-による実装) の決まりを保つ。
+ここでは、操作ごとに必要な根拠を確かめ直す考え方を採用する。判断を受ける場所は [Claude Code の親セッション](chats-and-sessions.md#105-claude-側のセッション) と [Codex の実装用チャット](chats-and-sessions.md#106-codex-による実装)（分離の前の計画）の決まりを保つ。
