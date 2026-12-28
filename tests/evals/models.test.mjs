@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
@@ -785,6 +785,35 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.deepEqual(await calls(0, 1, 2), { calls: [{ text: "node --test", output: "ok 1" }], said: ["an answer"], whole: true });
     assert.deepEqual(await calls(0, 2), { calls: [{ text: "node --test", output: null }], said: ["an answer"], whole: false });
     assert.deepEqual(await calls(1), { calls: [{ text: "", output: "ok 1" }], said: [], whole: false });
+    // One output that holds nothing is there. One without its text is not, and
+    // neither is a call without what went in, or an answer without its words.
+    const [call, output, message] = lines;
+    const read = async (...payloads) => {
+      await writeFile(file(2), payloads.map((payload) => JSON.stringify({ type: "response_item", payload })).join("\n"));
+      return (await toolCalls(home)).whole;
+    };
+    const text = { type: "input_text", text: "ok 1" };
+    for (const [there, given] of [[true, ["", [text], JSON.stringify([text]), [text, { type: "input_image", image_url: "x" }]]], [false, [undefined, null, 1, {}, [], [{ type: "input_text" }], [text, { ...text, text: null }], JSON.stringify([text, { type: "input_text" }])]]]) {
+      for (const one of given) {
+        assert.equal(await read(call, { ...output, output: one }, message), there, `output ${JSON.stringify(one)}`);
+      }
+    }
+    for (const [name, payloads] of Object.entries({ "no input": [{ ...call, input: null }, output], "no words": [call, output, { ...message, content: [{ type: "output_text" }] }], "a second output": [call, output, output], "a call of another kind": [call, output, { type: "web_search_call" }] })) {
+      assert.equal(await read(...payloads), false, name);
+    }
+    // Beside a chat that is whole, a file in which nothing stands may be another
+    // one, whatever its name.
+    const event = (type, more) => JSON.stringify({ type: "event_msg", payload: { type, ...more } });
+    const usage = { input_tokens: 90, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 100 };
+    await writeFile(file(1), [event("task_started"), event("token_count", { info: { total_token_usage: usage } }), event("task_complete")].join("\n"));
+    await writeFile(file(2), [event("task_started"), ...[call, output, message].map((payload) => JSON.stringify({ type: "response_item", payload })), event("token_count", { info: { total_token_usage: usage } }), event("task_complete")].join("\n"));
+    const both = async () => [(await toolCalls(home)).whole, (await usedTokens(home)).tokens?.total ?? null];
+    assert.deepEqual(await both(), [true, 200]);
+    for (const name of ["chat.jsonl", basename(file(3))]) {
+      await writeFile(join(folder, name), "");
+      assert.deepEqual(await both(), [false, null], name);
+      await rm(join(folder, name));
+    }
     await rm(home, { recursive: true });
   });
 

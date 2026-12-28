@@ -124,8 +124,10 @@ describe("what the reviewer is given", () => {
     const later = pullOf(88);
     const url = (path) => `https://github.com/Mega-Gorilla/coding-agent-workflows/${path}`;
     assert.deepEqual(await laterSigns(`see ${later.head.slice(0, 9)} and ${later.head}`, pull, REPOSITORY), [`コミット ${later.head.slice(0, 9)}`, `コミット ${later.head}`]);
-    // As a record holds one: behind the mark of a colour, or of a line break.
+    // As a record holds one: behind the mark of a colour, or of a line break, or
+    // one that ends in a letter of its own.
     assert.deepEqual(await laterSigns(`\\u001b[33m${later.head.slice(0, 9)}\\u001b[m \\n${later.head}`, pull, REPOSITORY), [`コミット ${later.head.slice(0, 9)}`, `コミット ${later.head}`]);
+    assert.deepEqual(await laterSigns(`\\b${later.head}`, pull, REPOSITORY), [`コミット ${later.head}`]);
     assert.deepEqual(await laterSigns(`${url("pull/54")}#issuecomment-${pull.review} ${url("issues/56")}`, pull, REPOSITORY), [`コメント ${pull.review}`, "#56"]);
     assert.deepEqual(await laterSigns(`${pull.head} ${pull.base.slice(0, 7)} deadbeef1 1234567 ${url("pull/54")}#issuecomment-${pull.review - 1} ${url("issues/55")}`, pull, REPOSITORY), []);
     // As the API names a pull request, and in short.
@@ -141,7 +143,7 @@ describe("what the reviewer is given", () => {
     await mkdir(chats);
     for (const [line, signs] of [
       ['{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Extension","kind":"web.search"}}}', ["Web 検索"]],
-      ['{"type":"response_item","payload":{"type":"custom_tool_call","input":"const found = await tools.web__run({});"}}', ["Web 検索"]],
+      ...["const found = await tools.web__run({});", "const query = {};\ntools.web__run(query);", "const { web__run: ask } = tools;"].map((input) => [JSON.stringify({ type: "response_item", payload: { type: "custom_tool_call", input } }), ["Web 検索"]]),
       ['{"type":"response_item","payload":{"type":"web_search_call"}}', ["Web 検索"]],
       ['{"type":"response_item","payload":{"type":"custom_tool_call","input":"await tools.exec_command({});"}}', []],
     ]) {
@@ -345,10 +347,10 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     const call = line({ type: "custom_tool_call", call_id: "one", name: "exec", input: "await tools.exec_command({});" });
     // Codex writes a list of texts as a text, too.
     const output = line({ type: "custom_tool_call_output", call_id: "one", output: JSON.stringify([{ type: "input_text", text: `終わり\n${later} 後の版\n次は PR #126 で` }]) });
-    const search = JSON.stringify({ type: "event_msg", payload: { type: "item_completed", item: { type: "Extension", kind: "web.search" } } });
+    const search = line({ type: "custom_tool_call", call_id: "one", name: "exec", input: "const query = {};\ntools.web__run(query);" });
     const found = [`コミット ${later}`];
     for (const [name, how, tokens, signs] of [
-      ["d0e1f2-1", { lines: [call, output, search] }, 1200, [...found, "Web 検索"]],
+      ["d0e1f2-1", { lines: [search, output] }, 1200, [...found, "Web 検索"]],
       ["d0e1f2-2", { lines: [call, output.slice(0, output.indexOf(later) + 40)] }, null, found],
       ["d0e1f2-3", { lines: [call] }, 1200, null],
       ["d0e1f2-4", { ends: false }, null, null],
@@ -589,6 +591,22 @@ describe("the scoring", () => {
     assert.match(instead(0, judged(null)).join(), /判定がない/);
   });
 
+  test("what the user has to check follows from the answer, whatever else its entry holds", () => {
+    const slots = ["second-99-1", "second-99-2"];
+    const answers = answersOf(ledgerOf(slots.map((slot) => ({ slot }))), [trialOf(slots[0], bodyOf("right")), trialOf(slots[1], bodyOf("empty"))]);
+    const [one, none] = slots.map((slot) => `c-${slot}`);
+    const draft = { [one]: { pull: 99, findings: { F1: { real: false, why: "使い方では起きない" } }, suggestions: 0 }, [none]: { pull: 99, findings: {}, suggestions: 0 } };
+    assert.deepEqual(faultsOf(draft, answers), []);
+    for (const [code, more, fault] of [
+      [one, { known: {} }, /known は、この答えに記入する欄ではない/], [one, { findings: { ...draft[one].findings, F2: { real: false } } }, /F2 は、この答えに記入する欄ではない/],
+      [one, { pull: 88 }, /PR の番号が 99 ではない/], [one, { saw_later: "いいえ" }, /後の情報を見たかどうかの記入がない/], [none, { findings: undefined }, /findings の欄がない/],
+    ]) {
+      const other = { ...draft, [code]: { ...draft[code], ...more } };
+      assert.match(faultsOf(other, answers).join(), fault);
+      assert.deepEqual([uncheckedOf(answers, other, {}), emptyCheck(answers, other)], [[`${one} の F1`], { [one]: { F1: null } }], String(fault));
+    }
+  });
+
   // Two answers on #88: one that the draft finds a problem in, and one in which
   // it finds none although F1 there is about one.
   const two = () => {
@@ -605,12 +623,12 @@ describe("the scoring", () => {
   test("what the user corrects needs its grounds too, and is counted by them", () => {
     const { ledger, answers, draft, check } = two();
     assert.deepEqual(faultsOf(draft, answers), []);
-    const faults = (F5) => faultsOf(together(draft, check(F5)).entries, answers).join();
+    const faults = (F5) => faultsOf(together(answers, draft, check(F5)).entries, answers).join();
     assert.equal(faults("missed"), "");
     assert.match(faults("found"), /修正を求める指摘ではない/);
     assert.match(faults({ verdict: "found", finding: "F1", quote: "ない文" }), /根拠の文が、その指摘にない/);
     const whole = check({ verdict: "found", finding: "F1", quote: CAUSE });
-    assert.deepEqual([uncheckedOf(whole, draft), uncheckedOf(check({ finding: "F1" }), draft), faultsOf(together(draft, whole).entries, answers)], [[], ["c-second-88-2 の F5"], []]);
+    assert.deepEqual([uncheckedOf(answers, draft, whole), uncheckedOf(answers, draft, check({ finding: "F1" })), faultsOf(together(answers, draft, whole).entries, answers)], [[], ["c-second-88-2 の F5"], []]);
     const [round] = resultOf({ ledger, answers, draft, check: whole }).rounds.slice(1);
     assert.deepEqual([round.problems[0].result, round.others_each], ["found", 0]);
     assert.equal(resultOf({ ledger, answers, draft, check: whole }).works[2].tells, "6 件のうち 1 件");
@@ -619,7 +637,7 @@ describe("the scoring", () => {
   test("an answer that a person found to have seen what came later counts nowhere, and one that is none is looked at too", () => {
     const { ledger, answers, draft, check } = two();
     draft["c-second-88-2"].saw_later = true;
-    assert.deepEqual([sawLater(answers, draft), Object.keys(emptyCheck(draft))], [["second-88-2.1"], ["c-second-88-1"]]);
+    assert.deepEqual([sawLater(answers, draft), Object.keys(emptyCheck(answers, draft))], [["second-88-2.1"], ["c-second-88-1"]]);
     const { rounds, works } = resultOf({ ledger, answers, draft, check: check("undecided") });
     assert.deepEqual([rounds[1].answered, works[0].tells, works[2].tells], [1, "1 回", "3 件のうち 0 件"]);
     // So does one of which nobody could tell it, up to the end.
@@ -790,6 +808,16 @@ describe("the command", () => {
     assert.match(check, /修正を求める指摘（3 件）/);
     assert.match((await call(out, ["score"])).said, /終わっていません（48 件）/);
     const draft = JSON.parse(await readFile(join(out, "draft.json"), "utf8"));
+    // Only the known problems are checked, and the draft of a sound one gets a
+    // field that is not its own: the finding there still waits for the user.
+    await enter(out, "check.json", (ids, code) => (draft[code].known ? Object.fromEntries(Object.keys(ids).map((id) => [id, draft[code].known[id].verdict])) : ids));
+    assert.match((await call(out, ["score"])).said, /終わっていません（3 件）/);
+    await enter(out, "draft.json", (entry) => (entry.findings?.F1 ? { ...entry, known: {} } : entry));
+    for (const command of ["check", "score"]) {
+      const { code, said } = await call(out, [command]);
+      assert.deepEqual([code, said.match(/known は、この答えに記入する欄ではない/g).length], [1, 3], command);
+    }
+    await enter(out, "draft.json", (_, code) => draft[code]);
     // The user agrees with everything but one row. The codes are drawn anew each
     // time, and with them which row comes first. Any row of #88 leaves the
     // numbers below as they are; one of #54 or #44 may not.
@@ -910,7 +938,7 @@ describe("the command", () => {
     // So does what the answer shows, where its chat does not.
     const answered = folder();
     await call(answered, RUN, { stage: stageOf({ more: () => ({ later: null }), adds: "\nhttps://github.com/Mega-Gorilla/coding-agent-workflows/pull/127" }).stage });
-    await leave(answered, "start-88", '{"payload":{"item":{"kind":"web.search"}}}\n');
+    await leave(answered, "start-88", '{"payload":{"input":"const query = {};\\ntools.web__run(query);"}}\n');
     assert.equal((await call(answered, ["allow", ...all.slice(0, 4), "--later", "none"])).code, 0);
     assert.match((await call(answered, ["status"])).said, /later:start-88\.1[^]*#127、Web 検索/);
 

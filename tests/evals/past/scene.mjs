@@ -61,11 +61,12 @@ export async function missingVersions(repository, versions) {
 // Signs in a text of what came after the first review of the pull request: a
 // commit made later, a comment posted later, an Issue or a pull request with a
 // higher number. What only looks like a commit is none in the repository. Only
-// what could belong to its name ends a commit: in a record, the mark of a line
-// break or of a colour may stand right before it.
+// what could belong to its name ends a commit: in a record, a mark such as that
+// of a colour may stand right before it, and two of the marks of JSON end in a
+// letter that could.
 export async function laterSigns(text, pull, repository) {
   const signs = new Set();
-  const names = [...new Set(text.match(/(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])/g) ?? [])];
+  const names = [...new Set([/(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])/g, /(?<=\\[bf])[0-9a-f]{7,40}(?![0-9a-f])/g].flatMap((name) => text.match(name) ?? []))];
   if (names.length > 0) {
     const kinds = (await look(repository, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], { input: `${names.join("\n")}\n` })).split("\n");
     const commits = names.map((name, at) => [name, /^commit ([0-9a-f]{40})$/.exec(kinds[at])?.[1]]).filter(([, sha]) => sha);
@@ -158,7 +159,13 @@ async function recordsIn(folder) {
   }));
 }
 // As Codex 0.180.0 keeps a search, a tool among others, and as earlier ones did.
-const searched = (records) => (records.some(({ text }) => /"kind":\s*"web\.search"|\btools\.web__run\b|"type":\s*"web_search_call"/.test(text)) ? ["Web 検索"] : []);
+// The name of that tool stands in no version that the reviewer is given.
+const searched = (text) => (/"(?:kind|type)":\s*"web[._]search|web__run/.test(text) ? ["Web 検索"] : []);
+
+// The text of a record as it was read or written, without the marks by which
+// JSON holds a line break, a quote, or a sign that cannot be seen. One text may
+// lie in another, so a mark may have more than one backslash.
+const plainOf = (text) => text.replace(/\\+(?:["nrt]|u[0-9a-fA-F]{4})/g, "\n");
 
 // The versions of Codex that wrote the records. The project chat was not
 // written by Codex, and says "evals" (see codex-cli.mjs).
@@ -168,15 +175,15 @@ const versionsIn = (records) => [...new Set(records.flatMap(({ text }) => /"cli_
 // to read, and the versions of Codex in `codex`. It is the one search for them:
 // right after the review, and again when nobody saw the end of it. Which lines
 // Codex keeps, and how one holds a text, changes with its version, and a line
-// that a stop cut off is no JSON any more. So all of the text is searched as it
-// stands, without the marks by which JSON holds a line break or a quote. The
-// project chat was there before the review, and tells nothing of it. Neither
-// does a file in which nothing stands. `answer` is what was posted, if anything
-// was, wherever it is kept.
+// that a stop cut off is no JSON any more. So all of the text is searched, for
+// each of the signs in the same way (see `plainOf`). The project chat was there
+// before the review, and tells nothing of it. Neither does a file in which
+// nothing stands. `answer` is what was posted, if anything was, wherever it is
+// kept.
 export async function signsLeft(folders, pull, repository, answer = "") {
   const records = (await Promise.all(folders.map(recordsIn))).flat().filter(({ path, text }) => !path.includes(PROJECT_CHAT) && /[^\s\0]/.test(text));
-  const text = [answer, ...records.map((record) => record.text.replace(/\\+["nrt]/g, "\n"))].join("\n");
-  return { files: records.map(({ path }) => path), signs: [...(await laterSigns(text, pull, repository)), ...searched(records)], codex: versionsIn(records).join("、") || null };
+  const text = records.map((record) => plainOf(record.text)).join("\n");
+  return { files: records.map(({ path }) => path), signs: [...(await laterSigns(`${answer}\n${text}`, pull, repository)), ...searched(text)], codex: versionsIn(records).join("、") || null };
 }
 
 // The scene of one trial. `left` is what the trial leaves for the scoring: what

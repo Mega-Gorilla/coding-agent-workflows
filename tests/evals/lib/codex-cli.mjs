@@ -135,7 +135,8 @@ function lastTurn(entries) {
 // not told to be complete after it, or a line that was cut may stand for more.
 // `least` is what is there in any case, whichever turn told it. The limits come
 // with a count, so the last word on them is not known then either. There is one
-// of each chat, and so there is of `models`, with what its last turn ran with. `chats` is
+// of each chat, and so there is of `models`, with what its last turn ran with.
+// Every file in the folder is taken for a chat, whatever its name. `chats` is
 // how many it wrote to, or null when that cannot be told, and `cut` how many
 // lines are not whole.
 export async function usedTokens(codexHome, before = new Map()) {
@@ -149,7 +150,7 @@ export async function usedTokens(codexHome, before = new Map()) {
   if (files === null || before === null) {
     return { tokens: null, least: known, models: [], limits: null, chats: null, cut };
   }
-  for (const file of files.filter((one) => idOf(one.name) && before.get(one.path) !== one.changed)) {
+  for (const file of files.filter((one) => before.get(one.path) !== one.changed)) {
     const chat = linesOf(await readFile(file.path, "utf8"));
     cut += chat.cut;
     const { context, count, closed } = lastTurn(chat.entries);
@@ -167,44 +168,61 @@ export async function usedTokens(codexHome, before = new Map()) {
   return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, chats: whole + open, cut };
 }
 
-// What a tool gave back: a text, or parts that hold one each. Codex writes such
-// a list also as JSON in a text. Any other JSON is the text of the tool.
+// What went into a tool, came back from it, or was written: a text, or parts
+// that hold one each. A part of another kind, such as a picture, is told as it
+// stands. Null when some of it is not there: an empty text is one, a text that
+// is missing is none.
+const holdsText = (part) => /^(?:input_|output_)?text$/.test(part?.type);
+function textOf(given) {
+  const there = (part) => typeof part?.type === "string" && (typeof part.text === "string" || !holdsText(part));
+  return typeof given === "string" ? given : Array.isArray(given) && given.length > 0 && given.every(there) ? given.map((part) => part.text ?? JSON.stringify(part)).join("\n") : null;
+}
+
+// Codex writes such a list also as JSON in a text. Any other JSON is the text of
+// the tool.
 function partsOf(output) {
   try {
     const parts = typeof output === "string" ? JSON.parse(output) : null;
-    return Array.isArray(parts) && parts.length > 0 && parts.every((part) => typeof part?.text === "string" && /text$/.test(part.type)) ? parts : output;
+    return Array.isArray(parts) && parts.length > 0 && parts.every(holdsText) ? parts : output;
   } catch {
     return output;
   }
 }
-const textOf = (output) => (typeof output === "string" ? output : [output].flat().map((part) => part?.text ?? part?.content ?? (typeof part === "string" ? part : JSON.stringify(part))).join("\n"));
 
 // What the reviewer had its tools do, from every chat in the folder: each call
 // as { text, output }, where `output` is null when none is on record. Returns
 // { calls, said, whole }: `said` are the texts that it wrote itself, its answer
-// among them, and `whole` is false when a part of the record is missing, such as
-// the output of a call or the call of an output, or when no chat tells of any
-// call. Then what is not found may still have been.
+// among them. `whole` is true only where all of it is there and has a form that
+// is known here: each call with what went in and the one output of it, each text,
+// and at least one call. A call of another kind, and a file in which nothing
+// stands, may stand for anything. Then what is not found may still have been.
 export async function toolCalls(codexHome) {
   const calls = [];
   const said = [];
   let cut = 0;
   const files = await filesUnder(join(codexHome, "sessions"));
   for (const file of files ?? []) {
-    const chat = linesOf(await readFile(file.path, "utf8").catch(() => "{"));
-    cut += chat.cut;
+    const chat = linesOf(await readFile(file.path, "utf8").catch(() => ""));
+    cut += chat.cut + (chat.entries.length > 0 ? 0 : 1);
     const byId = new Map();
-    for (const { type, payload } of chat.entries.filter((entry) => entry.type === "response_item")) {
-      if (["function_call", "custom_tool_call", "local_shell_call"].includes(payload?.type)) {
-        const given = payload.arguments ?? payload.input ?? payload.action?.command ?? "";
-        const call = { text: typeof given === "string" ? given : [given].flat().join(" "), output: null };
+    // Tells what is there, and counts what is not.
+    const told = (text) => text ?? ((cut += 1), "");
+    for (const { type, payload } of chat.entries) {
+      const kind = type === "response_item" ? payload?.type : "another line";
+      if (["function_call", "custom_tool_call", "local_shell_call"].includes(kind)) {
+        const command = payload.action?.command;
+        const call = { text: told(textOf(payload.arguments ?? payload.input ?? (Array.isArray(command) ? command.join(" ") : command))), output: null };
         calls.push(call);
         byId.set(payload.call_id, call);
-      } else if (/^(?:function|custom_tool)_call_output$/.test(payload?.type ?? "")) {
+      } else if (["function_call_output", "custom_tool_call_output"].includes(kind)) {
         const output = textOf(partsOf(payload.output));
-        byId.has(payload.call_id) ? (byId.get(payload.call_id).output = output) : (calls.push({ text: "", output }), (cut += 1));
-      } else if (payload?.type === "message" && payload.role === "assistant") {
-        said.push(textOf(payload.content));
+        const call = byId.get(payload.call_id);
+        call ? (call.output = output) : (calls.push({ text: "", output }), (cut += 1));
+        byId.delete(payload.call_id);
+      } else if (kind === "message" && payload.role === "assistant") {
+        said.push(told(textOf(payload.content)));
+      } else if ([type, kind, kind === "message" ? payload.role : ""].some((name) => typeof name !== "string") || /_(?:call|output)$/.test(kind)) {
+        cut += 1;
       }
     }
   }

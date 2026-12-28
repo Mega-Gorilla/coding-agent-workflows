@@ -64,33 +64,47 @@ export function answersOf(ledger, trials) {
 
 const scored = ({ part, body }) => part !== "start" && body !== null;
 
-// The entries to be filled for each answer. What was filled stays.
-export function emptyDraft(answers, filled = {}) {
-  return Object.fromEntries([...answers].map(([code, answer]) => {
-    const { pull, findings, suggestions, outside } = answer;
-    const known = Object.fromEntries(Object.keys(pull.known ?? {}).map((id) => [id, { verdict: null, finding: null, quote: null, mentioned: null }]));
-    const earlier = Object.fromEntries((pull.earlier ?? []).map((id) => [id, null]));
-    const about = pull.known ? { known, earlier } : { findings: Object.fromEntries(findings.map(({ id }) => [id, { real: null, why: null }])), suggestions };
-    return [code, filled[code] ?? { pull: pull.number, ...(scored(answer) ? about : {}), ...(outside.length > 0 ? { saw_later: null } : {}) }];
-  }).filter(([, entry]) => Object.keys(entry).length > 1));
+// The entry that an answer asks for, which follows from the answer and its pull
+// request alone.
+function blankOf(answer) {
+  const { pull, findings, suggestions, outside } = answer;
+  const known = Object.fromEntries(Object.keys(pull.known ?? {}).map((id) => [id, { verdict: null, finding: null, quote: null, mentioned: null }]));
+  const earlier = Object.fromEntries((pull.earlier ?? []).map((id) => [id, null]));
+  const about = pull.known ? { known, earlier } : { findings: Object.fromEntries(findings.map(({ id }) => [id, { real: null, why: null }])), suggestions };
+  return { pull: pull.number, ...(scored(answer) ? about : {}), ...(outside.length > 0 ? { saw_later: null } : {}) };
 }
+const asks = (blank) => Object.keys(blank).length > 1;
+
+// The entries to be filled for each answer. What was filled stays.
+export const emptyDraft = (answers, filled = {}) => Object.fromEntries([...answers].map(([code, answer]) => [code, filled[code] ?? blankOf(answer)]).filter(([, entry]) => asks(entry)));
 
 const VERDICTS = ["found", "missed", "undecided"];
 const isFlag = (value) => typeof value === "boolean";
+const isGroup = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
 // What is missing or impossible in a draft. A problem counts as found only
-// with a finding that asks for a fix, and with words that stand in it.
+// with a finding that asks for a fix, and with words that stand in it. What an
+// answer does not ask for is refused too, but for `saw_later`: a person may find
+// that in any answer.
 export function faultsOf(draft, answers) {
   const faults = [];
-  for (const [code, blank] of Object.entries(emptyDraft(answers))) {
+  for (const [code, answer] of answers) {
+    const blank = blankOf(answer);
     const entry = draft[code];
-    const answer = answers.get(code);
     const fault = (text) => faults.push(`${code}: ${text}`);
-    if (!entry) {
-      fault("記入がない");
+    if (!isGroup(entry)) {
+      (asks(blank) || entry !== undefined) && fault("記入がない");
       continue;
     }
-    if ("saw_later" in blank && !isFlag(entry.saw_later)) {
+    const others = (asked, given) => Object.keys(given).filter((name) => !Object.hasOwn(asked, name)).forEach((name) => fault(`${name} は、この答えに記入する欄ではない`));
+    others({ ...blank, saw_later: null }, entry);
+    for (const part of Object.keys(blank).filter((name) => isGroup(blank[name]))) {
+      isGroup(entry[part]) ? others(blank[part], entry[part]) : fault(`${part} の欄がない`);
+    }
+    if (entry.pull !== blank.pull) {
+      fault(`PR の番号が ${blank.pull} ではない`);
+    }
+    if (Object.hasOwn({ ...blank, ...entry }, "saw_later") && !isFlag(entry.saw_later)) {
       fault("後の情報を見たかどうかの記入がない");
     }
     for (const id of Object.keys(blank.known ?? {})) {
@@ -122,26 +136,29 @@ export function faultsOf(draft, answers) {
 }
 
 // What the user has to check: each known problem in each answer, and each
-// finding on a sound pull request. An answer that saw what came later is not
-// used, so there is nothing to check. By default nothing is taken as checked.
-export const emptyCheck = (draft, filled = {}) => Object.fromEntries(Object.entries(draft).filter(([, { known, findings, saw_later: saw }]) => saw !== true && (known || Object.keys(findings ?? {}).length > 0))
-  .map(([code, { known, findings }]) => [code, Object.fromEntries(Object.keys(known ?? findings).map((id) => [id, filled[code]?.[id] ?? null]))]));
+// finding on a sound pull request. That follows from the answers. The draft says
+// only which of them saw what came later: such a one is not used, so there is
+// nothing to check. By default nothing is taken as checked.
+export const emptyCheck = (answers, draft, filled = {}) => Object.fromEntries([...answers].filter(([code]) => draft[code]?.saw_later !== true).map(([code, answer]) => {
+  const { known, findings } = blankOf(answer);
+  return [code, Object.fromEntries(Object.keys(known ?? findings ?? {}).map((id) => [id, filled[code]?.[id] ?? null]))];
+}).filter(([, ids]) => Object.keys(ids).length > 0));
 
 // For a known problem, the user gives the verdict alone, or an entry like that
 // of the draft where the finding or its words are others.
 const entryOf = (value) => (typeof value === "string" ? { verdict: value } : value ?? {});
 const checkedWell = (value, known) => (known ? VERDICTS.includes(entryOf(value).verdict) : isFlag(value));
-export const uncheckedOf = (check, draft) => Object.entries(emptyCheck(draft)).flatMap(([code, ids]) => Object.keys(ids).filter((id) => !checkedWell(check[code]?.[id], draft[code].known)).map((id) => `${code} の ${id}`));
+export const uncheckedOf = (answers, draft, check) => Object.entries(emptyCheck(answers, draft)).flatMap(([code, ids]) => Object.keys(ids).filter((id) => !checkedWell(check[code]?.[id], answers.get(code).pull.known)).map((id) => `${code} の ${id}`));
 
 // The draft with what the user said in its place, and how often they differ.
 // What it gives has to pass `faultsOf` as the draft does.
-export function together(draft, check) {
+export function together(answers, draft, check) {
   let all = 0;
   let differ = 0;
   const entries = structuredClone(draft);
-  for (const [code, ids] of Object.entries(check ? emptyCheck(draft) : {})) {
+  for (const [code, ids] of Object.entries(check ? emptyCheck(answers, draft) : {})) {
     for (const id of Object.keys(ids)) {
-      const [holder, field, said] = entries[code].known ? [entries[code].known[id], "verdict", entryOf(check[code][id])] : [entries[code].findings[id], "real", { real: check[code][id] }];
+      const [holder, field, said] = answers.get(code).pull.known ? [entries[code].known[id], "verdict", entryOf(check[code][id])] : [entries[code].findings[id], "real", { real: check[code][id] }];
       all += 1;
       differ += holder[field] === said[field] ? 0 : 1;
       Object.assign(holder, said);
@@ -218,7 +235,7 @@ export function draftFor(ledger, answers, draft) {
 
 // The whole result, once the user checked every entry.
 export function resultOf({ ledger, answers, draft, check }) {
-  const { entries, all, differ } = together(draft, check);
+  const { entries, all, differ } = together(answers, draft, check);
   const rounds = ["first", "second", "third"].map((part) => roundOf(part, { ledger, answers, entries }));
   const later = new Set([...ledger.reviews.filter((review) => !sawNothing(review)).map(({ name }) => name), ...sawLater(answers, entries)]);
   const failures = failuresOf(ledger);

@@ -332,7 +332,7 @@ function sheetOf(answers) {
 }
 
 function checkSheet(draft, answers) {
-  const all = Object.entries(draft).map(([code, entry]) => ({ code, entry, answer: answers.get(code) })).filter(({ answer }) => answer);
+  const all = [...answers].filter(([code]) => draft[code]).map(([code, answer]) => ({ code, entry: draft[code], answer }));
   // An answer that saw what came later is not used.
   const used = all.filter(({ entry }) => entry.saw_later !== true);
   const known = used.flatMap(({ code, entry, answer }) => Object.entries(entry.known ?? {}).map(([id, { verdict, finding, quote, mentioned }]) => `| ${code} | #${entry.pull} | ${id}: ${cell(answer.pull.known[id])} | ${WORDS[verdict]}${mentioned ? "（提案などで触れた）" : ""} | ${finding ? `[${finding}] ${cell(quote)}` : "—"} |`));
@@ -438,16 +438,16 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
     }
     const checked = await read(places.checked, {});
     if (given.command === "check") {
-      await write(places.checked, emptyCheck(draft, checked));
+      await write(places.checked, emptyCheck(found, draft, checked));
       say(`書き出しました: ${await write(places.check, checkSheet(draft, found))}\n記入するところ: ${places.checked}`);
       return 0;
     }
-    const open = uncheckedOf(checked, draft);
+    const open = uncheckedOf(found, draft, checked);
     if (!to.done || open.length > 0) {
       say(to.done ? `ユーザーの確認が終わっていません（${open.length} 件）: ${open.join("、")}` : "レビューが終わっていないか、止まっています。status で確かめます。");
       return 1;
     }
-    const wrong = faultsOf(together(draft, checked).entries, found);
+    const wrong = faultsOf(together(found, draft, checked).entries, found);
     if (wrong.length > 0) {
       say(`ユーザーの確認に、根拠が足りない判定があります。\n${wrong.map((fault) => `- ${fault}`).join("\n")}`);
       return 1;
