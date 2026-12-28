@@ -2,7 +2,7 @@ import { isDeepStrictEqual as same } from 'node:util'
 import type { PoolClient } from 'pg'
 import { Value } from 'typebox/value'
 import { PositiveInt, type Input, type Sync } from '../contracts/index.js'
-import { Amendment, checkTarget, requireSource, type Access, type Snapshot } from '../rules/sources.js'
+import { Amendment, checkTarget, requireSource, sameBranch, type Access, type Snapshot } from '../rules/sources.js'
 import { Fault } from './common.js'
 import { decisions } from './decisions.js'
 
@@ -90,8 +90,7 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
   if (!observations.length || !reason.trim() || !same(observations.at(-1)!.snapshot, snapshot)) conflict()
 
   // Only a single, isolated move may be made by the old branch's holder.
-  const moves = observations.some(({ snapshot: { head } }) =>
-    head.repo_id !== basis.snapshot.head.repo_id || head.ref !== basis.snapshot.head.ref)
+  const moves = observations.some(({ snapshot: { head } }) => !sameBranch(head, basis.snapshot.head))
   if (moves && (observations.length !== 1 || items.length || Object.keys(links).length ||
       Object.keys(change.issue_before ?? {}).length || current.pending.size ||
       !same(snapshot.base, basis.snapshot.base) || !same(snapshot.requirements, basis.snapshot.requirements) ||

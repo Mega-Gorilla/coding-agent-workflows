@@ -5,7 +5,7 @@ import type { Input, Plan, Receipt, Report, Result, Service, Status } from '../c
 import { authorizeOperation, returnScope } from '../rules/plans.js'
 import { readLease } from './assignments.js'
 import { checkPlanGrant, checkPlanReceipt, preparePlan } from './plans.js'
-import { checkTarget, currentOwner, type Access, type Observation, type Resolve } from '../rules/sources.js'
+import { checkTarget, currentOwner, liveOwner, sameBranch, type Access, type Observation, type Resolve } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
 import { checkReceipt } from './decisions.js'
 import { applyChange, revision } from './revisions.js'
@@ -123,7 +123,7 @@ export async function status(db: PoolClient, input: Input, access: Access,
     basis_receipt: basis.receipt_id, basis_revision: basis.snapshot.source_revision,
     observed_revision: snapshot.source_revision, accepted_seq: accepted,
     merge_base: snapshot.merge_base, checked_at, generation: lease.generation,
-    owner: lease.aligned && (lease.state === 'active' || lease.state === 'unknown') ? lease.actor : null,
+    owner: liveOwner(access) && sameBranch(snapshot.head, basis.snapshot.head) ? lease.actor : null,
     ...state, ...(plan && { plan }), reviews, report, allowed, blocked }
 }
 
@@ -278,7 +278,13 @@ export function service(pool: Pool, resolve: Resolve): Service {
           if (refresh) return attempt(lookupOnly, false)
           throw new Fault(503, 'unavailable')
         }
-        if (error instanceof Fault) authorizeOperation(access, input)
+        if (error instanceof Fault) {
+          authorizeOperation(access, input)
+          // A scoped read can see the old expiry while a renewal is committing.
+          // Confirm the denial against a fresh snapshot, just like a successful read.
+          if ((!input.body || lookupOnly) && access.lease && error.status === 403)
+            await verifyReads(pool, [access])
+        }
         throw error
       }
     }

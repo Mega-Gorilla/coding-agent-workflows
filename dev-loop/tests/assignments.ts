@@ -282,11 +282,17 @@ test('Assignment of a PR and its source branch', async t => {
     const push = { ...current, command_id: randomUUID(), ...f.amend(12, basis.data as Status, []) }
     assert.equal((await a.send({ ...a.scope, token, op: 'sync', body: push })).status, 201)
     const latest = await a.send({ ...a.scope, token, op: 'status' })
-    assert.partialDeepStrictEqual(latest, { status: 200, data: { target_epoch: 2, head: { sha: lastSha } } })
+    assert.partialDeepStrictEqual(latest, { status: 200, data: {
+      target_epoch: 2, head: { sha: lastSha }, owner: f.state.identity.actor } })
     f.state.snapshot.head = { ...f.state.snapshot.head, ref: 'refs/heads/after', sha: 'e'.repeat(40) }
+    const moving = await a.send({ ...a.scope, token, op: 'status' })
+    assert.partialDeepStrictEqual(moving, { status: 200, data: {
+      head: { ref: 'refs/heads/after' }, owner: null, allowed: ['inspect', 'sync'] } })
     const body = { ...current, target_epoch: 2, command_id: randomUUID(), ...f.amend(12, latest.data as Status, []) }
     assert.partialDeepStrictEqual(await a.send({ ...a.scope, token, op: 'sync', body }),
       { status: 201, data: { target_epoch: 3 } })
+    const moved = await a.send({ ...a.scope, token, op: 'status' })
+    assert.partialDeepStrictEqual(moved, { status: 200, data: { owner: null, allowed: ['inspect'] } })
     const { access, stillCurrent } = await f.resolve(token, repo, 12)
     const state = await a.call({ ...a.scope, op: 'status' }, { snapshot: access.snapshot, stillCurrent })
     assert.deepEqual(state, { status: 409, error: 'target_changed' })

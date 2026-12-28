@@ -75,6 +75,10 @@ export function checkTarget({ snapshot, checked_at }: Pick<Access, 'snapshot' | 
   }
 }
 
+export function sameBranch(a: Snapshot['head'], b: Snapshot['head']) {
+  return a.repo_id === b.repo_id && a.ref === b.ref
+}
+
 export function liveOwner({ lease }: Access) {
   return !!lease && lease.aligned && (lease.state === 'active' || lease.state === 'unknown')
 }

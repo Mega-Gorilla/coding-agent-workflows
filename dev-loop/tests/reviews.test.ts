@@ -7,7 +7,7 @@ import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import type { Proof } from '../src/rules/reviews.js'
-import { Fixtures, current, initial, repo, syncToken, token } from './fixtures.js'
+import { age, Fixtures, current, initial, repo, syncToken, token } from './fixtures.js'
 import { assignment, completion, examplePlan } from './plan-fixtures.js'
 import { round } from './review-fixtures.js'
 import { cluster } from './postgres.js'
@@ -68,7 +68,22 @@ test('Formal reviews on PostgreSQL', async t => {
       await prior.launch()
       await call(prior.path + 'interrupt', prior.r.ended, prior.r.launcher)
       const { r, launch, path, finish, proof, id } = await begin(kind)
-      await launch()
+      const permit = await launch()
+      if (kind === 'code') {
+        // Under the heartbeat commit gate a reader can still see the old, expired row.
+        const lookups = ['receipts/' + permit.receipt_id, 'receipts?command_id=' + permit.command_id]
+        await age(admin, proof.pr, 300)
+        for (const path of lookups) await call(path, undefined, r.launcher, [403])
+        const db = await admin.connect()
+        try {
+          await db.query('BEGIN')
+          await db.query('SELECT pg_advisory_xact_lock(hashtext($1), $2::int)', [repo, proof.pr])
+          await age(db, proof.pr, 0)
+          for (const path of lookups) await call(path, undefined, r.launcher, [503])
+          await db.query('COMMIT')
+        } finally { db.release(true) }
+        for (const path of lookups) assert.deepEqual(await call(path, undefined, r.launcher), permit)
+      }
       const post = (body: object, credential: string, code: number) => call(path + 'result', body, credential, [code])
       await call('status', undefined, r.reviewer, [403])
       await call('targets/sync', current, r.reviewer, [403])
