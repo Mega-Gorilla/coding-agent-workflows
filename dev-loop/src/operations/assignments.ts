@@ -129,13 +129,23 @@ async function claim(db: PoolClient, rows: Current[], source: AssignmentSource) 
   if (!source.open || rows.some(p => p.state === 'active' || p.state === 'unknown')) throw new Fault(409, 'conflict')
   for (const p of rows) {
     if (p.state === 'free') continue
-    const { repo_id, pr, generation, restore_id, lease_expires_at, snapshot: { head } } = p
+    const { repo_id, pr, generation, restore_id, lease_expires_at } = p
     const proof = source.handoffs.find(h => matches(h, p) && h.generation === generation)
-    if (!sameHead(p, p.snapshot) ||
-        proof?.confirmed !== true || proof.sha !== head.sha) throw new Fault(409, 'conflict')
+    if (proof?.confirmed !== true) throw new Fault(409, 'conflict')
+    // A PR can move to another head. Use the last synchronized version of
+    // the branch actually held by this generation, including intermediate pushes.
+    const { rows: [shared] } = await db.query(`
+      SELECT t.target_epoch,t.snapshot #>> '{head,sha}' AS sha
+      FROM assignments a JOIN targets t USING (repo_id,pr)
+      WHERE a.repo_id=$1 AND a.pr=$2 AND a.generation=$3
+        AND t.target_epoch >= a.target_epoch
+        AND t.snapshot #>> '{head,repo_id}' = a.head_repo_id
+        AND t.snapshot #>> '{head,ref}' = a.head_ref
+      ORDER BY t.target_epoch DESC LIMIT 1`, [repo_id, pr, generation])
+    if (!shared || shared.sha !== proof.sha) throw new Fault(409, 'conflict')
     // '@' is outside the client command ID alphabet. Scope and sequence
     // belong to the expiring PR, even if the applicant targets another PR.
-    const receipt = await record(db, p, {
+    const receipt = await record(db, { ...p, target_epoch: shared.target_epoch }, {
       actor: 'system', op: 'expire', command_id: `@expire:${generation}`,
       fingerprint: digest({ repo_id, pr, generation, restore_id, lease_expires_at }),
     }, { generation: effective(p) })
@@ -177,6 +187,12 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
       await db.query(`UPDATE assignments SET last_heartbeat_at=$4,lease_expires_at=$5
         WHERE repo_id=$1 AND pr=$2 AND generation=$3`, [repo_id, pr, generation, at, details.lease_expires_at])
     } else if (op === 'release') await close(db, p, receipt_id, 'manual', at)
+    // Serialize the final heartbeat decision with status until COMMIT.
+    // A reader admitted earlier must finish before we check the old deadline.
+    if (op === 'heartbeat') {
+      await db.query('SELECT pg_advisory_xact_lock(hashtext($1), $2::int)', [repo_id, pr])
+    }
+    await checkRestore(db, source.identity)
     // The original lease must still hold after any wait. Roll back the
     // provisional event and generation before recording a refusal.
     const limit = op === 'claim' ? details.lease_expires_at : p.lease_expires_at
@@ -199,7 +215,8 @@ async function execute(db: PoolClient, input: AssignmentInput, source: Assignmen
   const { identity: { actor, device, session, restore_id }, agent, snapshot: { head } } = source
   const keys = [repo_id, pr, op === 'claim' ? head.repo_id : null, head.ref]
   const read = op === 'status' || lookup
-  await db.query(read ? 'SET TRANSACTION READ ONLY' : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+  await db.query(read ? 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY'
+                      : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
   const locked = read ? undefined : (await db.query<Pull>(
     `SELECT p.repo_id,p.pr FROM pulls p WHERE ${related} ORDER BY p.repo_id,p.pr FOR UPDATE OF p`, keys)).rows
   await checkRestore(db, source.identity)
@@ -214,16 +231,24 @@ async function execute(db: PoolClient, input: AssignmentInput, source: Assignmen
     }
     if (lookup) throw new Fault(503, 'unavailable')
   }
+  if (op === 'status') {
+    // A pending heartbeat may still replace the old deadline. Take a new
+    // snapshot in current() only after acquiring the corresponding read lock.
+    const { rows: [gate] } = await db.query(
+      'SELECT pg_try_advisory_xact_lock_shared(hashtext($1), $2::int) AS ready', [repo_id, pr])
+    if (!gate.ready) throw new Fault(503, 'unavailable')
+  }
   const rows = await current(db, keys, locked)
   const p = rows.find(r => matches(r, input))
   if (!p || rows.some(r => !r.snapshot || r.invalid || (r.state !== 'free' && r.restore_id !== restore_id)))
     throw new Fault(503, 'unavailable')
   if (op !== 'status') return update(db, p, rows, input, source, { actor, op, command_id: input.command_id, fingerprint })
-  if (!same(p.snapshot, source.snapshot) || (p.state !== 'free' && !sameHead(p, source.snapshot)))
-    throw new Fault(409, 'target_changed')
   const { state, last_heartbeat_at, lease_expires_at } = p
+  const owned = state === 'active' || state === 'unknown'
+  if (!same(p.snapshot, source.snapshot) || (owned && !sameHead(p, source.snapshot)))
+    throw new Fault(409, 'target_changed')
   return { status: 200, state, generation: effective(p), blockers: source.blockers,
-    owner: state === 'active' || state === 'unknown' ? p.actor : null,
+    owner: owned ? p.actor : null,
     ...state !== 'free' && { last_heartbeat_at, lease_expires_at } }
 }
 
@@ -235,7 +260,8 @@ export async function assignment(pool: Pool, input: AssignmentInput, observed: A
   const source = { ...initial, stillCurrent: () => observed.stillCurrent() === true && same(facts(), initial) }
   const attempt = (lookup: boolean) => atomic(pool, async db => {
     const result = await execute(db, input, source, lookup)
-    await checkRestore(db, source.identity)
+    // New successes already rechecked restore immediately before the deadline.
+    if (result.status !== 201) await checkRestore(db, source.identity)
     verify(input, source)
     return result
   })

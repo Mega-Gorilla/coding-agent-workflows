@@ -218,17 +218,60 @@ test('Assignment of a PR and its source branch', async t => {
     assert.partialDeepStrictEqual(await a.saved(), { leases: before.leases, events: [...before.events, 'heartbeat:409'] })
   })
 
-  await t.test('A new head ref on the same PR cannot inherit the previous assignment', async () => {
+  await t.test('Status cannot declare expiry while the heartbeat commit is outstanding', async t => {
+    const a = await setup(14), other = await setup(15)
+    assert.equal((await a.call(a.claim)).status, 201)
+    const isolated = new Pool({ ...pg.app, max: 1 })
+    t.after(() => isolated.end())
+    const db = await isolated.connect()
+    const query = db.query
+    let during, unrelated
+    t.mock.method(db, 'query', async (...args: unknown[]) => {
+      if (args[0] === 'COMMIT') {
+        await admin.query('SELECT pg_sleep(1.1)')
+        during = await a.status()
+        unrelated = await other.status()
+      }
+      return Reflect.apply(query, db, args)
+    })
+    db.release()
+    await age(14, 299)
+    const beat = await assignment(isolated, a.command('heartbeat', 1), a.source)
+    assert.equal(beat.status, 201)
+    assert.deepEqual(during, { status: 503, error: 'unavailable' })
+    assert.partialDeepStrictEqual(unrelated, { state: 'free' })
+    assert.partialDeepStrictEqual(await a.status(), { state: 'active', generation: 1 })
+  })
+
+  await t.test('A new head does not inherit the assignment or permanently block the previous branch', async () => {
     const f = new Fixtures(), a = await setup(12, 'before', '3', f)
     assert.equal((await a.call(a.claim)).status, 201)
     const basis = await a.send({ ...a.scope, token, op: 'status' })
     assert.equal(basis.status, 200)
-    f.state.snapshot.head.ref = 'refs/heads/after'
-    const body = { ...current, command_id: randomUUID(), ...f.amend(12, basis.data as Status, []) }
+    const lastSha = 'd'.repeat(40)
+    f.state.snapshot.head.sha = lastSha
+    const last = (await f.resolve(token, repo, 12)).access.snapshot
+    f.state.snapshot.head = { ...last.head, ref: 'refs/heads/after', sha: 'e'.repeat(40) }
+    const next = (await f.resolve(token, repo, 12)).access.snapshot
+    const body = { ...current, command_id: randomUUID(), ...f.amend(12, basis.data as Status, [], [last, next]) }
     assert.equal((await a.send({ ...a.scope, token, op: 'sync', body })).status, 201)
     const { access, stillCurrent } = await f.resolve(token, repo, 12)
     const state = await a.call({ ...a.scope, op: 'status' }, { snapshot: access.snapshot, stillCurrent })
     assert.deepEqual(state, { status: 409, error: 'target_changed' })
+    const b = await setup(16, 'before')
+    const proof = { ...a.handoff(1), sha: lastSha }
+    assert.equal((await b.call(b.claim, { handoffs: [proof] })).status, 409)
+    await age(12, 300)
+    const expired = await a.call({ ...a.scope, op: 'status' }, { snapshot: access.snapshot, stillCurrent })
+    assert.partialDeepStrictEqual(expired, { state: 'expired', owner: null, generation: 2 })
+    for (const sha of [a.source.snapshot.head.sha, next.head.sha]) {
+      assert.equal((await b.call(b.command('claim', 0), { handoffs: [{ ...proof, sha }] })).status, 409)
+    }
+    assert.equal((await b.call(b.command('claim', 0), { handoffs: [proof] })).status, 201)
+    const { rows } = await pool.query("SELECT target_epoch FROM receipts WHERE repo_id=$1 AND pr=12 AND operation='expire'", [repo])
+    assert.deepEqual(rows, [{ target_epoch: 2 }])
+    assert.partialDeepStrictEqual(await a.saved(), { generation: 2, leases: [{ release_reason: 'expired' }] })
+    assert.partialDeepStrictEqual(await b.status(), { generation: 1, state: 'active' })
   })
 
   await t.test('Recheck release and handoff evidence after the receipt wait', async () => {
