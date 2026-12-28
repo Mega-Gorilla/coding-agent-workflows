@@ -328,7 +328,7 @@ export async function assignment(pool: Pool, input: AssignmentInput, observed: A
   const facts = () => ({ ...observed, stillCurrent: undefined })
   const initial = structuredClone(facts())
   const source = { ...initial, stillCurrent: () => observed.stillCurrent() === true && same(facts(), initial) }
-  const time = await Attempt.begin(pool)
+  let time = await Attempt.begin(pool)
   const attempt = (lookup: boolean) => atomic(pool, async db => {
     const result = await execute(db, input, source, lookup, time)
     // New successes already rechecked restore immediately before the deadline.
@@ -354,6 +354,7 @@ export async function assignment(pool: Pool, input: AssignmentInput, observed: A
       })
     } catch (error) {
       if (!(error instanceof CommitUnknown) || input.op === 'status') throw error
+      time = time.forLookup()
       result = await attempt(true)
     }
     if (result.status === 200) {
@@ -362,7 +363,10 @@ export async function assignment(pool: Pool, input: AssignmentInput, observed: A
     }
     return result
   } catch (error) {
-    if (error instanceof Fault) return { status: error.status, error: error.code }
+    if (error instanceof Fault) {
+      const fault = time.diagnostic(error)
+      return { status: fault.status, error: fault.code }
+    }
     return { status: 503, error: 'unavailable' }
   }
 }

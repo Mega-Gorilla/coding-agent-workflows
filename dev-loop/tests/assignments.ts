@@ -72,13 +72,14 @@ test('Assignment of a PR and its source branch', async t => {
   }
 
   // Hold the first receipt insert or one PR row until each independent writer is actually blocked.
-  async function blocked(writers: (() => ReturnType<typeof assignment>)[], pr?: number | 'issue',
+  async function blocked(writers: (() => ReturnType<typeof assignment>)[], pr?: number | 'issue' | 'assignments',
                          during?: (db: PoolClient) => Promise<void>) {
     const db = await admin.connect()
     const pending: ReturnType<typeof assignment>[] = []
     try {
       await db.query('BEGIN')
       if (pr === 'issue') await db.query('SELECT FROM issues WHERE issue=101 FOR UPDATE')
+      else if (pr === 'assignments') await db.query('LOCK TABLE assignments IN ACCESS EXCLUSIVE MODE')
       else if (pr) await db.query('SELECT FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', [repo, pr])
       else await db.query('LOCK TABLE receipts IN SHARE MODE')
       for (const write of writers) {
@@ -412,7 +413,12 @@ test('Assignment of a PR and its source branch', async t => {
       const query = db.query
       t.mock.method(db, 'query', async (...args: unknown[]) => {
         if (args[0] !== 'COMMIT') return Reflect.apply(query, db, args)
-        if (committed) await Reflect.apply(query, db, args)
+        if (committed) {
+          await Reflect.apply(query, db, args)
+          // Deliver the failure after the original commit deadline, without sleeping.
+          const now = process.hrtime.bigint
+          t.mock.method(process.hrtime, 'bigint', () => now() + 301_000_000_000n)
+        }
         throw new Error('lost response')
       })
       db.release()
@@ -443,6 +449,17 @@ test('Assignment of a PR and its source branch', async t => {
     const b = await setup(20, 'clock', '3', f)
     assert.equal((await b.call(b.claim)).status, 201)
     const before = await b.saved()
+    const missing = randomUUID()
+    for (const [lock, run, status] of [
+      ['assignments', () => b.send({ ...b.scope, op: 'receipt', command: missing, token: f.token(20) }), 404],
+      [20, () => b.call({ ...b.claim, generation: 1 }), 409],
+    ] as const) {
+      assert.equal((await run()).status, status)
+      const [held] = await blocked([run], lock, async () => clock.hold())
+      assert.equal(held.status, 503)
+      assert.ok(await clock.resume())
+      assert.equal((await run()).status, status)
+    }
     at(298)
     const [late] = await blocked([() => b.call(b.command('heartbeat', 1))], undefined, async () => {
       at(300)

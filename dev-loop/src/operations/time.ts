@@ -22,6 +22,7 @@ function micros(timestamp: string) {
 
 export class Attempt {
   private validUntil?: bigint
+  private entered = false
   private constructor(private clock?: Clock, private epoch = '') {}
 
   static async begin(pool: Pool) {
@@ -35,6 +36,19 @@ export class Attempt {
     return new Attempt()
   }
 
+  // After an uncertain COMMIT the receipt lookup has its own sampling budget.
+  // Keep the original clock generation so a hold/resume still cancels it.
+  forLookup() {
+    return new Attempt(this.clock, this.epoch)
+  }
+
+  diagnostic(error: Fault) {
+    // A miss or conflict can bypass the commit check after a lock wait.
+    if (this.entered && (error.status === 404 || error.status === 409) &&
+        !this.clock?.current(this.epoch)) return unavailable()
+    return error
+  }
+
   check() {
     if (!this.clock?.current(this.epoch) ||
         this.validUntil !== undefined && hrtime.bigint() >= this.validUntil) throw unavailable()
@@ -45,6 +59,7 @@ export class Attempt {
     const { rows: [gate] } = await db.query('SELECT pg_try_advisory_xact_lock_shared(984203) AS ready')
     if (!gate.ready) throw unavailable()
     this.check()
+    this.entered = true
   }
 
   async sample() {

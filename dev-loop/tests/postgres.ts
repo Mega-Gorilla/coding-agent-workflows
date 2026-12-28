@@ -19,9 +19,15 @@ export function setTime(db: ClientConfig, at: bigint | undefined) {
 }
 export function testClock(db: ClientConfig) {
   const id = key(db)
-  if (!clocks.has(id)) clocks.set(id, openClock(db, { trusted: () => true,
-    now: actual => times.get(id) ?? actual }))
-  return clocks.get(id)!
+  const existing = clocks.get(id)
+  if (existing) return existing
+  const clock = openClock(db, { trusted: () => true, now: actual => times.get(id) ?? actual })
+    .catch(error => {
+      if (clocks.get(id) === clock) clocks.delete(id)
+      throw error
+    })
+  clocks.set(id, clock)
+  return clock
 }
 export async function closeClock(db: ClientConfig) {
   const id = key(db)
@@ -91,11 +97,7 @@ export async function cluster() {
     exe(name), ['-D', data, ...args],
     { cwd: dir, windowsHide: true, stdio: 'ignore', env: env(dir) }
   )
-  const stop = async () => {
-    for (const id of clocks.keys()) {
-      if (id.startsWith(port + '/')) await closeClock({ port, database: id.slice(id.indexOf('/') + 1) })
-    }
-    for (const id of times.keys()) if (id.startsWith(port + '/')) times.delete(id)
+  const stopDatabase = async () => {
     if (!adminPool.ended) await adminPool.end()
     if (await realpath(dir) !== dir || (existsSync(data) && await realpath(data) !== data)) {
       throw new Error('Refusing to stop a redirected test cluster')
@@ -106,10 +108,23 @@ export async function cluster() {
     if (existsSync(pid)) throw new Error('PostgreSQL is still running')
     await freePort(port)
   }
-  const close = async () => {
-    await stop()
-    await rm(dir, { recursive: true, maxRetries: 5 })
+  const shutdown = async (remove: boolean) => {
+    const errors: unknown[] = []
+    for (const id of clocks.keys()) {
+      if (!id.startsWith(port + '/')) continue
+      try { await closeClock({ port, database: id.slice(id.indexOf('/') + 1) }) }
+      catch (error) { errors.push(error) }
+    }
+    for (const id of times.keys()) if (id.startsWith(port + '/')) times.delete(id)
+    try {
+      await stopDatabase()
+      if (remove) await rm(dir, { recursive: true, maxRetries: 5 })
+    } catch (error) { errors.push(error) }
+    if (errors.length > 1) throw new AggregateError(errors, 'Test cluster shutdown failed')
+    if (errors.length) throw errors[0]
   }
+  const stop = () => shutdown(false)
+  const close = () => shutdown(true)
 
   const config = (user: string) => ({
     host, port, user, database: 'postgres', password: password(), ssl: false,

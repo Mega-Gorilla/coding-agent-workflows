@@ -251,7 +251,7 @@ export async function verifyReads(pool: Pool, observed: Access[], time: Attempt)
 
 export function service(pool: Pool, resolve: Resolve): Service {
   return async input => {
-    const time = await Attempt.begin(pool)
+    let time = await Attempt.begin(pool)
     async function attempt(lookupOnly: boolean, refresh = true): Promise<Result> {
       const { repo_id, pr, token } = input
       const source = await resolve(token, repo_id, pr)
@@ -313,11 +313,17 @@ export function service(pool: Pool, resolve: Resolve): Service {
     }
     try {
       return await attempt(false).catch(error => {
-        if (input.body && error instanceof CommitUnknown) return attempt(true)
+        if (input.body && error instanceof CommitUnknown) {
+          time = time.forLookup()
+          return attempt(true)
+        }
         throw error
       })
     } catch (error) {
-      if (error instanceof Fault) return { status: error.status, data: { error: error.code } }
+      if (error instanceof Fault) {
+        const fault = time.diagnostic(error)
+        return { status: fault.status, data: { error: fault.code } }
+      }
       return { status: 503, data: { error: 'unavailable' } }
     }
   }

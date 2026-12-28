@@ -644,6 +644,8 @@ test('PR-scoped records', async t => {
       const value = await Reflect.apply(query, db, args)
       if (args[0] === 'COMMIT') {
         dropped = true
+        const now = process.hrtime.bigint
+        t.mock.method(process.hrtime, 'bigint', () => now() + 301_000_000_000n)
         throw new Error('lost response')
       }
       return value

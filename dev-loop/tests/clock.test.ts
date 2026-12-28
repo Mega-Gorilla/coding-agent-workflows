@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
+import { Client } from 'pg'
 import { openClock } from '../src/adapters/clock.js'
 import { migrate } from '../src/adapters/migrations.js'
 import { service } from '../src/operations/service.js'
@@ -14,8 +15,8 @@ test('Shared PostgreSQL assignment clock', async t => {
   const pg = await cluster()
   const pool = testPool({ ...pg.app, max: 1 })
   t.after(async () => {
-    try { await Promise.all([pool.end(), closeClock(pg.app)]) }
-    finally { setTime(pg.app, undefined); await pg.close() }
+    try { if (!pool.ended) await pool.end() }
+    finally { await pg.close() }
   })
   await migrate(pg.migrator)
 
@@ -27,7 +28,8 @@ test('Shared PostgreSQL assignment clock', async t => {
     const changes: (string | undefined)[] = []
     const unsubscribe = clock.onChange(epoch => changes.push(epoch))
     assert.deepEqual(changes, [undefined])
-    await assert.rejects(openClock(pg.app, options), unavailable)
+    await assert.rejects(testClock(pg.app), unavailable)
+    await closeClock(pg.app) // The failed opening must not remain registered.
     await assert.rejects(clock.start(), unavailable)
     trusted = true
     await assert.rejects(clock.start(), unavailable)
@@ -130,5 +132,17 @@ test('Shared PostgreSQL assignment clock', async t => {
         body: { ...current, ...request(), command_id: randomUUID() } })
       assert.deepEqual(result, { status: 409, data: { error: 'stale_owner' } })
     }
+  })
+
+  await t.test('a clock close failure still stops PostgreSQL', async t => {
+    await pool.end()
+    const clock = await testClock(pg.app)
+    const close = clock.close
+    const failure = new Error('clock close failed')
+    t.mock.method(clock, 'close', async () => { await close(); throw failure })
+    await assert.rejects(pg.stop(), (error: unknown) => error === failure)
+    const probe = new Client(pg.app)
+    t.after(() => probe.end())
+    await assert.rejects(probe.connect(), { code: 'ECONNREFUSED' })
   })
 })
