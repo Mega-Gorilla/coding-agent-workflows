@@ -320,7 +320,7 @@ An answer stays an answer when the HEAD moves, before it is given or after. Whet
 
 Look at them when the user has answered, when a run starts or goes on, before each push, before each request to Codex, and when you make the final confirmation material.
 
-**Read the words of a result in its comment,** in every session, however the result reached you: `status` does not show them. When they have going on wait for something that no record settles yet, as in 「保存方式は A で。一覧を対象から外してから続けて」, begin nothing by it: post a required request for that first, unless one waits (Decisions, below). A newer result that takes those words back settles it as well.
+**Read the words of a result in its comment,** in every session, however the result reached you: `status` does not show them. When they have going on wait for something that no record settles yet, as in 「保存方式は A で。一覧を対象から外してから続けて」, begin nothing by it: the session that makes the change posts a required request for that first, unless one waits (Decisions, below). A newer result that takes those words back settles it as well.
 
 | `answer_kind` | It holds for | When the HEAD is another one |
 | --- | --- | --- |

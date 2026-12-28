@@ -541,7 +541,7 @@ test("words that let a run go on count from the starting session alone, for one 
   // One rule, with no exception: two turns that the user cut short in the app
   // have no number to tell them apart, and the message for the first can come
   // twice. A yes about the sender says nothing about the stop either.
-  has(line(goOn, "- Without the number,"), ["The session goes on only by the number, so it begins nothing, and answers with the stop there is and its number.", "Show the user that stop, and ask whether to go on"]);
+  has(line(goOn, "- Without the number,"), ["The session goes on only by the number of the stop it stands at.", "Whenever it answers with that stop in place of going on, show the user the stop, and ask whether to go on", "send those words again, followed by the yes, with that number"]);
   assert.doesNotMatch(dedicated, /`none` when you gave none|whatever `stop` says/);
   has(line(dedicated, "**Who sent it.**"), [
     "The yes says whose words they are, and nothing else: it ends no stop, and answers no question about the next step.",
@@ -565,7 +565,7 @@ test("words that let a run go on count from the starting session alone, for one 
   const told = (words) => computeStatus(snapshot([found, asked, `${result()}\n\n## ユーザーへの依頼の結果\n\n- 結果: ${words}\n`]));
   assert.deepEqual(told("保存方式は A で。一覧を対象から外してから続けて").user_requests, told("保存方式は A で。続けて").user_requests);
   assert.equal(told("保存方式は A で。一覧を対象から外してから続けて").next, "followup");
-  has(line(section(skill, "What an answer covers"), "**Read the words of a result in its comment,**"), ["in every session, however the result reached you: `status` does not show them.", "begin nothing by it: post a required request for that first, unless one waits", "A newer result that takes those words back settles it as well."]);
+  has(line(section(skill, "What an answer covers"), "**Read the words of a result in its comment,**"), ["in every session, however the result reached you: `status` does not show them.", "begin nothing by it: the session that makes the change posts a required request for that first, unless one waits", "A newer result that takes those words back settles it as well."]);
   has(requests, ["続けることがほかのことに懸かっていれば、ユーザーのその言葉をそのまま"]);
   has(line(recordedSteps(), "8. Read the result, its words too,"), ["When they have going on wait for something that is still open, stay stopped."]);
   // Read with a message to go on, it needs no message of its own later.
