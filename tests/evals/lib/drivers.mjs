@@ -19,7 +19,7 @@
 // the calls by which it reached out of the trial; `halt` why no other trial
 // may start, as when the user's monthly plan does not cover it. `talk` is what
 // was said, called, and read, as [{ turn, kind, text }] in its order, and
-// `turns` how often the agent had the floor. `init` is what the agent
+// `turns` the times at which the agent got the floor. `init` is what the agent
 // says it loaded, or null for one that loads nothing or that is checked when
 // it starts (see preflight.mjs). `prepare` runs before any program is started,
 // and takes a login out of the environment that those programs would inherit.

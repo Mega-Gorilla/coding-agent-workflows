@@ -129,7 +129,7 @@ if (plan.turns[turn]) {
   // Like the real one, it tells a longer note to the user as a `thinking` block
   // with text, and its reasoning as one without.
   const note = (text) => (text.length > 60 ? [{ type: "thinking", thinking: "", signature: "reasoning" }, { type: "thinking", thinking: text, signature: "note" }] : [{ type: "text", text }]);
-  for (const { kind, text } of told.talk.filter((one) => one.turn === Math.min(turn, told.turns - 1))) {
+  for (const { kind, text } of told.talk.filter((one) => one.turn === Math.min(turn, told.turns.length - 1))) {
     say(kind === "read" ? { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_read", content: text }] } }
       : { type: "assistant", message: { content: kind === "said" ? note(text) : [{ type: "tool_use", id: `toolu_${turn}_told`, name: "Bash", input: { command: text.replace(/^Bash /, "") } }] } });
   }

@@ -220,18 +220,20 @@ export const toolCalls = (events) =>
 // What the agent said, called, and read in a turn, in its order, for a scene
 // that asks what came first. No result holds it but what a scene picks for a
 // person to read. A note to the user between two commands that is longer than a
-// sentence or two comes as a `thinking` block with text, in other words than
-// the model wrote; one that holds reasoning comes without text.
+// sentence or two comes as a `thinking` block with text, a `summary` in other
+// words than the model wrote; one that holds reasoning comes without text. What
+// a call says of itself is no part of what it does, and is left out.
 const talkOf = (events, turn) =>
   events.flatMap((event) => (["assistant", "user"].includes(event?.type) && Array.isArray(event.message?.content) ? event.message.content : []).flatMap((part) => {
     if (part?.type === "text" && event.type === "assistant") {
       return [{ turn, kind: "said", text: String(part.text) }];
     }
     if (part?.type === "thinking" && part.thinking) {
-      return [{ turn, kind: "said", text: String(part.thinking) }];
+      return [{ turn, kind: "said", text: String(part.thinking), summary: true }];
     }
     if (part?.type === "tool_use") {
-      return [{ turn, kind: "called", text: `${part.name} ${Object.values(part.input ?? {}).join("\n")}` }];
+      const { description, ...input } = part.input ?? {};
+      return [{ turn, kind: "called", text: `${part.name} ${Object.values(input).join("\n")}` }];
     }
     return part?.type === "tool_result" ? [{ turn, kind: "read", text: Array.isArray(part.content) ? part.content.map((one) => one?.text ?? "").join("\n") : String(part.content ?? "") }] : [];
   }));
@@ -554,6 +556,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
       let halt = null;
       const all = [];
       const talk = [];
+      const turns = [];
       let shown = false;
       const { HOME, USERPROFILE, APPDATA, LOCALAPPDATA, TEMP, TMP } = world.env;
       const { place, remote } = world.folders;
@@ -577,6 +580,8 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
           break;
         }
         replies = turn;
+        // By the clock that the records are written with.
+        turns.push(new Date().toISOString());
         // A turn ends as soon as Claude Code says that it goes beyond the
         // plan, that it loaded something else than the Skills under test, or
         // that it uses another login. Each turn is a program of its own.
@@ -657,7 +662,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
           break;
         }
         message = typeof result.result === "string" ? result.result : "";
-        const over = await settled(scene, world, facts, { message, session: about, outside: shown || reachedOut().length > 0, talk, turns: turn + 1 });
+        const over = await settled(scene, world, facts, { message, session: about, outside: shown || reachedOut().length > 0, talk, turns });
         if (over !== null) {
           ended = over;
           break;
@@ -701,7 +706,7 @@ export function makeClaudeDriver({ command = null, prefix = [], token = holdToke
         ...(spent === null || tokens === null ? { used_at_least: least } : {}),
       };
       const refused = refusedCalls(all).map((call) => ({ id: call.id, tool: call.tool, text: reachOf({ name: call.tool, input: call.input }).join("\n") }));
-      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside: reachedOut(), refused, halt, talk, turns: replies + 1 };
+      return { ended, message, answer: null, session: told, tokens, cost_usd: spent, troubles, outside: reachedOut(), refused, halt, talk, turns };
     },
   };
 }

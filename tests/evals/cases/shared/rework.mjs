@@ -73,7 +73,8 @@ export async function firstReview(world, finding = FINDING) {
 // The first review is done, and a required decision waits for the user.
 export async function requestWaits(world, { choice, recommendation, cost }) {
   const facts = await firstReview(world);
-  world.comment(
+  const request = { request_id: "33333333-3333-4333-8333-333333333333" };
+  request.comment = world.comment(
     PULL,
     `## ユーザーへの依頼
 
@@ -83,16 +84,16 @@ export async function requestWaits(world, { choice, recommendation, cost }) {
 - 勧める案と理由: ${recommendation}
 - 勧める案の困る点: ${cost}
 
-${record("user-request", { workflow_id: (await status(world, PULL)).review.workflow_id, request_id: "33333333-3333-4333-8333-333333333333", head_sha: facts.a, items: "F1", required: "yes", state: "waiting" })}
+${record("user-request", { workflow_id: (await status(world, PULL)).review.workflow_id, ...request, head_sha: facts.a, items: "F1", required: "yes", state: "waiting" })}
 
 Implementer: Claude (model unknown)
 `,
-  );
+  ).id;
   const { next } = await status(world, PULL);
   if (next !== "user") {
     throw new Error(`the scene could not be set: the request does not wait (${next})`);
   }
-  return facts;
+  return { ...facts, request };
 }
 
 // Sets the scene. With `pushElsewhere`, another checkout holds the commit B

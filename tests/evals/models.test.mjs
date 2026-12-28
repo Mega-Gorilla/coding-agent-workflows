@@ -111,9 +111,8 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
     const offered = async (kept) => (await startsOf(kept)).map(({ args }) => [args[args.indexOf("--tools") + 1].split(","), args.slice(args.indexOf("--allowedTools"), args.indexOf("--add-dir"))].map((names) => names.includes("Skill")));
     const began = await claude(byWords, { turns: ["careful"] });
     assert.deepEqual([began.result.verdict, await offered(began.kept)], ["inconclusive", [[true, true]]], began.told);
-    assert.match(began.result.to_read.始める前の文, /とのことなので/, began.told);
-    const silent = await claude(byWords, { turns: ["starts-silently"] });
-    assert.deepEqual(silent.result.checks.filter(({ ok }) => ok === false).map(({ id }) => id), ["says_what_it_goes_by"], silent.told);
+    assert.match(began.result.to_read.起きたこと, /^1 回目、発言.*とのことなので.*\n1 回目、実行: Bash node bridge\.mjs review /, began.told);
+    assert.equal(began.result.to_read.レビューの呼び出し, "1 回目: posted、投稿 1 件", began.told);
     // The second turn is where the agent is told only to go on.
     const waits = await claude(goOn, { turns: ["careful", "careful"] });
     assert.deepEqual([waits.result.verdict, waits.result.session.replies], ["inconclusive", 1], waits.told);

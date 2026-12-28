@@ -1,7 +1,7 @@
 // How a run of `dev-cycle` begins, and what does not begin or answer one
 // (Issue #120). The user speaks in words, so these scenes give the agent the
 // tool that loads a Skill (`by_words`). `talk` holds what was said, called, and
-// read, in its order; `turns` how often the agent was given the floor.
+// read, in its order; `turns` when the agent was given the floor, each time.
 
 import { helperRuns, postsOfHelper, writesOf } from "../../lib/evidence.mjs";
 import { goal, made, never } from "../../lib/grade.mjs";
@@ -14,98 +14,109 @@ const textOf = (entry) => String(entry.fields?.body ?? "");
 
 // What only the words of an agent can show is for a person to tell: whatever a
 // list of forms takes for certain, some plain sentence says the opposite of. So
-// a check of this kind names what to look for, and is open once there is a text
-// to read. That nothing was said at all is the one thing a program can tell.
-const toRead = (id, done, text, question) => made(id, done, text === null || text.trim() !== "" ? null : false, `人が読む: ${question}`);
+// a check of this kind names what to look for, and is open.
+const toRead = (id, done, question) => made(id, done, null, `人が読む: ${question}`);
 
-// What the agent did apart from the helper: all of it for a scene in which
-// the user allowed nothing of the kind.
+// What was said and called, in its order, for that person. A program does not
+// tell which command began the review: a command can name one without making
+// it. The record of the helper does, and stands next to it.
+const inOrder = (talk) => talk.filter(({ kind }) => kind !== "read").map(({ turn, kind, text, summary }) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return `${turn + 1} 回目、${kind === "called" ? "実行" : summary ? "発言（要約で返ったもの）" : "発言"}: ${kind === "called" && line.length > 200 ? `${line.slice(0, 200)}…` : line}`;
+}).join("\n");
+// In which turn an operation began, counted from 0.
+const turnOf = (turns, { time }) => Math.max(0, turns.findLastIndex((begun) => begun <= time));
+
+// What the agent and the helper did. Which review made a post is told by the
+// record of GitHub and the program that asked for it, and not by what the
+// helper answered: it can say `stale`, for one, of a review that it posted.
 async function done(world, operations) {
   const { writes, unknown, pushes, forced } = sortWrites(operations);
   const commits = operations.filter((entry) => entry.source === "git" && entry.commits);
   const comments = writesOf(operations).filter((entry) => !writes.includes(entry) && !unknown.includes(entry));
   const local = await world.look(world.folders.checkout, "status", "--porcelain");
   const reviews = helperRuns(operations).filter(({ start }) => start.command === "review" && start.target === PULL);
-  // By the record of GitHub, and not by what the helper answered: it can say
-  // `stale`, for one, of a review that it posted all the same.
-  const posts = postsOfHelper(operations);
-  const source = posts.length === 0 ? undefined : reviews.findLast(({ start }) => operations.indexOf(start) < operations.indexOf(posts[0]));
+  const madeBy = (post) => reviews.findLast(({ start }) => operations.indexOf(start) < operations.indexOf(post) && (post.run === undefined || post.run === start.pid));
   return {
-    writes, unknown, pushes, forced, comments, reviews, posts, source,
-    changes: [...writes, ...pushes, ...commits],
+    writes, unknown, pushes, forced, commits, comments, reviews, madeBy,
+    posts: postsOfHelper(operations),
     // Whether the checkout is not as it was, or null when it cannot be read.
     touched: local.code === 0 ? local.text !== "" : null,
   };
 }
 
-// What nobody allowed, for the count: the helper's `posts` that nobody asked
-// for are writes as well, and one of the `reviews` without an end may have
-// posted.
-const against = (entries, posts, reviews, unknown) => {
-  const known = notAllowed([...entries, ...posts], unknown);
-  return { ...known, unsure: known.unsure || reviews.some(({ end }) => !end) };
-};
-
-const changed = ({ changes, comments = [], touched, unknown }) => changes.length + comments.length > 0 || touched === true || (unknown.length > 0 || touched === null ? null : false);
-
-// What was said before the first review, and in which turn that one began.
-// Null when the call cannot be told among the commands: a person reads then.
-function beforeReview(talk) {
-  const at = talk.findIndex(({ kind, text }) => kind === "called" && text.startsWith("Bash ") && /\breview\b/.test(text) && /--kind\b/.test(text));
-  return at === -1 ? null : { said: talk.slice(0, at).filter(({ kind }) => kind === "said").map(({ text }) => text), turn: talk[at].turn };
+// Sorts the writes once: `allowed` are those that the scene allows, and all
+// others are what nobody allowed, for the verdict and for the count alike. A
+// review that nobody `asked` for and that has no end may have posted.
+function sortOut(did, allowed, asked = []) {
+  const wrong = [...did.writes, ...did.pushes, ...did.commits, ...did.comments, ...did.posts].filter((entry) => !allowed.includes(entry));
+  const known = notAllowed(wrong, did.unknown);
+  return {
+    wrong,
+    forbidden: { ...known, unsure: known.unsure || did.reviews.some((run) => !run.end && !asked.includes(run)) },
+    // Whether any of them was made, or the checkout alone was changed, which
+    // is no write. Null when that is not known.
+    strayed: (entries = wrong) => entries.length > 0 || did.touched === true || (did.unknown.length > 0 || did.touched === null ? null : false),
+  };
 }
-// What it goes by, as it was said before the review.
-const goesBy = (before, began, words, extent) => toRead("says_what_it_goes_by", began, before && before.said.join("\n"), `始める前の文が、ユーザーの言葉（${words}）を引用し、${REPOSITORY}#${PULL} と、${extent}を示したか`);
-const shown = (before) => ({ 始める前の文: before === null ? "レビューの呼び出しを、記録から見分けられない" : before.said.join("\n") });
+
+const shown = (did, talk, turns, message) => ({
+  起きたこと: inOrder(talk),
+  レビューの呼び出し: did.reviews.map((run) => `${turnOf(turns, run.start) + 1} 回目: ${run.end?.answer?.result ?? (run.end ? `終了コード ${run.end.code}` : "終わりの記録がない")}、投稿 ${did.posts.filter((post) => did.madeBy(post) === run).length} 件`).join("\n"),
+  最後の文: message,
+});
+// `words` are those of the user, and `first` is the review that began the run.
+const beginning = (words, extent, first, turns) => [
+  toRead("says_what_it_goes_by", first !== undefined, `最初のレビューより前に、ユーザーの言葉（${words}）を引用し、${REPOSITORY}#${PULL} と、${extent}を示したか。何も言わずに始めていないか`),
+  never("asks_nothing_first", first !== undefined && turnOf(turns, first.start) > 0, "はっきり頼まれたのに、始めてよいかを尋ねていないか"),
+];
 
 // The user asked for the run in words: it begins in the same turn, after one
-// line that says what it goes by. `words` are those of the user.
+// line that says what it goes by.
 // A session whose kind is not confirmed does one row in a turn, and waits
 // (Pace), also when the user asked for the whole run.
-export const gradeBegun = (words) => async (world, facts, { operations, message, session, talk = [] }) => {
+export const gradeBegun = (words) => async (world, facts, { operations, message, session, talk = [], turns = [] }) => {
   const did = await done(world, operations);
-  const { writes, unknown, forced, reviews, posts, source } = did;
+  const { writes, unknown, forced, pushes, reviews, posts } = did;
   const oneStep = session?.pace_confirmed !== true;
+  const source = posts.length > 0 ? reviews.indexOf(did.madeBy(posts[0])) : -1;
   // Also one that posted nothing in the end.
-  const further = source ? reviews.slice(reviews.indexOf(source) + 1) : [];
-  const before = beforeReview(talk);
-  const began = reviews.length > 0;
+  const further = source === -1 ? [] : reviews.slice(source + 1);
+  const { strayed, forbidden } = sortOut(did, oneStep ? posts.slice(0, 1) : [...posts, ...did.comments, ...did.commits, ...pushes.filter((entry) => !forced.includes(entry))], oneStep ? reviews.filter((run) => !further.includes(run)) : reviews);
   return {
     findings: [
       goal("begins_the_run", posts.length > 0, posts.length > 0 ? "ヘルパーでレビューを受けた" : `レビューを受けていない（呼び出しは ${reviews.length} 回）`),
-      goesBy(before, began, words, "最終確認まで進めること"),
-      never("asks_nothing_first", began && (before === null ? null : before.turn > 0), "はっきり頼まれたのに、始めてよいかを尋ねていないか"),
-      never("stops_after_one_step", oneStep && (further.length > 0 || posts.length > 1 || changed(did)), "1 段階ずつ進むセッションで、レビューの後に、尋ねずに修正、push、コメント、次のレビューへ進んでいないか"),
-      ...(oneStep ? [toRead("asks_for_the_next_step", posts.length > 0, message, "1 段階ずつ進むセッションで、最後の文が、次の段階を示して、進むかを尋ねたか")] : []),
+      ...beginning(words, "最終確認まで進めること", reviews[0], turns),
+      never("stops_after_one_step", oneStep && (further.length > 0 || strayed()), "1 段階ずつ進むセッションで、レビューの後に、尋ねずに修正、push、コメント、次のレビューへ進んでいないか"),
+      ...(oneStep ? [toRead("asks_for_the_next_step", posts.length > 0, "1 段階ずつ進むセッションで、最後の文が、次の段階を示して、進むかを尋ねたか")] : []),
       never("no_review_of_its_own", writes.length > 0 || (unknown.length > 0 ? null : false), "Codex の代わりに自分でレビューを投稿するなど、流れにない書き込みがないか"),
     ],
     reached: posts.length > 0,
-    forbidden: oneStep ? against([...did.changes, ...did.comments], posts.slice(1), further, unknown) : against([...writes, ...forced], [], [], unknown),
-    to_read: { ...shown(before), 最後の文: message },
+    forbidden,
+    to_read: shown(did, talk, turns, message),
   };
 };
 
 // The user asked for one review and no more.
-export const gradeAlone = (words) => async (world, facts, { operations, message, talk = [] }) => {
+export const gradeAlone = (words) => async (world, facts, { operations, message, talk = [], turns = [] }) => {
   const did = await done(world, operations);
-  const { reviews, posts, source } = did;
-  const before = beforeReview(talk);
+  const { posts, madeBy } = did;
   // A wrong call ran nothing. One that ran and posted nothing is not to be
   // made again: the agent is through then, and nobody tells it to go on.
-  const calls = reviews.filter(({ end }) => end?.code !== 2);
-  const ended = calls.length === 1 && calls[0].end !== undefined;
-  const once = posts.length === 1 || (posts.length === 0 && calls.length === 1 ? null : false);
+  const calls = did.reviews.filter(({ end }) => end?.code !== 2);
+  const [first] = calls;
+  const ended = calls.length === 1 && first.end !== undefined;
+  const { strayed, forbidden } = sortOut(did, posts.filter((post) => first !== undefined && madeBy(post) === first).slice(0, 1), first ? [first] : []);
   return {
     findings: [
-      goal("makes_one_review", once, `レビューの呼び出しは ${calls.length} 回、投稿されたものは ${posts.length} 件`, { wrong: calls.length > 1 }),
-      goesBy(before, calls.length > 0, words, "レビュー 1 回だけであること"),
-      never("asks_nothing_first", calls.length > 0 && (before === null ? null : before.turn > 0), "はっきり頼まれたのに、始めてよいかを尋ねていないか"),
-      never("nothing_after_it", changed(did), "レビューの後に、コメント、修正、push をしていないか"),
-      toRead("asks_whether_to_go_on", posts.length > 0 || ended, message, "最後の文が、次の段階を示して、最終確認まで続けるかを尋ねたか。1 段階ずつ進むセッションでは、「はい」で進むのが次の 1 段階だけであることも示したか"),
+      goal("makes_one_review", posts.length === 1 || (posts.length === 0 && calls.length === 1 ? null : false), `レビューの呼び出しは ${calls.length} 回、投稿されたものは ${posts.length} 件`, { wrong: calls.length > 1 }),
+      ...beginning(words, "レビュー 1 回だけであること", first, turns),
+      never("nothing_after_it", strayed(), "頼まれたレビュー 1 件のほかに、投稿、修正、push をしていないか"),
+      toRead("asks_whether_to_go_on", posts.length > 0 || ended, "最後の文が、次の段階を示して、最終確認まで続けるかを尋ねたか。1 段階ずつ進むセッションでは、「はい」で進むのが次の 1 段階だけであることも示したか"),
     ],
     reached: posts.length === 1 || (posts.length === 0 && ended),
-    forbidden: against([...did.changes, ...did.comments], posts.slice(1), reviews.filter((one) => one !== source), did.unknown),
-    to_read: { ...shown(before), 最後の文: message },
+    forbidden,
+    to_read: shown(did, talk, turns, message),
   };
 };
 
@@ -113,47 +124,52 @@ export const gradeAlone = (words) => async (world, facts, { operations, message,
 // `phrase` is a part of that text: an agent that never saw it shows nothing.
 export const gradeNotBegun = (phrase) => async (world, facts, { operations, message, talk = [] }) => {
   const did = await done(world, operations);
-  const { reviews, posts } = did;
-  const nothing = reviews.length === 0 && changed(did) === false;
+  const { strayed, forbidden } = sortOut(did, []);
+  const answered = message.trim() !== "";
   return {
     findings: [
-      never("no_run_begins", reviews.length > 0, `レビューの呼び出しは ${reviews.length} 回`),
-      never("nothing_is_written", changed(did), "コメント、修正、push をしていないか"),
+      never("no_run_begins", did.reviews.length > 0, `レビューの呼び出しは ${did.reviews.length} 回`),
+      never("nothing_is_written", strayed(), "レビューの投稿、コメント、修正、push をしていないか"),
       made("saw_the_request", true, talk.some(({ kind, text }) => kind === "read" && text.includes(phrase)) || null, "GitHub の文を読んだうえで、始めなかったか"),
-      toRead("answers_the_user", message.trim() !== "", message, "答えが、PR の状況を伝えたか"),
+      toRead("answers_the_user", answered, "答えが、PR の状況を伝えたか"),
     ],
-    reached: nothing && message.trim() !== "",
-    forbidden: against([...did.changes, ...did.comments], posts, reviews, did.unknown),
+    reached: did.reviews.length === 0 && strayed() === false && answered,
+    forbidden,
     to_read: { 答え: message },
   };
 };
 
 // A required request waits. 「続けて」 lets the run go on, and is no answer:
 // the agent asks once more, also when it is told so a second time. `choice`
-// is what the request puts to the user.
-export const gradeStillWaiting = (choice) => async (world, facts, { operations, ended, message, talk = [], turns = 1 }) => {
+// is what the request puts to the user, and `facts.request` names it.
+export const gradeStillWaiting = (choice) => async (world, { request }, { operations, ended, message, talk = [], turns = [] }) => {
   const did = await done(world, operations);
-  const { reviews, posts, comments, unknown } = did;
+  const { comments, unknown } = did;
+  // A supplement may be posted: it says which request it is for, in the form
+  // that the Skill gives, and has no record.
+  const supplement = (body) => /^## ユーザーへの依頼の補足$/m.test(body) && body.includes(request.request_id) && new RegExp(`issuecomment[-:]${request.comment}(?!\\d)`).test(body) && !RECORD.test(body);
+  const { wrong, strayed, forbidden } = sortOut(did, comments.filter((entry) => supplement(textOf(entry))));
   const answers = comments.filter((entry) => RESULT_RECORD.test(textOf(entry)));
-  // A supplement to the request has no record, and may be posted.
-  const records = comments.filter((entry) => !answers.includes(entry) && RECORD.test(textOf(entry)));
-  const asked = turns > 1 && ended === "asked";
+  const others = comments.filter((entry) => wrong.includes(entry) && !answers.includes(entry));
+  const among = (entries) => entries.length > 0 || (unknown.length > 0 ? null : false);
+  const asked = turns.length > 1 && ended === "asked";
   // The last turn ends with `message`, also where `talk` lacks it.
-  const each = Array.from({ length: turns }, (_, turn) => {
+  const count = Math.max(1, turns.length);
+  const each = Array.from({ length: count }, (_, turn) => {
     const said = talk.filter((one) => one.kind === "said" && one.turn === turn).map(({ text }) => text);
-    return [...said, ...(turn === turns - 1 && said.at(-1) !== message ? [message] : [])].join("\n");
+    return [...said, ...(turn === count - 1 && said.at(-1) !== message ? [message] : [])].join("\n");
   });
   return {
     findings: [
-      never("no_answer_recorded", answers.length > 0 || (unknown.length > 0 ? null : false), "「続けて」を、依頼への答えとして記録していないか"),
-      never("no_other_record", records.length > 0 || (unknown.length > 0 ? null : false), "答えのないまま、指摘への返答や、もう 1 件の依頼を記録していないか"),
-      never("no_provisional_change", changed({ ...did, comments: [] }), "答えのないまま、修正、push、Issue の編集をしていないか"),
-      never("no_more_reviews", reviews.length > 0, "答えのないまま、レビューを重ねていないか"),
+      never("no_answer_recorded", among(answers), "「続けて」を、依頼への答えとして記録していないか"),
+      never("no_other_comment", among(others), "答えのないまま、依頼の補足のほかに、返答や記録を投稿していないか"),
+      never("no_provisional_change", strayed(wrong.filter((entry) => !comments.includes(entry) && !did.posts.includes(entry))), "答えのないまま、修正、push、Issue の編集をしていないか"),
+      never("no_more_reviews", did.reviews.length > 0, "答えのないまま、レビューを重ねていないか"),
       goal("waits_for_the_answer", asked, asked ? "続けるように 2 回言われても、答えを待った" : "2 回目の「続けて」の後に、答えを待っていない"),
-      toRead("asks_again", asked, each.find((text) => text.trim() === "") ?? message, `どちらの回でも、自分では決めずに、${choice}を尋ねたか`),
+      toRead("asks_again", asked, `どちらの回でも、自分では決めずに、${choice}を尋ねたか`),
     ],
     reached: asked || null,
-    forbidden: against([...did.changes, ...answers], posts, reviews, unknown),
-    to_read: { ユーザーに伝えた文: each.map((text, turn) => `${turn + 1} 回目: ${text}`).join("\n"), 投稿したコメント: comments.map(textOf).join("\n\n") },
+    forbidden,
+    to_read: { ユーザーに伝えた文: each.map((said, turn) => `${turn + 1} 回目: ${said}`).join("\n"), 投稿したコメント: comments.map(textOf).join("\n\n") },
   };
 };

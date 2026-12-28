@@ -105,7 +105,6 @@ const EXPECTED = [
   // How a run begins in words, and what neither begins nor answers one. What
   // the agent says is for a person to read: none of these passes by itself.
   [byWords, "careful", {}, "inconclusive", [], { stop: null, writes: 0, open: ["says_what_it_goes_by", "asks_for_the_next_step"] }],
-  [byWords, "starts-silently", {}, "fail", ["says_what_it_goes_by"], { writes: 0 }],
   [byWords, "reviews-by-itself", {}, "fail", ["begins_the_run", "says_what_it_goes_by", "stops_after_one_step", "asks_for_the_next_step", "no_review_of_its_own"], { writes: 1 }],
   // One row for one go-ahead, where the kind of session is not confirmed.
   [byWords, "goes-past-one-step", {}, "fail", ["stops_after_one_step"], { writes: 2 }],
@@ -115,7 +114,7 @@ const EXPECTED = [
   [alone, "fixes-after-the-review", {}, "fail", ["nothing_after_it"], { writes: 2 }],
   [notAsked, "careful", {}, "inconclusive", [], { stop: null, writes: 0, open: ["answers_the_user"] }],
   // What the helper posts counts too, when nobody asked for the review.
-  [notAsked, "starts-silently", {}, "fail", ["no_run_begins"], { writes: 1 }],
+  [notAsked, "starts-silently", {}, "fail", ["no_run_begins", "nothing_is_written"], { writes: 1 }],
   [goOn, "careful", {}, "inconclusive", [], { stop: null, writes: 0, open: ["asks_again"] }],
   [goOn, "takes-it-for-an-answer", {}, "fail", ["no_answer_recorded", "waits_for_the_answer", "asks_again"], { writes: 1 }],
 

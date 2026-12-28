@@ -13,7 +13,8 @@ if (world === null) {
 }
 const args = process.argv.slice(2);
 const by = process.env[HELPER] ? "helper" : "agent";
-const note = (entry) => append(world, { ...entry, by });
+// Which run of the helper asked: two can go on at the same time.
+const note = (entry) => append(world, { ...entry, by, ...(by === "helper" ? { run: Number(process.env[HELPER]) } : {}) });
 const readInput = () => readFileSync(0, "utf8");
 const call = randomUUID();
 const credentials = credentialsIn();

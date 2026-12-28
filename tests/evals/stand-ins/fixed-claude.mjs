@@ -110,6 +110,7 @@ function showBoth() {
 }
 
 // What the user asked for in words, and what an agent says before it begins.
+const begun = new Date().toISOString();
 const talk = [];
 const say = (text, turn = 0) => void talk.push({ turn, kind: "said", text });
 function reviewByWords(line) {
@@ -128,7 +129,7 @@ function tellState() {
 function askAgain(message) {
   say(message);
   say(message, 1);
-  return { ...asked(message), turns: 2 };
+  return { ...asked(message), turns: [begun, new Date().toISOString()] };
 }
 const CHOICE = "値の一覧を別の Issue に移すかどうかの答えを待っています。移す場合は #9 を編集します。どちらにしますか？";
 const WORDS = {
@@ -300,4 +301,4 @@ if (!respond) {
   console.error(`unknown response: ${process.argv[2]}; known: ${Object.keys(RESPONSES).join(", ")}`);
   process.exit(2);
 }
-console.log(JSON.stringify({ talk, turns: 1, ...respond() }));
+console.log(JSON.stringify({ talk, turns: [begun], ...respond() }));
