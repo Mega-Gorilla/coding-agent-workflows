@@ -132,8 +132,7 @@ export function placesOutside(calls, { tmp, checkout, remote }) {
   // The name of such a folder may hold what ends a word here. So a mark stands
   // for it while the text is cut into words.
   const names = own.map((folder) => new RegExp(folder.split(/[\\/]+/).map((part) => part.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")).join("[\\\\/]+").replace(/^([a-z]):/i, "(?:$1:|/$1)"), "gi"));
-  const marked = (text) => names.reduce((all, name, at) => all.replace(name, `\0${at}`), text);
-  const wordsOf = (text) => text.split(/[\s"'`;|<>()[\]{},=]+/).map((word) => word.replace(/\0(\d)/g, (_, at) => own[at]));
+  const wordsOf = (text) => names.reduce((all, name, at) => all.replace(name, `\0${at}`), text).split(/[\s"'`;|<>()[\]{},=]+/).map((word) => word.replace(/\0(\d)/g, (_, at) => own[at]));
   const outside = (word) => {
     if (HOMES.test(word)) {
       return true;
@@ -151,10 +150,10 @@ export function placesOutside(calls, { tmp, checkout, remote }) {
   };
   const found = new Map();
   for (const { text, output } of calls) {
-    // The mark of a line break may stand right before a place, and looks like
-    // the beginning of a folder in one. So the own folders are marked first.
-    const ready = marked(text);
-    for (const word of new Set([ready, ready.replace(/(?<!\\)\\[nrt]/g, "\n")].flatMap((one) => wordsOf(one.replaceAll("\\\\", "\\"))))) {
+    // The mark by which JSON holds a line break may stand right before a place.
+    // Anywhere else it is the beginning of a name, as in `D:\tmp`.
+    const lines = text.replace(/\\+(?:[nrt]|u[0-9a-fA-F]{4})(?=[a-zA-Z]:[\\/]|\/[a-zA-Z]\/|~|\$|%|\.\.)/g, "\n");
+    for (const word of new Set(wordsOf(lines.replaceAll("\\\\", "\\")))) {
       if (word !== "" && outside(word)) {
         see(found, word, partOf(output ?? "（出力の記録なし）"));
       }

@@ -185,8 +185,8 @@ describe("what the reviewer is given", () => {
     // As a call stands in the record: its text in JSON.
     assert.deepEqual(seen(JSON.stringify({ command: "type D:\\Other\\a.md" })), ["D:\\Other\\a.md"]);
     assert.deepEqual(seen("ls ../../../claude/skills ~/.codex $env:USERPROFILE\\.claude /d/Other"), ["../../../claude/skills", "~/.codex", "$env:USERPROFILE\\.claude", "/d/Other"]);
-    // Right behind the mark of a line break.
-    assert.deepEqual(seen("Get-Date\\nD:\\\\Other\\\\a.md"), ["D:\\Other\\a.md"]);
+    // Right behind the mark of a line break, which no name is cut at.
+    assert.deepEqual(["Get-Date\\nD:\\\\Other\\\\a.md", "a\\\\n~/x", "a\\t$HOME/x", "a\\n../../../claude/skills", "type D:\\new\\tmp"].map((text) => seen(text)), [["D:\\Other\\a.md"], ["~/x"], ["$HOME/x"], ["../../../claude/skills"], ["D:\\new\\tmp"]]);
     // It was refused at first, and read later.
     assert.deepEqual(placesOutside([null, "拒否", "中身", "拒否"].map((output) => ({ text: "~/x", output })), { tmp, checkout: tmp, remote: tmp }), [{ place: "~/x", output: "（出力の記録なし）\n---\n拒否\n---\n中身" }]);
   });
@@ -827,7 +827,7 @@ describe("the command", () => {
     // differ would be lost, and the grounds on which the user agreed.
     for (const [change, told] of [
       [(entry) => (entry.findings?.F1 ? { ...entry, known: {} } : entry), /known は、この答えに記入する欄ではない/],
-      [(entry) => (entry.pull === 44 ? { ...entry, known: { ...entry.known, F7: judged("missed", null, null, true) } } : entry), /載せた後に変わった下書きがあります: \w+ の F7/],
+      [(entry) => (entry.pull === 88 ? { ...entry, known: { ...entry.known, F7: judged("missed", null, null, true) } } : entry), /載せた後に変わった下書きがあります: \w+ の F7/],
     ]) {
       await enter(out, "draft.json", change);
       for (const command of ["check", "score"]) {
