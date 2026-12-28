@@ -14,6 +14,8 @@ import { migrate } from '../src/adapters/migrations.js'
 import { Attempt, bindClock } from '../src/operations/time.js'
 import { History } from '../src/operations/history.js'
 import { cluster, setTime, testClock, testPool } from './postgres.js'
+import { blockWriters } from './block-writers.js'
+import type { assignment as acquire } from '../src/operations/assignments.js'
 import type { Status } from '../src/contracts/index.js'
 import type { Identity } from '../src/rules/access.js'
 import type { Decision, UserDecision } from '../src/rules/sources.js'
@@ -80,7 +82,7 @@ async function launch(db: ClientConfig, upstream: Fixtures, decisions: [string, 
   }
   const cmd = fileURLToPath(new URL('../src/cli/index.js', import.meta.url))
   return {
-    send, url,
+    send, url, pid: child.pid!,
     async claim(generation = 0) {
       const pool = testPool(db)
       try { await upstream.claim(pool, 42, generation) } finally { await pool.end() }
@@ -202,6 +204,134 @@ test('Clock IPC correlates concurrent calls and discards late, invalid or revoke
   parent.emit('disconnect')
   await assert.rejects(reconnect)
   await assert.rejects(clock.start())
+})
+
+test('Two API processes compete for claims and replay both outcomes after restart', async t => {
+  const pg = await cluster()
+  const admin = new Pool({ ...pg.admin, max: 2, idleTimeoutMillis: 0 })
+  const children: Awaited<ReturnType<typeof launch>>[] = []
+  async function stop() {
+    const exits = await Promise.allSettled(children.splice(0).map(child => child.close()))
+    for (const exit of exits) if (exit.status === 'rejected') throw exit.reason
+  }
+  t.after(async () => {
+    try { await stop() } finally { try { await admin.end() } finally { await pg.close() } }
+  })
+  await migrate(pg.migrator)
+  const origin = 2_000_000_000_123_456n
+  setTime(pg.app, origin)
+  const upstream = new Fixtures()
+  await upstream.resolve(token, repo, 42)
+  async function start() {
+    for (let i = 0; i < 2; i++) children.push(await launch(pg.app, upstream))
+    assert.notEqual(children[0].pid, children[1].pid)
+  }
+  await start()
+  const blocked = blockWriters(t, admin, children.map(c => 'leases-' + c.pid))
+  const sessions = [randomUUID(), randomUUID()]
+  type Result = Awaited<ReturnType<typeof acquire>>
+  const replays: (() => Promise<void>)[] = []
+  function applicant(index: number, pr: number, branch: string, fork = '3') {
+    const session = sessions[index], claim = randomUUID()
+    const target = { ...upstream.state.snapshot, source_revision: randomUUID(),
+      head: { repo_id: fork, ref: 'refs/heads/' + branch, sha: pr.toString(16).padStart(40, '0') },
+      base: { ...upstream.state.snapshot.base, ref: 'refs/heads/base-' + pr } }
+    const select = () => children[index].send({ select: pr, target, session })
+    async function run() {
+      const reply = JSON.parse(await children[index].send({ claim, pr }))
+      assert.equal(reply.pid, children[index].pid)
+      assert.equal(reply.session, session)
+      assert.deepEqual(reply.snapshot, target)
+      return reply as { result: Result, credential?: string }
+    }
+    async function post(path: string, body: object, credential: string) {
+      const response = await fetch(children[index].url + '/v1/repos/' + repo + '/pulls/' + pr + '/' + path, {
+        method: 'POST', body: JSON.stringify({ ...body, command_id: randomUUID() }),
+        headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json' },
+        signal: AbortSignal.timeout(10000),
+      })
+      return { status: response.status, data: await response.json() }
+    }
+    return { pr, session, target, select, run, post, claim }
+  }
+  type Applicant = ReturnType<typeof applicant>
+  async function check(group: Applicant[], refusal?: string) {
+    const synced = new Set<number>()
+    for (const a of group) {
+      await a.select()
+      if (!synced.has(a.pr)) {
+        assert.equal((await a.post('targets/sync', initial, syncToken)).status, 201)
+        synced.add(a.pr)
+      }
+      const { rows } = await admin.query(`
+        SELECT p.generation::int, p.next_seq, t.snapshot, t.target_epoch::int,
+          EXISTS (SELECT FROM assignments WHERE pr=$1 OR (head_repo_id=$2 AND head_ref=$3)) AS taken
+        FROM pulls p JOIN targets t USING(repo_id,pr) WHERE pr=$1`,
+        [a.pr, a.target.head.repo_id, a.target.head.ref])
+      assert.deepEqual(rows, [{ generation: 0, next_seq: 2, snapshot: a.target, target_epoch: 1, taken: false }])
+    }
+    const same = group.length === 2 && synced.size === 1
+    const responses = group.length === 1 ? [await group[0].run()]
+      : await blocked(group.map(a => a.run), same ? group[0].pr : undefined)
+    assert.deepEqual(responses.map(r => r.result.status).sort(), refusal ? [201, 409] : group.map(() => 201))
+    for (const [i, a] of group.entries()) {
+      const { result, credential } = responses[i]
+      assert.ok(result.receipt_id && !result.duplicate)
+      const won = result.status === 201
+      if (won) assert.ok(credential && result.generation === 1 && !result.error)
+      else assert.ok(!credential && result.error === refusal)
+      const holder = same ? responses.findIndex(r => r.result.status === 201) : won ? i : -1
+      const { rows } = await admin.query(`
+        SELECT p.generation::int, p.next_seq, r.receipt_id, r.status::int, a.session, a.claim_receipt
+        FROM pulls p JOIN receipts r USING(repo_id,pr)
+        LEFT JOIN assignments a ON a.pr=p.pr AND a.released_at IS NULL
+        WHERE p.pr=$1 AND r.command_id=$2 AND r.operation='claim'`, [a.pr, a.claim])
+      assert.deepEqual(rows, [{ generation: holder < 0 ? 0 : 1, next_seq: same ? 4 : 3,
+        receipt_id: result.receipt_id, status: result.status, session: group[holder]?.session ?? null,
+        claim_receipt: responses[holder]?.result.receipt_id ?? null }])
+      replays.push(async () => {
+        await a.select()
+        const retried = await a.run()
+        assert.equal(retried.credential, undefined)
+        assert.deepEqual(retried.result, { ...result, status: 200, duplicate: true })
+      })
+    }
+    // Exercise the losing session first. A rejected operation must not create a request.
+    for (const [i, a] of group.entries()) if (!responses[i].credential) {
+      assert.deepEqual(await a.post('requests', { ...current, ...request() }, token),
+        { status: 409, data: { error: 'stale_owner' } })
+      assert.equal((await admin.query('SELECT FROM requests WHERE pr=$1', [a.pr])).rowCount, 0)
+    }
+    for (const [i, a] of group.entries()) {
+      const credential = responses[i].credential
+      if (!credential) continue
+      assert.equal((await a.post('requests', { ...current, ...request() }, credential)).status, 201)
+      assert.equal((await admin.query('SELECT FROM requests WHERE pr=$1', [a.pr])).rowCount, 1)
+    }
+  }
+
+  await check([applicant(0, 1, 'solo-a')])
+  await check([applicant(1, 2, 'solo-b')])
+  const same = applicant(0, 3, 'shared')
+  const rival = applicant(1, 3, 'shared')
+  rival.target.source_revision = same.target.source_revision
+  await check([same, rival], 'stale_owner')
+  await check([applicant(0, 4, 'cross'), applicant(1, 5, 'cross')], 'conflict')
+  await check([applicant(0, 6, 'fork'), applicant(1, 7, 'fork', '4')])
+  await check([applicant(0, 8, 'Feature'), applicant(1, 9, 'feature')])
+
+  const saved = async () => (await admin.query(`
+    SELECT to_jsonb(p) AS pull,
+      (SELECT jsonb_agg(a ORDER BY generation) FROM assignments a WHERE a.pr=p.pr) AS leases,
+      (SELECT jsonb_agg(r ORDER BY event_seq) FROM receipts r WHERE r.pr=p.pr) AS receipts,
+      (SELECT count(*) FROM requests q WHERE q.pr=p.pr) AS requests
+    FROM pulls p ORDER BY p.pr`)).rows
+  const before = await saved()
+  await stop()
+  setTime(pg.app, origin + 1_000_000n)
+  await start()
+  for (const replay of replays) await replay()
+  assert.deepEqual(await saved(), before)
 })
 
 test('Clock rollback after API A reads expiry blocks API B heartbeat and update', async t => {
