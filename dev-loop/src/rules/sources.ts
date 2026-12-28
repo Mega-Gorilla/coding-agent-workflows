@@ -23,6 +23,7 @@ export const Amendment = strict({
 })
 export type Amendment = Static<typeof Amendment>
 export type ChangeSet = Scope & {
+  claim_receipt?: string
   target_epoch: number, basis_receipt: string, expected_seq: number,
   observations: { before: string, snapshot: Snapshot }[], items: Amendment[], reason: string,
   // For issues absent during the observed path, the adapter can attest a change
@@ -39,7 +40,14 @@ export type Access = {
   reviews?: ReviewSources
   reports?: ReportSources
   planOwnerAuthorized?: boolean
-  owner: Pick<Identity, 'actor' | 'session' | 'device' | 'expires' | 'restore_id'> & { generation: number }
+  // Populated inside the transaction, never trusted from an adapter.
+  lease?: {
+    state: 'active' | 'unknown' | 'expired' | 'free'
+    generation: number, claim_seq: number, claim_receipt: string | null,
+    actor: string | null, agent: string | null, device: string | null, session: string | null,
+    restore_id: string, last_heartbeat_at: string | null, lease_expires_at: string | null,
+    aligned: boolean
+  }
   pr: number
   snapshot: Snapshot
   // Explicit removals confirmed for this PR and observation, never from the caller.
@@ -57,7 +65,7 @@ export type Observation = { access: Access, stillCurrent: () => boolean }
 export type Resolve = (token: string, repo: string, pr: number) => Promise<Observation>
 
 export function checkTarget({ snapshot, checked_at }: Pick<Access, 'snapshot' | 'checked_at'>) {
-  if (!Value.Check(TargetSnapshot, snapshot) ||
+  if (!Value.Check(TargetSnapshot, snapshot) || !snapshot.head.ref.startsWith('refs/heads/') ||
       ![snapshot.head, snapshot.base].every(r => /^refs\/[^\s/]+\/[^\s/]+(?:\/[^\s/]+)*$/.test(r.ref)) ||
       !snapshot.criteria.trim() || !snapshot.decisions.trim() ||
       Object.values(snapshot.requirements).some(v => !v.trim()) ||
@@ -67,16 +75,25 @@ export function checkTarget({ snapshot, checked_at }: Pick<Access, 'snapshot' | 
   }
 }
 
+export function sameBranch(a: Snapshot['head'], b: Snapshot['head']) {
+  return a.repo_id === b.repo_id && a.ref === b.ref
+}
+
+export function liveOwner({ lease }: Access) {
+  return !!lease && lease.aligned && (lease.state === 'active' || lease.state === 'unknown')
+}
+
 export function currentOwner(access: Access) {
-  const { owner, identity } = access
-  return owner.actor === identity.actor && owner.device === identity.device &&
-    owner.session === identity.session && owner.restore_id === identity.restore_id &&
-    owner.expires > Date.now()
+  const { lease, identity: who, pr } = access
+  return liveOwner(access) && lease?.actor === who.actor && lease.device === who.device &&
+    lease.session === who.session && lease.agent === who.agent && lease.restore_id === who.restore_id &&
+    who.claim?.pr === pr && who.claim.generation === lease.generation &&
+    who.claim.claim_receipt === lease.claim_receipt && !who.bootstrap
 }
 
 export function checkOwner(access: Access, body: NonNullable<Input['body']>) {
-  if (!currentOwner(access) || access.owner.generation !== body.generation ||
-      access.owner.restore_id !== body.restore_id) throw new Fault(409, 'stale_owner')
+  if (!currentOwner(access) || access.lease?.generation !== body.generation ||
+      access.lease.restore_id !== body.restore_id) throw new Fault(409, 'stale_owner')
 }
 
 // The recorded decision remains part of the provenance of every answer.

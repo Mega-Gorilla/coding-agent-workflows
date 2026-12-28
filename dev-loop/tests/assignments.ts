@@ -6,7 +6,7 @@ import { migrate } from '../src/adapters/migrations.js'
 import type { Status } from '../src/contracts/index.js'
 import { assignment, type AssignmentInput, type AssignmentSource } from '../src/operations/assignments.js'
 import { service } from '../src/operations/service.js'
-import { current, Fixtures, repo, token } from './fixtures.js'
+import { claimToken, current, Fixtures, initial, repo, request, syncToken } from './fixtures.js'
 import { cluster } from './postgres.js'
 
 type Command = Exclude<AssignmentInput, { op: 'status' }>
@@ -32,16 +32,26 @@ test('Assignment of a PR and its source branch', async t => {
     f.state.snapshot.head = { repo_id: fork, ref: 'refs/heads/' + branch, sha: pr.toString(16).padStart(40, '0') }
     f.state.snapshot.base.ref = 'refs/heads/base' + pr
     const send = service(pool, f.resolve)
-    const sync = await send({ ...scope, token, op: 'sync', body: { ...current, target_epoch: 0, command_id: randomUUID() } })
+    const sync = await send({ ...scope, token: syncToken, op: 'sync', body: { ...initial, command_id: randomUUID() } })
     assert.equal(sync.status, 201)
-    const { access, stillCurrent } = await f.resolve(token, repo, pr)
+    const { access, stillCurrent } = await f.resolve(claimToken, repo, pr)
     const { identity, snapshot, checked_at } = access
-    const source: AssignmentSource = { identity, snapshot, checked_at, pr, stillCurrent,
-      agent: 'agent', clockTrusted: true, open: true, blockers: ['optional_wait'], handoffs: [], release }
+    const claimSource: AssignmentSource = { identity, snapshot, checked_at, pr, stillCurrent,
+      agent: identity.agent!, clockTrusted: true, open: true, blockers: ['optional_wait'], handoffs: [], release }
+    let source = claimSource
     const command = (op: Command['op'], generation: number): Command =>
       ({ ...scope, ...current, generation, op, command_id: randomUUID() })
-    const call = (input: AssignmentInput, change: Partial<AssignmentSource> = {}) =>
-      assignment(pool, input, { ...source, ...change })
+    const call = async (input: AssignmentInput, change: Partial<AssignmentSource> = {}) => {
+      const observed = { ...input.op === 'claim' ? claimSource : source, ...change }
+      if (change.agent) observed.identity = { ...observed.identity, agent: change.agent }
+      const result = await assignment(pool, input, observed)
+      if (input.op === 'claim' && result.status === 201) {
+        const token = f.bind(pr, result.generation!, result.receipt_id!)
+        const { access, stillCurrent } = await f.resolve(token, repo, pr)
+        source = { ...observed, identity: access.identity, stillCurrent }
+      }
+      return result
+    }
     const status = () => call({ ...scope, op: 'status' })
     const handoff = (generation: number) => ({ ...scope, generation, sha: snapshot.head.sha, confirmed: true })
     const saved = async () => (await admin.query(`
@@ -49,7 +59,7 @@ test('Assignment of a PR and its source branch', async t => {
         ARRAY(SELECT operation || ':' || status FROM receipts WHERE repo_id=$1 AND pr=$2 ORDER BY event_seq) events,
         (SELECT jsonb_agg(a ORDER BY generation) FROM assignments a WHERE repo_id=$1 AND pr=$2) leases
       FROM pulls WHERE repo_id=$1 AND pr=$2`, [repo, pr])).rows[0]
-    return { scope, send, source, command, call, status, handoff, saved, claim: command('claim', 0) }
+    return { scope, send, get source() { return source }, command, call, status, handoff, saved, claim: command('claim', 0) }
   }
 
   // Move just the synthetic heartbeat. Both instants use the same PostgreSQL timestamp, including microseconds.
@@ -239,28 +249,68 @@ test('Assignment of a PR and its source branch', async t => {
     assert.partialDeepStrictEqual(await a.status(), { state: 'active', generation: 1 })
   })
 
+  await t.test('A branch move cannot include another push or a criteria change', async () => {
+    for (const pr of [17, 18]) {
+      const f = new Fixtures(), a = await setup(pr, 'work' + pr, '3', f)
+      assert.equal((await a.call(a.claim)).status, 201)
+      const scope = { ...a.scope, token: f.token(pr) }
+      const basis = await a.send({ ...scope, op: 'status' })
+      assert.equal(basis.status, 200)
+      const trail = []
+      if (pr === 17) {
+        f.state.snapshot.head.sha = 'd'.repeat(40)
+        trail.push((await f.resolve(scope.token, repo, pr)).access.snapshot)
+      } else f.state.snapshot.criteria = 'changed'
+      f.state.snapshot.head.ref += '-moved'
+      trail.push((await f.resolve(scope.token, repo, pr)).access.snapshot)
+      const body = { ...current, command_id: randomUUID(), ...f.amend(pr, basis.data as Status, [], trail) }
+      assert.equal((await a.send({ ...scope, op: 'sync', body })).status, 409)
+      assert.deepEqual((await pool.query('SELECT target_epoch FROM targets WHERE pr=$1', [pr])).rows, [{ target_epoch: 1 }])
+      assert.equal((await pool.query('SELECT FROM sync_changes WHERE pr=$1', [pr])).rowCount, 0)
+      assert.deepEqual((await a.saved()).events.filter((e: string) => e.endsWith(':201')), ['sync:201', 'claim:201'])
+    }
+  })
+
   await t.test('A new head does not inherit the assignment or permanently block the previous branch', async () => {
     const f = new Fixtures(), a = await setup(12, 'before', '3', f)
     assert.equal((await a.call(a.claim)).status, 201)
+    const token = f.token(12)
     const basis = await a.send({ ...a.scope, token, op: 'status' })
     assert.equal(basis.status, 200)
     const lastSha = 'd'.repeat(40)
     f.state.snapshot.head.sha = lastSha
-    const last = (await f.resolve(token, repo, 12)).access.snapshot
-    f.state.snapshot.head = { ...last.head, ref: 'refs/heads/after', sha: 'e'.repeat(40) }
-    const next = (await f.resolve(token, repo, 12)).access.snapshot
-    const body = { ...current, command_id: randomUUID(), ...f.amend(12, basis.data as Status, [], [last, next]) }
-    assert.equal((await a.send({ ...a.scope, token, op: 'sync', body })).status, 201)
+    const push = { ...current, command_id: randomUUID(), ...f.amend(12, basis.data as Status, []) }
+    assert.equal((await a.send({ ...a.scope, token, op: 'sync', body: push })).status, 201)
+    const latest = await a.send({ ...a.scope, token, op: 'status' })
+    assert.partialDeepStrictEqual(latest, { status: 200, data: {
+      target_epoch: 2, head: { sha: lastSha }, owner: f.state.identity.actor } })
+    f.state.snapshot.head = { ...f.state.snapshot.head, ref: 'refs/heads/after', sha: 'e'.repeat(40) }
+    const moving = await a.send({ ...a.scope, token, op: 'status' })
+    assert.partialDeepStrictEqual(moving, { status: 200, data: {
+      head: { ref: 'refs/heads/after' }, owner: null, allowed: ['inspect', 'sync'] } })
+    const body = { ...current, target_epoch: 2, command_id: randomUUID(), ...f.amend(12, latest.data as Status, []) }
+    assert.partialDeepStrictEqual(await a.send({ ...a.scope, token, op: 'sync', body }),
+      { status: 201, data: { target_epoch: 3 } })
+    const moved = await a.send({ ...a.scope, token, op: 'status' })
+    assert.partialDeepStrictEqual(moved, { status: 200, data: { owner: null, allowed: ['inspect'] } })
     const { access, stillCurrent } = await f.resolve(token, repo, 12)
     const state = await a.call({ ...a.scope, op: 'status' }, { snapshot: access.snapshot, stillCurrent })
     assert.deepEqual(state, { status: 409, error: 'target_changed' })
+    const prior = await a.saved()
+    assert.equal((await a.call({ ...a.command('heartbeat', 1), target_epoch: 3 },
+      { snapshot: access.snapshot, stillCurrent })).status, 409)
+    assert.equal((await a.send({ ...a.scope, token, op: 'request',
+      body: { ...current, ...request(), target_epoch: 3, command_id: randomUUID() } })).status, 409)
+    assert.deepEqual((await a.saved()).leases, prior.leases)
+    assert.deepEqual((await a.saved()).events.filter((e: string) => e.endsWith(':201')), prior.events)
+    assert.equal((await pool.query('SELECT FROM requests WHERE pr=12')).rowCount, 0)
     const b = await setup(16, 'before')
     const proof = { ...a.handoff(1), sha: lastSha }
     assert.equal((await b.call(b.claim, { handoffs: [proof] })).status, 409)
     await age(12, 300)
     const expired = await a.call({ ...a.scope, op: 'status' }, { snapshot: access.snapshot, stillCurrent })
     assert.partialDeepStrictEqual(expired, { state: 'expired', owner: null, generation: 2 })
-    for (const sha of [a.source.snapshot.head.sha, next.head.sha]) {
+    for (const sha of [a.source.snapshot.head.sha, access.snapshot.head.sha]) {
       assert.equal((await b.call(b.command('claim', 0), { handoffs: [{ ...proof, sha }] })).status, 409)
     }
     assert.equal((await b.call(b.command('claim', 0), { handoffs: [proof] })).status, 201)
@@ -295,6 +345,8 @@ test('Assignment of a PR and its source branch', async t => {
     await admin.query("INSERT INTO issue_pr VALUES ($1,98,8,'requirement','explicit')", [repo])
     f.state.snapshot.requirements = { 98: 'v1' }
     const a = await setup(8, 'revised', '3', f)
+    assert.equal((await a.call(a.claim)).status, 201)
+    const token = f.token(8)
     const scope = { ...a.scope, token }
     const basis = await a.send({ ...scope, op: 'status' })
     assert.equal(basis.status, 200)
@@ -304,10 +356,12 @@ test('Assignment of a PR and its source branch', async t => {
     assert.partialDeepStrictEqual(await a.send({ ...scope, op: 'sync', body }), { status: 201, data: { target_epoch: 1 } })
     const { access, stillCurrent } = await f.resolve(token, repo, 8)
     const currentSource = { snapshot: access.snapshot, stillCurrent }
-    assert.equal((await a.call({ ...a.claim, command_id }, currentSource)).status, 409)
-    assert.equal((await a.call(a.command('claim', 0), { stillCurrent })).error, 'target_changed')
-    assert.equal((await a.call(a.claim, currentSource)).status, 201)
-    assert.deepEqual((await a.saved()).events, ['sync:201', 'sync:201', 'claim:409', 'claim:201'])
+    assert.partialDeepStrictEqual(await a.call(a.command('release', 1), currentSource), { status: 201, generation: 2 })
+    assert.equal((await a.call({ ...a.command('claim', 2), command_id }, currentSource)).status, 409)
+    assert.equal((await a.call(a.command('claim', 2), { stillCurrent })).error, 'target_changed')
+    assert.partialDeepStrictEqual(await a.call(a.command('claim', 2), currentSource), { status: 201, generation: 3 })
+    assert.deepEqual((await a.saved()).events,
+      ['sync:201', 'claim:201', 'sync:201', 'release:201', 'claim:409', 'claim:201'])
   })
 
   await t.test('No receipt for unreadable inputs or a revocation while the insert waits', async () => {

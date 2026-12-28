@@ -8,7 +8,7 @@ import { digest } from '../src/operations/common.js'
 import { service } from '../src/operations/service.js'
 import type { Bundle } from '../src/rules/reports.js'
 import type { Proof } from '../src/rules/reviews.js'
-import { Fixtures, current, repo, token } from './fixtures.js'
+import { Fixtures, initial, repo, syncToken } from './fixtures.js'
 import { cluster } from './postgres.js'
 import { approved, passing, report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
@@ -24,17 +24,18 @@ test('Registered reports retain their original evidence and never grant merge ri
   async function setup(pr: number) {
     const f = new Fixtures()
     const send = service(pool, f.resolve)
-    const scope = { token, repo_id: repo, pr }
-    async function call<T = Receipt>(op: Op, body?: Body, id?: string, who = token, code = body ? 201 : 200) {
+    const scope = { token: syncToken, repo_id: repo, pr }
+    async function call<T = Receipt>(op: Op, body?: Body, id?: string, who = scope.token, code = body ? 201 : 200) {
       const result = await send({ ...scope, op, body, id, token: who })
       assert.equal(result.status, code, op + ' ' + JSON.stringify(result.data))
       return result.data as T
     }
     const status = () => call<Status>('status')
-    const submit = (body: Report, code = 201) => call('report', body, undefined, token, code)
+    const submit = (body: Report, code = 201) => call('report', body, undefined, scope.token, code)
     const missing = async (b: Report) =>
       assert.equal((await send({ ...scope, op: 'receipt', command: b.command_id })).status, 404)
-    await call('sync', { ...current, command_id: uuid(), target_epoch: 0 })
+    await call('sync', { ...initial, command_id: uuid() })
+    scope.token = (await f.claim(pool, pr)).token
     await approved(f, call, status)
     return { f, call, status, submit, missing, scope, send }
   }

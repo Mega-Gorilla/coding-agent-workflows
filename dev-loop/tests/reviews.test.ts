@@ -7,7 +7,7 @@ import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import type { Proof } from '../src/rules/reviews.js'
-import { Fixtures, current, repo, token } from './fixtures.js'
+import { age, Fixtures, current, initial, repo, syncToken, token } from './fixtures.js'
 import { assignment, completion, examplePlan } from './plan-fixtures.js'
 import { round } from './review-fixtures.js'
 import { cluster } from './postgres.js'
@@ -24,7 +24,7 @@ test('Formal reviews on PostgreSQL', async t => {
   await migrate(pg.migrator)
 
   async function setup(pr: number) {
-    async function call(path: string, body?: object, credential = token, expected: number[] = [body ? 201 : 200]) {
+    async function call(path: string, body?: object, credential = f.token(pr), expected: number[] = [body ? 201 : 200]) {
       const response = await api.inject({ url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
         method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + credential },
         payload: body && { command_id: uuid(), ...body } })
@@ -33,7 +33,8 @@ test('Formal reviews on PostgreSQL', async t => {
       return response.json<Receipt>()
     }
     const state = () => call('status') as unknown as Promise<Status>
-    const sync = await call('targets/sync', { ...current, target_epoch: 0 })
+    const sync = await call('targets/sync', initial, syncToken)
+    await f.claim(pool, pr)
     const plan = (await call('plans', examplePlan(f, pr, sync.receipt_id))).receipt_id
     const q = assignment(f, pr, plan)
     const done = completion(f, q.assignment_ref, (await call('plans', q)).receipt_id)
@@ -67,16 +68,31 @@ test('Formal reviews on PostgreSQL', async t => {
       await prior.launch()
       await call(prior.path + 'interrupt', prior.r.ended, prior.r.launcher)
       const { r, launch, path, finish, proof, id } = await begin(kind)
-      await launch()
+      const permit = await launch()
+      if (kind === 'code') {
+        // Under the heartbeat commit gate a reader can still see the old, expired row.
+        const lookups = ['receipts/' + permit.receipt_id, 'receipts?command_id=' + permit.command_id]
+        await age(admin, proof.pr, 300)
+        for (const path of lookups) await call(path, undefined, r.launcher, [403])
+        const db = await admin.connect()
+        try {
+          await db.query('BEGIN')
+          await db.query('SELECT pg_advisory_xact_lock(hashtext($1), $2::int)', [repo, proof.pr])
+          await age(db, proof.pr, 0)
+          for (const path of lookups) await call(path, undefined, r.launcher, [503])
+          await db.query('COMMIT')
+        } finally { db.release(true) }
+        for (const path of lookups) assert.deepEqual(await call(path, undefined, r.launcher), permit)
+      }
       const post = (body: object, credential: string, code: number) => call(path + 'result', body, credential, [code])
       await call('status', undefined, r.reviewer, [403])
       await call('targets/sync', current, r.reviewer, [403])
-      for (const who of [token, r.launcher, planToken, prior.r.reviewer]) await post(r.result, who, 403)
+      for (const who of [f.token(proof.pr), r.launcher, planToken, prior.r.reviewer]) await post(r.result, who, 403)
       const identity = f.launchers.get(r.reviewer)!
       const other = uuid()
       f.launchers.set(other, { ...identity, session: 'other' })
       await post(r.result, other, 403)
-      await post({ ...r.result, generation: 6 }, r.reviewer, 409)
+      await post({ ...r.result, generation: current.generation + 1 }, r.reviewer, 409)
       await call(prior.path + 'result', prior.r.result, prior.r.reviewer, [403])
       await post({ ...r.result, command_id: uuid(), target_epoch: 2 }, r.reviewer, 409)
       await call('reviews/unknown/result', r.result, r.reviewer, [403])
@@ -117,22 +133,23 @@ test('Formal reviews on PostgreSQL', async t => {
     }
     const pos = await state()
     const runs = [round(f, pos), round(f, pos)]
-    const start = (run: ReturnType<typeof round>) => call('reviews/start', run.start, token, [201, 409])
+    const start = (run: ReturnType<typeof round>) => call('reviews/start', run.start, undefined, [201, 409])
     const winner = await race(start(runs[0]), start(runs[1]))
     const id = (await state()).reviews!.code.review_id!
     const r = runs[winner ? 0 : 1].bind(id)
     const path = 'reviews/' + id + '/'
     assert.ok((await state()).allowed.includes('review_interrupt'))
-    f.state.owner.generation++
+    const claim = f.claims.get(f.token(13))!
+    claim.generation++
     assert.ok((await state()).blocked.includes('review_interrupt'))
-    f.state.owner.generation--
+    claim.generation--
     const launched = await race(call(path + 'launch', r.launch, r.launcher, [201, 409]),
-      call(path + 'interrupt', { ...current, mode: 'cancel' }, token, [201, 409]))
+      call(path + 'interrupt', { ...current, mode: 'cancel' }, undefined, [201, 409]))
     if (launched) await call(path + 'interrupt', r.ended, r.launcher)
     const next = await begin()
     const permit = (b: object) => call(next.path + 'launch', b, next.r.launcher, [201, 409])
     await race(permit(next.r.launch), permit(again(next.r.launch)))
-    await call(next.path + 'interrupt', { ...current, mode: 'cancel' }, token, [409])
+    await call(next.path + 'interrupt', { ...current, mode: 'cancel' }, undefined, [409])
     await race(call(next.path + 'result', next.r.result, next.r.reviewer, [201, 403]),
       call(next.path + 'interrupt', next.r.ended, next.r.launcher, [201, 409]))
     const cancelled = await begin()
@@ -155,7 +172,7 @@ test('Formal reviews on PostgreSQL', async t => {
       f.reviews.posts.set(sample.id, { state: reason })
       const s = await state()
       assert.equal(s.reviews!.code.reason, 'post_' + reason)
-      await call('reviews/start', round(f, s, 'consistency').start, token, [reason === 'unavailable' ? 503 : 409])
+      await call('reviews/start', round(f, s, 'consistency').start, undefined, [reason === 'unavailable' ? 503 : 409])
     }
     assert.ok(samplePost.state === 'matched')
     for (const change of [{ publisher: 'other' }, { post_id: 'new' }, { version: 'v2' }, { pr: 15 }]) {
@@ -179,7 +196,7 @@ test('Formal reviews on PostgreSQL', async t => {
     assert.equal((await state()).reviews!.consistency.usable, false)
     const reuse = round(f, await state())
     reuse.assignment.reviewer.session = first.run.assignment.reviewer.session
-    await call('reviews/start', reuse.start, token, [422])
+    await call('reviews/start', reuse.start, undefined, [422])
     const next = await begin()
     await next.launch()
     await call(next.path + 'interrupt', next.r.ended, next.r.launcher)
@@ -221,7 +238,7 @@ test('Formal reviews on PostgreSQL', async t => {
     assert.deepEqual(s.reviews!.code.findings, [{ origin_id: first.id, finding_id: 'F1' }])
     const omitted = round(f, s)
     omitted.assignment.responses = []
-    await call('reviews/start', omitted.start, token, [422])
+    await call('reviews/start', omitted.start, undefined, [422])
   })
 
   await t.test('A finding survives missing split replies, interruption and loss of a resolution', async () => {
@@ -242,14 +259,14 @@ test('Formal reviews on PostgreSQL', async t => {
     assert.deepEqual(pos.reviews!.code.findings, expected)
     const incomplete = round(f, pos)
     incomplete.assignment.responses = []
-    await call('reviews/start', incomplete.start, token, [422])
+    await call('reviews/start', incomplete.start, undefined, [422])
     const waiver = round(f, pos)
     const transfer = waiver.assignment.responses[0]
     transfer.action = 'deferred'
     transfer.decision = { ...expected[0], repo_id: repo, pr: 15, target_epoch: 1, source: uuid(),
       version: 'v1', conclusion: 'defer' }
     f.reviews.replies.set(transfer.ref, structuredClone(transfer))
-    await call('reviews/start', waiver.start, token, [422])
+    await call('reviews/start', waiver.start, undefined, [422])
     f.reviews.decisions.set(transfer.decision.source, transfer.decision)
     const ok = await call('reviews/start', { ...waiver.start, command_id: uuid() })
     await call('reviews/' + ok.receipt_id + '/interrupt', { ...current, mode: 'cancel' })
@@ -268,7 +285,7 @@ test('Formal reviews on PostgreSQL', async t => {
     f.reviews.posts.set(fixed.id, { state: 'unknown' })
     assert.deepEqual((await state()).reviews!.code.findings, expected)
     f.reviews.posts.set(fixed.id, response)
-    async function retry(path: string, body: { command_id: string }, who = token) {
+    async function retry(path: string, body: { command_id: string }, who?: string) {
       recorded.parts.pop()
       assert.equal((await state()).reviews!.code.reason, 'reply_missing')
       await call(path, body, who, [503])

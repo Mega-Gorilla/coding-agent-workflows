@@ -15,7 +15,7 @@ type Answers = Awaited<ReturnType<typeof decisions>>
 type Sync = { basis_receipt: string, receipt_id: string, snapshot: Snapshot, change_ref: string }
 
 export type ReviewBasis = {
-  owner: ReturnType<typeof ownerKey>, target_epoch: number, basis_receipt: string, snapshot: Snapshot,
+  owner: NonNullable<ReturnType<typeof ownerKey>>, target_epoch: number, basis_receipt: string, snapshot: Snapshot,
   plan_id: string, plan_version: number, review_request_id: string, approval_receipt: string,
   applied_receipt?: string, evidence_revision: string, items: Dependency[],
   inputs: { receipt_id: string, role: string }[]
@@ -119,11 +119,11 @@ export async function reviewBasis(db: PoolClient, a: Access, current: Awaited<Re
   state.checkClosures()
   const position = plan ?? await planStatus(db, a, current, state)
   if (position?.reason === 'plan_evidence') unavailable()
+  const owner = ownerKey(a)
   if (!current.basis || current.changed || current.pending.size || position?.state !== 'approved' ||
-      position.target_epoch !== current.epoch || !a.planOwnerAuthorized || !(a.owner.expires > Date.now())) stale()
+      position.target_epoch !== current.epoch || !a.planOwnerAuthorized || !owner) stale()
   const { plan_id, plan_version, review_request_id, approval_receipt, applied_receipt, evidence_revision } = position
   if (!review_request_id || !approval_receipt || !evidence_revision) unavailable()
-  const owner = ownerKey(a)
   if (prior && (!same(prior.owner, owner) || prior.target_epoch !== current.epoch ||
       prior.plan_id !== plan_id || prior.plan_version !== plan_version ||
       prior.review_request_id !== review_request_id || prior.approval_receipt !== approval_receipt)) stale()

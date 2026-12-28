@@ -10,7 +10,7 @@ import { atomic } from '../src/operations/common.js'
 import { prHistory } from '../src/operations/pr-history.js'
 import { service } from '../src/operations/service.js'
 import { guarded, type ReadOptions } from '../src/rules/read.js'
-import { answer, current, decision, Fixtures, item, one, two, repo, request, token } from './fixtures.js'
+import { age, answer, current, decision, Fixtures, initial, item, one, two, repo, request, syncToken, token } from './fixtures.js'
 import { apply, assignment, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
@@ -35,7 +35,7 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
       ($1,8,$2,'requirement','explicit'),($1,9,$2,'reference','explicit')`, [repo, pr])
     const perform = service(pool, f.resolve)
     const scope = { repo_id: repo, pr, target_epoch: 1 }
-    async function call<T = Receipt>(op: Op, body?: Body, id?: string, who = token, expected = body ? 201 : 200) {
+    async function call<T = Receipt>(op: Op, body?: Body, id?: string, who = f.token(pr), expected = body ? 201 : 200) {
       const result = await perform({ repo_id: repo, pr, token: who, op, body, id })
       assert.equal(result.status, expected, op + ' ' + JSON.stringify(result.data))
       return result.data as T
@@ -63,7 +63,8 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
       const at = (receipt: Receipt) => rows.find(r => r.receipt_id === receipt.receipt_id)!
       return { rows, at }
     }
-    await write('sync', { target_epoch: 0 })
+    await call('sync', { ...initial, command_id: uuid() }, undefined, syncToken)
+    await f.claim(pool, pr)
     return { call, write, status, read, search, full, f, scope }
   }
 
@@ -83,7 +84,7 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     }
     const accepted = await accept(b)
     const rejected = await call('answer', { ...current, ...decline, command_id: uuid(), decision_ref: uuid() },
-      undefined, token, 409)
+      undefined, f.token(scope.pr), 409)
     const time = '2025-10-13T02:03:04.123456Z'
     await admin.query('UPDATE receipts SET recorded_at=$1 WHERE repo_id=$2 AND pr=$3 AND receipt_id=$4',
       [time, repo, scope.pr, original.receipt_id])
@@ -278,19 +279,20 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     assert.partialDeepStrictEqual(initial.at(accepted), { state: 'valid', report_id: accepted.receipt_id,
       code_review_id: s.reviews!.code.review_id, consistency_review_id: s.reviews!.consistency.review_id })
     assert.doesNotMatch(JSON.stringify(initial.rows), /allowed|content_hash|launch-process|publisher|agent|proof/)
-    const now = Date.now()
-    const expires = f.state.owner.expires
-    t.mock.timers.enable({ apis: ['Date'], now })
+    // Queue expiry on the only connection, between projection and recheck.
+    const readers = new Pool({ ...pg.app, max: 1 })
+    t.after(() => readers.end())
     try {
-      f.state.owner.expires = now + 1000
       const view = await full.resolve(token, repo)
-      view.excerpt = () => { t.mock.timers.setTime(now + 1001); return undefined }
-      await assert.rejects(search({ kind: 'plan' }, { ...full, resolve: async () => view }), { code: 'unavailable' })
+      let expired: Promise<void> | undefined
+      view.excerpt = () => { expired ??= age(readers, scope.pr, 300); return undefined }
+      const browse = reader(readers, f.resolve, { ...full, resolve: async () => view })
+      await assert.rejects(browse({ op: 'history', token, repo_id: repo, query: { pr: scope.pr, kind: 'plan' } }),
+        { code: 'unavailable' })
+      assert.ok(expired)
+      await expired
       assert.equal((await search({ kind: 'plan', state: 'approved' })).total, 0)
-    } finally {
-      t.mock.timers.reset()
-      f.state.owner.expires = expires
-    }
+    } finally { await age(admin, scope.pr, 0) }
     const checks = f.reports.checks.get(scope.pr)!
     f.reports.checks.delete(scope.pr)
     assert.equal((await read()).at(accepted).state, 'held')
@@ -377,7 +379,7 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
       { ...scope, token, op: 'status' },
       { ...scope, token, op: 'receipt', id: result.receipt_id },
       { ...scope, token, op: 'receipt', command: result.command_id },
-      { ...scope, token, op: 'review_start', body: next.start },
+      { ...scope, token: f.token(scope.pr), op: 'review_start', body: next.start },
     ]
     for (const input of calls) {
       assert.deepEqual(await denied(input), { status: 403, data: { error: 'forbidden' } })

@@ -5,6 +5,9 @@ export type Identity = {
   device: string
   session: string
   expires: number
+  agent?: string
+  bootstrap?: 'sync' | 'claim'
+  claim?: { pr: number, generation: number, claim_receipt: string }
   role: 'viewer' | 'implementer' | 'plan_return' | 'review_launcher' | 'review_return'
   grant?: { pr: number, review_request_id: string, assignment_ref: string, attempt_id?: string }
   repo_id: string

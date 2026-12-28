@@ -25,7 +25,7 @@ export type Resolution = { origin_id: string, finding_id: string, post: Post, re
 // The content address binds a retry to the same edition, even across restarts.
 type Target = ReturnType<typeof targetOf>
 export type Bundle = Target & {
-  version: string, content_hash: string, owner: ReturnType<typeof ownerKey>, previous_id: string | null,
+  version: string, content_hash: string, owner: NonNullable<ReturnType<typeof ownerKey>>, previous_id: string | null,
   basis_receipt: string, plan_id: string, approval_receipt: string, expected_plan: string,
   code: Post, consistency: Post, resolutions: Resolution[], optional: Selection[],
   answers: Adoption[], closures: string[], checks: Checks

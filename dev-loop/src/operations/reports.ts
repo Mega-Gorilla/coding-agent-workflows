@@ -1,13 +1,13 @@
 import { isDeepStrictEqual as same } from 'node:util'
 import type { PoolClient } from 'pg'
 import type { Receipt, Report, Status } from '../contracts/index.js'
-import { ownerKey, type Point } from '../rules/plans.js'
+import type { Point } from '../rules/plans.js'
 import { checkRuns, readBundle, sameChecks, targetOf, validManifest,
   type Bundle, type Checks, type Resolution } from '../rules/reports.js'
 import type { Access } from '../rules/sources.js'
 import { Fault } from './common.js'
 import { decisions, describe } from './decisions.js'
-import { planContext } from './plans.js'
+import { planContext, sameAssignment } from './plans.js'
 import { changedInputs, continuous, reviewBasis, type ReviewBasis } from './review-basis.js'
 import { reviewStatus } from './reviews.js'
 import type { revision } from './revisions.js'
@@ -19,7 +19,7 @@ type Saved = {
   resolutions: Resolution[], checks: Checks, optional: Bundle['optional'],
   planItems: Point['items'], reviewItems: ReviewBasis['items']
 }
-type Row = { report_id: string, proof: Saved, replaced_by?: string }
+type Row = { report_id: string, event_seq: number, proof: Saved, replaced_by?: string }
 type Context = Awaited<ReturnType<typeof reportContext>>
 function conflict(): never { throw new Fault(409, 'report_conflict') }
 function invalid(): never { throw new Fault(422, 'invalid_report') }
@@ -27,7 +27,7 @@ function unavailable(): never { throw new Fault(503, 'report_unavailable') }
 
 async function latest(db: PoolClient, a: Access) {
   const { rows } = await db.query<Row>(`
-    SELECT r.report_id,r.proof,t.sync_receipt AS replaced_by FROM reports r JOIN receipts e
+    SELECT r.report_id,e.event_seq,r.proof,t.sync_receipt AS replaced_by FROM reports r JOIN receipts e
       ON (r.repo_id,r.pr,r.report_id)=(e.repo_id,e.pr,e.receipt_id)
     LEFT JOIN targets t ON (t.repo_id,t.pr,t.target_epoch)=(r.repo_id,r.pr,r.target_epoch::bigint+1)
     WHERE r.repo_id=$1 AND r.pr=$2 ORDER BY e.event_seq DESC LIMIT 1`, [a.identity.repo_id, a.pr])
@@ -37,7 +37,7 @@ async function latest(db: PoolClient, a: Access) {
 // A historical receipt attests to the edition accepted at the time.
 // It grants no capability, and does not depend on today's test results.
 export async function checkReportReceipt(db: PoolClient, a: Access, id: string) {
-  const { rows: [row] } = await db.query<Row>(
+  const { rows: [row] } = await db.query<Pick<Row, 'report_id' | 'proof'>>(
     'SELECT report_id,proof FROM reports WHERE repo_id=$1 AND pr=$2 AND report_id=$3',
     [a.identity.repo_id, a.pr, id])
   if (!row || readBundle(a, row.proof.ref, true).version !== row.proof.version) unavailable()
@@ -192,7 +192,8 @@ function resume(held: Blocker[], changed: Blocker[] = []) {
   const blockers = [...unique.values()]
   // Historical reasons explain invalidation. Only current dependencies
   // can require another action after their replacements have been verified.
-  const prerequisite = held.find(b => b.code === 'target_changed' || b.code === 'issue_changed')
+  const prerequisite = held.find(b => b.code === 'review_end_unknown')
+    ?? held.find(b => b.code === 'target_changed' || b.code === 'issue_changed')
     ?? held.find(b => ['verify_post', 'verify_reply', 'restore_source', 'restore_evidence'].includes(b.until))
     ?? held.find(b => b.code === 'declined' || b.code === 'unanswered')
     ?? held.find(b => b.until === 'register' || b.until === 'apply' || b.until === 'review_interrupt')
@@ -213,7 +214,7 @@ export async function reportStatus(db: PoolClient, a: Access, current: Current, 
   const changed: Blocker[] = []
   const stale = (code: string, source: string, until = 'report') => changed.push({ code, source, until })
   if (current.epoch !== target_epoch) stale('target_replaced', last.replaced_by ?? unavailable(), 'review_start')
-  if (!same(basis.owner, ownerKey(a))) stale('owner_changed', 'owner', 'register')
+  if (!sameAssignment(a, last.event_seq, basis.owner)) stale('owner_changed', 'owner', 'register')
   if (position.request !== basis.review_request_id || position.approval !== basis.approval_receipt ||
       position.plan?.plan_id !== plan_id) stale('plan_replaced', position.request ?? position.plan?.expected_plan ?? 'plan', 'request')
   let from = basis.applied_receipt ?? basis.approval_receipt

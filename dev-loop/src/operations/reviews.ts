@@ -1,12 +1,12 @@
 import { isDeepStrictEqual as same } from 'node:util'
 import type { PoolClient } from 'pg'
 import type { Input, Receipt, ReviewStart, Status } from '../contracts/index.js'
-import { ownerKey } from '../rules/plans.js'
 import { checkAssignment, checkLaunch, checkResult, evidence, findingKey, invalid, publication, replyChange, replyCurrent,
   type Finding, type Post, type Proof } from '../rules/reviews.js'
 import type { Access } from '../rules/sources.js'
 import { Fault } from './common.js'
 import { decisions } from './decisions.js'
+import { sameAssignment } from './plans.js'
 import type { revision } from './revisions.js'
 import { reviewBasis, type ReviewBasis } from './review-basis.js'
 
@@ -15,7 +15,7 @@ type Reviews = NonNullable<Status['reviews']>
 type Kind = keyof Reviews
 type Start = { assignment: Proof<'assignment'>, basis: ReviewBasis, code?: Post }
 type Row = {
-  review_id: string, kind: Kind, assignment_ref: string, proof: Start,
+  review_id: string, event_seq: number, kind: Kind, assignment_ref: string, proof: Start,
   launch_receipt: string | null, launch_ref: string, launch: Proof<'launch'> | null,
   terminal_receipt: string | null, mode: 'result' | 'ended' | 'cancel' | null,
   source_ref: string, terminal: Proof<'result' | 'ended'> | null
@@ -28,7 +28,7 @@ function conflict(): never { throw new Fault(409, 'review_conflict') }
 // a newer start than the preceding approval. Never skip a row on source loss.
 async function history(db: PoolClient, a: Access, receipt?: string) {
   return (await db.query<Row>(`
-    SELECT r.review_id,r.kind,r.assignment_ref,r.proof,l.receipt_id launch_receipt,l.launch_ref,
+    SELECT r.review_id,e.event_seq,r.kind,r.assignment_ref,r.proof,l.receipt_id launch_receipt,l.launch_ref,
            l.proof AS launch,t.receipt_id terminal_receipt,t.mode,t.source_ref,t.proof AS terminal
     FROM reviews r
     LEFT JOIN review_launches l USING(repo_id,pr,review_id)
@@ -42,16 +42,17 @@ export async function checkReviewGrant(db: PoolClient, a: Access) {
   const i = a.identity
   if (i.role !== 'review_return' && i.role !== 'review_launcher') return
   const g = i.grant!
-  const { rows: [row] } = await db.query<{ proof: Start, mode: string, attempt_id: string }>(`
-    SELECT r.proof,t.mode,l.attempt_id FROM reviews r
+  const { rows: [row] } = await db.query<{ proof: Start, event_seq: number, mode: string, attempt_id: string }>(`
+    SELECT r.proof,e.event_seq,t.mode,l.attempt_id FROM reviews r
     LEFT JOIN review_terminals t USING(repo_id,pr,review_id)
     LEFT JOIN review_launches l USING(repo_id,pr,review_id)
+    JOIN receipts e ON (r.repo_id,r.pr,r.review_id)=(e.repo_id,e.pr,e.receipt_id)
     WHERE r.repo_id=$1 AND r.pr=$2 AND r.review_id=$3 AND r.assignment_ref=$4`,
   [...scope(a), g.review_request_id, g.assignment_ref])
   const role = i.role === 'review_return' ? 'reviewer' : 'launcher'
   if (!row || !same(row.proof.assignment[role], { actor: i.actor, device: i.device, session: i.session }) ||
-      !same(row.proof.basis.owner, ownerKey(a)) || !a.planOwnerAuthorized ||
-      a.owner.restore_id !== i.restore_id || !(a.owner.expires > Date.now()) ||
+      !sameAssignment(a, row.event_seq, row.proof.basis.owner) || !a.planOwnerAuthorized ||
+      row.proof.basis.owner.restore_id !== i.restore_id ||
       (row.attempt_id && g.attempt_id !== row.attempt_id) ||
       (role === 'reviewer' && row.mode && row.mode !== 'result')) throw new Fault(403, 'forbidden')
 }
@@ -178,10 +179,16 @@ async function evaluate(db: PoolClient, a: Access, current: Current, rows: Row[]
       ...(result && { verdict: result.verdict }) }
     return { status, post }
   }
-  if (!r) return describe('none', 'not_started', plan?.state !== 'approved' ? plan?.next ?? 'register'
-    : kind === 'consistency' && !code?.post ? 'check_code' : 'review_start')
+  const nextStart = plan?.state !== 'approved' ? plan?.next ?? 'register'
+    : kind === 'consistency' && !code?.post ? 'check_code' : 'review_start'
+  if (!r) return describe('none', 'not_started', nextStart)
   if (r.mode && !result) return describe('interrupted', r.mode, 'review_start')
+  const assigned = sameAssignment(a, r.event_seq, r.proof.basis.owner)
+  // Expiration is not proof that an old process has stopped. Preserve the
+  // open round without offering a launch or cancellation to another owner.
+  if (!assigned && !r.mode) return describe('held', 'review_end_unknown', 'verify_termination')
   if (plan?.state === 'held') return describe('held', plan.reason, plan.next)
+  if (!assigned) return describe('held', 'assignment_changed', nextStart)
   try {
     if (kind === 'consistency') requireCode(code, r.proof.code)
     await reviewBasis(db, a, current, r.proof.assignment.optional, r.proof.basis, answers, plan)
@@ -223,7 +230,7 @@ export async function reviewStatus(db: PoolClient, a: Access, current: Current,
       latest.blockers.push({ code: 'post_' + state, source: row.review_id, until: 'verify_post' })
   }
   const active = rows.find(r => !r.mode)
-  const canCancel = !!active && !active.launch && same(active.proof.basis.owner, ownerKey(a))
+  const canCancel = !!active && !active.launch && sameAssignment(a, active.event_seq, active.proof.basis.owner)
   const resolutions = [...first.resolutions.values(), ...second.resolutions.values()]
   // A failed prerequisite can short-circuit evaluation before the other
   // result's own evidence is read. A report needs both sets of sources.
@@ -256,8 +263,8 @@ export async function prepareReview(db: PoolClient, input: Input, a: Access, cur
   const review_id = start ? id : input.id!
   const details = { repo_id, pr, review_id, review_kind: kind }
   const keys = [...args, review_id]
-  if (!start && (!active || active.review_id !== review_id ||
-      !same(ownerKey(a), active.proof.basis.owner) || active.proof.basis.target_epoch !== b.target_epoch)) conflict()
+  if (!start && (!active || active.review_id !== review_id || active.proof.basis.target_epoch !== b.target_epoch ||
+      !sameAssignment(a, active.event_seq, active.proof.basis.owner))) conflict()
   const launch = active?.launch
   const terminal = (mode: 'ended'|'result'|'cancel', proof?: Proof<'result'|'ended'>): Change => {
     const result = proof?.type === 'result' ? proof : undefined

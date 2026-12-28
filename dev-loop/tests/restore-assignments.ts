@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { assignment, type AssignmentInput, type AssignmentSource } from '../src/operations/assignments.js'
-import { current, type Fixtures, repo, token } from './fixtures.js'
+import { claimToken, current, type Fixtures, repo } from './fixtures.js'
 import type { Cluster } from './postgres.js'
 import { corrected as pr } from './restore-service.js'
 
@@ -12,12 +12,11 @@ const status = { ...scope, op: 'status' } as const
 const command = (op: Command['op'], generation: number, restore_id = current.restore_id): Command =>
   ({ ...scope, ...current, op, generation, restore_id, command_id: randomUUID() })
 
-// Use the internal assignment exercise only. The stage 2 HTTP routes still
-// have a synthetic owner, independent of the generation in the database.
-async function source(f: Fixtures, restore_id = current.restore_id): Promise<AssignmentSource> {
-  const { access, stillCurrent } = await f.resolve(token, repo, pr)
+async function source(f: Fixtures, op: AssignmentInput['op'], restore_id = current.restore_id): Promise<AssignmentSource> {
+  const { access, stillCurrent } = await f.resolve(op === 'claim' ? claimToken : f.token(pr), repo, pr)
   const { identity, snapshot, checked_at } = access
-  return { pr, identity: { ...identity, restore_id }, snapshot, checked_at, stillCurrent, agent: 'agent',
+  return { pr, decisions: access.decisions, identity: { ...identity, restore_id }, snapshot, checked_at, stillCurrent,
+    agent: identity.agent!,
     open: true, blockers: [], clockTrusted: true, handoffs: [],
     release: { shared: true, stopped: true, required_wait: false, unshared: false,
       running: false, reviewing: false, posting: false } }
@@ -26,8 +25,7 @@ async function source(f: Fixtures, restore_id = current.restore_id): Promise<Ass
 export async function assign(pg: Cluster, f: Fixtures) {
   const pool = new Pool(pg.app)
   try {
-    const observed = await source(f)
-    const call = (input: AssignmentInput) => assignment(pool, input, observed)
+    const call = async (input: AssignmentInput) => assignment(pool, input, await source(f, input.op))
     assert.partialDeepStrictEqual(await call(status), { status: 200, state: 'free', generation: 0 })
     const receipts = []
     for (const [op, before, generation] of [
@@ -36,6 +34,7 @@ export async function assign(pg: Cluster, f: Fixtures) {
       const result = await call(command(op, before))
       assert.partialDeepStrictEqual(result, { status: 201, generation, duplicate: false })
       assert.ok(result.receipt_id)
+      if (op === 'claim') f.bind(pr, generation, result.receipt_id)
       receipts.push(result.receipt_id)
     }
     const { rows } = await pool.query(`
@@ -55,15 +54,13 @@ export async function assign(pg: Cluster, f: Fixtures) {
 export async function rejectRenewal(pg: Cluster, f: Fixtures, id: string, held: boolean) {
   const pool = new Pool(pg.app)
   try {
-    const old = await source(f)
-    const fresh = await source(f, id)
     const unavailable = { status: 503, error: 'unavailable' }
     const stale = held ? unavailable : { status: 409, error: 'stale_owner' }
     // Only the deployment ID changes. A new identity cannot adopt, terminate or reclaim the old row.
     for (const op of ['heartbeat', 'reconnect', 'release', 'claim'] as const) {
-      assert.deepEqual(await assignment(pool, command(op, 3), old), stale)
-      assert.deepEqual(await assignment(pool, command(op, 3, id), fresh), unavailable)
+      assert.deepEqual(await assignment(pool, command(op, 3), await source(f, op)), stale)
+      assert.deepEqual(await assignment(pool, command(op, 3, id), await source(f, op, id)), unavailable)
     }
-    assert.deepEqual(await assignment(pool, status, fresh), unavailable)
+    assert.deepEqual(await assignment(pool, status, await source(f, 'status', id)), unavailable)
   } finally { await pool.end() }
 }

@@ -3,14 +3,18 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { Client } from 'pg'
+import { Client, Pool, type ClientConfig } from 'pg'
 import { guard, migrate, verifiedSql } from '../src/adapters/migrations.js'
 import { ledger, structure } from '../src/adapters/schema.js'
 import { listen } from '../src/api/server.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
-import { Fixtures, answer, current, decision, item, one, repo, request, token, two } from './fixtures.js'
-import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
+import { assignment } from '../src/operations/assignments.js'
+import { service } from '../src/operations/service.js'
+import { Fixtures, claimToken, current, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
+import { legacy, legacyDetails } from './legacy.js'
+import { assignment as task, completion, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
+import { report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
 // Fail inside the migration transaction, before its ledger entry, without editing the bundle.
@@ -34,6 +38,34 @@ async function allRows(db: Client) {
   return tables
 }
 
+async function open(t: TestContext, app: ClientConfig, fixture: Fixtures, pr: number) {
+  const server = await listen(app, fixture.resolve)
+  t.after(server.stop)
+  return async function call<T = Receipt>(path: string, body?: object, code = body ? 201 : 200, credential = token) {
+    const response = await fetch(server.address + '/v1/repos/' + repo + '/pulls/' + pr + '/' + path, {
+      method: body ? 'POST' : 'GET', body: JSON.stringify(body),
+      headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json' },
+    })
+    const data = await response.json()
+    assert.equal(response.status, code, path + ' ' + JSON.stringify(data))
+    return data as T
+  }
+}
+
+async function replay(call: Awaited<ReturnType<typeof open>>,
+                      records: Awaited<ReturnType<typeof legacy>>['records'], prefix: number) {
+  for (const { accepted, body, path, credential, op } of records) {
+    const receipt = prefix === 2 ? legacyDetails(accepted) : accepted
+    const scoped = op === 'review_launch' || op === 'review_result'
+    for (const lookup of ['receipts/' + accepted.receipt_id, 'receipts?command_id=' + accepted.command_id]) {
+      if (scoped) await call(lookup, undefined, 403, credential)
+      assert.deepEqual(await call(lookup, undefined, 200, scoped ? token : credential), receipt)
+    }
+    if (scoped) await call(path, body, 403, credential)
+    else assert.deepEqual(await call(path, body, 200, credential), { ...receipt, duplicate: true })
+  }
+}
+
 test('M: checked migrations and API admission on PostgreSQL', async t => {
   const pg = await cluster()
   const admin = new Client(pg.admin)
@@ -45,7 +77,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
   await admin.connect()
   // Keep pristine copies with the same role grants for each upgrade path.
   const prefixes = [2, 3, 4, 5, 6, 7] as const
-  for (const prefix of [...prefixes, 'unmanaged']) {
+  for (const prefix of [...prefixes, 'unmanaged', 'completed', 'pending']) {
     await admin.query('CREATE DATABASE prefix' + prefix + ' TEMPLATE postgres')
   }
   await api.connect()
@@ -164,110 +196,13 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
   })
 
   async function checkPrefix(t: TestContext, prefix: typeof prefixes[number]) {
-    const fixture = new Fixtures()
     const { db, config, app } = await prepare(t, 'prefix' + prefix, prefix)
-
-    // Generate a real request, measurement and user decision through the API.
-    // Isolate the cases on separate PRs in the source database.
-    const pr = prefix
-    async function open(database: string) {
-      const server = await listen({ ...pg.app, database }, fixture.resolve)
-      t.after(server.stop)
-      async function call<T = Receipt>(path: string, body?: object, code = body ? 201 : 200, credential = token) {
-        const response = await fetch(server.address + '/v1/repos/' + repo + '/pulls/' + pr + '/' + path, {
-          method: body ? 'POST' : 'GET', body: JSON.stringify(body),
-          headers: { authorization: 'Bearer ' + credential, 'content-type': 'application/json' },
-        })
-        assert.equal(response.status, code, path)
-        return await response.json() as T
-      }
-      return { call, stop: server.stop }
-    }
-    const source = await open(pg.app.database)
-    const sync = await source.call('targets/sync', { ...current, command_id: 'sync', target_epoch: 0 })
-    const registration = request(prefix === 4 ? [one, two] : [one])
-    const { request_id } = await source.call('requests', { ...current, command_id: 'request', ...registration })
-    const start = await source.call('measurements/start', { ...current, command_id: 'start', request_id, ...item })
-    const result = await source.call('measurements/' + start.measurement_id + '/result',
-      { ...current, command_id: 'result', result: 'pass' })
-    const decline = { ...item, request_id: request_id!, kind: 'test',
-      answer: 'decline', reason_code: 'user_declined' } as const
-    const intent = prefix !== 3 ? decision(pr, request_id!, result.receipt_id)
-      : { ...decline, repo_id: repo, pr, target_epoch: 1 }
-    const body = { command_id: 'answer', ...answer(intent, fixture.register(intent)) }
-    const accepted = await source.call('answers', body)
-    const records: { path: string, body: object, accepted: Receipt, credential?: string }[] = [
-      { path: 'answers', body, accepted },
-    ]
-    if (prefix === 4) {
-      const refusal = { ...decline, repo_id: repo, pr, target_epoch: 1, item_id: two.item_id, proposal_ref: 'change' }
-      const other = { command_id: 'decline', ...answer(refusal, fixture.register(refusal)) }
-      records.push({ path: 'answers', body: other, accepted: await source.call('answers', other) })
-    }
-    async function record(path: string, body: object, credential = token) {
-      const accepted = await source.call(path, body, 201, credential)
-      records.push({ path, body, accepted, credential })
-      return accepted.receipt_id
-    }
-    const planTables = prefix >= 5 ? ['plans', 'plan_requests', 'plan_results', 'plan_applications'] : []
-    if (prefix >= 5) {
-      const plan = (command_id: string, input: object, credential = token) =>
-        record('plans', { command_id, ...input }, credential)
-      const basis = sync.receipt_id
-      const input = examplePlan(fixture, pr, basis)
-      const id = await plan('register', input)
-      const task = assignment(fixture, pr, id)
-      const review = await plan('review', task)
-      const result = completion(fixture, task.assignment_ref, review)
-      const approval = await plan('approve', result.body, result.credential)
-      const trail = fixture.plans.trails.get(input.plan_ref)!
-      trail.push({ ...trail[0], evidence_revision: 'S2' })
-      await plan('apply', apply(fixture, pr, id, approval, basis, trail))
-    }
-    const reviewTables = prefix >= 6
-      ? ['reviews', 'review_inputs', 'review_launches', 'review_terminals', 'review_findings'] : []
-    if (prefix >= 6) {
-      // Include both the original and the inherited copy of a resolved finding.
-      for (const kind of ['code', 'code', 'consistency'] as const) {
-        const run = round(fixture, await source.call<Status>('status'), kind)
-        const id = await record('reviews/start', run.start)
-        const r = run.bind(id)
-        await record('reviews/' + id + '/launch', r.launch, r.launcher)
-        if (kind === 'code' && !run.start.expected_review) {
-          const proof = fixture.reviews.records.get(r.result.result_ref)
-          assert.ok(proof?.type === 'result')
-          proof.verdict = 'changes_requested'
-          proof.findings = [{ finding_id: 'F1', reason: 'scope' }]
-        }
-        run.verify(await record('reviews/' + id + '/result', r.result, r.reviewer))
-      }
-    }
-    const original = await source.call<Status>('status')
-    if (prefix >= 5) assert.equal(original.plan?.state, 'approved')
-    if (prefix >= 6) {
-      assert.equal(original.reviews!.code.usable, true)
-      assert.equal(original.reviews!.consistency.usable, true)
-    }
-    const asLegacy = ({ kind, answer, ...stored }: Partial<Receipt>) => stored
-    await source.stop()
-    for (const name of ['repositories', 'pulls', 'receipts', 'targets', 'requests', 'items',
-                        'measurements', 'results', 'answers', ...planTables, ...reviewTables]) {
-      // Copy only writable columns of the old schema. PostgreSQL recomputes
-      // code_kind, result_mode and inherited_from in 006 and later.
-      const { rows: [{ columns }] } = await db.query(`
-        SELECT string_agg(quote_ident(column_name), ',' ORDER BY ordinal_position) AS columns
-        FROM information_schema.columns
-        WHERE table_schema='public' AND table_name=$1 AND is_generated='NEVER'`, [name])
-      const { rows } = name === 'repositories' ? await admin.query('SELECT * FROM repositories')
-        : await admin.query(`SELECT ${columns} FROM ${name} WHERE pr=$1`, [pr])
-      if (name === 'receipts' && prefix < 4) for (const row of rows) {
-        if (row.operation === 'sync') row.details = { sha: row.details.sha, checked_at: row.details.checked_at }
-        else if (prefix === 2) row.details = asLegacy(row.details)
-      }
-      await db.query(`INSERT INTO ${name} (${columns}) SELECT ${columns} FROM json_populate_recordset(NULL::${name},$1)`,
-        [JSON.stringify(rows)])
-    }
-    async function tableRows(tables: string[]) {
+    const { fixture, pr, records, planTables, reviewTables, reportTables } = await legacy(db, prefix)
+    const { accepted, body } = records.find(r => r.op === 'answer')!
+    const request_id = accepted.request_id!
+    const intent = fixture.decisions.get(accepted.decision_ref!)!
+    const decline = { ...item, request_id, kind: 'test', answer: 'decline', reason_code: 'user_declined' }
+    async function tableRows(tables: readonly string[]) {
       const rows = []
       for (const table of tables) rows.push((await db.query(`SELECT * FROM ${table} t ORDER BY t`)).rows)
       return rows
@@ -279,6 +214,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
       answers: (await db.query('SELECT * FROM answers ORDER BY receipt_id')).rows,
       plans: await tableRows(planTables),
       reviews: await tableRows(reviewTables),
+      reports: await tableRows(reportTables),
       data: prefix === 7 ? await allRows(db) : undefined,
     })
     // An upgrade must never reset a restored database to the initial, writable state.
@@ -287,6 +223,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     assert.equal(before.answers.length, records.filter(r => r.path === 'answers').length)
     for (const rows of before.plans) assert.equal(rows.length, 1)
     for (const rows of before.reviews) assert.ok(rows.length > 0)
+    for (const rows of before.reports) assert.ok(rows.length > 0)
     for (const file of files.slice(prefix)) {
       const fault = interrupt(t, file.sql, () => 'SELECT 1 / 0')
       await assert.rejects(migrate(config), { code: '22012' })
@@ -322,27 +259,25 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     if (prefix >= 6) {
       await migrate(config)
       assert.deepEqual(await snapshot(), after)
-      assert.deepEqual(await tableRows(['reports', 'report_inputs']), [[], []])
+      if (prefix === 6) assert.deepEqual(await tableRows(['reports', 'report_inputs']), [[], []])
     }
     assert.deepEqual(after.answers, before.answers.map(row => ({ proposal_ref: null, ...row,
       ...(prefix === 2 && { answer: 'accept_measurement', reason_code: null, corrects_receipt: null }) })))
-    const upgraded = await open(app.database)
+    const call = await open(t, app, fixture, pr)
     if (prefix === 7) {
-      await upgraded.call('status', undefined, 503)
+      await call('status', undefined, 503)
       assert.deepEqual(await snapshot(), after)
-      return // The pinned 007 exercise covers readable receipts on an unheld 007 → 008.
+      return
     }
-    for (const { accepted, body, path, credential } of records) {
-      const legacy: Partial<Receipt> = prefix === 2 ? asLegacy(accepted) : accepted
-      assert.deepEqual(await upgraded.call('receipts/' + accepted.receipt_id, undefined, 200, credential), legacy)
-      assert.deepEqual(await upgraded.call('receipts?command_id=' + accepted.command_id, undefined, 200, credential), legacy)
-      assert.deepEqual(await upgraded.call(path, body, 200, credential), { ...legacy, duplicate: true })
-    }
-    const state = await upgraded.call<Status>('status')
-    assert.deepEqual(state, original)
+    await replay(call, records, prefix)
+    const state = await call<Status>('status')
+    assert.partialDeepStrictEqual(state, { generation: 0, owner: null, allowed: ['inspect'] })
+    if (prefix >= 5) assert.partialDeepStrictEqual(state.plan, { state: 'held', reason: 'assignment_changed' })
+    if (prefix >= 6) for (const kind of ['code', 'consistency'] as const)
+      assert.partialDeepStrictEqual(state.reviews![kind], { usable: false, reason: 'assignment_changed' })
     assert.deepEqual(state.answers, prefix !== 3 ? [{ ...item, request_id, origin_request: request_id, kind: 'test',
       receipt_id: accepted.receipt_id, answer: 'accept_measurement', decision_ref: accepted.decision_ref,
-      measurement_receipt: result.receipt_id, start_receipt: start.receipt_id, sha: start.sha }] : [])
+      measurement_receipt: accepted.measurement_receipt, start_receipt: accepted.start_receipt, sha: accepted.sha }] : [])
     const declined = prefix === 3 || prefix === 4 ? records.at(-1)!.accepted : null
     assert.deepEqual(state.declines, !declined ? [] : [{ ...decline, origin_request: request_id,
       receipt_id: declined.receipt_id, decision_ref: declined.decision_ref,
@@ -350,18 +285,18 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     assert.deepEqual(state.blockers, !declined ? [] : [{ code: 'declined', source: request_id + '/' + declined.item_id,
       until: prefix === 4 ? 'accept_revision_or_withdraw' : 'explicit_answer_or_withdraw' }])
     fixture.decisions.delete(accepted.decision_ref!)
-    await upgraded.call('receipts/' + accepted.receipt_id, undefined, 503)
-    await upgraded.call('answers', body, 503)
-    await upgraded.call('status', undefined, 503)
+    await call('receipts/' + accepted.receipt_id, undefined, 503)
+    await call('answers', body, 503)
+    await call('status', undefined, 503)
     if (prefix === 4) {
       fixture.decisions.set(accepted.decision_ref!, intent)
       await db.query("UPDATE deployment SET restore_id='restored', hold=true")
       for (const code of [503, 409]) {
         if (code === 409) await db.query('UPDATE deployment SET hold=false')
-        await upgraded.call('status', undefined, code)
-        await upgraded.call('receipts/' + accepted.receipt_id, undefined, code)
-        await upgraded.call('answers', body, code)
-        await upgraded.call('requests', { ...current, ...request(), command_id: 'stale' }, code)
+        await call('status', undefined, code)
+        await call('receipts/' + accepted.receipt_id, undefined, code)
+        await call('answers', body, code)
+        await call('requests', { ...current, ...request(), command_id: 'stale' }, code)
       }
     }
     assert.deepEqual(await snapshot(), after)
@@ -372,6 +307,98 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
   await t.test('006–008 rollback and retry preserve all four plan records and receipt lookups', t => checkPrefix(t, 5))
   await t.test('007–008 rollback and retry preserve reviews, findings and their receipts', t => checkPrefix(t, 6))
   await t.test('008 error, disconnect and drift leave 007 intact, retry initializes generation once', t => checkPrefix(t, 7))
+
+  for (const pending of [true, false]) await t.test('B5: migrate a 007 PR with a ' +
+    (pending ? 'running' : 'completed') + ' consistency review', async t => {
+    const { db, config, app } = await prepare(t, pending ? 'prefixpending' : 'prefixcompleted', 7)
+    const { fixture: f, pr, records } = await legacy(db, 7, pending)
+    await migrate(config)
+    const pool = new Pool({ ...app, max: 1 })
+    t.after(() => pool.end())
+    const call = await open(t, app, f, pr)
+    const status = () => call<Status>('status', undefined, 200, f.token(pr))
+    const before = await status()
+    assert.partialDeepStrictEqual(before, { owner: null, generation: 0, allowed: ['inspect'],
+      plan: { state: 'held', reason: 'assignment_changed' } })
+    assert.equal(before.answers.length, 1)
+    assert.equal(before.reviews!.code.usable, false)
+    assert.equal(before.reviews!.consistency.usable, false)
+    await replay(call, records, 7)
+
+    // Even without any 008 assignment, the old review occupies its original
+    // branch until termination. A handoff alone cannot establish termination.
+    const other = new Fixtures()
+    const head = before.head
+    other.state.snapshot.head = { ...head, sha: 'd'.repeat(40) }
+    const send = service(pool, other.resolve)
+    const scope = { repo_id: repo, pr: pr + 1 }
+    const sync = { op: 'sync', token: syncToken, body: { ...initial, command_id: 'sync' } } as const
+    assert.equal((await send({ ...scope, ...sync })).status, 201)
+    const { access, stillCurrent } = await other.resolve(claimToken, repo, scope.pr)
+    const { identity, checked_at, snapshot } = access
+    const claim = await assignment(pool, { ...scope, ...current, generation: 0, command_id: 'claim', op: 'claim' },
+      { pr: scope.pr, identity, agent: identity.agent!, checked_at, snapshot, stillCurrent, clockTrusted: true,
+        open: true, blockers: [], handoffs: [{ repo_id: repo, pr, generation: 1, sha: head.sha, confirmed: true }] })
+    if (pending) {
+      assert.partialDeepStrictEqual(before.reviews!.consistency, { state: 'held', reason: 'review_end_unknown' })
+      assert.partialDeepStrictEqual(claim, { status: 409, error: 'conflict' })
+      assert.equal((await db.query('SELECT FROM assignments')).rowCount, 0)
+      const start = records.find(r => r.op === 'review_start')!.body
+      assert.equal((await send({ ...scope, token, op: 'review_start', body: start })).status, 409)
+      assert.equal((await db.query('SELECT FROM reviews WHERE pr=$1', [scope.pr])).rowCount, 0)
+      other.state.snapshot.head.ref += '-independent'
+      assert.equal((await send({ ...scope, ...sync, pr: pr + 2 })).status, 201)
+      await other.claim(pool, pr + 2)
+      return
+    }
+    assert.equal(claim.status, 201)
+    const credential = other.bind(scope.pr, claim.generation!, claim.receipt_id!)
+    const owner = await other.resolve(credential, repo, scope.pr)
+    const release = await assignment(pool, { ...scope, ...current, command_id: 'release', op: 'release' },
+      { pr: scope.pr, identity: owner.access.identity, agent: identity.agent!, checked_at, snapshot,
+        stillCurrent: owner.stillCurrent, clockTrusted: true, open: true, blockers: [], handoffs: [],
+        release: { shared: true, stopped: true, required_wait: false, unshared: false,
+          running: false, reviewing: false, posting: false } })
+    assert.equal(release.status, 201)
+
+    // Match every field in the old proof, including the synthetic generation.
+    const active = (await f.claim(pool, pr)).token
+    const old = (await db.query('SELECT proof FROM plan_requests WHERE pr=$1', [pr])).rows[0]
+    assert.deepEqual(f.owner(pr), old.proof.owner)
+    const state = await status()
+    assert.partialDeepStrictEqual(state, { owner: old.proof.owner.actor, generation: 1,
+      plan: { state: 'held', reason: 'assignment_changed' },
+      reviews: { code: { usable: false }, consistency: { usable: false } },
+      report: { report_id: before.report.report_id, state: 'stale', reason: 'owner_changed', usable: false } })
+    assert.deepEqual(state.answers, before.answers)
+    await replay(call, records, 7)
+    const late = { ...current, ...request([{ ...one, required: false }]), command_id: 'late' }
+    await call('requests', late, 409)
+    assert.equal((await db.query("SELECT FROM receipts WHERE command_id='late'")).rowCount, 0)
+    await call('requests', late, 201, active)
+    assert.equal((await db.query("SELECT FROM receipts WHERE command_id='late' AND status=201")).rowCount, 1)
+
+    const plan = async (command_id: string, input: object, who = active) =>
+      (await call('plans', { command_id, ...input }, 201, who)).receipt_id
+    const input = examplePlan(f, pr, state.basis_receipt, state.plan!.plan_id, state.plan!.expected_plan)
+    const review = task(f, pr, await plan('new-register', input))
+    const approved = completion(f, review.assignment_ref, await plan('new-request', review))
+    await plan('new-result', approved.body, approved.credential)
+    for (const kind of ['code', 'consistency'] as const) {
+      const current = await status()
+      assert.equal(current.report.usable, false)
+      assert.equal(current.reviews![kind].usable, false)
+      const run = round(f, current, kind)
+      const id = (await call('reviews/start', run.start, 201, active)).receipt_id
+      const r = run.bind(id)
+      await call('reviews/' + id + '/launch', r.launch, 201, r.launcher)
+      run.verify((await call('reviews/' + id + '/result', r.result, 201, r.reviewer)).receipt_id)
+    }
+    const ready = await status()
+    assert.equal(ready.report.usable, false)
+    const next = await call('reports', report(f, ready), 201, active)
+    assert.partialDeepStrictEqual((await status()).report, { report_id: next.receipt_id, state: 'valid', usable: true })
+  })
 
   const reject = (statement: string, code = '23505', constraint?: string) =>
     assert.rejects(api.query('INSERT INTO ' + statement), { code, ...(constraint && { constraint }) }, statement)
