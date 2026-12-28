@@ -536,7 +536,7 @@ test("words that let a run go on count from the starting session alone, for one 
     "Words said while the session was at work end none, whatever they say, and words that it went on with end no other.",
     "or you cannot tell, send nothing: show the user the stop there is, with the words, and ask.",
     "Ask also when the words fit the stop, but leave open whether to go on, or how far.",
-    "With a yes, send the words again, marked as earlier ones (`invocation`, above), followed by the yes, with the number of that stop.",
+    "With a yes, send the words again, marked as earlier ones, and your question, marked as the offer (`invocation`, above), followed by the yes, with the number of that stop.",
   ]);
   // One rule, with no exception: two turns that the user cut short in the app
   // have no number to tell them apart, and the message for the first can come
@@ -587,7 +587,7 @@ test("an answer or a change that comes with a pause, a slower pace, or a narrowe
   const passing = section(dedicated, "Passing on an instruction");
   has(line(passing, "**What holds the run back goes first.**"), [
     "when the user gives an answer or asks for a change, and with it an instruction that pauses, slows, or narrows the run",
-    "record the answer or the change, with all of these words, as soon as it may be posted, and send the instruction",
+    "record the answer or the change, with all of these words, as soon as it may be posted, and send the instruction at once, also while the record has to wait",
     "Send that other message only once the dedicated session has answered that it follows the instruction.",
     "Right before you send it, also when you send it once more, read the words of the result, or of each change request that is open, on GitHub",
     "you cannot tell whether it was followed, send the instruction again first",

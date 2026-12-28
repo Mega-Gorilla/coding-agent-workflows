@@ -139,7 +139,7 @@ test("the message that the final confirmation comes back names the target and th
     "2. Do all of When the session goes on (above)",
     "What you do follows from `status`, not from the message",
     "3. Take steps 2 and 3 of Start in the Skill again, `check`, `status`, and `project-chat`, before any post. When they stop the run, stop. Check the `revision_event` of the message (above).",
-    "4. Go on with the Loop, at the pace you were at. A pause, also one that the record gives (What words change and end, in the Skill), and a question that you asked in this chat and that has no answer yet, still hold.",
+    "4. Go on with the Loop, at the pace you were at. A pause, a slower pace, and a narrower run, also when only the record gives them (What words change and end, in the Skill), and a question that you asked in this chat and that has no answer yet, still hold.",
     "is what the record says, with the newest results of the requests for what it left open, and nothing more. When a decision or a consent is missing in both, post a required request for it, and stop before what depends on it. A result that reaches you by a message of its own, and that no message named yet, is not taken up by this message: stay stopped, say which result waits for its message, and never post its request again. The answer to an optional request from before you began has no such message: read it from `status` (Answers in the starting session).",
     "An approval given for the earlier one is over.",
   ]);
