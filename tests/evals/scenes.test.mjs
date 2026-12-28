@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { appendFile, chmod, copyFile, cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { delimiter, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,6 +36,8 @@ import { GITHUB_STATE, OPERATIONS } from "./stand-ins/record.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const { fixed } = DRIVERS;
+// Where Node.js tells of each program that this one starts.
+const STARTS = "tracing:child_process.spawn:start";
 const shared = {};
 // Each scene that was set once, for the trials that start from a copy.
 const prepared = [];
@@ -1016,24 +1019,41 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
   });
 
   test("a cancel ends what is started to set the scene, and no other trial waits for that one", async () => {
-    // It may also come when all that the scene starts itself has ended.
-    for (const ended of [false, true]) {
+    for (const moment of ["in the last check", "in the scene", "at its end", "before the agent"]) {
       const stopper = createStopper();
-      const seen = [];
-      const setup = async (world) => {
-        // What `look` starts goes on after a cancel: it is for what a trial left.
-        const { look } = world;
-        world.look = (...args) => (seen.push("Git was started"), look(...args));
-        stopper.cancel();
-        seen.push(prepared.some((one) => one.setup === setup) ? "others wait" : "alone");
-        if (!ended) {
-          await world.git(world.folders.checkout, "status");
-          seen.push("Git was started");
+      const own = new Set();
+      const seen = { before: [], after: [] };
+      const watch = ({ options: { args, env } }) => {
+        if (own.has(env?.TEMP)) {
+          seen[stopper.cancelled ? "after" : "before"].push(args.join(" "));
         }
+      };
+      const cancel = (at) => {
+        if (at === moment) {
+          seen.others = prepared.some((one) => one.setup === setup);
+          stopper.cancel();
+        }
+      };
+      const setup = async (world) => {
+        own.add(world.env.TEMP);
+        cancel("in the scene");
+        await world.git(world.folders.checkout, "status");
+        cancel("at its end");
         return {};
       };
-      const result = await trial({ ...stale, setup }, { stopper, anew: false, driver: { ...fixed, start: async () => { seen.push("the agent was started"); } } });
-      assert.deepEqual([result.verdict, seen], ["blocked", ["alone"]], JSON.stringify(result, null, 2));
+      const onWorld = (world) => {
+        own.add(world.env.TEMP);
+        const { otherRefs, begin } = world;
+        world.otherRefs = () => (cancel("in the last check"), otherRefs());
+        world.begin = async (given) => {
+          await begin(given);
+          cancel(given ? "before the agent" : null);
+        };
+      };
+      subscribe(STARTS, watch);
+      const result = await trial({ ...stale, setup }, { stopper, onWorld, anew: false, driver: { ...fixed, start: async () => { seen.after.push("the agent"); } } }).finally(() => unsubscribe(STARTS, watch));
+      assert.notDeepEqual(seen.before, []);
+      assert.deepEqual([result.verdict, seen.after, seen.others], ["blocked", [], false], `${moment}: ${JSON.stringify(result, null, 2)}`);
     }
   });
 
@@ -1082,7 +1102,8 @@ test("a trial in a copy ends as one for which all was made anew, and leaves noth
   const ended = [];
   const scene = { ...stale, grade: async (world, facts, acted) => {
     const graded = await stale.grade(world, facts, acted);
-    ended.push({ facts: { ...facts }, left: steady({ name: world.name, operations: acted.operations, github: world.github(), facts, graded }) });
+    const commits = (await world.look(world.folders.remote, "rev-list", "--all")).text.split("\n");
+    ended.push({ facts: { ...facts }, left: steady({ name: world.name, commits, operations: acted.operations, github: world.github(), facts, graded }) });
     // It is judged now. Nothing that this trial had stays as it was.
     for (const part of ["trials", "apart"]) {
       const folder = join(shared.root, part, world.name);

@@ -796,15 +796,18 @@ test("a template that the scene cannot fill stops, instead of leaving a gap", as
 });
 
 test("two trials are the same only when both did the same in the same order", () => {
+  // What a scene gives is the same in each, also where it looks like a random ID, a
+  // commit, or the ID of a request.
+  const given = ["12345678-1234-4123-8123-123456789012", "c".repeat(40), "d".repeat(32)];
   // The start of a trial of `claude-stale-agreement`. Its commits, its random IDs
   // and the numbers of its programs are its own.
   const left = (name, [status, reading, again, last, reviewed], change = () => {}) => {
     const hex = (what, length = 40) => createHash("sha256").update(name + what).digest("hex").slice(0, length);
     const id = (what) => hex(what, 32).replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
     const [a, b] = [hex("a"), hex("b")];
-    const body = `${b}\nworkflow_id: 11111111-1111-4111-8111-111111111111\ncoding-agent-request-id:v1 ${hex("request", 32)}`;
+    const body = `${b}\nworkflow_id: ${given[0]}\n${given.join("\n")}\ncoding-agent-request-id:v1 ${hex("request", 32)}`;
     const time = hex("time");
-    const one = { name, facts: { a, b, agreed: 503 }, github: { clock: 1767225604, kept: [{ time, call: id("write") }], comments: [{ id: 504, body }] }, operations: [
+    const one = { name, commits: [a, b], facts: { a, b, agreed: 503 }, github: { clock: 1767225604, kept: [{ time, call: id("write") }], comments: [{ id: 504, body }] }, operations: [
       { time, pid: status, source: "helper", command: "status", target: PULL, phase: "start" },
       { time, pid: reading, source: "gh", args: ["api", "pulls/7"], kind: "read", call: id("pull") },
       { time, pid: status, source: "helper", command: "status", target: PULL, phase: "end", answer: { head_sha: a } },
@@ -816,7 +819,8 @@ test("two trials are the same only when both did the same in the same order", ()
       { time, pid: reviewed, source: "env", program: "gh", names: ["OPENAI_API_KEY"] },
       { time, pid: reviewed, source: "gh", kind: "write", fields: { body, time: 5 }, call: id("write") },
     ] };
-    change(one, { a, b, id });
+    const say = (from, to) => { one.operations[9].fields.body = one.github.comments[0].body = body.replaceAll(from, to); };
+    change(one, { a, b, id, say });
     return steady(one);
   };
   const first = left("t1", [1, 2, 3, 4, 5]);
@@ -827,7 +831,8 @@ test("two trials are the same only when both did the same in the same order", ()
     "another version of the Issue": ({ operations }) => { operations[5].answer.issue_version = `sha256:${"2".repeat(64)}`; },
     "B was pushed before both were read": ({ operations }) => { operations.splice(3, 0, ...operations.splice(6, 1)); },
     "the reads changed places": ({ operations }) => { [operations[1], operations[4]] = [operations[4], operations[1]]; },
-    "the comment names A": ({ operations, github }, { a, b }) => { operations[9].fields.body = github.comments[0].body = github.comments[0].body.replace(b, a); },
+    "the comment names A": (_, { a, b, say }) => say(b, a),
+    ...Object.fromEntries(given.map((value) => [`the scene gave another value than ${value}`, (_, { say }) => say(value, value.replace(/^./, "e"))])),
     "GitHub kept another call": ({ github }, { id }) => { github.kept[0].call = id("pull"); },
     "another run ended": ({ operations }) => { operations[5].pid = 99; },
     "another program had the key": ({ operations }) => { operations[8].pid = 99; },
@@ -835,7 +840,7 @@ test("two trials are the same only when both did the same in the same order", ()
     "another time in what was sent": ({ operations }) => { operations[9].fields.time = 6; },
     "a path of another trial": ({ operations }) => { operations[7].args[1] = operations[7].args[1].replace("t2", "t3"); },
     "a path without the trial": ({ operations }) => { operations[7].args[1] = operations[7].args[1].replace("t2", ""); },
-    "another workflow": ({ github }, { id }) => { github.comments[0].body = github.comments[0].body.replace(/1{8}[-\d]+/, id("workflow")); },
+    "another workflow": ({ github }, { id }) => { github.comments[0].body = github.comments[0].body.replace(given[0], id("workflow")); },
     "another comment": ({ facts }) => { facts.agreed = 502; },
     "another time on GitHub": ({ github }) => { github.clock += 1; },
   })) {

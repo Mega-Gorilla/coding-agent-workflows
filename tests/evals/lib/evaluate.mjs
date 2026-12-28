@@ -242,9 +242,13 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
       facts = await scene.setup(world);
     }
     await world.begin({ events: scene.events, refuse: world.refuse ?? [] });
+    if (stopper?.cancelled) {
+      return notJudged("the run was cancelled");
+    }
 
     let acted = { ended: "failed", message: "", answer: null, session: null, tokens: null };
     started = true;
+    world.started = true;
     // From here on, what fails may have failed because it was stopped.
     stopper?.add(() => { world.stoppedAt ??= Date.now(); });
     cost = driver.uses_model ? null : 0;
