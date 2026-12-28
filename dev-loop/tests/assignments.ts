@@ -8,6 +8,7 @@ import { assignment, type AssignmentInput, type AssignmentSource } from '../src/
 import { service } from '../src/operations/service.js'
 import { age as ageLease, claimToken, current, Fixtures, initial, item, repo, request, syncToken } from './fixtures.js'
 import { cluster, setTime, testClock, testPool } from './postgres.js'
+import { blockWriters } from './block-writers.js'
 
 type Command = Exclude<AssignmentInput, { op: 'status' }>
 const release = { shared: true, stopped: true, required_wait: false, unshared: false,
@@ -86,34 +87,7 @@ test('Assignment of a PR and its source branch', async t => {
     })
   }
 
-  // Hold the first receipt insert or one PR row until each independent writer is actually blocked.
-  async function blocked(writers: (() => ReturnType<typeof assignment>)[], pr?: number | 'issue' | 'assignments',
-                         during?: (db: PoolClient) => Promise<void>) {
-    const db = await admin.connect()
-    const pending: ReturnType<typeof assignment>[] = []
-    try {
-      await db.query('BEGIN')
-      if (pr === 'issue') await db.query('SELECT FROM issues WHERE issue=101 FOR UPDATE')
-      else if (pr === 'assignments') await db.query('LOCK TABLE assignments IN ACCESS EXCLUSIVE MODE')
-      else if (pr) await db.query('SELECT FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', [repo, pr])
-      else await db.query('LOCK TABLE receipts IN SHARE MODE')
-      for (const write of writers) {
-        pending.push(write())
-        await t.waitFor(async () => {
-          const waiting = await admin.query(`SELECT FROM pg_stat_activity
-            WHERE usename='dl_api' AND cardinality(pg_blocking_pids(pid)) > 0`)
-          assert.equal(waiting.rowCount, pending.length)
-        }, { timeout: 5000 })
-      }
-      await during?.(db)
-      await db.query('COMMIT')
-      return Promise.all(pending)
-    } catch (error) {
-      await db.query('ROLLBACK')
-      await Promise.allSettled(pending)
-      throw error
-    } finally { db.release() }
-  }
+  const blocked = blockWriters(t, admin)
 
   await t.test('Same PR serializes claims, independent forks and case-sensitive branches still progress', async () => {
     const a = await setup(1, 'Feature'), fork = await setup(2, 'Feature', '4'), other = await setup(3, 'feature')
@@ -620,7 +594,7 @@ test('Assignment of a PR and its source branch', async t => {
       [20, () => b.call({ ...b.claim, generation: 1 }), 409],
     ] as const) {
       assert.equal((await run()).status, status)
-      const [held] = await blocked([run], lock, async () => clock.hold())
+      const [held] = await blocked<{ status: number }>([run], lock, async () => clock.hold())
       assert.equal(held.status, 503)
       assert.ok(await clock.resume())
       assert.equal((await run()).status, status)
