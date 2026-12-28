@@ -18,7 +18,7 @@ import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readModelChoice } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
 import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
-import { usedIn } from "./lib/codex-cli.mjs";
+import { hold, usedIn } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { leftBehind, makeScratch, removeFolder, scratchFolders } from "./lib/scratch.mjs";
@@ -183,7 +183,7 @@ async function tellNext(to, about) {
       say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。`);
     }
     if (to.settle?.includes("later")) {
-      say(`記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、先に終わるのを待ちます。`);
+      say(`記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、終わるのを待ちます。`);
     }
     if (to.settle) {
       const options = { tokens: " --tokens <使った量>", later: ` --later <${LATER.join("|")}>` };
@@ -292,11 +292,13 @@ async function run({ driver: name, limit, count }, about) {
   }
 }
 
-async function allow({ stop, words, tokens, later = null }, to, about) {
+async function allow({ stop, words, tokens, later = null }, about) {
   const { places, say } = about;
   if (!stop || !words?.trim()) {
     throw new UsageError("allow needs --stop and --words");
   }
+  const { ledger, told } = await stateOf(places);
+  const to = next(ledger, told);
   if (to.stop !== stop || !to.settle) {
     say(to.stop === stop ? "この停止は、判断を記録しても進めません。" : `いまの停止は ${to.stop ?? "ありません"}。`);
     return 1;
@@ -411,21 +413,26 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
     const given = parse(argv);
     const out = await outsideOfRepositories(given.out ?? join(homedir(), ".coding-agent-evals", "past-118"));
     const places = placesIn(out);
-    if (given.command === "run") {
+    if (given.command === "run" || given.command === "allow") {
+      // What a person says of a review that still goes on tells nothing of how
+      // it ends.
+      const release = await hold(places.ledger);
+      if (release === null) {
+        say("ほかの画面で run か allow が動いています。終わってから、もう一度実行します。");
+        return 1;
+      }
       const cancel = () => stopper.cancel();
       const signals = ["SIGINT", "SIGBREAK", "SIGHUP"];
       signals.forEach((name) => process.on(name, cancel));
       try {
-        return await run(given, { places, say, stopper, drivers, stage, repository, answers, home });
+        return await (given.command === "run" ? run : allow)(given, { places, say, stopper, drivers, stage, repository, answers, home });
       } finally {
         signals.forEach((name) => process.off(name, cancel));
+        await release();
       }
     }
     const { ledger, answers: found, draft, told } = await stateOf(places);
     const to = next(ledger, told);
-    if (given.command === "allow") {
-      return await allow(given, to, { places, say, repository });
-    }
     if (given.command === "status") {
       say(reviewsOf(ledger));
       if (ledger.not_started > 0 || ledger.cut > 0) {

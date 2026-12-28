@@ -67,23 +67,13 @@ export function readLedger(path) {
       return [];
     }
   });
-  const allowed = new Map();
+  const named = (event) => entries.filter((entry) => entry.event === event);
+  const allowed = new Map(named("allowed").map((entry) => [entry.stop, entry]));
   // Each time that a review was begun. One that never started is begun again
   // under the same name. No other is, so there the line was written twice.
   const trials = [];
-  for (const { event, at: _at, ...entry } of entries) {
-    if (event === "allowed") {
-      allowed.set(entry.stop, entry);
-    }
-    if (!["begun", "ended"].includes(event)) {
-      continue;
-    }
+  for (const { event, at: _at, ...entry } of entries.filter(({ event: kind }) => ["begun", "ended"].includes(kind))) {
     const name = `${entry.slot}.${entry.attempt}`;
-    if (event === "ended") {
-      // What the user said of a review that was still going on says nothing of
-      // how it ended.
-      [...allowed.keys()].filter((stop) => stop.endsWith(`:${name}`)).forEach((stop) => allowed.delete(stop));
-    }
     const last = trials.findLast((trial) => trial.name === name);
     if (event === "ended" && last) {
       last.end = entry;
@@ -97,7 +87,7 @@ export function readLedger(path) {
     // `told` says whether the tokens are those that the record of Codex tells.
     return { reason: "途中で止まった", ...end, name, slot, attempt, outcome: end?.outcome ?? (settled ? "failed" : null), tokens: end?.tokens ?? settled?.tokens ?? null, told: Number.isFinite(end?.tokens), later: end?.later ?? said };
   });
-  return { opened: entries.find(({ event }) => event === "opened") ?? null, allowed, reviews, not_started: trials.length - reviews.length, cut: lines.length - entries.length };
+  return { opened: named("opened")[0] ?? null, allowed, reviews, not_started: trials.length - reviews.length, cut: lines.length - entries.length };
 }
 
 // What was used, and the most that one review took.

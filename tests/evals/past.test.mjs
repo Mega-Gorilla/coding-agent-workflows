@@ -532,13 +532,6 @@ describe("what comes next", () => {
     failing(ended, { sync: () => { throw new Error("EIO"); } });
     append(path, ended, { write: (file, bytes, done) => writeSync(file, bytes, done, Math.min(7, bytes.length - done)) });
     append(path, { event: "begun", slot: other, attempt: 1 });
-    // Nor does what the user said of it while it still went on: that tells
-    // nothing of its end.
-    const early = join(folder(), "ledger.jsonl");
-    for (const entry of [begun, { event: "allowed", stop: `unknown:${slot}.1`, tokens: 1, later: "none", signs: [], words: "見ていない" }, { ...ended, tokens: null, later: null }]) {
-      append(early, entry);
-    }
-    assert.deepEqual([readLedger(early).reviews.map(({ tokens, later }) => [tokens, later]), next(readLedger(early)).settle], [[[null, null]], ["tokens", "later"]]);
     // The computer went off in the middle of a line.
     await appendFile(path, '\n{"event":"ended","slot":"');
     const cut = readLedger(path);
@@ -969,6 +962,22 @@ describe("the command", () => {
     await leave(answered, "start-88", '{"payload":{"input":"const query = {};\\ntools.web__run(query);"}}\n');
     assert.equal((await call(answered, ["allow", ...all.slice(0, 4), "--later", "none"])).code, 0);
     assert.match((await call(answered, ["status"])).said, /later:start-88\.1[^]*#127、Web 検索/);
+
+    // While a review goes on, nobody can say how it ended.
+    const busy = folder();
+    const meanwhile = [];
+    const during = async () => {
+      const made = await stageOf().stage();
+      return { ...made, review: async (one) => {
+        for (const argv of [["allow", ...all, "--later", "unclear"], RUN]) {
+          const { code, said } = await call(busy, argv, { stage });
+          meanwhile.push(code, /動いています/.test(said));
+        }
+        return made.review(one);
+      } };
+    };
+    assert.equal((await call(busy, [...RUN, "--count", "1"], { stage: during })).code, 0);
+    assert.deepEqual([meanwhile, readLedger(join(busy, "ledger.jsonl")).reviews.length], [[1, true, 1, true], 1]);
 
     // A record that cannot be read holds nobody up, and shows nothing.
     const unread = folder();

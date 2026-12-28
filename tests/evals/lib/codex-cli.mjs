@@ -298,8 +298,9 @@ export function otherModel(asked, used, answer = null) {
 export const neverAsked = (answer, chats) => chats === 0 && typeof answer?.result === "string"
   && (!("model" in answer) || answer.reason === "outside_tools_not_ruled_out" || (answer.reason === "chat_not_noted" && answer.chat === "resumed"));
 
-// Keeps a login for one trial: Codex may renew it, and then the copy of another
-// trial is used up. Returns what lets it go, or null where another one has it.
+// Keeps a file for one at a time, such as a login for one trial: Codex may renew
+// it, and then the copy of another trial is used up. Returns what lets it go, or
+// null where another one has it.
 // Windows gives the name of a pipe once, and takes it back when a program ends.
 export function hold(source) {
   const name = createHash("sha256").update(resolve(source).toLowerCase()).digest("hex");
