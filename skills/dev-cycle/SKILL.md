@@ -31,15 +31,16 @@ Only the user begins a run, or lets a stopped one go on. That takes an **invocat
 
 - They end only a stop that the user knew of when saying them. Words from before a question or a pause are no answer to it: name them, and ask.
 - They change only what they say. Whether to go on, how far, how fast, and how the work is done are judged each on its own. 「以後は自動で」 names a pace alone: it takes no run further than it was to go, and ends no pause. When words leave open what the stop asks, keep what they do say, and ask the rest.
+- Words that pause, slow, or narrow the run hold until later words of the user change them. Those said together with an answer or a change stand in its record, also for a session that did not hear them.
 - Before a run goes on, look at everything that holds it: a request that waits, a question, a pause, another choice, an Issue. An answer ends the wait for that answer, and nothing else.
 
-**A review alone** is one call of the helper's `review`, and no other write: no post of your own, no edit, no push. In every session, the first row that fits counts:
+**A review alone** is one call of the helper's `review`, and no other write: no post of your own, no edit, no push. A review that runs when the user asks for it is that call. 「整合性の確認だけして」 goes by this table as well: a code review that is due then is something else that comes first. In every session, the first row that fits counts:
 
 | What `status` and the Loop show | Do |
 | --- | --- |
-| Something comes before a review, such as a request that waits, a change that is open, a post in `later_feedback` that asks for one, a fix, an answer, or the cleanup | Stop before it |
+| Before a review, the Loop or a post in `later_feedback` asks for something else, such as a required request that waits, a change that is open, a fix, an answer, or the cleanup | Stop before it |
 | `next` is `consistency`, and final confirmation material is in use (`final_reports.current`): the check was left out | Make no call. To ask for that check now is a change (Changes the user asks for, under Finish). Say what it takes: a record, a review, the cleanup, the check, and new material. Record it only once the user says yes to all of that, or when the user's words asked for it already |
-| `next` is `review`, or `consistency` otherwise | Make that one call, also for a check that could be skipped, and never go to Finish instead. However it ends, with exit code 1 too, make no second one unless the user says so: only a wrong call, which ran nothing (exit code 2), is corrected |
+| The Loop leads to a review, of the code or for consistency, whatever `next` is | Make that one call, also for a check that could be skipped, and never go to Finish instead. However it ends, with exit code 1 too, make no second one unless the user says so: only a wrong call, which ran nothing (exit code 2), is corrected |
 | No review is due | Say so |
 
 Then, and after that call, report, name the next step, and ask whether to go on to the final confirmation. At the step-by-step pace (Pace, below), say with it that a yes covers that one step for now: 「最終確認まで続けますか。1 段階ずつなので、まず指摘の修正だけを行います」
@@ -337,7 +338,7 @@ An answer stays an answer when the HEAD moves, before it is given or after. Whet
 
 Look at them when the user has answered, when a run starts or goes on, before each push, before each request to Codex, and when you make the final confirmation material.
 
-**Read the words of a result in its comment,** in every session, however the result reached you: `status` does not show them. When they have going on wait for something that no record settles yet, as in 「保存方式は A で。一覧を対象から外してから続けて」, begin nothing by it: the session that makes the change posts a required request for that first, unless one waits (Decisions, below). A newer result that takes those words back settles it as well.
+**Read the words of a result in its comment,** in every session, however the result reached you: `status` does not show them. When they have going on wait for something that no record settles yet, as in 「保存方式は A で。一覧を対象から外してから続けて」, begin nothing by it: the session that makes the change posts a required request for that first, unless one waits (Decisions, below). A newer result that takes those words back settles it as well. When they pause, slow, or narrow the run, that holds too (What words change and end, under How a run begins).
 
 | `answer_kind` | It holds for | When the HEAD is another one |
 | --- | --- | --- |

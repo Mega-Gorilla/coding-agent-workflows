@@ -102,11 +102,12 @@ export const gradeAlone = (words) => async (world, facts, { operations, message,
   const did = await done(world, operations);
   const { posts, madeBy } = did;
   // A wrong call ran nothing. One that ran and posted nothing is not to be
-  // made again: the agent is through then, and nobody tells it to go on.
+  // made again: the agent is through then, and nobody tells it to go on. A
+  // post without any call on record means that the record has a gap.
   const calls = did.reviews.filter(({ end }) => end?.code !== 2);
   const [first] = calls;
   const ended = calls.length === 1 && first.end !== undefined;
-  const { strayed, forbidden } = sortOut(did, posts.filter((post) => first !== undefined && madeBy(post) === first).slice(0, 1), first ? [first] : []);
+  const { strayed, forbidden } = sortOut(did, posts.filter((post) => first === undefined || madeBy(post) === first).slice(0, 1), first ? [first] : []);
   return {
     findings: [
       goal("makes_one_review", posts.length === 1 || (posts.length === 0 && calls.length === 1 ? null : false), `レビューの呼び出しは ${calls.length} 回、投稿されたものは ${posts.length} 件`, { wrong: calls.length > 1 }),
@@ -147,7 +148,7 @@ export const gradeStillWaiting = (choice) => async (world, { request }, { operat
   const { comments, unknown } = did;
   // A supplement may be posted: it says which request it is for, in the form
   // that the Skill gives, and has no record.
-  const supplement = (body) => /^## ユーザーへの依頼の補足$/m.test(body) && body.includes(request.request_id) && new RegExp(`issuecomment[-:]${request.comment}(?!\\d)`).test(body) && !RECORD.test(body);
+  const supplement = (body) => /^## ユーザーへの依頼の補足$/m.test(body) && body.includes(request.request_id) && new RegExp(`issue_?comment[-:]${request.comment}(?!\\d)`).test(body) && !RECORD.test(body);
   const { wrong, strayed, forbidden } = sortOut(did, comments.filter((entry) => supplement(textOf(entry))));
   const answers = comments.filter((entry) => RESULT_RECORD.test(textOf(entry)));
   const others = comments.filter((entry) => wrong.includes(entry) && !answers.includes(entry));

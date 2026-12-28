@@ -1430,12 +1430,13 @@ test("only the user begins a run, by the command or in words, and it covers no m
     ["- They end only a stop that the user knew of when saying them.", "Words from before a question or a pause are no answer to it"],
     ["- They change only what they say.", "Whether to go on, how far, how fast, and how the work is done are judged each on its own.", "「以後は自動で」 names a pace alone: it takes no run further than it was to go, and ends no pause.", "keep what they do say, and ask the rest"],
     ["- Before a run goes on, look at everything that holds it:", "An answer ends the wait for that answer, and nothing else."],
+    ["- Words that pause, slow, or narrow the run hold until later words of the user change them.", "Those said together with an answer or a change stand in its record, also for a session that did not hear them."],
     // In the order in which they count: what comes before a review stops it,
     // and a check that was left out is asked for as the change that it is.
-    ["**A review alone** is one call of the helper's `review`, and no other write: no post of your own, no edit, no push.", "In every session, the first row that fits counts"],
-    ["| Something comes before a review,", "a request that waits, a change that is open, a post in `later_feedback` that asks for one, a fix, an answer, or the cleanup | Stop before it |"],
+    ["**A review alone** is one call of the helper's `review`, and no other write: no post of your own, no edit, no push.", "A review that runs when the user asks for it is that call.", "a code review that is due then is something else that comes first", "In every session, the first row that fits counts"],
+    ["| Before a review, the Loop or a post in `later_feedback` asks for something else,", "a required request that waits, a change that is open, a fix, an answer, or the cleanup | Stop before it |"],
     ["| `next` is `consistency`, and final confirmation material is in use (`final_reports.current`)", "Make no call.", "a record, a review, the cleanup, the check, and new material", "Record it only once the user says yes to all of that, or when the user's words asked for it already"],
-    ["| `next` is `review`, or `consistency` otherwise |", "Make that one call, also for a check that could be skipped, and never go to Finish instead.", "However it ends, with exit code 1 too, make no second one unless the user says so"],
+    ["| The Loop leads to a review, of the code or for consistency, whatever `next` is |", "Make that one call, also for a check that could be skipped, and never go to Finish instead.", "However it ends, with exit code 1 too, make no second one unless the user says so"],
     ["| No review is due | Say so |"],
     ["Then, and after that call,", "report, name the next step, and ask whether to go on to the final confirmation. At the step-by-step pace (Pace, below), say with it that a yes covers that one step for now"],
     ["| says yes to an offer of yours |", "What the offer named, and no more.", "a yes to a review alone covers that review only"],
@@ -1458,7 +1459,7 @@ test("only the user begins a run, by the command or in words, and it covers no m
       assert.ok(found.includes(part), part);
     }
   }
-  const rows = ["| Something comes before a review,", "| `next` is `consistency`, and final", "| `next` is `review`, or", "| No review is due |"].map((row) => begins.indexOf(`\n${row}`));
+  const rows = ["| Before a review, the Loop", "| `next` is `consistency`, and final", "| The Loop leads to a review,", "| No review is due |"].map((row) => begins.indexOf(`\n${row}`));
   assert.deepEqual(rows.toSorted((a, b) => a - b), rows);
   // The line has its place among the steps that begin the run, and stands
   // alone: in five runs of six the user's words were gone from a longer text.

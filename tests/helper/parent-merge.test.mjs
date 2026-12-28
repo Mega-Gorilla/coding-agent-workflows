@@ -139,7 +139,7 @@ test("the message that the final confirmation comes back names the target and th
     "2. Do all of When the session goes on (above)",
     "What you do follows from `status`, not from the message",
     "3. Take steps 2 and 3 of Start in the Skill again, `check`, `status`, and `project-chat`, before any post. When they stop the run, stop. Check the `revision_event` of the message (above).",
-    "4. Go on with the Loop, at the pace you were at. A pause, and a question that you asked in this chat and that has no answer yet, still hold.",
+    "4. Go on with the Loop, at the pace you were at. A pause, also one that the record gives (What words change and end, in the Skill), and a question that you asked in this chat and that has no answer yet, still hold.",
     "is what the record says, with the newest results of the requests for what it left open, and nothing more. When a decision or a consent is missing in both, post a required request for it, and stop before what depends on it. A result that reaches you by a message of its own, and that no message named yet, is not taken up by this message: stay stopped, say which result waits for its message, and never post its request again. The answer to an optional request from before you began has no such message: read it from `status` (Answers in the starting session).",
     "An approval given for the earlier one is over.",
   ]);
@@ -1699,7 +1699,7 @@ test("every Issue that a text named is checked, and no stop of it is passed over
   // The user's own word for this pull request passes one stop: that the Issue
   // may not go on with it by itself. Whatever else is there still holds.
   const choice = ["multiple_pull_requests", "untrusted_open_pull_request", "pull_requests_incomplete"];
-  has(rule, ["One kind of stop is for the user to pass, as that table says: which pull request to go on with.", "When a message to go on names this pull request itself in its `invocation`, and not only in what is marked there as said earlier,", `the \`next\` of the Issue is \`user\`, its \`state_reasons\` hold nothing but ${choice.slice(0, 2).map((reason) => `\`${reason}\``).join(", ")}, or \`${choice[2]}\``, "The other messages carry no `invocation`, so they pass no stop."]);
+  has(rule, ["One kind of stop is for the user to pass, as that table says: which pull request to go on with.", "When a message to go on names this pull request itself in its `invocation`, and not only in the earlier words marked there,", `the \`next\` of the Issue is \`user\`, its \`state_reasons\` hold nothing but ${choice.slice(0, 2).map((reason) => `\`${reason}\``).join(", ")}, or \`${choice[2]}\``, "The other messages carry no `invocation`, so they pass no stop."]);
   // Only a stop that the user was told of before typing it, as the message
   // shows: the Issue can stop after that message was sent.
   has(rule, ["but only when its `issue_stop` shows that the user was told of this very stop first: it names this Issue, and its `state_reasons` and its `linked` are those of the `status` you ran, with every value of every pull request the same.", "Whatever differs, the user did not know it: end your turn with the stop there is now, and begin nothing. A message without that field, from an older version, names none."]);
