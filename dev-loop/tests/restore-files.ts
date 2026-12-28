@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { digest, verified, type Evidence } from '../src/adapters/files.js'
 import type { Cluster } from './postgres.js'
-import { dump, release, restore, snapshot } from './restore-db.js'
+import { dump, restore, snapshot } from './restore-db.js'
 
 type Entry = Evidence & { run_id: string, receipt_id: string, repo_id: string, issue: number, expires: number, required: boolean }
 type Archive = Awaited<ReturnType<typeof capture>>
@@ -64,7 +64,7 @@ async function checkedManifest(archive: Archive) {
   return { file, deleted: manifest.deleted }
 }
 
-// The final checkpoint is retained for reconciliation, never restored over T0/T1.
+// Retain the stopped 008 checkpoint independently of the rollback.
 export async function checkFinal(archive: Archive, current: Current) {
   assert.equal(archive.hash, current.end)
   const { deleted } = await checkedManifest(archive)
@@ -118,30 +118,4 @@ export async function publishable(archive: Archive, to: string, current: Current
     } else excluded.set(entry.file_id, reason)
   }
   return { files, excluded }
-}
-
-// D7 uses the same protocol, with no changes between the two observation points.
-export async function roundTrip(source: Cluster, files: string, target: Cluster, newFiles: string) {
-  const root = await mkdtemp(join(source.root, 'roundtrip-'))
-  try {
-    const start = performance.now()
-    const archive = await capture(source, files, join(root, 'bundle'))
-    const current = { at: Date.now(), end: archive.hash, pending: 0, deleted: [], revoked: [] }
-    const seal = digest(JSON.stringify(current))
-    await source.stop()
-    const { restoreId, restoreMs, checkMs } = await recover(archive, target)
-    const copied = performance.now()
-    const { files: visible, excluded } = await publishable(archive, newFiles, current, seal)
-    assert.equal(excluded.size, 0)
-    assert.equal(visible.size, archive.entries.length)
-    await release(target, restoreId)
-    const end = performance.now()
-    return { restoreId, fileCount: visible.size, archiveBytes: archive.archiveBytes, timings: {
-      backupMs: archive.backupMs, copyMs: archive.copyMs, restoreMs, checkMs,
-      publishMs: end - copied, totalMs: end - start,
-    } }
-  } finally {
-    assert.equal(await realpath(root), root)
-    await rm(root, { recursive: true, maxRetries: 4 })
-  }
 }

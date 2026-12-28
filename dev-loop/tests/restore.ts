@@ -1,36 +1,43 @@
-// Explicit Windows exercise, outside the normal *.test.js suite. See design/deployment.md.
+// Explicit Windows exercise. Run D1–D7 only from the pinned 007 build with 006.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { copyFile, cp, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { before, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { digest } from '../src/adapters/files.js'
 import * as latest from '../src/adapters/migrations.js'
-import { cluster, preflight, type Cluster } from './postgres.js'
-import { diff, release, restore, snapshot } from './restore-db.js'
-import { capture, checkFinal, publishable, recover } from './restore-files.js'
-import { measure } from './restore-measure.js'
 import { repo } from './fixtures.js'
-import { changes, collect, examine, laterIssue, proofLoss } from './restore-read.js'
-import { RestoreService, control, corrected, legacy } from './restore-service.js'
+import { cluster, preflight, type Cluster } from './postgres.js'
+import { assign, rejectRenewal } from './restore-assignments.js'
+import { connect, diff, release, restore, snapshot } from './restore-db.js'
+import { capture, checkFinal, publishable, recover } from './restore-files.js'
+import { collect, examine } from './restore-read.js'
+import { RestoreService, control, corrected, rejectApi } from './restore-service.js'
 
-type Release = typeof latest
-
-async function compatible(pg: Cluster, version: Release) {
-  const stop = await version.guard(pg.app, () => assert.fail('Lost migration lock'))
-  await stop()
+async function counters(pg: Cluster) {
+  return pg.withAdmin(async db => {
+    const { rows } = await db.query(`
+      SELECT p.repo_id, p.pr, p.next_seq, max(r.event_seq) AS last, count(r.receipt_id)::int AS total
+      FROM pulls p LEFT JOIN receipts r USING (repo_id, pr)
+      GROUP BY p.repo_id, p.pr ORDER BY p.repo_id, p.pr`)
+    for (const row of rows) {
+      assert.equal(row.next_seq, row.last + 1)
+      assert.equal(row.last, row.total)
+    }
+    return rows
+  })
 }
 
 before(async () => { console.log('PostgreSQL', await preflight()) })
 
-test('D1–D6: quiesce, recover 007, roll back to an isolated 006 and reconcile access', async t => {
+test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', async t => {
   const old = process.env.DL_OLD_DIST
-  assert.ok(old && isAbsolute(old), 'Set DL_OLD_DIST to the separate #127 build')
-  const previous: Release = await import(pathToFileURL(join(old, 'src/adapters/migrations.js')).href)
-  const [six, seven] = await Promise.all([previous.verifiedSql(), latest.verifiedSql()])
-  assert.equal(seven.length, 7)
-  assert.deepEqual(six, seven.slice(0, 6))
+  assert.ok(old && isAbsolute(old), 'Set DL_OLD_DIST to the separate 007 build at fdf983a')
+  const previous: typeof latest = await import(pathToFileURL(join(old, 'src/adapters/migrations.js')).href)
+  const [seven, eight] = await Promise.all([previous.verifiedSql(), latest.verifiedSql()])
+  assert.equal(eight.length, 8)
+  assert.deepEqual(seven, eight.slice(0, 7))
 
   await using cleanup = new AsyncDisposableStack()
   async function fresh() {
@@ -48,174 +55,115 @@ test('D1–D6: quiesce, recover 007, roll back to an isolated 006 and reconcile 
   const scenario = new RestoreService()
   await previous.migrate(source.migrator)
   await scenario.seed(source.app)
-  const rollback = new RestoreService(legacy)
-  await rollback.seed(source.app, scenario)
-  const expired = await collect(source, files, true)
-  // A short-lived log and its longer-lived required evidence share a receipt.
-  await source.withAdmin(db => db.query(
-    "UPDATE evidence_files SET expires_at=clock_timestamp()+interval '1 hour' WHERE file_id=$1", [expired.log.file_id]))
-  const late = await collect(source, files, true, laterIssue)
-  const t0 = await capture(source, files, join(root, 'T0'))
-  expired.log = t0.entries.find(e => e.file_id === expired.log.file_id)!
+  const first = await collect(source, files, 7)
+  await rejectApi(source.app, 8)
+  const before = await counters(source)
+  assert.deepEqual(before.map(r => r.pr), [control, corrected])
+  const t0 = await capture(source, files, join(root, '007'))
+  assert.equal(t0.db.tables.reports.count, 1)
+  assert.ok(t0.db.tables.report_inputs.count > 0)
+  assert.equal(t0.entries.length, 2)
+
   await latest.migrate(source.migrator)
-  await latest.migrate(source.migrator)
-  assert.deepEqual((await snapshot(source)).migrations.slice(0, 6), t0.db.migrations)
-  await scenario.upgrade(source.app)
-  const deleted = await collect(source, files)
-  const revoked = await collect(source, files)
-  const readable = await collect(source, files)
-  const runs = [expired, deleted, revoked, readable]
-  const t1 = await capture(source, files, join(root, 'T1'))
-  await scenario.correct(source.app)
-  const current = await changes(source, files, deleted, expired, revoked)
-  // The missing log must not silently turn into a complete backup.
-  const partial = join(root, 'partial')
-  await assert.rejects(capture(source, files, partial), { code: 'evidence_unavailable' })
-  await assert.rejects(readFile(join(partial, 'complete.json')), { code: 'ENOENT' })
-  const t2 = await capture(source, files, join(root, 'T2'), new Set(current.deleted))
-  // Retain the final checkpoint, including the changed decisions, independently of both archives.
-  current.end = t2.hash
-  const changesSince = [t0, t1].map(a => diff(a.db, t2.db))
-  // Check every changed table. T1 adds a report and three research results.
-  // T2 adds a correction and a run for a different Issue. No row is removed.
-  const counts = (delta: ReturnType<typeof diff>) => Object.fromEntries(Object.entries(delta)
-    .map(([k, v]) => [k, [v.added.length, v.changed.length, v.removed.length]]))
-  const upgrade = diff(t0.db, t1.db)
-  assert.ok(upgrade.report_inputs.added.length > 0)
-  assert.deepEqual(counts(upgrade), {
-    dl_migrations: [1, 0, 0], reports: [1, 0, 0], report_inputs: [upgrade.report_inputs.added.length, 0, 0],
-    receipts: [1, 0, 0], pulls: [0, 1, 0], work_items: [3, 0, 0], work_runs: [3, 0, 0],
-    work_receipts: [9, 0, 0], evidence_files: [6, 0, 0],
+  const upgraded = await snapshot(source)
+  // Compare every primary key and full row, including every old ledger timestamp.
+  // Only pulls acquires a new field. Compare its old columns independently.
+  assert.deepEqual(diff(t0.db, upgraded), {
+    dl_migrations: { added: ['[8]'], changed: [], removed: [] },
+    pulls: { added: [], changed: Object.keys(t0.db.tables.pulls.rows), removed: [] },
   })
-  assert.deepEqual(counts(changesSince[1]), {
-    answers: [1, 0, 0], receipts: [1, 0, 0], pulls: [0, 1, 0],
+  assert.deepEqual(upgraded.deployment, t0.db.deployment)
+  assert.deepEqual(upgraded.connect, t0.db.connect)
+  assert.deepEqual(upgraded.migrations.slice(0, 7), t0.db.migrations)
+  assert.equal(upgraded.tables.assignments.count, 0)
+  assert.equal(await source.withAdmin(async db =>
+    (await db.query('SELECT FROM pulls WHERE generation IS DISTINCT FROM 0')).rowCount), 0)
+  assert.deepEqual(await counters(source), before)
+  await latest.migrate(source.migrator)
+  await rejectApi(source.app, 7)
+  await scenario.migrated(source.app)
+  assert.deepEqual(await snapshot(source), upgraded)
+  console.log('M2: 007 → 008', { next: before.map(r => r.next_seq), inputs: t0.db.tables.report_inputs.count })
+
+  await assign(source, scenario.fixtures)
+  const runs = [first, await collect(source, files, 8)]
+  const t1 = await capture(source, files, join(root, '008'))
+  await source.stop()
+  // Compare against the migrated snapshot to distinguish new work from the added generation column.
+  const delta = diff(upgraded, t1.db)
+  assert.deepEqual(Object.fromEntries(Object.entries(delta)
+    .map(([name, d]) => [name, [d.added.length, d.changed.length, d.removed.length]])), {
+    assignments: [2, 0, 0], receipts: [4, 0, 0], pulls: [0, 1, 0],
     work_items: [1, 0, 0], work_runs: [1, 0, 0], work_receipts: [3, 0, 0], evidence_files: [2, 0, 0],
   })
-  const cut = join(root, 'cut.json')
-  const record = JSON.stringify({ current, changesSince })
-  const seal = digest(record)
-  await writeFile(cut, record, { flag: 'wx' })
-  await source.stop()
-  async function resume(pg: Cluster, id: string, checkpoint = t2) {
-    const bytes = await readFile(cut)
-    assert.equal(digest(bytes), seal)
-    await checkFinal(checkpoint, JSON.parse(bytes.toString()).current)
-    await release(pg, id)
-  }
-  console.log('D1 tables and receipt counts at T0/T1/T2', [t0, t1, t2].map(a =>
-    [Object.keys(a.db.tables).length + 1, a.db.tables.receipts.count, a.db.tables.work_receipts.count]))
+  const changed = (keys: string[]) => new Set(keys.map(k => JSON.parse(k))
+    .filter(([r]) => r === repo).map(([, n]) => n as number))
+  const moved = changed(delta.pulls.changed)
+  assert.deepEqual(moved, new Set([corrected]))
+  assert.deepEqual(changed(delta.receipts.added), moved)
+  const stale = [...changed(delta.work_receipts.added)]
+  assert.deepEqual(stale, [first.log.issue])
+  const current = { end: t1.hash, at: Date.now(), deleted: [], revoked: [], pending: 0 }
+  console.log('M5: stopped 007/008', [t0, t1].map(a =>
+    ({ receipts: a.db.tables.receipts.count, assignments: a.db.tables.assignments?.count ?? 0, files: a.entries.length })))
 
-  await t.test('D2: a truncated dump cannot make the restore target accessible', async () => {
+  await t.test('M5: failed restore leaves only the administrator connected', async () => {
     const broken = await fresh()
     const file = join(root, 'truncated.dump')
     const bytes = await readFile(join(t1.dir, 'db.dump'))
     await writeFile(file, bytes.subarray(0, Math.floor(bytes.length / 2)), { flag: 'wx' })
     await assert.rejects(restore(broken, file, randomUUID()), /pg_restore/)
     await broken.withAdmin(async db => {
-      const { rows } = await db.query(`SELECT to_regclass('public.deployment') AS restored,
-        has_database_privilege('dl_api', current_database(), 'CONNECT') AS access`)
-      assert.deepEqual(rows, [{ restored: null, access: false }])
+      assert.deepEqual(await connect(db), ['dl_admin'])
+      assert.equal((await db.query("SELECT to_regclass('public.deployment') AS restored")).rows[0].restored, null)
     })
     await broken.stop()
   })
 
-  for (const version of [7, 6] as const) {
-    const archive = version === 7 ? t1 : t0
-    const compatibleVersion = version === 7 ? latest : previous
-    await t.test('D3: replay and new request succeed on original 00' + version, async () => {
+  for (const version of [8, 7] as const) {
+    await t.test('M5: isolated 00' + version + ', verify hold, release and reads', async () => {
       const pg = await fresh()
-      const baseline = new RestoreService()
-      await previous.migrate(pg.migrator)
-      await baseline.seed(pg.app)
-      if (version === 7) {
-        await latest.migrate(pg.migrator)
-        await baseline.upgrade(pg.app)
-      }
-      await baseline.positive(pg.app, version)
-      await pg.stop()
-    })
-    await t.test('D3–D6: isolate 00' + version + ', validate, restart and permit only verified reads', async () => {
-      const pg = await fresh()
-      const target = await mkdtemp(join(root, 'published-'))
-      await assert.rejects(recover({ ...archive, dir: partial }, pg), { code: 'ENOENT' })
-      await assert.rejects(recover({ ...archive, dir: t2.dir }, pg), /wrong or incomplete/)
+      const archive = version === 8 ? t1 : t0
+      const scope = { ...current, stale: version === 8 ? [] : stale }
+      const seal = digest(JSON.stringify(scope))
+      const permitted = new Set([control, corrected].filter(pr => version === 8 || !moved.has(pr)))
       const { held, restoreId } = await recover(archive, pg)
-      await compatible(pg, compatibleVersion)
-      await assert.rejects(compatible(pg, version === 7 ? previous : latest),
-        version === 7 ? /Migration history mismatch/ : /Migration required/)
-      const latestRecord = await readFile(cut)
-      assert.equal(digest(latestRecord), seal)
-      const observed = JSON.parse(latestRecord.toString())
-      assert.equal(observed.current.end, t2.hash)
-      const delta = diff(held, t2.db)
-      assert.deepEqual(delta, observed.changesSince[version === 7 ? 1 : 0])
-      const updated = (keys: string[]) => keys.map(k => JSON.parse(k)).filter(([r]) => r === repo).map(([, n]) => n)
-      const moved = updated(delta.pulls.changed)
-      const requested = version === 7 ? [control, corrected] : [legacy, control, corrected]
-      const permitted = new Set(requested.filter(pr => !moved.includes(pr)))
-      assert.deepEqual(permitted, new Set([version === 7 ? control : legacy]))
-      const changedIssues = new Set(updated(delta.work_receipts.added))
-      assert.ok(changedIssues.has(laterIssue))
-      const scope = { ...observed.current, stale: [...changedIssues] }
-      const stamp = digest(JSON.stringify(scope))
-      const api = version === 7 ? scenario : rollback
-      await api.verify(pg.app, version, restoreId, true, permitted)
-      for (const unknown of [undefined, { ...scope, end: archive.hash }, { ...scope, deleted: [] }])
-        await assert.rejects(publishable(archive, target, unknown, stamp), /current scope/)
-      const pending = { ...current, pending: 1 }
-      await assert.rejects(publishable(archive, target, pending, digest(JSON.stringify(pending))), /current scope/)
-      await assert.rejects(release(pg, randomUUID()), /held deployment/)
-      const { files, excluded } = await publishable(archive, target, scope, stamp)
-      if (version === 7) {
-        assert.equal(excluded.get(expired.log.file_id), 'expired')
-        assert.ok(files.has(expired.artifact.file_id))
-        assert.equal(excluded.get(deleted.log.file_id), 'deleted')
-        assert.ok(files.has(deleted.artifact.file_id))
-        assert.equal(excluded.get(revoked.log.file_id), 'revoked')
-        assert.equal(excluded.get(revoked.artifact.file_id), 'revoked')
-        assert.equal(excluded.get(late.log.file_id), 'changed')
+      const target = await mkdtemp(join(root, 'published-'))
+      const { files, excluded } = await publishable(archive, target, scope, seal)
+      async function verify(pending: boolean) {
+        await scenario.verify(pg.app, version, restoreId, pending, permitted)
+        if (version === 8) {
+          await rejectRenewal(pg, scenario.fixtures, restoreId, pending)
+          await examine(pg, target, runs, restoreId, files, pending)
+        }
+        assert.deepEqual(await snapshot(pg), { ...held, deployment: { restore_id: restoreId, hold: pending } })
+      }
+      if (version === 8) {
         assert.equal(files.size, 4)
-        await examine(t, pg, target, runs, restoreId, files, current.revoked, true)
-      } else assert.equal(files.size, 0)
-      if (version === 7) {
-        const damaged = { ...t2, dir: join(root, 'damaged-T2') }
-        await cp(t2.dir, damaged.dir, { recursive: true })
-        const file = join(damaged.dir, 'db.dump')
-        await writeFile(file, Buffer.alloc(0))
-        await assert.rejects(resume(pg, restoreId, damaged), /wrong database archive/)
-        await copyFile(join(t2.dir, 'db.dump'), file)
-        const extra = t2.entries.find(e => e.required && !t1.entries.some(old => old.file_id === e.file_id))
-        assert.ok(extra)
-        await unlink(join(damaged.dir, extra.storage_key))
-        await assert.rejects(resume(pg, restoreId, damaged), { code: 'evidence_unavailable' })
+        assert.equal(excluded.size, 0)
+      } else {
+        assert.deepEqual(permitted, new Set([control]))
+        assert.equal(files.size, 0)
+        assert.deepEqual([...excluded.values()], ['changed', 'changed'])
       }
-      assert.deepEqual(await snapshot(pg), held)
-      console.log('00' + version, 'scope', { permittedPR: [...permitted], excludedPR: moved, files: files.size,
-        exclusions: [...excluded.values()] })
-      await resume(pg, restoreId)
-      await assert.rejects(release(pg, restoreId), /held deployment/)
-      await api.verify(pg.app, version, restoreId, false, permitted)
-      if (version === 7) {
-        const read = () => examine(t, pg, target, runs, restoreId, files, current.revoked, false)
-        assert.deepEqual(await read(), await read())
+      await verify(true)
+      async function resume(final = t1) {
+        await checkFinal(final, current)
+        await release(pg, restoreId)
       }
-      assert.deepEqual(await snapshot(pg), { ...held, deployment: { restore_id: restoreId, hold: false } })
+      if (version === 7) {
+        // The rollback must still have the stopped 008 records and external evidence.
+        const damaged = { ...t1, dir: join(root, 'missing-evidence') }
+        const missing = join(t1.dir, runs[1].artifact.storage_key)
+        await cp(t1.dir, damaged.dir, { recursive: true, filter: path => path !== missing })
+        await assert.rejects(resume({ ...t1, dir: t0.dir }), /wrong or incomplete backup/)
+        await assert.rejects(resume(damaged), { code: 'evidence_unavailable' })
+        assert.deepEqual(await snapshot(pg), held)
+        await checkFinal(t0, { ...current, end: t0.hash })
+      }
+      await resume()
+      await verify(false)
       await pg.stop()
-      if (version === 7) {
-        const twin = await fresh()
-        const rootCopy = await mkdtemp(join(root, 'isolated-'))
-        const trial = await recover(archive, twin)
-        assert.notEqual(trial.restoreId, restoreId)
-        await publishable(archive, rootCopy, scope, stamp)
-        await resume(twin, trial.restoreId)
-        await scenario.partialAccess(twin.app, trial.restoreId)
-        await proofLoss(twin, rootCopy, trial.restoreId, deleted, readable)
-        await twin.stop()
-      }
     })
   }
-})
-
-test('D7: compare A, B and C on separate PostgreSQL clusters', async () => {
-  await measure()
 })

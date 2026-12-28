@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
@@ -14,20 +13,17 @@ type Command = Exclude<AssignmentInput, { op: 'status' }>
 const release = { shared: true, stopped: true, required_wait: false, unshared: false,
   running: false, reviewing: false, posting: false }
 
-// Run explicitly against one disposable cluster. The additional DDL stays outside the migration bundle.
+// Run explicitly against the same migration bundle as the API.
 test('Assignment of a PR and its source branch', async t => {
   const pg = await cluster()
   const admin = new Pool(pg.admin), pool = new Pool({ ...pg.app, statement_timeout: 5000 })
-  const migrator = new Pool(pg.migrator)
   t.after(async () => {
-    try { await Promise.all([pool.end(), admin.end(), migrator.end()]) }
+    try { await Promise.all([pool.end(), admin.end()]) }
     finally { await pg.close() }
   })
   await migrate(pg.migrator)
-  await migrator.query(await readFile(new URL('../../tests/assignments.sql', import.meta.url), 'utf8'))
-  await assert.rejects(migrate(pg.migrator), /Schema mismatch/)
   for (const sql of ['UPDATE assignments SET actor=actor', 'UPDATE assignments SET head_ref=head_ref',
-    'DELETE FROM assignments', 'UPDATE deployment SET hold=true']) {
+    'DELETE FROM assignments', 'ALTER TABLE assignments ADD COLUMN extra text', 'UPDATE deployment SET hold=true']) {
     await assert.rejects(pool.query(sql), { code: '42501' })
   }
 

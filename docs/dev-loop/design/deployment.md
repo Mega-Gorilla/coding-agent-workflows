@@ -2,7 +2,7 @@
 
 [技術設計](architecture.md) · [DB の設計](database.md) · [認証と権限](security.md)
 
-Windows で [段階 1 の隔離比較](../../../tests/dev-loop-db/README.md)と[段階 2 の記録・復元試験](../../../dev-loop/README.md)を実行できる。段階 2 は合成履歴を使う隔離試験に限る。実環境への切り替え、担当の取得と外部投稿の再開は含めない。
+Windows で [段階 1 の隔離比較](../../../tests/dev-loop-db/README.md)と[記録・担当・復元の試験](../../../dev-loop/README.md)を実行できる。段階 3A-2a までは合成履歴を使う隔離試験に限る。利用者の接続や外部投稿は開始しない。
 
 ## どこに置くか
 
@@ -39,11 +39,47 @@ flowchart LR
 - 隔離中は復元担当による照合に限る。復元対象とは別に保全した失効・削除記録、Git・GitHub、PR、条件、投稿 ID を再確認する。確認できない範囲は一般の検索・取得を再開しない。旧端末の資格・担当をそのまま有効にせず、照合結果から本人の許可や担当解放を作らない。
 - 確認した範囲を限定できる場合だけ、運用担当が対象・判断・根拠を記録して保留を解除する。復元保留は担当の期限が切れても残す。保留解除後もバックアップ中の担当を延長せず、[再申請と残件の確認](../storage.md#引き継ぎの手順)を求める。
 
+## 復元試験の準備
+
+[通常の試験手順](../../../dev-loop/README.md#windows-で再現する)で Node.js 26、`DL_TMP` と `DL_PG_BIN` を用意し、現行版をビルドする。PostgreSQL 17 の同じ配布に含まれる `pg_dump` と `pg_restore` も必要。以下は同じ PowerShell で、一つずつ成功を確認して進める。試験ごとに API と専用クラスタの停止を確認する。
+
+| 専用試験 | `restore.js` を実行する版 | `DL_OLD_DIST` に指定する配布物 |
+| --- | --- | --- |
+| [3A-2a](#3a-2a-の再現手順) | 現行 008 | 固定 007 |
+| [2D](#2d-の再現手順) | 固定 007 | 固定 006 |
+
+通常試験を終えた `dev-loop/` から `Set-Location ..` でリポジトリのルートに戻り、両方で使う[固定 007](https://github.com/Mega-Gorilla/coding-agent-workflows/commit/fdf983aded115b0ff1807f7e95405018ec20370b) を展開する。SQL、依存、ビルド先は版ごとに分ける。
+
+```powershell
+$v007 = (New-Item -ItemType Directory -Path (Join-Path $env:DL_TMP 'build-007')).FullName
+$archive = Join-Path $v007 'source.tar'
+git archive --format=tar --output=$archive 'fdf983aded115b0ff1807f7e95405018ec20370b:dev-loop'
+tar.exe -xf $archive -C $v007
+npm --prefix $v007 ci --ignore-scripts --no-audit --no-fund
+npm --prefix $v007 run check
+npm --prefix $v007 run build
+```
+
+## 3A-2a の再現手順
+
+[固定 007 の準備](#復元試験の準備)を済ませ、リポジトリのルートから現行 008 の[担当試験](../../../dev-loop/tests/assignments.ts)と[移行・復元試験](../../../dev-loop/tests/restore.ts)を順に実行する。
+
+```powershell
+Push-Location dev-loop
+node --test --test-concurrency=1 dist/tests/assignments.js
+$env:DL_OLD_DIST = Join-Path $v007 'dist'
+node dist/tests/restore.js
+Pop-Location
+```
+
+1. 007 の API で作った履歴とファイルを停止時点で保全する。008 へ移行し、[旧記録と権限](testing/records.md#段階-3a-2a-の合格条件)を照合する。未解放・解放済みの担当を作り、受付を止めて 008 の DB とファイルも保全する。
+2. 別の空 DB で `PUBLIC`、`dl_api`、`dl_migrator`、`dl_backup` の接続権を外す。復元前後に既存の接続がなく、`dl_admin` だけが接続できることを確認する。新しい復元 ID と全体保留を別接続で読み戻してから `dl_api` の接続を戻す。途中で失敗した復元先は管理者だけが接続できる状態を保ち、再利用しない。
+3. 担当行、世代、履歴とファイルを原本と照合する。復元 ID、保留、接続できる役割だけが変わる。保留解除後も接続は管理者と API に限る。旧担当を延長せず、終了・再取得は後続の検証まで保留する。
+4. 切り戻しでは 008 の差分を残し、移行前の 007 を別の空 DB と専用領域に復元する。固定 007 で照合済みの範囲だけを読み取る。008 の列は削除せず、差分も自動統合しない。記録やファイルが不足した場合は保留を続け、影響と最後に一致した時点、選択肢を本人に示す。
+
 ## 2D の再現手順
 
-[通常の試験手順](../../../dev-loop/README.md#Windows-で再現する)で Node.js 26 と専用の一時領域を用意する。現行版は 007。旧版は [#127 の 006](https://github.com/Mega-Gorilla/coding-agent-workflows/commit/dbc7c1093cfba78a94de8537f56befdf937f1dcb) を同じリポジトリから別の空の場所へ展開する。PostgreSQL 17 の同一配布に含まれる `pg_dump` と `pg_restore` も必要。旧版の SQL や依存を新しい出力先と混ぜない。
-
-リポジトリのルートから、各コマンドの成功を確認しながら実行する。下の例では現行版のビルドと環境変数の設定を済ませておく。
+[固定 007 の準備](#復元試験の準備)を済ませ、リポジトリのルートから [#127 の固定 006](https://github.com/Mega-Gorilla/coding-agent-workflows/commit/dbc7c1093cfba78a94de8537f56befdf937f1dcb) を展開する。D1〜D7 は固定 007 の[専用試験](https://github.com/Mega-Gorilla/coding-agent-workflows/blob/fdf983aded115b0ff1807f7e95405018ec20370b/dev-loop/tests/restore.ts)で再現する。
 
 ```powershell
 $old = (New-Item -ItemType Directory -Path (Join-Path $env:DL_TMP 'build-006')).FullName
@@ -54,11 +90,12 @@ npm --prefix $old ci --ignore-scripts --no-audit --no-fund
 npm --prefix $old run check
 npm --prefix $old run build
 $env:DL_OLD_DIST = Join-Path $old 'dist'
-Set-Location dev-loop
+Push-Location $v007
 node --test --test-concurrency=1 dist/tests/restore.js
+Pop-Location
 ```
 
-この[専用試験](../../../dev-loop/tests/restore.ts)は通常の全件試験と分け、順番に実行する。既存 DB や外部から受け取ったダンプを指定する入口はない。試験の終了時にクラスタと合成データを片付ける。旧ビルドは再利用できる。片付ける際は試験終了後に今回展開した場所だけを確認する。
+既存 DB や外部から受け取ったダンプを指定する入口はない。試験の終了時にクラスタと合成データを片付ける。旧ビルドは再利用できる。片付ける際は試験終了後に今回展開した場所だけを確認する。
 
 | 時点 | 確認すること |
 | --- | --- |
@@ -66,7 +103,7 @@ node --test --test-concurrency=1 dist/tests/restore.js
 | T1　007 | 同じ DB を移行し、再実行で二重適用されないことを確認。最終資料と調査結果を追加して再び退避 |
 | T2　停止 | 別 PR の回答訂正、追加の実行とログ、削除、失効、期限到来を与える。最新の退避物と T0・T1 からの差分、現在の失効・削除記録を別に保持し、元クラスタを停止 |
 
-**復元時の判断**　[退避処理](../../../dev-loop/tests/restore-files.ts)は書き込みを止め、DB の退避とファイルの照合が終わってから完了印を置く。時点が混在した場合や途中で中断した場合は採用しない。[復元処理](../../../dev-loop/tests/restore-db.ts)は別の空クラスタで管理者以外の接続を止め、一括して復元する。新しい復元 ID と全体保留を再接続後に読み戻し、検査用 API の接続だけを許す。移行履歴、構造、所有者、列を含む権限、各行の内容を照合する。
+**復元時の判断**　[退避処理](https://github.com/Mega-Gorilla/coding-agent-workflows/blob/fdf983aded115b0ff1807f7e95405018ec20370b/dev-loop/tests/restore-files.ts)は書き込みを止め、DB の退避とファイルの照合が終わってから完了印を置く。時点が混在した場合や途中で中断した場合は採用しない。[復元処理](https://github.com/Mega-Gorilla/coding-agent-workflows/blob/fdf983aded115b0ff1807f7e95405018ec20370b/dev-loop/tests/restore-db.ts)は別の空クラスタで管理者以外の接続を止め、一括して復元する。新しい復元 ID と全体保留を再接続後に読み戻し、検査用 API の接続だけを許す。移行履歴、構造、所有者、列を含む権限、各行の内容を照合する。
 
 保留中は正しい資格でも 503。現在の記録が欠ける、古い、または送信が未確定なら全体保留を続ける。範囲を限定できたら、対象・除外理由を記録する。解除直前に停止記録を読み戻し、そこに固定した照合値で T2 の完了印、ダンプ、削除記録と保持対象の全ファイルを検証する。どれか一つでも確認できなければ 007 の復元・006 への切り戻しともに保留を続ける。
 

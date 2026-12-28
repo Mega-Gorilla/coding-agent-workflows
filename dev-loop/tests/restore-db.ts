@@ -16,7 +16,7 @@ async function deployment(db: Client) {
   return rows[0]
 }
 
-async function connect(db: Client) {
+export async function connect(db: Client) {
   const { rows } = await db.query<{ rolname: string }>(`
     SELECT rolname FROM pg_roles WHERE rolcanlogin AND has_database_privilege(oid, current_database(), 'CONNECT')
     ORDER BY rolname`)
@@ -25,7 +25,7 @@ async function connect(db: Client) {
 
 // Compare names, never local OIDs, passwords or ACL array order. Only the two
 // explicit CONNECT grants removed on the restored copy are accounted for separately.
-async function permissions(db: Client) {
+async function permissions(db: Client, version: number) {
   const { rows } = await db.query<{ line: string }>(`
     WITH relations AS (SELECT * FROM pg_class WHERE relnamespace='public'::regnamespace)
     SELECT json_build_array('role', rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin,
@@ -42,13 +42,19 @@ async function permissions(db: Client) {
       FROM relations LEFT JOIN LATERAL unnest(relacl) a ON true
     UNION ALL SELECT json_build_array('column', relname, attname, a::text)::text
       FROM relations r JOIN pg_attribute ON attrelid=r.oid CROSS JOIN LATERAL unnest(attacl) a
+    UNION ALL SELECT json_build_array('function', p.oid::regprocedure, proowner::regrole, a::text)::text
+      FROM pg_proc p LEFT JOIN LATERAL unnest(proacl) a ON true WHERE pronamespace='public'::regnamespace
     UNION ALL SELECT json_build_array('defaults', defaclrole::regrole, defaclnamespace::regnamespace,
                                       defaclobjtype, a::text)::text FROM pg_default_acl, unnest(defaclacl) a`)
   const updates = await db.query(`
     SELECT relname || '.' || attname AS column FROM pg_class JOIN pg_attribute ON attrelid=pg_class.oid
     WHERE relnamespace='public'::regnamespace AND relkind='r' AND attnum>0 AND NOT attisdropped
       AND has_column_privilege('dl_api', pg_class.oid, attnum, 'UPDATE') ORDER BY 1`)
-  assert.deepEqual(updates.rows.map(row => row.column), ['issues.condition_version', 'pulls.next_seq'])
+  assert.ok(version === 7 || version === 8)
+  const columns = ['issues.condition_version', 'pulls.next_seq']
+  if (version === 8) columns.push('pulls.generation', 'assignments.last_heartbeat_at',
+    'assignments.lease_expires_at', 'assignments.released_at', 'assignments.release_reason', 'assignments.release_receipt')
+  assert.deepEqual(updates.rows.map(row => row.column), columns.sort())
   const unsafe = await db.query(`
     SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND (
       NOT has_table_privilege('dl_backup', oid, 'SELECT')
@@ -85,7 +91,7 @@ export async function snapshot(c: Cluster) {
     const { rows: migrations } = await db.query<{ version: number, name: string, sha256: string }>(
       'SELECT version, name, sha256 FROM dl_migrations ORDER BY version')
     const result = { deployment: await deployment(db), connect: await connect(db), structure: await structure(db),
-      acl: await permissions(db), migrations, tables }
+      acl: await permissions(db, migrations.at(-1)!.version), migrations, tables }
     await db.query('COMMIT')
     return result
   })
@@ -147,6 +153,7 @@ export async function restore(c: Cluster, file: string, restoreId: string) {
     await idle(db)
     assert.deepEqual(await connect(db), ['dl_admin'])
     c.client('pg_restore', ['--single-transaction', '--exit-on-error', file])
+    await idle(db)
     await db.query('BEGIN')
     assert.deepEqual(await connect(db), ['dl_admin'])
     assert.deepEqual(await deployment(db), initial)
@@ -157,6 +164,7 @@ export async function restore(c: Cluster, file: string, restoreId: string) {
   // If the restore, hold or read-back fails, no client can open the database.
   await c.withAdmin(async db => {
     await idle(db)
+    assert.deepEqual(await connect(db), ['dl_admin'])
     assert.deepEqual(await deployment(db), { restore_id: restoreId, hold: true })
     await db.query('BEGIN; GRANT CONNECT ON DATABASE postgres TO dl_api')
     assert.deepEqual(await connect(db), ['dl_admin', 'dl_api'])

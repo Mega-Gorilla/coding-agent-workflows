@@ -129,6 +129,15 @@ erDiagram
 
 登録は[同じ PR のロック下](#競合を防ぐ更新順)で受付・資料・入力・連番を一括確定する。成功で PR の `accepted_seq` は進むが、依頼の `expected_seq` と審査の根拠は変わらない。拒否受付を資料に数えず、成功した登録のうち `receipts.event_seq` が最大の 1 件から[現在の有効性](api.md#最終資料の受付)を照会ごとに導く。GET では書き込まない。
 
+### 担当の移行 008
+
+段階 3A-2a の[移行 008](../../../dev-loop/migrations/008-assignments.sql)は `pulls.generation` と `assignments` を加える。既存 PR の世代は 0 で、担当行も承認も作らない。受付順、回答・辞退、計画、両審査、最終資料と入力参照、復元 ID と保留を維持する。
+
+未解放の担当は PR ごと、送信元ごとに 1 組に限る。送信元のリポジトリ ID と完全な参照名は大文字小文字を区別する。[競合時の更新順](#競合を防ぐ更新順)も参照。
+
+- `dl_api` に担当表の SELECT・INSERT と `assignment_state` の実行を許し、`PUBLIC` の実行権を外す。更新可能な列に加えるのは PR の世代と担当の `last_heartbeat_at`、`lease_expires_at`、`released_at`、`release_reason`、`release_receipt` だけ。退避用の `dl_backup` には読み取りだけを許す。
+- 008 の移行直後、再実行時、API 起動時に、構造と台帳に加えて関数の引数型・定義・実行属性、権限、列の照合順序を検査する。旧試験用 SQL を加えた 007 は構造不一致で拒否する。
+
 ## 最小スキーマ案
 
 調査と計画は同じ作業履歴に残す。正式審査では `review_inputs` から依存する計画の受付を参照する。調査専用テーブルは設けない。
@@ -139,7 +148,7 @@ erDiagram
 | --- | --- | --- |
 | 2 | REPOSITORY・ISSUE・ISSUE_PR | `(repo_id, issue_number)` は一意。現在の対応は `(repo_id, issue_id, P)` が一意で、両側の外部キーに同じ `repo_id` を含める |
 | 2 | WORK・RUN | 作業 ID、リポジトリ、該当する対象と版。PR 作成前の作業からも関連する各 Issue と条件版を参照できる。実行 ID ごとに作業、役割、開始・終了、結果の参照。所属の異なる作業や実行は参照不可 |
-| 2 | PR・TARGET | PR に現在版、次の受付順、担当世代を保持。TARGET の `(P, target_epoch)` が一意。版の値と観測理由を保存 |
+| 2 | PR・TARGET | PR に現在版、次の受付順を保持し、[008](#担当の移行-008) で担当世代を追加。TARGET の `(P, target_epoch)` が一意。版の値と観測理由を保存 |
 | 2 | RECEIPT | PR 操作では `(P, command_id)` と `(P, event_seq)` が各一意。認証済み主体、操作、正規化した入力の照合値、結果 ID、確定時刻。拒否と受理を区別 |
 | 2 | REQUEST・ITEM | 依頼 ID、種類、必須区分、対象版、任意の訂正元、関連時は Issue の条件版と項目への対応。`(P, request_id, item_id, item_epoch)` が一意。旧版を上書きしない |
 | 2 | MEASUREMENT | 元の項目、開始時の対象版・項目版、実測 SHA、試験定義の識別子と版、出典・結果。開始受付と完了受付を結ぶ。版不明なら採用不可 |
@@ -195,9 +204,7 @@ DB の更新とファイル保存は別々に失敗し得る。ファイルは�
 
 同じ利用者の 2 つのエージェントが同じ PR の担当を申請する場合と、別の PR が同じ送信元ブランチを使う場合を検証する。別々の DB 接続から[担当操作](../../../dev-loop/src/operations/assignments.ts)を呼び出し、担当の取得時と応答の受理時には、受付と担当行に同じ DB 時刻を記録する。書き込みを待つ間に更新前の期限に達したら、延長を取り消し、拒否の受付だけを残す。
 
-[Windows の準備手順](../../../dev-loop/README.md#windows-で再現する)に従い、Node.js 26 と PostgreSQL 17 を用意する。`DL_PG_BIN` に PostgreSQL の実行ファイルのフォルダー、`DL_TMP` に試験専用の空き領域を絶対パスで指定する。`dev-loop/` で依存を用意し、`npm run build` の後に `node --test --test-concurrency=1 dist/tests/assignments.js` を単独で実行する。
-
-[専用試験](../../../dev-loop/tests/assignments.ts)は使い捨ての DB を 007 まで移行してから[検証用 SQL](../../../dev-loop/tests/assignments.sql)を適用する。追加後の構造を通常の移行検査が拒否することも確認する。既存の DB には適用しない。正式な移行と配布用の SQL は 007 までを維持する。
+[3A-1 の試作](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/134)では 007 の使い捨て DB に検証用 SQL を追加した。3A-2a からは [008 の配布物で同じ専用試験を実行する](deployment.md#3a-2a-の再現手順)。検証用 SQL の追加適用は不要。
 
 Windows で PostgreSQL 17.12 を使い、同一 PR と同一送信元の両方で、2 接続のうち取得成功は 1 件だった。別フォークの同名ブランチは並行して取得できた。90 秒で応答不明、300 秒で失効し、同じ PR の再申請では世代が 7 → 8 → 9 と進んだ。
 

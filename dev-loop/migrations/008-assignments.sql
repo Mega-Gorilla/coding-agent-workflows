@@ -1,4 +1,4 @@
--- Disposable stage 3A test database only, after migrations 001..007.
+-- A migrated PR starts unassigned. A generation is issued only on an explicit claim.
 ALTER TABLE public.pulls ADD COLUMN generation bigint NOT NULL DEFAULT 0
   CHECK (generation BETWEEN 0 AND 9007199254740991);
 
@@ -30,8 +30,8 @@ RETURN CASE WHEN observed_at >= lease_expires_at THEN 'expired'
             WHEN observed_at >= last_heartbeat_at + interval '90 seconds' THEN 'unknown'
             ELSE 'active' END;
 
-REVOKE ALL ON FUNCTION public.assignment_state FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.assignment_state TO dl_api;
+REVOKE ALL ON FUNCTION public.assignment_state(timestamptz, timestamptz, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.assignment_state(timestamptz, timestamptz, timestamptz) TO dl_api;
 GRANT UPDATE (generation) ON public.pulls TO dl_api;
 GRANT SELECT, INSERT, UPDATE (last_heartbeat_at, lease_expires_at, released_at, release_reason, release_receipt)
   ON public.assignments TO dl_api;

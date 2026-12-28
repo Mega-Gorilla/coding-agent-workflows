@@ -36,7 +36,11 @@ export const ledger = `
 // Sort in JS to avoid database locale order. No OIDs, row counts or timestamps.
 export async function structure(db: Client) {
   const { rows } = await db.query<{ line: string }>(`
-    WITH relations AS (SELECT * FROM pg_class WHERE relnamespace = 'public'::regnamespace)
+    WITH relations AS (SELECT * FROM pg_class WHERE relnamespace = 'public'::regnamespace),
+    leased AS (
+      SELECT * FROM relations WHERE relname IN ('pulls','assignments')
+        AND EXISTS (SELECT FROM relations WHERE relname='assignments')
+    )
     SELECT json_build_array('relation', relname, relkind, relpersistence, relrowsecurity)::text AS line
       FROM relations
     UNION ALL
@@ -54,6 +58,21 @@ export async function structure(db: Client) {
     UNION ALL
     SELECT json_build_array('trigger', pg_get_triggerdef(t.oid), tgenabled)::text
       FROM relations r JOIN pg_trigger t ON t.tgrelid = r.oid AND NOT tgisinternal
+    -- Only 008 introduces assignment leases. Keep the fingerprints of 001..007 intact.
+    -- One row per grant so pg_restore may replay ACLs in a different order.
+    UNION ALL
+    SELECT json_build_array('grants', relname, relowner::regrole, acl::text)::text
+      FROM leased LEFT JOIN LATERAL unnest(relacl) acl ON true
+    UNION ALL
+    SELECT json_build_array('field', relname, attname, c.collnamespace::regnamespace, c.collname, acl::text)::text
+      FROM leased r JOIN pg_attribute a ON attrelid=r.oid AND attnum>0 AND NOT attisdropped
+      LEFT JOIN pg_collation c ON c.oid=attcollation
+      LEFT JOIN LATERAL unnest(attacl) acl ON true
+    UNION ALL
+    SELECT json_build_array('routine', proowner::regrole, pg_get_functiondef(p.oid), acl::text)::text
+      FROM pg_proc p LEFT JOIN LATERAL unnest(proacl) acl ON true
+      WHERE pronamespace='public'::regnamespace AND proname='assignment_state'
+        AND EXISTS (SELECT FROM leased)
   `)
   return sha256(JSON.stringify(rows.map(row => row.line).sort()))
 }
