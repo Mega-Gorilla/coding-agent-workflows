@@ -1,6 +1,8 @@
 # Dev Loop の記録 API と CLI
 
-[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2A〜2D](../docs/dev-loop/design/testing.md)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画](#計画レビューを記録する)・[両審査](#コード審査と整合性確認を記録する)・[最終資料](#最終資料を登録する)は、過去の受付と今の対象に使えるかを分けて確認する。
+[Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2 の記録](../docs/dev-loop/design/testing.md)と[段階 3A の担当](../docs/dev-loop/design/database.md#担当の移行-008)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画](#計画レビューを記録する)・[両審査](#コード審査と整合性確認を記録する)・[最終資料](#最終資料を登録する)は、過去の受付と今の対象に使えるかを分けて確認する。
+
+**段階 3A-2a は隔離した移行試験専用。** 008 の担当操作を呼ぶのは試験だけで、既存 API は引き続き合成した担当を照合する。利用者は接続しない。
 
 ```mermaid
 flowchart LR
@@ -21,7 +23,7 @@ flowchart LR
 ```powershell
 Set-Location dev-loop
 $env:DL_PG_BIN = 'C:\Program Files\PostgreSQL\17\bin'
-$env:DL_TMP = (New-Item -ItemType Directory -Force -Path '../.local-work/tmp/pg-2b3-3').FullName
+$env:DL_TMP = (New-Item -ItemType Directory -Path "../.local-work/tmp/pg-$([guid]::NewGuid())").FullName
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm run build
@@ -30,7 +32,7 @@ node --test --test-concurrency=1 --test-timeout=360000 'dist/tests/*.test.js'
 
 各コマンドが成功してから次に進む。変更中に通し試験だけを再実行する場合はビルド後に `node --test dist/tests/windows.test.js` を使う。試験は [専用クラスタ](tests/postgres.ts) を一時領域に作り、ランダムな資格とループバックの空きポートを使う。終了時に停止して作成したクラスタを消す。中断した場合は、今回の一時領域内の該当データディレクトリを特定し、`pg_ctl status -D <data>` で確認する。稼働中なら同じ場所を指定して停止し、他の作業が使っていないことを確かめてから片付ける。
 
-**段階 2D は別に実行する。** [保全・復元・切り戻しの準備とコマンド](../docs/dev-loop/design/deployment.md#2d-の再現手順)に従い、旧版の配布先と PostgreSQL 17 の退避・復元ツールを指定する。通常の全件試験を終えてから、専用試験を直列で動かす。新規の常駐サービスは不要。
+通常の全件試験の後、[担当と 007 → 008 の移行・復元](../docs/dev-loop/design/deployment.md#3a-2a-の再現手順)、[固定版 006 → 007 の復元](../docs/dev-loop/design/deployment.md#2d-の再現手順)を順に実行する。専用試験は別々に集計する。低優先度で一つずつ動かし、CLI の反復起動は 2 秒以上空ける。
 
 ## 通し試験で何を確かめるか
 
@@ -201,6 +203,7 @@ node dist/src/cli/index.js --op file --repo 123 --issue 7 --run-id $run --receip
 - [004](migrations/004-revisions.sql) より前の回答・辞退には改訂案がない。[005](migrations/005-plans.sql) は 001〜004 の台帳、入力の照合値、受付 JSON を維持し、計画の履歴用に 4 表を追加する。
 - [006](migrations/006-reviews.sql) は審査用の [5 表](../docs/dev-loop/design/database.md#コード審査と整合性確認の履歴)を追加する。001〜005 の SQL と構造の照合値、既存の受付と計画 4 表を維持する。切り戻し時も未照合の実行や投稿を再発行しない。
 - [007](migrations/007-reports.sql) は[最終資料と入力の 2 表](../docs/dev-loop/design/database.md#最終資料の履歴)を追加する。007 対応版は 006 の DB では起動できない。[切り戻しの隔離試験](../docs/dev-loop/design/testing.md#最終資料の対照試験)には移行前に保全した 006 の DB と対応する配布版を使う。
+- [008](migrations/008-assignments.sql) は既存 PR を世代 0、担当なしで引き継ぐ。007 と 008 の API はそれぞれ同じ版の DB だけで起動する。旧試験用 SQL を追加した 007 は移行せず、試験環境を作り直す。
 - 移行途中の失敗は一括で取り消し、原因を直して再試行する。確定後の切り戻しは書き込みを止め、差分を保全し、別 DB に復元する。復元先は新しい `restore_id` で全体を保留し、旧資格を無効にする。整合性と未照合の操作を確認し、復元先に適合する配布版で再開する。
 - SQL、適用履歴、構造の照合を一括で確定する。競合や切断では別接続で最初から照合する。未知版や構造差は自動修復しない。互換性が不明な場合は書き込みを止め、原因修正か隔離復元を選ぶ。API は最新版の照合後に待ち受け、移行を防ぐ共有ロックの接続を失えば終了する。
 - SQL は UTF-8、BOM なし、LF。通常のビルドで[固定一覧](src/adapters/manifest.ts)を再生成しない。新しい連番の SQL を追加する保守時のみ、上記の試験環境で `node node_modules/typescript/bin/tsc`、`node dist/tools/manifest.js`、`npm run build` の順に実行し、既存の版が変わっていないことを差分で確認する。
@@ -209,7 +212,7 @@ node dist/src/cli/index.js --op file --repo 123 --issue 7 --run-id $run --receip
 
 | 区分 | 試験 |
 | --- | --- |
-| [M](tests/migrations.test.ts) | 空 DB と履歴入りの旧版から 007 への移行、旧受付の照会と再送、途中失敗、再実行、未知版・構造差、権限、別 PR の参照拒否、API と移行の排他 |
+| [M](tests/migrations.test.ts) | 空 DB と履歴入りの旧版から 008 への移行、旧受付の照会と再送、途中失敗、再実行、未知版・構造差、権限、別 PR の参照拒否、API と移行の排他 |
 | [C](tests/contract.test.ts) | 既存 14 経路と検索・取得の計 16 経路の OpenAPI、型・余分な項目の拒否、応答の制限、CLI の通信断 |
 | [A・R・P](tests/records.test.ts) | 実測と本人判断を個別に照合。並行再送、確定応答の消失、権限の失効、要件と参考の区別 |
 | [L](tests/history.test.ts) | Issue と PR の双方向照会、PR 前調査の関連付け、短い合成ログと成果物の実ファイルを照合。試験用の期限は 1 日 |
@@ -220,6 +223,6 @@ node dist/src/cli/index.js --op file --repo 123 --issue 7 --run-id $run --receip
 | [最終資料](tests/reports.test.ts) | 根拠の欠落と復旧、条件変更、登録の競合。[試験 01・02](../docs/dev-loop/verification.md#試験-01-と-02-の判定範囲)でも両審査と資料の有効性を追う |
 | [W](tests/windows.test.ts) | 空 DB から API 再起動まで。1 実測・2 回答と B の V2 の辞退、計画の適用先、起動許可の応答消失と再送、両審査と資料の再照合 |
 
-段階 2A の Windows 環境と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査の登録は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、本番規模の負荷、保全先からの復元、複数 PC、投稿・マージは未検証。
+段階 2A の Windows 環境と実測は[技術選定](../docs/dev-loop/design/technology.md)に記載。調査の登録は試験用アダプターから操作層を呼ぶ。実 GitHub との連携、実モデル、本番規模の負荷、実環境の復元、複数 PC、投稿・マージは未検証。
 
 2B-3 ② の起動は試験用。③ までの投稿、最終資料と照合用の実行結果は合成記録に限る。資料が有効でも編集・push・担当解放の権限は得られず、実運用の `review`・`post`・`merge` も無効のまま。[投稿予約と復元後の外部照合は 3B、資料公開と本人評価は 4](../docs/dev-loop/design/testing.md#小さく通す順序)で扱う。

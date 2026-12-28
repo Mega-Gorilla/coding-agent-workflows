@@ -22,6 +22,18 @@ function interrupt(t: TestContext, sql: string, fault: () => string) {
   }).mock
 }
 
+// Keep PostgreSQL's full timestamp precision, including the ledger and receipt times.
+async function allRows(db: Client) {
+  const { rows } = await db.query<{ name: string }>(
+    "SELECT quote_ident(tablename) AS name FROM pg_tables WHERE schemaname='public' ORDER BY 1")
+  const tables: Record<string, string[]> = {}
+  for (const { name } of rows) {
+    const data = await db.query<{ value: string }>(`SELECT to_jsonb(t)::text AS value FROM public.${name} t ORDER BY 1`)
+    tables[name] = data.rows.map(row => row.value)
+  }
+  return tables
+}
+
 test('M: checked migrations and API admission on PostgreSQL', async t => {
   const pg = await cluster()
   const admin = new Client(pg.admin)
@@ -32,15 +44,23 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
   })
   await admin.connect()
   // Keep pristine copies with the same role grants for each upgrade path.
-  for (const prefix of [2, 3, 4, 5, 6]) await admin.query('CREATE DATABASE prefix' + prefix + ' TEMPLATE postgres')
+  const prefixes = [2, 3, 4, 5, 6, 7] as const
+  for (const prefix of [...prefixes, 'unmanaged']) {
+    await admin.query('CREATE DATABASE prefix' + prefix + ' TEMPLATE postgres')
+  }
   await api.connect()
-  const start = () => listen(pg.app, new Fixtures().resolve)
-  const upgrade = () => migrate(pg.migrator)
+  const start = (database = pg.app.database) =>
+    listen({ ...pg.app, database }, new Fixtures().resolve).then(server => server.stop())
+  const upgrade = (database = pg.migrator.database) => migrate({ ...pg.migrator, database })
   const empty = async () => assert.equal((await admin.query(
     "SELECT FROM pg_class WHERE relnamespace='public'::regnamespace")).rowCount, 0)
   const history = async () => (await admin.query('SELECT * FROM dl_migrations ORDER BY version')).rows
   const files = await verifiedSql()
-  const versions = [1, 2, 3, 4, 5, 6, 7]
+  const versions = [1, ...prefixes, 8]
+  async function rejectBoth(pattern: RegExp, database = pg.app.database, statement?: string) {
+    await assert.rejects(start(database), pattern, statement)
+    await assert.rejects(upgrade(database), pattern, statement)
+  }
 
   await t.test('the bundle, fresh database and installation target must be known', async t => {
     const dir = await mkdtemp(join(process.env.DL_TMP!, 'sql-'))
@@ -61,29 +81,33 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     await empty()
   })
 
-  await t.test('a statement error and a killed backend undo pending migrations and the ledger', async t => {
-    let fault = 'SELECT 1 / 0'
-    interrupt(t, files[1].sql, () => fault)
-    await assert.rejects(upgrade(), { code: '22012' })
-    await empty()
-
-    await admin.query('SELECT pg_advisory_lock(711)')
-    fault = 'SELECT pg_advisory_xact_lock(711)'
-    const interrupted = assert.rejects(upgrade(), { code: '57P01' })
+  async function killMigration(t: TestContext, sql: string, db: Client, database: string) {
+    await db.query('SELECT pg_advisory_lock(711)')
+    const fault = interrupt(t, sql, () => 'SELECT pg_advisory_xact_lock(711)')
+    const interrupted = assert.rejects(upgrade(database), { code: '57P01' })
     try {
       const pid = await t.waitFor(async () => {
-        const { rows } = await admin.query(`
-          SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=711 AND NOT granted`)
+        const { rows } = await db.query(`
+          SELECT pid FROM pg_locks WHERE locktype='advisory' AND objid=711 AND NOT granted
+            AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`)
         assert.equal(rows.length, 1)
         return rows[0].pid
       })
-      await assert.rejects(upgrade(), /lock unavailable/)
-      await assert.rejects(start(), /lock unavailable/)
+      await rejectBoth(/lock unavailable/, database)
       await admin.query('SELECT pg_terminate_backend($1, 5000)', [pid])
       await interrupted
     } finally {
-      await admin.query('SELECT pg_advisory_unlock(711)')
+      fault.restore()
+      await db.query('SELECT pg_advisory_unlock(711)')
     }
+  }
+
+  await t.test('a statement error and a killed backend undo pending migrations and the ledger', async t => {
+    const fault = interrupt(t, files[1].sql, () => 'SELECT 1 / 0')
+    await assert.rejects(upgrade(), { code: '22012' })
+    fault.restore()
+    await empty()
+    await killMigration(t, files[1].sql, admin, pg.admin.database)
     await empty()
   })
 
@@ -91,11 +115,12 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     await upgrade()
     const installed = await history()
     assert.deepEqual(installed.map(row => row.version), versions)
+    const rows = await allRows(admin)
     await upgrade()
-    assert.deepEqual(await history(), installed)
+    assert.deepEqual(await allRows(admin), rows)
     for (const statement of [
       'CREATE TABLE forbidden (n int)', 'ALTER TABLE receipts ADD COLUMN forbidden int',
-      'DELETE FROM dl_migrations', 'UPDATE dl_migrations SET version=8',
+      'DELETE FROM dl_migrations', 'UPDATE dl_migrations SET version=9',
       'DELETE FROM receipts', 'TRUNCATE work_receipts', 'DELETE FROM evidence_files',
       'DELETE FROM request_closures', 'UPDATE request_closures SET expected_seq=1',
       'DELETE FROM answers', 'UPDATE answers SET answer=answer',
@@ -114,20 +139,33 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     }
   })
 
-  async function checkPrefix(t: TestContext, prefix: 2 | 3 | 4 | 5 | 6) {
-    const database = 'prefix' + prefix
+  async function prepare(t: TestContext, database: string, prefix: number) {
     const config = { ...pg.migrator, database }
     const app = { ...pg.app, database }
     const db = new Client(config)
     t.after(() => db.end())
     await db.connect()
     await db.query(ledger)
-    const fixture = new Fixtures()
     for (const { version, name, sql, sha256 } of files.slice(0, prefix)) {
       await db.query(sql)
       await db.query('INSERT INTO dl_migrations(version,name,sha256) VALUES ($1,$2,$3)', [version, name, sha256])
-      await assert.rejects(listen(app, fixture.resolve), /Migration required/)
+      // Cover 001 in the first case, then each completed prefix once.
+      if (prefix === 2 || version === prefix) await assert.rejects(start(database), /Migration required/)
     }
+    return { db, config, app }
+  }
+
+  await t.test('007 with assignment DDL outside the ledger blocks startup and migration', async t => {
+    const { db, app } = await prepare(t, 'prefixunmanaged', 7)
+    await db.query(files[7].sql)
+    const before = await allRows(db)
+    await rejectBoth(/Schema mismatch/, app.database)
+    assert.deepEqual(await allRows(db), before)
+  })
+
+  async function checkPrefix(t: TestContext, prefix: typeof prefixes[number]) {
+    const fixture = new Fixtures()
+    const { db, config, app } = await prepare(t, 'prefix' + prefix, prefix)
 
     // Generate a real request, measurement and user decision through the API.
     // Isolate the cases on separate PRs in the source database.
@@ -186,9 +224,9 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
       trail.push({ ...trail[0], evidence_revision: 'S2' })
       await plan('apply', apply(fixture, pr, id, approval, basis, trail))
     }
-    const reviewTables = prefix === 6
+    const reviewTables = prefix >= 6
       ? ['reviews', 'review_inputs', 'review_launches', 'review_terminals', 'review_findings'] : []
-    if (prefix === 6) {
+    if (prefix >= 6) {
       // Include both the original and the inherited copy of a resolved finding.
       for (const kind of ['code', 'code', 'consistency'] as const) {
         const run = round(fixture, await source.call<Status>('status'), kind)
@@ -206,7 +244,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     }
     const original = await source.call<Status>('status')
     if (prefix >= 5) assert.equal(original.plan?.state, 'approved')
-    if (prefix === 6) {
+    if (prefix >= 6) {
       assert.equal(original.reviews!.code.usable, true)
       assert.equal(original.reviews!.consistency.usable, true)
     }
@@ -215,7 +253,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     for (const name of ['repositories', 'pulls', 'receipts', 'targets', 'requests', 'items',
                         'measurements', 'results', 'answers', ...planTables, ...reviewTables]) {
       // Copy only writable columns of the old schema. PostgreSQL recomputes
-      // code_kind, result_mode and inherited_from on the 006 database.
+      // code_kind, result_mode and inherited_from in 006 and later.
       const { rows: [{ columns }] } = await db.query(`
         SELECT string_agg(quote_ident(column_name), ',' ORDER BY ordinal_position) AS columns
         FROM information_schema.columns
@@ -241,7 +279,10 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
       answers: (await db.query('SELECT * FROM answers ORDER BY receipt_id')).rows,
       plans: await tableRows(planTables),
       reviews: await tableRows(reviewTables),
+      data: prefix === 7 ? await allRows(db) : undefined,
     })
+    // An upgrade must never reset a restored database to the initial, writable state.
+    if (prefix === 7) await db.query("UPDATE deployment SET restore_id='isolated', hold=true")
     const before = await snapshot()
     assert.equal(before.answers.length, records.filter(r => r.path === 'answers').length)
     for (const rows of before.plans) assert.equal(rows.length, 1)
@@ -253,6 +294,15 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
       assert.deepEqual(await snapshot(), before)
       await assert.rejects(listen(app, fixture.resolve), /Migration required/)
     }
+    if (prefix === 7) {
+      await killMigration(t, files[7].sql, db, config.database)
+      assert.deepEqual(await snapshot(), before)
+      // Detect drift before committing 008, including its ledger entry.
+      const fault = interrupt(t, files[7].sql, () => 'REVOKE EXECUTE ON FUNCTION assignment_state FROM dl_api')
+      await assert.rejects(migrate(config), /Schema mismatch/)
+      fault.restore()
+      assert.deepEqual(await snapshot(), before)
+    }
 
     await migrate(config)
     const after = await snapshot()
@@ -261,7 +311,15 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     assert.deepEqual(after.receipts, before.receipts)
     assert.deepEqual(after.plans, before.plans)
     assert.deepEqual(after.reviews, before.reviews)
-    if (prefix === 6) {
+    if (prefix === 7) {
+      assert.equal(after.schema, await structure(admin))
+      assert.deepEqual((await db.query('SELECT repo_id, pr, next_seq, generation FROM pulls')).rows,
+        [{ repo_id: repo, pr, next_seq: before.receipts.length + 1, generation: '0' }])
+      assert.ok(before.data && after.data)
+      assert.deepEqual(after.data, { ...before.data, dl_migrations: after.data.dl_migrations,
+        pulls: after.data.pulls, assignments: [] })
+    }
+    if (prefix >= 6) {
       await migrate(config)
       assert.deepEqual(await snapshot(), after)
       assert.deepEqual(await tableRows(['reports', 'report_inputs']), [[], []])
@@ -269,8 +327,13 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     assert.deepEqual(after.answers, before.answers.map(row => ({ proposal_ref: null, ...row,
       ...(prefix === 2 && { answer: 'accept_measurement', reason_code: null, corrects_receipt: null }) })))
     const upgraded = await open(app.database)
+    if (prefix === 7) {
+      await upgraded.call('status', undefined, 503)
+      assert.deepEqual(await snapshot(), after)
+      return // The pinned 007 exercise covers readable receipts on an unheld 007 → 008.
+    }
     for (const { accepted, body, path, credential } of records) {
-      const legacy = prefix === 2 ? asLegacy(accepted) : accepted
+      const legacy: Partial<Receipt> = prefix === 2 ? asLegacy(accepted) : accepted
       assert.deepEqual(await upgraded.call('receipts/' + accepted.receipt_id, undefined, 200, credential), legacy)
       assert.deepEqual(await upgraded.call('receipts?command_id=' + accepted.command_id, undefined, 200, credential), legacy)
       assert.deepEqual(await upgraded.call(path, body, 200, credential), { ...legacy, duplicate: true })
@@ -303,11 +366,12 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     }
     assert.deepEqual(await snapshot(), after)
   }
-  await t.test('003–007 rollback and retry preserve 2A answers', t => checkPrefix(t, 2))
-  await t.test('004–007 rollback and retry preserve 2B-1 declines', t => checkPrefix(t, 3))
-  await t.test('005–007 preserve 2B-2 decisions and a restored copy rejects old credentials', t => checkPrefix(t, 4))
-  await t.test('006–007 rollback and retry preserve all four plan records and receipt lookups', t => checkPrefix(t, 5))
-  await t.test('007 rollback and retry preserve reviews, findings and their receipts', t => checkPrefix(t, 6))
+  await t.test('003–008 rollback and retry preserve 2A answers', t => checkPrefix(t, 2))
+  await t.test('004–008 rollback and retry preserve 2B-1 declines', t => checkPrefix(t, 3))
+  await t.test('005–008 preserve 2B-2 decisions and a restored copy rejects old credentials', t => checkPrefix(t, 4))
+  await t.test('006–008 rollback and retry preserve all four plan records and receipt lookups', t => checkPrefix(t, 5))
+  await t.test('007–008 rollback and retry preserve reviews, findings and their receipts', t => checkPrefix(t, 6))
+  await t.test('008 error, disconnect and drift leave 007 intact, retry initializes generation once', t => checkPrefix(t, 7))
 
   const reject = (statement: string, code = '23505', constraint?: string) =>
     assert.rejects(api.query('INSERT INTO ' + statement), { code, ...(constraint && { constraint }) }, statement)
@@ -449,6 +513,27 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     await reject("report_inputs VALUES ('7',1,'d1','plan','code')", '23503')
   })
 
+  await t.test('008 replay keeps an existing generation, claim, receipt order and next sequence', async () => {
+    await api.query(`
+      INSERT INTO repositories VALUES ('6');
+      INSERT INTO pulls (repo_id, pr, next_seq, generation) VALUES ('6',1,3,1);
+      INSERT INTO receipts (repo_id, pr, receipt_id, command_id, event_seq, actor, operation,
+                            fingerprint, target_epoch, status, details)
+        VALUES ('6',1,'sync','sync',1,'tester','sync','sync',1,201,'{}'),
+               ('6',1,'claim','claim',2,'tester','claim','claim',1,201,'{"generation":1}');
+      INSERT INTO targets VALUES ('6',1,1,'{}','sync');
+      INSERT INTO assignments (repo_id, pr, generation, head_repo_id, head_ref, actor, agent, device, session,
+                               restore_id, target_epoch, claim_receipt, last_heartbeat_at, lease_expires_at)
+        SELECT repo_id, pr, 1, '6', 'refs/heads/migration', actor, 'codex', 'pc', 'session',
+               'initial', target_epoch, receipt_id, recorded_at, recorded_at + interval '300 seconds'
+        FROM receipts WHERE repo_id='6' AND pr=1 AND receipt_id='claim'
+    `)
+    const before = await allRows(admin)
+    assert.equal(before.assignments.length, 1)
+    await upgrade()
+    assert.deepEqual(await allRows(admin), before)
+  })
+
   await t.test('neither a pending listener nor a running one permits migration', async t => {
     const release = await guard(pg.app, assert.fail)
     try { await assert.rejects(upgrade(), /lock unavailable/) } finally { await release() }
@@ -466,20 +551,50 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     await upgrade()
   })
 
-  await t.test('unknown, divergent or skipped history and missing constraints stop both paths', async () => {
-    const reject = async (pattern: RegExp) => {
-      await assert.rejects(start(), pattern)
-      await assert.rejects(upgrade(), pattern)
+  await t.test('008 checks function, grants and source collation on both startup and replay', async () => {
+    const schema = await structure(admin)
+    const { rows: [original] } = await admin.query<{ definition: string }>(
+      "SELECT pg_get_functiondef('public.assignment_state'::regproc) AS definition")
+    const signature = 'assignment_state(timestamptz, timestamptz, timestamptz)'
+    const changes = [
+      [`CREATE OR REPLACE FUNCTION assignment_state(last_heartbeat_at timestamptz, lease_expires_at timestamptz,
+          observed_at timestamptz) RETURNS text LANGUAGE sql IMMUTABLE STRICT RETURN 'active'::text`, original.definition],
+      [`ALTER FUNCTION ${signature} VOLATILE`, `ALTER FUNCTION ${signature} IMMUTABLE`],
+      ["CREATE FUNCTION assignment_state(timestamptz) RETURNS text LANGUAGE sql RETURN 'active'::text",
+        'DROP FUNCTION assignment_state(timestamptz)'],
+      [`REVOKE EXECUTE ON FUNCTION ${signature} FROM dl_api`, `GRANT EXECUTE ON FUNCTION ${signature} TO dl_api`],
+      [`GRANT EXECUTE ON FUNCTION ${signature} TO PUBLIC`, `REVOKE EXECUTE ON FUNCTION ${signature} FROM PUBLIC`],
+      ['REVOKE UPDATE (generation) ON pulls FROM dl_api', 'GRANT UPDATE (generation) ON pulls TO dl_api'],
+      ['GRANT UPDATE (actor) ON assignments TO dl_api', 'REVOKE UPDATE (actor) ON assignments FROM dl_api'],
+      ['REVOKE SELECT ON assignments FROM dl_backup', 'GRANT SELECT ON assignments TO dl_backup'],
+      ['ALTER TABLE assignments ALTER COLUMN head_ref TYPE text COLLATE "POSIX"',
+        'ALTER TABLE assignments ALTER COLUMN head_ref TYPE text COLLATE "C"'],
+    ]
+    for (const [change, restore] of changes) {
+      await admin.query(change)
+      try {
+        assert.notEqual(await structure(admin), schema, change)
+        await rejectBoth(/Schema mismatch/, pg.app.database, change)
+      } finally {
+        await admin.query(restore)
+        assert.equal(await structure(admin), schema, restore)
+      }
     }
-    await admin.query("INSERT INTO dl_migrations VALUES (8, '008-future.sql', 'unknown')")
-    await reject(/history mismatch/)
-    await admin.query("DELETE FROM dl_migrations WHERE version=8; UPDATE dl_migrations SET sha256='fork' WHERE version=1")
-    await reject(/history mismatch/)
-    await admin.query('UPDATE dl_migrations SET sha256=$1 WHERE version=1', [files[0].sha256])
-    await admin.query('UPDATE dl_migrations SET version=8 WHERE version=1')
-    await reject(/history mismatch/)
-    await admin.query('UPDATE dl_migrations SET version=1 WHERE version=8')
+    await upgrade()
+  })
+
+  await t.test('unknown, divergent or skipped history and missing constraints stop both paths', async () => {
+    const before = await allRows(admin)
+    await admin.query("INSERT INTO dl_migrations VALUES (9, '009-future.sql', 'unknown')")
+    await rejectBoth(/history mismatch/)
+    await admin.query("DELETE FROM dl_migrations WHERE version=9; UPDATE dl_migrations SET sha256='fork' WHERE version=8")
+    await rejectBoth(/history mismatch/)
+    await admin.query('UPDATE dl_migrations SET sha256=$1 WHERE version=8', [files[7].sha256])
+    await admin.query('UPDATE dl_migrations SET version=9 WHERE version=1')
+    await rejectBoth(/history mismatch/)
+    await admin.query('UPDATE dl_migrations SET version=1 WHERE version=9')
+    assert.deepEqual(await allRows(admin), before)
     await admin.query('ALTER TABLE evidence_files DROP CONSTRAINT evidence_files_pkey')
-    await reject(/Schema mismatch/)
+    await rejectBoth(/Schema mismatch/)
   })
 })

@@ -8,7 +8,7 @@ import { authorize, type Identity } from '../rules/access.js'
 import { checkTarget, type Snapshot } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
 
-// Internal proof against tests/assignments.sql. No fallback to the stage 2 owner.
+// Internal exercise against migration 008. No fallback to the stage 2 owner.
 const scope = { repo_id: RepoId, pr: PositiveInt }
 const command = strict({
   ...scope, op: Type.Union([Type.Literal('claim'), Type.Literal('reconnect'),
