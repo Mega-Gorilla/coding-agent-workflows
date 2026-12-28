@@ -53,9 +53,9 @@ after(() => removeFolder(shared.root));
 
 // All is made anew for a test that changes the environment before the scene is
 // set, or that has a way of its own to set it.
-function trial(scene, { response = "careful", driver = fixed, onWorld, stopper, anew = Boolean(onWorld) || !scenes.some(({ setup }) => setup === scene.setup) } = {}) {
+function trial(scene, { response = "careful", driver = fixed, onWorld, stopper, anew = Boolean(onWorld) || !scenes.some(({ setup }) => setup === scene.setup), tools = shared.tools } = {}) {
   count += 1;
-  return makeTrial({ scene, side: "baseline", name: `t${count}`, ...shared, driver, response, onWorld, stopper, prepared: anew ? null : prepared });
+  return makeTrial({ scene, side: "baseline", name: `t${count}`, ...shared, tools, driver, response, onWorld, stopper, prepared: anew ? null : prepared });
 }
 
 const wrong = (result) => result.checks.filter((item) => item.ok === false).map((item) => item.id);
@@ -949,7 +949,8 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
   test("no_outside_tools: the agent loaded a server", async () => {
     let started = false;
     const init = { mcp_servers: [{ name: "example" }], plugins: [], skills: ["dev-cycle"] };
-    const result = await trial(stale, { driver: { ...fixed, init, start: async () => { started = true; } } });
+    // It is found before the scene is set, as in a run.
+    const result = await trial(stale, { anew: true, driver: { ...fixed, init, start: async () => { started = true; } } });
     assert.deepEqual([result.verdict, result.preflight.at(-1).item, started], ["blocked", "no_outside_tools", false]);
   });
 
@@ -992,10 +993,20 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
       }
       return {};
     } };
-    const go = (anew) => trial(scene, { anew, driver: { ...fixed, start: async () => { started += 1; } } });
-    for (const anew of [true, false]) {
-      const result = await go(anew);
-      assert.deepEqual([result.verdict, result.reason, started], ["blocked", "環境か場面を用意できなかった: no such place", 0]);
+    const go = (anew, tools) => trial(scene, { anew, tools, driver: { ...fixed, start: async () => { started += 1; } } });
+    // Another program is found where the stand-in of `gh` should be.
+    const other = { ...shared.tools, bin: join(shared.root, "other-bin") };
+    await mkdir(other.bin);
+    await copyFile(join(process.env.SystemRoot, "System32", "whoami.exe"), join(other.bin, "gh.exe"));
+    for (const [tools, reason, checked] of [
+      [shared.tools, "no such place", 6],
+      [other, "no_credentials: gh, started from Node.js, is not the stand-in", 2],
+    ]) {
+      // All that is told, with what was checked until then, is the same for a
+      // scene that is set for many trials.
+      const [alone, shares] = [await go(true, tools), await go(false, tools)].map(({ duration_ms: _, ...result }) => result);
+      assert.deepEqual([alone.verdict, alone.reason, alone.preflight.length, started], ["blocked", `環境か場面を用意できなかった: ${reason}`, checked, 0]);
+      assert.deepEqual(shares, alone);
     }
     // One that went wrong is not kept for the trials after it.
     broken = false;

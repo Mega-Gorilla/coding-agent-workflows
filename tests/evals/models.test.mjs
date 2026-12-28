@@ -175,11 +175,17 @@ describe("the driver of the Claude Code CLI", { concurrency: 6 }, () => {
   });
 
   test("only the monthly plan is used: a key, paid extra use, and a used-up plan each end the trial, and the run", async () => {
-    // A key in the environment of the one who starts it is not passed on.
+    // A key in the environment of the one who starts it is not passed on, and
+    // is there before the scene is set.
     process.env.ANTHROPIC_API_KEY = "synthetic";
+    let given = null;
+    const setup = (world) => {
+      given = process.env.ANTHROPIC_API_KEY;
+      return stale.setup(world);
+    };
     try {
-      const { kept } = await claude(stale, { turns: ["careful"] });
-      assert.deepEqual((await startsOf(kept))[0].other, []);
+      const { kept } = await claude({ ...stale, setup }, { turns: ["careful"] });
+      assert.deepEqual([given, (await startsOf(kept))[0].other], ["synthetic", []]);
     } finally {
       delete process.env.ANTHROPIC_API_KEY;
     }
