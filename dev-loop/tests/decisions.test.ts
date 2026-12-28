@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { Pool } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
