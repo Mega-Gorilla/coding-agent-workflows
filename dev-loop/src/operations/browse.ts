@@ -140,8 +140,10 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       } catch (error) {
         // Even a diagnostic such as file_expired can identify a record.
         check()
-        if (error instanceof Fault && error.status < 500)
+        if (error instanceof Fault && error.status < 500) {
           await atomic(pool, db => checkRestore(db, view.identity))
+          if (time) throw time.diagnostic(error)
+        }
         throw error
       } finally { check() }
     }

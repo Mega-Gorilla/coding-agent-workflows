@@ -12,7 +12,7 @@ import { service } from '../src/operations/service.js'
 import { guarded, type ReadOptions } from '../src/rules/read.js'
 import { age, answer, current, decision, Fixtures, initial, item, one, two, repo, request, syncToken, token } from './fixtures.js'
 import { apply, assignment, examplePlan } from './plan-fixtures.js'
-import { cluster, testPool } from './postgres.js'
+import { cluster, testClock, testPool } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
@@ -279,6 +279,9 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     assert.partialDeepStrictEqual(initial.at(accepted), { state: 'valid', report_id: accepted.receipt_id,
       code_review_id: s.reviews!.code.review_id, consistency_review_id: s.reviews!.consistency.review_id })
     assert.doesNotMatch(JSON.stringify(initial.rows), /allowed|content_hash|launch-process|publisher|agent|proof/)
+    const query = { kind: 'plan', limit: 1 } as const
+    const { next: cursor } = await search(query)
+    assert.ok(cursor)
     // Queue expiry on the only connection, between projection and recheck.
     const readers = testPool({ ...pg.app, max: 1 })
     t.after(() => readers.end())
@@ -292,6 +295,16 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
       assert.ok(expired)
       await expired
       assert.equal((await search({ kind: 'plan', state: 'approved' })).total, 0)
+      // A stale cursor must not mask a clock hold during the second page.
+      const page = { ...query, after: cursor }
+      await assert.rejects(search(page), { status: 409, code: 'restart_search' })
+      const clock = await testClock(pg.app)
+      view.excerpt = () => { clock.hold(); return undefined }
+      try {
+        await assert.rejects(search(page, { ...full, resolve: async () => view }),
+          { status: 503, code: 'unavailable' })
+      } finally { assert.ok(await clock.resume()) }
+      await assert.rejects(search(page), { status: 409, code: 'restart_search' })
     } finally { await age(admin, scope.pr, 0) }
     const checks = f.reports.checks.get(scope.pr)!
     f.reports.checks.delete(scope.pr)
