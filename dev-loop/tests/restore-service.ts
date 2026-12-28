@@ -173,6 +173,23 @@ export class RestoreService {
     })
   }
 
+  async reclaimed(db: ClientConfig, restore_id: string, claim_receipt: string, rebound: string) {
+    const f = this.fixtures, owner = uuid()
+    f.launchers.set(owner, { ...f.state.identity, restore_id, claim: { pr: corrected, generation: 5, claim_receipt } })
+    await withApi(db, 8, f, async ({ http }) => {
+      const state = await http<Status>(corrected, 'status', owner)
+      assert.deepEqual(facts(state), expectedHistory(this.declinedPR, 8))
+      assert.partialDeepStrictEqual(state, { owner: f.state.identity.actor, generation: 5,
+        requests: [{ items: [{ required: false, state: 'declined' }] }] })
+      assert.deepEqual(state.blockers, [])
+      assert.deepEqual(state.allowed, ['inspect', 'sync', 'request', 'start', 'result', 'answer'])
+      assert.ok(state.blocked.includes('merge'))
+      await http(corrected, 'requests', f.token(corrected), 409, { ...this.fresh, generation: 3 })
+      // Even a matching deployment, actor and command generation cannot renew the old claim.
+      await http(corrected, 'requests', rebound, 409, { ...this.fresh, generation: 5, restore_id })
+    })
+  }
+
   async verify(db: ClientConfig, version: Version, restoreId: string, held: boolean, permitted: Set<number>) {
     assert.notEqual(restoreId, current.restore_id)
     const f = Object.assign(new Fixtures(), structuredClone(sources(this.fixtures)))
