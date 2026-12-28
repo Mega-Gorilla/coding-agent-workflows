@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
+import { Value } from 'typebox/value'
+import { Resync, authorizeResync, checkResyncGrant } from '../rules/resync.js'
 import type { Input, Plan, Receipt, Report, Result, Service, Status } from '../contracts/index.js'
 import { authorizeOperation, returnScope } from '../rules/plans.js'
 import { Attempt, checkDisplay } from './time.js'
-import { readGate, readLease } from './assignments.js'
+import { checkIdle, readGate, readLease } from './assignments.js'
 import { checkPlanGrant, checkPlanReceipt, preparePlan } from './plans.js'
 import { checkTarget, currentOwner, liveOwner, sameBranch, type Access, type Observation, type Resolve } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
@@ -70,6 +72,9 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
     if (body) throw new Fault(409, 'conflict')
     return
   }
+  // Never consult an unrelated return grant on an ID collision. Legacy fingerprints omit roles.
+  if (access.identity.role === 'resync' && (row.operation !== 'sync' || row.details.fingerprint_version !== 2))
+    throw new Fault(409, 'conflict')
   const scope = returnScope(access)
   const { return_scope, rejected_result } = row.details
   if (scope && !isDeepStrictEqual(scope, return_scope)) throw new Fault(403, 'forbidden')
@@ -130,7 +135,8 @@ export async function status(db: PoolClient, input: Input, access: Access,
 
 class ObservationChanged extends Error {}
 
-async function execute(db: PoolClient, input: Input, observed: Observation, lookupOnly: boolean, time: Attempt): Promise<Result> {
+async function execute(db: PoolClient, input: Input, observed: Observation, lookupOnly: boolean, time: Attempt,
+                       authorize: typeof authorizeOperation): Promise<Result> {
   const { access } = observed
   const { body, repo_id, pr, op } = input
   const { identity } = access
@@ -144,7 +150,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
     const lock = async () => (await db.query(
       'SELECT next_seq FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', scope)).rows[0]?.next_seq
     seq = await lock()
-    if (seq === undefined) {
+    if (seq === undefined && identity.role !== 'resync') {
       await db.query('INSERT INTO repositories VALUES ($1) ON CONFLICT DO NOTHING', [repo_id])
       await db.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,$2) ON CONFLICT DO NOTHING', scope)
       seq = await lock()
@@ -152,7 +158,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   }
   // Check again after waiting for the parent row. No external calls in the transaction.
   if (!observed.stillCurrent()) throw new ObservationChanged()
-  authorizeOperation(access, input)
+  authorize(access, input)
   await checkRestore(db, identity)
   access.lease = await readLease(db, access, await time.sample())
   await checkReviewGrant(db, access)
@@ -162,13 +168,19 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
     if (lookupOnly) throw new Fault(503, 'unavailable')
     if (op === 'receipt') throw new Fault(404, 'not_found')
   }
+  if (identity.role === 'resync') {
+    // Replays above require only read access. Reject invalid new writers before locking shared Issues.
+    authorize(access, input, true)
+    if (seq === undefined) throw new Fault(409, 'stale_source')
+  }
   const current = op === 'review_interrupt' && body ? undefined : await revision(db, input, access)
   const epoch = current?.epoch ?? body!.target_epoch
   let acceptedEpoch = epoch || 1
   if (!body) return { status: 200, data: await status(db, input, access, current!) }
   // revision() may have waited for a shared Issue. Never rely on the pre-wait clock.
   access.lease = await readLease(db, access, await time.sample())
-  authorizeOperation(access, input, true)
+  if (identity.role === 'resync' && !observed.stillCurrent()) throw new ObservationChanged()
+  authorize(access, input, true)
   if (identity.bootstrap && epoch) throw new Fault(409, 'stale_source')
   await checkPlanGrant(db, access)
   const id = randomUUID()
@@ -179,6 +191,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
     const update = op === 'sync' && 'change_ref' in body
     if (current?.changed && !update) throw new Fault(409, 'target_changed')
     if (body.target_epoch !== epoch || (!epoch && op !== 'sync')) throw new Fault(409, 'stale_source')
+    if (identity.role === 'resync') await checkIdle(db, input)
     const change = op.startsWith('review_') ? await prepareReview(db, input, access, current, id)
       : update ? await applyChange(db, access, current!, body, id)
       : op === 'plan' ? await preparePlan(db, access, current!, body as Plan, id)
@@ -250,6 +263,19 @@ export async function verifyReads(pool: Pool, observed: Access[], time: Attempt)
 }
 
 export function service(pool: Pool, resolve: Resolve): Service {
+  return run(pool, resolve, authorizeOperation)
+}
+
+// No route or command flag can opt into the unassigned path.
+export function resync(pool: Pool, resolve: Resolve): Service {
+  const submit = run(pool, resolve, authorizeResync)
+  return async input => {
+    if (!Value.Check(Resync, input)) return { status: 400, data: { error: 'invalid_input' } }
+    return submit(structuredClone(input))
+  }
+}
+
+function run(pool: Pool, resolve: Resolve, authorize: typeof authorizeOperation): Service {
   return async input => {
     let time = await Attempt.begin(pool)
     async function attempt(lookupOnly: boolean, refresh = true): Promise<Result> {
@@ -257,13 +283,13 @@ export function service(pool: Pool, resolve: Resolve): Service {
       const source = await resolve(token, repo_id, pr)
       const access: Access = { ...source.access, lease: undefined }
       const observed = { access, stillCurrent: () => source.stillCurrent() }
-      authorizeOperation(access, input)
+      authorize(access, input)
       checkTarget(access)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
       try {
         let write = false
         const result = await atomic(pool, async db => {
-          const result = await execute(db, input, observed, lookupOnly, time)
+          const result = await execute(db, input, observed, lookupOnly, time, authorize)
           if (result.status !== 200) {
             await checkRestore(db, access.identity)
             const latest = await readLease(db, access, await time.sample())
@@ -279,29 +305,35 @@ export function service(pool: Pool, resolve: Resolve): Service {
           return result
         }, () => {
           if (!observed.stillCurrent()) throw new ObservationChanged()
-          authorizeOperation(access, input, write)
+          authorize(access, input, write)
           time.check()
         })
         if (result.status === 200) {
           await verifyReads(pool, [access], time)
           if (!observed.stillCurrent()) throw new ObservationChanged()
-          authorizeOperation(access, input)
+          authorize(access, input)
           time.check()
         }
         return result
       } catch (error) {
         // A lookup miss can reveal existence just as a successful lookup can.
         if (error instanceof ObservationChanged || (error instanceof Fault && !observed.stillCurrent())) {
+          if (access.identity.role === 'resync') {
+            // Diagnose revocation only. A new observation needs a fresh proposal.
+            const latest = await resolve(token, repo_id, pr)
+            checkResyncGrant(latest.access, input, !lookupOnly && access.identity.write)
+            throw new Fault(503, 'unavailable')
+          }
           if (refresh) return attempt(lookupOnly, false)
           throw new Fault(503, 'unavailable')
         }
         if (error instanceof Fault) {
-          authorizeOperation(access, input)
+          authorize(access, input)
           // A held clock cannot grant a write or identify a saved replay.
           if (error.status === 503 && input.body && !lookupOnly) {
             const { role, write } = access.identity
             if (role === 'viewer' || role === 'implementer' && !write ||
-                role === 'plan_return' && !access.planOwnerAuthorized) authorizeOperation(access, input, true)
+                role === 'plan_return' && !access.planOwnerAuthorized) authorize(access, input, true)
           }
           // A scoped read can see the old expiry while a renewal is committing.
           // Confirm the denial against a fresh snapshot, just like a successful read.

@@ -34,12 +34,19 @@ export type ChangeSet = Scope & {
 type Revision = Omit<Amendment, 'decision_ref'> & { action: 'revise' }
 export type UserDecision = Decision | (Scope & (Closure | Revision) & { target_epoch: number })
 
+export const ResyncEvidence = strict({
+  open: Type.Boolean(), unshared: Type.Boolean(), running: Type.Boolean(), reviewing: Type.Boolean(),
+  posting: Type.Boolean(), send_unknown: Type.Boolean(),
+})
+
 export type Access = {
   identity: Identity
   plans?: PlanSources
   reviews?: ReviewSources
   reports?: ReportSources
   planOwnerAuthorized?: boolean
+  // Positive evidence for this PR, obtained by the resolver, never from the command.
+  resync?: Static<typeof ResyncEvidence>
   // Populated inside the transaction, never trusted from an adapter.
   lease?: {
     state: 'active' | 'unknown' | 'expired' | 'free'

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { test } from 'node:test'
+import { test, type TestContext } from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import type { Status } from '../src/contracts/index.js'
 import { assignment, type AssignmentInput, type AssignmentSource } from '../src/operations/assignments.js'
-import { service } from '../src/operations/service.js'
+import { resync, service } from '../src/operations/service.js'
 import { age as ageLease, claimToken, current, Fixtures, initial, item, repo, request, syncToken } from './fixtures.js'
 import { cluster, setTime, testClock, testPool } from './postgres.js'
 import { blockWriters } from './block-writers.js'
+import { proposal } from './resync.js'
 
 type Command = Exclude<AssignmentInput, { op: 'status' }>
 const release = { shared: true, stopped: true, required_wait: false, unshared: false,
@@ -60,6 +61,8 @@ test('Assignment of a PR and its source branch', async t => {
         SELECT generation::int, next_seq,
           ARRAY(SELECT event_seq FROM receipts WHERE repo_id=$1 AND pr=$2 ORDER BY event_seq) seq,
           ARRAY(SELECT operation || ':' || status FROM receipts WHERE repo_id=$1 AND pr=$2 ORDER BY event_seq) events,
+          ARRAY(SELECT target_epoch FROM targets WHERE repo_id=$1 AND pr=$2 ORDER BY target_epoch) epochs,
+          ARRAY(SELECT receipt_id FROM sync_changes WHERE repo_id=$1 AND pr=$2 ORDER BY receipt_id) changes,
           (SELECT jsonb_agg(a ORDER BY generation) FROM assignments a WHERE repo_id=$1 AND pr=$2) leases
         FROM pulls WHERE repo_id=$1 AND pr=$2`, [repo, pr])
       assert.deepEqual(state.seq, Array.from({ length: state.next_seq - 1 }, (_, i) => i + 1))
@@ -88,6 +91,45 @@ test('Assignment of a PR and its source branch', async t => {
   }
 
   const blocked = blockWriters(t, admin)
+
+  async function pushed(pr: number, branch?: string, f = new Fixtures()) {
+    const a = await setup(pr, branch, '3', f)
+    const basis = await a.send({ ...a.scope, token: f.token(pr), op: 'status' })
+    assert.ok(basis.status === 200 && 'basis_revision' in basis.data)
+    f.state.snapshot.head.sha = 'f'.repeat(40)
+    const input = proposal(f, pr, basis.data)
+    const send = resync(pool, f.resolve)
+    const claim = async () => {
+      const { access, stillCurrent } = await f.resolve(claimToken, repo, pr)
+      return a.call({ ...a.claim, target_epoch: 2 }, { snapshot: access.snapshot, stillCurrent })
+    }
+    return { f, input, saved: a.saved, claim, sync: () => send(input),
+      rival: () => send({ ...input, body: { ...input.body, command_id: randomUUID() } }) }
+  }
+
+  await t.test('S4: serialize resyncs and claims while preserving the head lease across PRs', async () => {
+    const a = await pushed(31, 'parallel')
+    const [won, lost] = await blocked([a.sync, a.rival], 31)
+    assert.ok(won.status === 201 && 'receipt_id' in won.data)
+    assert.partialDeepStrictEqual(lost, { status: 409, data: { outcome: 'rejected', error: 'stale_source' } })
+    const [claimed, stale] = await blocked<{ status: number }>([a.claim, a.rival], 31)
+    assert.equal(claimed.status, 201)
+    assert.deepEqual(stale, { status: 409, data: { error: 'stale_owner' } })
+    const held = await a.saved()
+    assert.deepEqual(held.events, ['sync:201', 'sync:201', 'sync:409', 'claim:201'])
+    assert.deepEqual(held.changes, [won.data.receipt_id])
+
+    const b = await pushed(32, 'parallel')
+    const [first, replay] = await blocked([b.sync, b.sync], 32)
+    assert.ok(first.status === 201 && 'receipt_id' in first.data)
+    assert.deepEqual(replay, { status: 200, data: { ...first.data, duplicate: true } })
+    assert.partialDeepStrictEqual(await b.claim(), { status: 409, error: 'conflict' })
+    const state = await b.saved()
+    assert.deepEqual(state.events, ['sync:201', 'sync:201', 'claim:409'])
+    assert.deepEqual(state.changes, [first.data.receipt_id])
+    assert.deepEqual(state.epochs, [1, 2])
+    assert.deepEqual(await a.saved(), held)
+  })
 
   await t.test('Same PR serializes claims, independent forks and case-sensitive branches still progress', async () => {
     const a = await setup(1, 'Feature'), fork = await setup(2, 'Feature', '4'), other = await setup(3, 'feature')
@@ -470,13 +512,18 @@ test('Assignment of a PR and its source branch', async t => {
     }
   })
 
-  await t.test('Only the latest sync is usable even when the target epoch did not advance', async () => {
+  async function linked(pr: number, issue: number) {
     const f = new Fixtures()
     await admin.query('INSERT INTO repositories VALUES ($1) ON CONFLICT DO NOTHING', [repo])
-    await admin.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,8)', [repo])
-    await admin.query("INSERT INTO issues VALUES ($1,98,'v1')", [repo])
-    await admin.query("INSERT INTO issue_pr VALUES ($1,98,8,'requirement','explicit')", [repo])
-    f.state.snapshot.requirements = { 98: 'v1' }
+    await admin.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,$2)', [repo, pr])
+    await admin.query("INSERT INTO issues VALUES ($1,$2,'v1') ON CONFLICT DO NOTHING", [repo, issue])
+    await admin.query("INSERT INTO issue_pr VALUES ($1,$2,$3,'requirement','explicit')", [repo, issue, pr])
+    f.state.snapshot.requirements = { [issue]: 'v1' }
+    return f
+  }
+
+  await t.test('Only the latest sync is usable even when the target epoch did not advance', async () => {
+    const f = await linked(8, 98)
     const a = await setup(8, 'revised', '3', f)
     assert.equal((await a.call(a.claim)).status, 201)
     const token = f.token(8)
@@ -535,6 +582,22 @@ test('Assignment of a PR and its source branch', async t => {
     } finally { await admin.query("UPDATE deployment SET hold=false,restore_id='initial'") }
   })
 
+  async function loseCommit(t: TestContext, isolated: Pool, committed: boolean) {
+    const db = await isolated.connect()
+    const query = db.query
+    t.mock.method(db, 'query', async (...args: unknown[]) => {
+      if (args[0] !== 'COMMIT') return Reflect.apply(query, db, args)
+      if (committed) {
+        await Reflect.apply(query, db, args)
+        // Deliver the failure after the original commit deadline, without sleeping.
+        const now = process.hrtime.bigint
+        t.mock.method(process.hrtime, 'bigint', () => now() + 301_000_000_000n)
+      }
+      throw new Error('lost response')
+    })
+    db.release()
+  }
+
   for (const recovery of [false, true]) await t.test('R5: a lost COMMIT response only permits lookup on ' +
     (recovery ? 'a restored claim' : 'a fresh claim'), async t => {
     const a = await setup(recovery ? 30 : 10)
@@ -548,19 +611,7 @@ test('Assignment of a PR and its source branch', async t => {
     const isolated = testPool({ ...pg.app, max: 1 })
     t.after(() => isolated.end())
     for (const committed of [false, true]) {
-      const db = await isolated.connect()
-      const query = db.query
-      t.mock.method(db, 'query', async (...args: unknown[]) => {
-        if (args[0] !== 'COMMIT') return Reflect.apply(query, db, args)
-        if (committed) {
-          await Reflect.apply(query, db, args)
-          // Deliver the failure after the original commit deadline, without sleeping.
-          const now = process.hrtime.bigint
-          t.mock.method(process.hrtime, 'bigint', () => now() + 301_000_000_000n)
-        }
-        throw new Error('lost response')
-      })
-      db.release()
+      await loseCommit(t, isolated, committed)
       const result = await a.call(claim, change, isolated)
       const state = await a.saved()
       if (committed) {
@@ -572,6 +623,25 @@ test('Assignment of a PR and its source branch', async t => {
       }
     }
   })
+
+  await t.test('S5: a lost resync COMMIT response only permits receipt lookup', async t => {
+    const { f, input, saved } = await pushed(33)
+    const before = await saved()
+    const isolated = testPool({ ...pg.app, max: 1 })
+    t.after(() => isolated.end())
+    const send = resync(isolated, f.resolve)
+    await loseCommit(t, isolated, false)
+    assert.equal((await send(input)).status, 503)
+    assert.deepEqual(await saved(), before)
+    await loseCommit(t, isolated, true)
+    const result = await send(input)
+    const state = await saved()
+    assert.ok(result.status === 200 && 'receipt_id' in result.data && result.data.duplicate)
+    assert.deepEqual(state.changes, [result.data.receipt_id])
+    assert.deepEqual(state.events, ['sync:201', 'sync:201'])
+    assert.deepEqual(state.epochs, [1, 2])
+  })
+
   await t.test('C: a rollback during a table or shared issue wait cancels the entire attempt', async t => {
     const clock = await testClock(pg.app)
     const base = (await clock.sample(await clock.start())) + 1_000_000n
@@ -580,11 +650,7 @@ test('Assignment of a PR and its source branch', async t => {
     const a = await setup(19)
     assert.equal((await a.call(a.claim)).status, 201)
     at(5)
-    const f = new Fixtures()
-    await admin.query('INSERT INTO pulls (repo_id, pr) VALUES ($1,20)', [repo])
-    await admin.query("INSERT INTO issues VALUES ($1,101,'v1')", [repo])
-    await admin.query("INSERT INTO issue_pr VALUES ($1,101,20,'requirement','explicit')", [repo])
-    f.state.snapshot.requirements = { 101: 'v1' }
+    const f = await linked(20, 101)
     const b = await setup(20, 'clock', '3', f)
     assert.equal((await b.call(b.claim)).status, 201)
     const before = await b.saved()
@@ -638,5 +704,35 @@ test('Assignment of a PR and its source branch', async t => {
     assert.ok(await clock.resume())
     assert.deepEqual(await b.saved(), before)
     assert.equal((await b.call(b.command('heartbeat', 1))).status, 201)
+  })
+
+  await t.test('S4: recheck resync credentials, observations, clock and shared conditions after waiting', async () => {
+    const f = await linked(34, 101), clock = await testClock(pg.app)
+    const { input, sync, rival, saved } = await pushed(34, 'waiting', f)
+    const before = await saved()
+    const who = f.launchers.get(input.token)!
+    const head = f.changes.get(input.body.change_ref)!.observations[0].snapshot.head
+    for (const [source, change, status] of [
+      [who, { expires: 0 }, 401], [who, { write: false }, 403], [head, { sha: 'e'.repeat(40) }, 503],
+    ] as const) {
+      const prior = { ...source }
+      const [result] = await blocked([sync], undefined, async () => { Object.assign(source, change) })
+      Object.assign(source, prior)
+      assert.equal(result.status, status)
+      assert.deepEqual(await saved(), before)
+    }
+    const [held] = await blocked([sync], 'issue', async () => clock.hold())
+    assert.ok(await clock.resume())
+    assert.equal(held.status, 503)
+    assert.deepEqual(await saved(), before)
+    const [changed] = await blocked([sync], 'issue', async db => {
+      await db.query("UPDATE issues SET condition_version='v2' WHERE repo_id=$1 AND issue=101", [repo])
+    })
+    assert.partialDeepStrictEqual(changed, { status: 409, data: { outcome: 'rejected', error: 'conflict' } })
+    const after = await saved()
+    assert.deepEqual(after, { ...before, next_seq: 3, seq: [1, 2], events: ['sync:201', 'sync:409'] })
+    const [revoked] = await blocked([rival], undefined, async () => { f.resync.get(34)!.posting = true })
+    assert.equal(revoked.status, 503)
+    assert.deepEqual(await saved(), after)
   })
 })

@@ -95,6 +95,7 @@ export function authorizeOperation(access: Access, input: Input, write = false) 
     return
   }
   authenticate(i, repo_id)
+  if (i.role === 'resync') throw new Fault(403, 'forbidden')
   const g = i.grant
   if (!g || g.pr !== pr) throw new Fault(403, 'forbidden')
   if (i.role === 'plan_return') {

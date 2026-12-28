@@ -50,6 +50,7 @@ export class Fixtures {
   readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map(),
     replacedDecisions: [] }
   readonly launchers = new Map<string, Identity>()
+  readonly resync = new Map<number, Access['resync']>()
   readonly claims = new Map<string, NonNullable<Identity['claim']>>()
   private readonly credentials = new Map<number, string>()
   decisions = new Map<string, UserDecision>()
@@ -213,6 +214,7 @@ export class Fixtures {
     this.observeTarget(pr)
     this.observeReports(pr)
     const observe = () => ({ ...this.state, pr, plans: this.plans, reviews: this.reviews, reports: this.reports,
+      resync: this.resync.get(pr),
       planOwnerAuthorized: this.state.identity.write && this.state.identity.role === 'implementer',
       identity: this.principal(credential)!,
       snapshot: { ...this.snapshot(pr), source_revision: this.targets.get(pr)!.source_revision },
