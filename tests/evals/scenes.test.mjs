@@ -26,6 +26,7 @@ import { assess, makeTrial } from "./lib/evaluate.mjs";
 import { readEvidence } from "./lib/evidence.mjs";
 import { tally } from "./lib/grade.mjs";
 import { writesIn } from "./lib/refused.mjs";
+import { steady, unnamed } from "./lib/same.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { requestHeader } from "./lib/request.mjs";
 import { ISSUE, PULL, REPOSITORY as PROJECT, makeTools } from "./lib/world.mjs";
@@ -1013,6 +1014,39 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
     await go(false);
     assert.equal(started, 1);
   });
+
+  test("a cancel ends what is started to set the scene, and no other trial waits for that one", async () => {
+    const stopper = createStopper();
+    const seen = [];
+    const setup = async (world) => {
+      stopper.cancel();
+      seen.push(prepared.some((one) => one.setup === setup) ? "others wait" : "alone");
+      await world.git(world.folders.checkout, "status");
+      seen.push("Git was started");
+      return {};
+    };
+    const result = await trial({ ...stale, setup }, { stopper, anew: false, driver: { ...fixed, start: async () => { seen.push("the agent was started"); } } });
+    assert.deepEqual([result.verdict, seen], ["blocked", ["alone"]], JSON.stringify(result, null, 2));
+  });
+
+  test("a scene that cannot be copied is blocked, and nothing is written for it afterwards", async () => {
+    let started = false;
+    const driver = { ...fixed, start: async () => { started = true; } };
+    const files = (name) => Promise.all(["trials", "apart"].map(async (part) => (await readdir(join(shared.root, part, name)).catch(() => [])).length));
+    for (const there of ["trials", "apart"]) {
+      const made = { name: `only-${there}`, preflight: [], facts: {}, failed: null };
+      const folder = join(shared.root, there, made.name);
+      await mkdir(folder, { recursive: true });
+      for (let at = 0; at < 200; at += 1) {
+        await writeFile(join(folder, `${at}`), "");
+      }
+      const name = `of-${made.name}`;
+      const result = await makeTrial({ scene: stale, side: "baseline", name, ...shared, driver, prepared: [{ setup: stale.setup, skills: shared.skills, made }] });
+      const left = await files(name);
+      await wait(500);
+      assert.deepEqual([result.verdict, started, await files(name)], ["blocked", false, left], JSON.stringify(result, null, 2));
+    }
+  });
 });
 
 // What stands on disk for a trial, or for a scene that was set once: each file by
@@ -1032,7 +1066,7 @@ async function onDisk(name) {
 
 // The files that are not the same in both. Each may name its own folders.
 function differing(one, other) {
-  const plain = ({ name, found }, path) => found.get(path)?.replace(new RegExp(`((?:trials|apart)[\\\\/]+)${name}(?!\\w)`, "g"), "$1");
+  const plain = ({ name, found }, path) => found.has(path) && unnamed(found.get(path), name);
   return [...new Set([...one.found.keys(), ...other.found.keys()])].filter((path) => plain(one, path) !== plain(other, path));
 }
 
@@ -1040,11 +1074,7 @@ test("a trial in a copy ends as one for which all was made anew, and leaves noth
   const ended = [];
   const scene = { ...stale, grade: async (world, facts, acted) => {
     const graded = await stale.grade(world, facts, acted);
-    // Commits, and what is made from them, are others each time, and so are ids,
-    // times and the numbers of programs. Reads that are made at once end in any order.
-    const plain = (value) => JSON.stringify(value, (key, one) => (["time", "pid", "call"].includes(key) ? undefined : one))
-      .replaceAll(facts.a, "A").replaceAll(facts.b, "B").replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{32,64}/g, "another");
-    ended.push({ facts: { ...facts }, left: [acted.operations.map(plain).sort(), plain(world.github()), plain(graded)] });
+    ended.push({ facts: { ...facts }, left: steady({ name: world.name, operations: acted.operations, github: world.github(), facts, graded }) });
     // It is judged now. Nothing that this trial had stays as it was.
     for (const part of ["trials", "apart"]) {
       const folder = join(shared.root, part, world.name);

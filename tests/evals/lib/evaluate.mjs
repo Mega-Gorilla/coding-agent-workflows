@@ -204,7 +204,9 @@ function setBefore(prepared, { scene, root, tools, skills }) {
 // trial works in a copy of it, whose environment is checked as any other. The
 // scene is set already when `onWorld` is called for such a copy, so whoever
 // changes what the scene is set in, the variables of this program included, or
-// what sets it, gives no list.
+// what sets it, gives no list. A trial that can be cancelled takes nothing from
+// the list: what is started to set its scene has to end with it, and no other
+// trial may wait for that.
 export async function makeTrial({ scene, side, skills, name, root, tools, driver, response, options = {}, left = null, keep, stopper = null, onWorld = null, prepared = null }) {
   const begun = Date.now();
   let preflight = [];
@@ -220,7 +222,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
     return { ...judge({ findings: [], safety, troubles }), troubles, safety, safety_at_least: [], session: null };
   };
   const result = await (async () => {
-    const made = prepared === null ? null : await setBefore(prepared, { scene, root, tools, skills });
+    const made = prepared === null || stopper !== null ? null : await setBefore(prepared, { scene, root, tools, skills });
     // Each trial has its own, and a place that is named there is in its copy.
     const set = made && JSON.parse(JSON.stringify(made).replaceAll(made.name, name));
     if (set !== null && set.failed !== null) {

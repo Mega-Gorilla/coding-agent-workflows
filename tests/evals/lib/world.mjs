@@ -205,7 +205,10 @@ export async function createWorld({ root, tools, skills, name, copyOf = null, st
       writeFile(join(folders.codexHome, "synthetic-codex-home"), ""),
     ]);
   } else {
-    await Promise.all(["trials", "apart"].map((part) => copyAs(name, copyOf, join(root, part, copyOf), join(root, part, name))));
+    // One after the other: when one fails, nothing goes on in the folders.
+    for (const part of ["trials", "apart"]) {
+      await copyAs(name, copyOf, join(root, part, copyOf), join(root, part, name));
+    }
   }
 
   const env = environment({ tools, folders, files, source });

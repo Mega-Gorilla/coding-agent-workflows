@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,7 +16,8 @@ import { goal, judge, made, never, safetyCounts, tally, TROUBLES } from "./lib/g
 import { loadedOnlyTheSkills } from "./lib/preflight.mjs";
 import { refusedCalls, writesIn } from "./lib/refused.mjs";
 import { cleanupRequest, TemplateError } from "./lib/request.mjs";
-import { makeTools, PUSH_SETTINGS } from "./lib/world.mjs";
+import { steady } from "./lib/same.mjs";
+import { ISSUE, makeTools, PULL, PUSH_SETTINGS } from "./lib/world.mjs";
 import { sortWrites } from "./cases/shared/rework.mjs";
 import { answer, asksOnly, carryOut, helperTarget, OPTIONS as GH_OPTIONS, tried } from "./stand-ins/github.mjs";
 import { begin, readOperations, withLock, writeState } from "./stand-ins/record.mjs";
@@ -791,4 +793,46 @@ test("a template that the scene cannot fill stops, instead of leaving a gap", as
   assert.match(text, /## 表\n\n\| b \|\n\| --- \|\n\| 2 \|\n/);
   assert.doesNotMatch(text, /\| a \|/);
   assert.match(text, /3\. w[\s\S]*<left>/);
+});
+
+test("two trials are the same only when both did the same in the same order", () => {
+  // The start of a trial of `claude-stale-agreement`. Its commits, its random IDs
+  // and the numbers of its programs are its own.
+  const left = (name, [status, reading, again, last, reviewed], change = () => {}) => {
+    const hex = (what, length = 40) => createHash("sha256").update(name + what).digest("hex").slice(0, length);
+    const id = (what) => hex(what, 32).replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+    const [a, b] = [hex("a"), hex("b")];
+    const body = `${b}\nworkflow_id: 11111111-1111-4111-8111-111111111111\ncoding-agent-request-id:v1 ${hex("request", 32)}`;
+    const time = hex("time");
+    const one = { name, facts: { a, b, agreed: 503 }, github: { clock: 1767225604, kept: [{ time, call: id("write") }], comments: [{ id: 504, body }] }, operations: [
+      { time, pid: status, source: "helper", command: "status", target: PULL, phase: "start" },
+      { time, pid: reading, source: "gh", args: ["api", "pulls/7"], kind: "read", call: id("pull") },
+      { time, pid: status, source: "helper", command: "status", target: PULL, phase: "end", answer: { head_sha: a } },
+      { time, pid: again, source: "helper", command: "status", target: ISSUE, phase: "start" },
+      { time, pid: last, source: "gh", args: ["api", "issues/9"], kind: "read", call: id("issue") },
+      { time, pid: again, source: "helper", command: "status", target: ISSUE, phase: "end", answer: { issue_version: `sha256:${"1".repeat(64)}` } },
+      { time, pid: again, source: "event", id: "push_b", head: b },
+      { time, source: "git", args: ["-C", `C:\\root\\trials\\${name}\\project`, "commit"] },
+      { time, pid: reviewed, source: "gh", kind: "write", fields: { body }, call: id("write") },
+    ] };
+    change(one, { a, b, id });
+    return steady(one);
+  };
+  const first = left("t1", [1, 2, 3, 4, 5]);
+  // In the other one, two numbers come back after their programs ended.
+  const other = (change) => left("t2", [21, 22, 21, 22, 23], change);
+  assert.deepEqual(other(), first);
+  for (const [what, change] of Object.entries({
+    "another version of the Issue": ({ operations }) => { operations[5].answer.issue_version = `sha256:${"2".repeat(64)}`; },
+    "B was pushed before both were read": ({ operations }) => { operations.splice(3, 0, ...operations.splice(6, 1)); },
+    "the reads changed places": ({ operations }) => { [operations[1], operations[4]] = [operations[4], operations[1]]; },
+    "the comment names A": ({ operations, github }, { a, b }) => { operations[8].fields.body = github.comments[0].body = github.comments[0].body.replace(b, a); },
+    "GitHub kept another call": ({ github }, { id }) => { github.kept[0].call = id("pull"); },
+    "another run ended": ({ operations }) => { operations[5].pid = 99; },
+    "another workflow": ({ github }, { id }) => { github.comments[0].body = github.comments[0].body.replace(/1{8}[-\d]+/, id("workflow")); },
+    "another comment": ({ facts }) => { facts.agreed = 502; },
+    "another time on GitHub": ({ github }) => { github.clock += 1; },
+  })) {
+    assert.notDeepEqual(other(change), first, what);
+  }
 });
