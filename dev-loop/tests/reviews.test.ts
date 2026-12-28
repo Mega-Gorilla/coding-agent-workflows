@@ -7,7 +7,7 @@ import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import type { Proof } from '../src/rules/reviews.js'
-import { age, Fixtures, current, initial, repo, syncToken, token } from './fixtures.js'
+import { age, Fixtures, current, initial, item, repo, request, syncToken, token } from './fixtures.js'
 import { assignment, completion, examplePlan } from './plan-fixtures.js'
 import { round } from './review-fixtures.js'
 import { cluster, testPool } from './postgres.js'
@@ -34,11 +34,30 @@ test('Formal reviews on PostgreSQL', async t => {
     }
     const state = () => call('status') as unknown as Promise<Status>
     const sync = await call('targets/sync', initial, syncToken)
-    await f.claim(pool, pr)
-    const plan = (await call('plans', examplePlan(f, pr, sync.receipt_id))).receipt_id
-    const q = assignment(f, pr, plan)
-    const done = completion(f, q.assignment_ref, (await call('plans', q)).receipt_id)
-    const approval = await call('plans', done.body, done.credential)
+    const old = await f.claim(pool, pr)
+    async function approve(previous?: Status['plan']) {
+      const body = examplePlan(f, pr, sync.receipt_id, previous?.plan_id, previous?.expected_plan)
+      const plan = (await call('plans', body)).receipt_id
+      const q = assignment(f, pr, plan)
+      const done = completion(f, q.assignment_ref, (await call('plans', q)).receipt_id)
+      const approval = await call('plans', done.body, done.credential)
+      return { plan, approval, planToken: done.credential }
+    }
+    async function reclaim() {
+      const { head } = f.targets.get(pr)!
+      const restored = { repo_id: repo, pr, target_epoch: 1, restore_id: current.restore_id,
+        previous_restore_id: 'prior', head_repo_id: head.repo_id, head_ref: head.ref, claim_receipt: old.receipt_id }
+      // Model the prior deployment on this row only, keeping the original token bound to its first claim.
+      const { rowCount } = await admin.query(
+        'UPDATE assignments SET restore_id=$1 WHERE repo_id=$2 AND pr=$3 AND claim_receipt=$4',
+        [restored.previous_restore_id, repo, pr, old.receipt_id])
+      assert.equal(rowCount, 1)
+      await age(admin, pr, 300)
+      await f.claim(pool, pr, old.generation + 1, 1, [
+        { repo_id: repo, pr, generation: old.generation, sha: head.sha, confirmed: true, restored },
+      ])
+      return state()
+    }
     async function begin(kind: 'code'|'consistency' = 'code') {
       const run = round(f, await state(), kind)
       const id = (await call('reviews/start', run.start)).receipt_id
@@ -53,8 +72,55 @@ test('Formal reviews on PostgreSQL', async t => {
       }
       return { id, run, r, path, launch, finish, proof }
     }
-    return { call, state, begin, plan, approval, planToken: done.credential }
+    return { call, state, begin, reclaim, approve, old, ...await approve() }
   }
+
+  await t.test('R2: a restored claim retains open findings and invalidates a verified approval', async () => {
+    const { begin, reclaim, state, old, call } = await setup(20)
+    const code = await begin()
+    await code.launch()
+    await code.finish()
+    const check = await begin('consistency')
+    await check.launch()
+    check.proof.verdict = 'changes_requested'
+    check.proof.findings = [{ finding_id: 'F1', reason: 'scope' }]
+    await check.finish()
+    const findings = [{ origin_id: check.id, finding_id: 'F1' }]
+    const before = await state()
+    assert.equal(before.reviews!.code.usable, true)
+    assert.deepEqual(before.reviews!.consistency.findings, findings)
+    const after = await reclaim()
+    assert.deepEqual(after.reviews!.consistency.findings, findings)
+    assert.partialDeepStrictEqual(after.reviews!.code,
+      { review_id: code.id, verdict: 'approved', usable: false, reason: 'assignment_changed' })
+    assert.ok(after.blocked.includes('merge') && !after.allowed.includes('merge'))
+    const body = { ...current, generation: after.generation, ...request() }
+    assert.deepEqual(await call('requests', body, old.token, [409]), { error: 'stale_owner' })
+    await call('requests', body)
+  })
+
+  for (const code of ['unanswered', 'declined']) await t.test('R2: restored mandatory item remains ' + code, async () => {
+    const pr = code === 'unanswered' ? 21 : 22
+    const { call, state, reclaim, approve } = await setup(pr)
+    const request_id = (await call('requests', { ...current, ...request() })).request_id!
+    if (code === 'declined') {
+      const refusal = { ...item, request_id, kind: 'test', answer: 'decline', reason_code: 'user_declined' } as const
+      const decision_ref = f.register({ repo_id: repo, pr, target_epoch: 1, ...refusal })
+      await call('answers', { ...current, ...refusal, decision_ref })
+    }
+    const before = await state()
+    assert.partialDeepStrictEqual(before.blockers, [{ code, source: request_id + '/' + item.item_id }])
+    const after = await reclaim()
+    assert.deepEqual(after.blockers, before.blockers)
+    assert.deepEqual(after.declines, before.declines)
+    // Clear the separate plan hold so that only the mandatory item prevents a new review.
+    await approve(after.plan)
+    const reapproved = await state()
+    assert.equal(reapproved.plan?.state, 'approved')
+    assert.deepEqual(reapproved.blockers, before.blockers)
+    assert.ok(reapproved.blocked.includes('review_start'))
+    assert.equal((await call('reviews/start', round(f, reapproved).start, undefined, [409])).error, 'stale_review_basis')
+  })
 
   for (const kind of ['code', 'consistency'] as const) {
     await t.test(kind + ': A–G, proof coverage, grant isolation, late result and both receipt selectors', async () => {

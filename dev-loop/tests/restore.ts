@@ -1,16 +1,16 @@
 // Explicit Windows exercise. Run D1–D7 only from the pinned 007 build with 006.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { cp, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { before, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { digest } from '../src/adapters/files.js'
+import { digest, verified } from '../src/adapters/files.js'
 import * as latest from '../src/adapters/migrations.js'
 import { repo } from './fixtures.js'
 import { closeClock, cluster, preflight, setTime, testClock, type Cluster } from './postgres.js'
-import { assign, rejectRenewal, restoredDeadline } from './restore-assignments.js'
-import { connect, diff, release, restore, snapshot } from './restore-db.js'
+import { assign, handoff, reclaim, rejectRenewal, restoredDeadline } from './restore-assignments.js'
+import { connect, diff, release, restore, snapshot, type RowValues } from './restore-db.js'
 import { capture, checkFinal, publishable, recover } from './restore-files.js'
 import { collect, examine } from './restore-read.js'
 import { RestoreService, control, corrected, rejectApi } from './restore-service.js'
@@ -27,6 +27,57 @@ async function counters(pg: Cluster) {
     }
     return rows
   })
+}
+
+function counts(delta: ReturnType<typeof diff>) {
+  return Object.fromEntries(Object.entries(delta)
+    .map(([name, d]) => [name, [d.added.length, d.changed.length, d.removed.length]]))
+}
+
+// No writer or clock remains. Keep only the changed records, separate from both archives.
+async function preserve(pg: Cluster, target: string, file: string, backup: Awaited<ReturnType<typeof capture>>,
+                        { id, proof, expires }: ReturnType<typeof handoff>, accepted: Awaited<ReturnType<typeof reclaim>>) {
+  const values: RowValues = { pulls: {}, assignments: {}, receipts: {} }
+  const after = await snapshot(pg, values)
+  assert.deepEqual(after, { ...backup.db, tables: after.tables, deployment: { restore_id: id, hold: false },
+    connect: ['dl_admin', 'dl_api'] })
+  const delta = diff(backup.db, after)
+  assert.deepEqual(counts(delta), { pulls: [0, 1, 0], assignments: [1, 1, 0], receipts: [2, 0, 0] })
+  const rows: RowValues = {}
+  for (const [table, { added, changed }] of Object.entries(delta)) {
+    rows[table] = {}
+    for (const key of [...added, ...changed]) {
+      const value = values[table][key]
+      assert.equal(digest(value), after.tables[table].rows[key])
+      assert.partialDeepStrictEqual(JSON.parse(value), { repo_id: repo, pr: corrected })
+      rows[table][key] = value
+    }
+  }
+  const next = (await counters(pg)).find(r => r.pr === corrected)!.next_seq
+  const pull = JSON.parse(rows.pulls[delta.pulls.changed[0]])
+  const closed = JSON.parse(rows.assignments[delta.assignments.changed[0]])
+  const opened = JSON.parse(rows.assignments[delta.assignments.added[0]])
+  const [expiry, claim] = Object.values(rows.receipts).map(value => JSON.parse(value))
+    .sort((a, b) => a.event_seq - b.event_seq)
+  const { previous_restore_id, claim_receipt, head_repo_id, head_ref, target_epoch } = proof.restored
+  assert.partialDeepStrictEqual(pull, { generation: 5, next_seq: next })
+  assert.partialDeepStrictEqual(expiry, { operation: 'expire', status: 201, actor: 'system', target_epoch,
+    command_id: '@expire:3', details: { generation: 4 }, event_seq: next - 2 })
+  assert.partialDeepStrictEqual(claim, { ...accepted, operation: 'claim', status: 201, target_epoch,
+    details: { generation: 5 }, event_seq: next - 1 })
+  assert.partialDeepStrictEqual(closed, { generation: 3, restore_id: previous_restore_id, claim_receipt,
+    head_repo_id, head_ref, release_reason: 'expired', release_receipt: expiry.receipt_id,
+    released_at: expires, lease_expires_at: expires })
+  assert.partialDeepStrictEqual(opened, { generation: 5, restore_id: id, claim_receipt: claim.receipt_id,
+    head_repo_id, head_ref, target_epoch, released_at: null, last_heartbeat_at: claim.recorded_at,
+    lease_expires_at: claim.details.lease_expires_at })
+  assert.deepEqual((await readdir(target)).sort(), backup.entries.map(e => e.storage_key).sort())
+  for (const entry of backup.entries) await verified(target, entry, entry.run_id)
+  const data = JSON.stringify({ base: backup.hash, restore_id: after.deployment.restore_id, rows })
+  await writeFile(file, data, { flag: 'wx', mode: 0o600 })
+  console.log('R2/R5: restored 008', { generations: [closed.generation, expiry.details.generation, opened.generation],
+    events: [expiry.event_seq, claim.event_seq], changes: counts(delta) })
+  return { file, hash: digest(data), id }
 }
 
 before(async () => { console.log('PostgreSQL', await preflight()) })
@@ -85,15 +136,14 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
   assert.deepEqual(await snapshot(source), upgraded)
   console.log('M2: 007 → 008', { next: before.map(r => r.next_seq), inputs: t0.db.tables.report_inputs.count })
 
-  await assign(source, scenario.fixtures)
+  const previousClaim = await assign(source, scenario.fixtures)
   const runs = [first, await collect(source, files, 8)]
   await closeClock(source.app)
   const t1 = await capture(source, files, join(root, '008'))
   await source.stop()
   // Compare against the migrated snapshot to distinguish new work from the added generation column.
   const delta = diff(upgraded, t1.db)
-  assert.deepEqual(Object.fromEntries(Object.entries(delta)
-    .map(([name, d]) => [name, [d.added.length, d.changed.length, d.removed.length]])), {
+  assert.deepEqual(counts(delta), {
     assignments: [2, 0, 0], receipts: [4, 0, 0], pulls: [0, 1, 0],
     work_items: [1, 0, 0], work_runs: [1, 0, 0], work_receipts: [3, 0, 0], evidence_files: [2, 0, 0],
   })
@@ -121,6 +171,7 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
     await broken.stop()
   })
 
+  let saved: Awaited<ReturnType<typeof preserve>> | undefined
   for (const version of [8, 7] as const) {
     await t.test('M5: isolated 00' + version + ', verify hold, release and reads', async () => {
       const pg = await fresh()
@@ -129,13 +180,14 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
       const seal = digest(JSON.stringify(scope))
       const permitted = new Set([control, corrected].filter(pr => version === 8 || !moved.has(pr)))
       const { held, restoreId } = await recover(archive, pg)
+      const restored = version === 8 ? handoff(scenario.fixtures, restoreId, previousClaim) : undefined
       const target = await mkdtemp(join(root, 'published-'))
       const { files, excluded } = await publishable(archive, target, scope, seal)
       async function verify(phase: 'restore' | 'clock' | 'ready') {
         const pending = phase !== 'ready'
         await scenario.verify(pg.app, version, restoreId, pending, permitted)
-        if (version === 8) {
-          await rejectRenewal(pg, scenario.fixtures, restoreId, pending)
+        if (restored) {
+          await rejectRenewal(pg, scenario.fixtures, restored, pending)
           if (phase !== 'clock') await examine(pg, target, runs, restoreId, files, pending)
         }
         const deployment = { restore_id: restoreId, hold: phase === 'restore' }
@@ -155,8 +207,16 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
         assert.deepEqual([...excluded.values()], ['changed', 'changed'])
       }
       await verify('restore')
-      async function resume(final = t1) {
+      async function resume(final = t1, file = saved?.file) {
         await checkFinal(final, current)
+        if (version === 7) {
+          assert.ok(saved && file)
+          const data = await readFile(file)
+          assert.equal(digest(data), saved.hash, 'wrong restored 008 changes')
+          const { base, restore_id } = JSON.parse(data.toString())
+          assert.equal(base, final.hash)
+          assert.equal(restore_id, saved.id)
+        }
         await release(pg, restoreId)
       }
       if (version === 7) {
@@ -166,6 +226,13 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
         await cp(t1.dir, damaged.dir, { recursive: true, filter: path => path !== missing })
         await assert.rejects(resume({ ...t1, dir: t0.dir }), /wrong or incomplete backup/)
         await assert.rejects(resume(damaged), { code: 'evidence_unavailable' })
+        assert.ok(saved)
+        const wrong = join(root, 'wrong-008.json')
+        await assert.rejects(resume(t1, wrong), { code: 'ENOENT' })
+        const contents = JSON.parse(await readFile(saved.file, 'utf8'))
+        contents.rows.receipts = {}
+        await writeFile(wrong, JSON.stringify(contents), { flag: 'wx' })
+        await assert.rejects(resume(t1, wrong), /wrong restored 008 changes/)
         assert.deepEqual(await snapshot(pg), held)
         await checkFinal(t0, { ...current, end: t0.hash })
       }
@@ -180,6 +247,12 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
         assert.equal(await clock.resume(), true)
       }
       await verify('ready')
+      if (restored) {
+        const accepted = await reclaim(pg, scenario.fixtures, restored)
+        await scenario.reclaimed(pg.app, restoreId, accepted.receipt_id, restored.rebound)
+        await closeClock(pg.app)
+        saved = await preserve(pg, target, join(root, 'restored-008.json'), t1, restored, accepted)
+      }
       await pg.stop()
     })
   }

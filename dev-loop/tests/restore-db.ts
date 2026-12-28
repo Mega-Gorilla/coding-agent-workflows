@@ -66,9 +66,10 @@ async function permissions(db: Client, version: number) {
   return digest(rows.map(row => row.line).sort())
 }
 
-// Keep timestamps and numbers in PostgreSQL through hashing. The key trace
-// distinguishes a changed row from a removal followed by an unrelated insert.
-export async function snapshot(c: Cluster) {
+// Keep timestamps and numbers in PostgreSQL through hashing. A stopped restore
+// can retain the exact JSON text for selected tables in this same snapshot.
+export type RowValues = Record<string, Record<string, string>>
+export async function snapshot(c: Cluster, values: RowValues = {}) {
   return c.withAdmin(async db => {
     await db.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL TIME ZONE 'UTC'")
     const { rows: names } = await db.query<{ name: string, key: string }>(`
@@ -82,10 +83,13 @@ export async function snapshot(c: Cluster) {
     for (const { name, key } of names) {
       assert.match(name, /^[a-z_]+$/)
       assert.ok(key, 'Missing primary key on ' + name)
-      const { rows } = await db.query<{ id: string, sha256: string }>(`
+      const retain = Object.hasOwn(values, name)
+      const { rows } = await db.query<{ id: string, sha256: string, value: string }>(`
         SELECT json_build_array(${key})::text AS id,
-               encode(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), 'hex') AS sha256 FROM public.${name} t ORDER BY 1`)
-      tables[name] = { count: rows.length, sha256: digest(rows),
+               encode(sha256(convert_to(to_jsonb(t)::text, 'UTF8')), 'hex') AS sha256
+               ${retain ? ', to_jsonb(t)::text AS value' : ''} FROM public.${name} t ORDER BY 1`)
+      if (retain) values[name] = Object.fromEntries(rows.map(row => [row.id, row.value]))
+      tables[name] = { count: rows.length, sha256: digest(rows.map(({ id, sha256 }) => ({ id, sha256 }))),
         rows: Object.fromEntries(rows.map(row => [row.id, row.sha256])) }
     }
     const { rows: migrations } = await db.query<{ version: number, name: string, sha256: string }>(
