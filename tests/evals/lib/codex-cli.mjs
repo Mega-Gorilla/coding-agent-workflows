@@ -139,14 +139,17 @@ function lastTurn(entries) {
 // Every file in the folder is taken for a chat, whatever its name. `chats` is
 // how many it wrote to, or null when that cannot be told, and `cut` how many
 // lines are not whole.
-export async function usedTokens(codexHome, before = new Map()) {
+export const usedTokens = (codexHome, before) => usedIn(join(codexHome, "sessions"), before);
+
+// The same for a folder of chats, wherever it lies.
+export async function usedIn(folder, before = new Map()) {
   const known = Object.fromEntries(Object.keys(COUNTS).map((name) => [name, 0]));
   let whole = 0;
   let open = 0;
   let cut = 0;
   const models = [];
   const limits = [];
-  const files = await filesUnder(join(codexHome, "sessions"));
+  const files = await filesUnder(folder);
   if (files === null || before === null) {
     return { tokens: null, least: known, models: [], limits: null, chats: null, cut };
   }
@@ -169,12 +172,12 @@ export async function usedTokens(codexHome, before = new Map()) {
 }
 
 // What went into a tool, came back from it, or was written: a text, or parts
-// that hold one each. A part of another kind, such as a picture, is told as it
-// stands. Null when some of it is not there: an empty text is one, a text that
-// is missing is none.
+// that hold one each. A picture is told as it stands. Null when some of it is not
+// there, or of a kind that is not known here: an empty text is one, a text that is
+// missing is none.
 const holdsText = (part) => /^(?:input_|output_)?text$/.test(part?.type);
 function textOf(given) {
-  const there = (part) => typeof part?.type === "string" && (typeof part.text === "string" || !holdsText(part));
+  const there = (part) => (holdsText(part) ? typeof part.text === "string" : part?.type === "input_image");
   return typeof given === "string" ? given : Array.isArray(given) && given.length > 0 && given.every(there) ? given.map((part) => part.text ?? JSON.stringify(part)).join("\n") : null;
 }
 

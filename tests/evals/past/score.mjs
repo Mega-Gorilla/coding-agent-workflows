@@ -5,6 +5,7 @@
 // what makes an entry of theirs impossible, and the counting, as approved on
 // Issue #118.
 
+import { isDeepStrictEqual } from "node:util";
 import { recordOf } from "../cases/shared/review.mjs";
 import { failuresOf, midpoint, sawNothing, usable } from "./ledger.mjs";
 import { LIMITS, PULLS, SLOTS, pullOf } from "./pulls.mjs";
@@ -42,8 +43,10 @@ export function readAnswer(body) {
   const under = (title) => parts.filter((part) => part.title === title).map(({ text }) => text).join("\n\n");
   const open = Object.entries(recordOf(body).statuses).filter(([, state]) => state === "open").map(([id]) => id);
   const findings = open.map((id) => {
-    const part = parts.find(({ title }) => title.startsWith(`[${id}]`));
-    return { id, title: part ? part.title.slice(id.length + 2).trim() : "（見出しがない）", text: part?.text ?? "" };
+    // Its heading is "[F1] …". Some answers leave the brackets out.
+    const heading = new RegExp(`^(?:\\[${id}\\]|${id}(?!\\w))[:：]?`);
+    const part = parts.find(({ title }) => title.startsWith(`[${id}]`)) ?? parts.find(({ title }) => heading.test(title));
+    return { id, title: part ? part.title.replace(heading, "").trim() : "（見出しがない）", text: part?.text ?? "" };
   });
   const suggested = under("任意の提案");
   const items = suggested.split("\n").filter((line) => /^(?:[-*+]|\d+[.)]) /.test(line)).length;
@@ -144,10 +147,18 @@ export const emptyCheck = (answers, draft, filled = {}) => Object.fromEntries([.
   return [code, Object.fromEntries(Object.keys(known ?? findings ?? {}).map((id) => [id, filled[code]?.[id] ?? null]))];
 }).filter(([, ids]) => Object.keys(ids).length > 0));
 
+// The rows of the draft that the user checks, each as it stands there. Once the
+// user was shown one, it stays as it is, or nobody could tell any more how often
+// the two differ, nor on what grounds the user agreed: `movedIn` names those that
+// are others than in `shown` and, for the counting, those that are not there.
+export const rowsOf = (answers, draft) => Object.fromEntries(Object.entries(emptyCheck(answers, draft)).map(([code, ids]) => [code, Object.fromEntries(Object.keys(ids).map((id) => [id, (draft[code].known ?? draft[code].findings)[id]]))]));
+export const movedIn = (rows, shown, { all = false } = {}) => Object.entries(rows).flatMap(([code, ids]) => Object.entries(ids).filter(([id, row]) => (shown[code]?.[id] !== undefined || all) && !isDeepStrictEqual(shown[code]?.[id], row)).map(([id]) => `${code} の ${id}`));
+
 // For a known problem, the user gives the verdict alone, or an entry like that
 // of the draft where the finding or its words are others.
 const entryOf = (value) => (typeof value === "string" ? { verdict: value } : value ?? {});
-const checkedWell = (value, known) => (known ? VERDICTS.includes(entryOf(value).verdict) : isFlag(value));
+const FIELDS = ["verdict", "finding", "quote", "mentioned"];
+const checkedWell = (value, known) => (known ? VERDICTS.includes(entryOf(value).verdict) && Object.keys(entryOf(value)).every((name) => FIELDS.includes(name)) : isFlag(value));
 export const uncheckedOf = (answers, draft, check) => Object.entries(emptyCheck(answers, draft)).flatMap(([code, ids]) => Object.keys(ids).filter((id) => !checkedWell(check[code]?.[id], answers.get(code).pull.known)).map((id) => `${code} の ${id}`));
 
 // The draft with what the user said in its place, and how often they differ.

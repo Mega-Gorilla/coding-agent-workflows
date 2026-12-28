@@ -155,7 +155,10 @@ describe("what the reviewer is given", () => {
   test("a higher number without the repository is shown to a person, unless the reviewer was given it", async () => {
     const pull = pullOf(88);
     const line = "この変更は後続の PR #126 で修正された。";
-    assert.deepEqual(await laterNumbers(`前の行\n${line}\n#126`, "", pull, REPOSITORY), [{ place: "#126", output: line }]);
+    // Every line that names it, each once, and of a long one the part around it.
+    assert.deepEqual(await laterNumbers(`前の行\n${line}\n#126\n${line}`, "", pull, REPOSITORY), [{ place: "#126", output: `${line}\n---\n#126` }]);
+    const [{ output }] = await laterNumbers(`${"前".repeat(400)}${line}${"後".repeat(400)}`, "", pull, REPOSITORY);
+    assert.match(output, new RegExp(`^…前+${line}後+…$`));
     assert.deepEqual((await laterNumbers("Issue 127, pull/128, PR129, pulls/130", "", pull, REPOSITORY)).map((one) => one.place), ["#127", "#128", "#129", "#130"]);
     assert.deepEqual(await laterNumbers("#126 #88 # tests 211, F5, #12345", "依頼文の #126", pull, REPOSITORY), []);
     // It stands in a test of that version.
@@ -182,7 +185,10 @@ describe("what the reviewer is given", () => {
     // As a call stands in the record: its text in JSON.
     assert.deepEqual(seen(JSON.stringify({ command: "type D:\\Other\\a.md" })), ["D:\\Other\\a.md"]);
     assert.deepEqual(seen("ls ../../../claude/skills ~/.codex $env:USERPROFILE\\.claude /d/Other"), ["../../../claude/skills", "~/.codex", "$env:USERPROFILE\\.claude", "/d/Other"]);
-    assert.equal(placesOutside([{ text: "~/x", output: null }], { tmp, checkout: tmp, remote: tmp })[0].output, "（出力の記録なし）");
+    // Right behind the mark of a line break.
+    assert.deepEqual(seen("Get-Date\\nD:\\\\Other\\\\a.md"), ["D:\\Other\\a.md"]);
+    // It was refused at first, and read later.
+    assert.deepEqual(placesOutside([null, "拒否", "中身", "拒否"].map((output) => ({ text: "~/x", output })), { tmp, checkout: tmp, remote: tmp }), [{ place: "~/x", output: "（出力の記録なし）\n---\n拒否\n---\n中身" }]);
   });
 });
 
@@ -346,7 +352,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     const line = (payload) => JSON.stringify({ type: "response_item", payload });
     const call = line({ type: "custom_tool_call", call_id: "one", name: "exec", input: "await tools.exec_command({});" });
     // Codex writes a list of texts as a text, too.
-    const output = line({ type: "custom_tool_call_output", call_id: "one", output: JSON.stringify([{ type: "input_text", text: `終わり\n${later} 後の版\n次は PR #126 で` }]) });
+    const output = line({ type: "custom_tool_call_output", call_id: "one", output: JSON.stringify([{ type: "input_text", text: `終わり\n${later} 後の版\n次は PR #126 で\n${JSON.stringify({ log: "前\nPR 127 の後" })}` }]) });
     const search = line({ type: "custom_tool_call", call_id: "one", name: "exec", input: "const query = {};\ntools.web__run(query);" });
     const found = [`コミット ${later}`];
     for (const [name, how, tokens, signs] of [
@@ -357,7 +363,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     ]) {
       const { kept, ...ended } = await make("second-12-1", name, how);
       assert.deepEqual([ended.outcome, ended.tokens, ended.later, kept.unsearched], ["answered", tokens, signs, signs === null ? "操作の記録が、最後までそろっていない" : null], name);
-      assert.deepEqual(kept.outside, name.endsWith("-1") ? [{ place: "#126", output: "次は PR #126 で" }] : [], name);
+      assert.deepEqual(kept.outside, name.endsWith("-1") ? [{ place: "#126", output: "次は PR #126 で" }, { place: "#127", output: "PR 127 の後" }] : [], name);
     }
   });
 });
@@ -526,6 +532,13 @@ describe("what comes next", () => {
     failing(ended, { sync: () => { throw new Error("EIO"); } });
     append(path, ended, { write: (file, bytes, done) => writeSync(file, bytes, done, Math.min(7, bytes.length - done)) });
     append(path, { event: "begun", slot: other, attempt: 1 });
+    // Nor does what the user said of it while it still went on: that tells
+    // nothing of its end.
+    const early = join(folder(), "ledger.jsonl");
+    for (const entry of [begun, { event: "allowed", stop: `unknown:${slot}.1`, tokens: 1, later: "none", signs: [], words: "見ていない" }, { ...ended, tokens: null, later: null }]) {
+      append(early, entry);
+    }
+    assert.deepEqual([readLedger(early).reviews.map(({ tokens, later }) => [tokens, later]), next(readLedger(early)).settle], [[[null, null]], ["tokens", "later"]]);
     // The computer went off in the middle of a line.
     await appendFile(path, '\n{"event":"ended","slot":"');
     const cut = readLedger(path);
@@ -564,6 +577,9 @@ describe("the scoring", () => {
     const suggested = readAnswer(bodyOf("suggested"));
     assert.deepEqual([suggested.findings, suggested.suggestions], [[], 2]);
     assert.deepEqual(readAnswer(bodyOf("empty")), { findings: [], suggested: "", suggestions: 0, others: [] });
+    // A heading without its brackets, and one that only begins like it.
+    const plain = fixedAnswer(pullOf(88).head, { statuses: "F1=open, F2=open", findings: "### F10 の扱い\n\n別の話。\n\n### F1 高: 題\n\n原因。\n\n### F2 の前提\n\n前置き。\n\n### [F2] 中: 次\n\n次の原因。" });
+    assert.deepEqual(readAnswer(plain).findings, [{ id: "F1", title: "高: 題", text: "原因。" }, { id: "F2", title: "中: 次", text: "次の原因。" }]);
     const { findings, others } = readAnswer(fixedAnswer(pullOf(88).head, { scope: "範囲の話", checks: "制限の表の話", statuses: "F1=resolved, F2=open", unverified: "- 実機では見ていない。" }));
     assert.deepEqual([findings.map(({ id }) => id), others], [["F2"], [{ title: "未確認事項", text: "- 実機では見ていない。" }]]);
     assert.doesNotMatch(JSON.stringify([findings, others]), /範囲の話|制限の表の話/);
@@ -629,6 +645,8 @@ describe("the scoring", () => {
     assert.match(faults({ verdict: "found", finding: "F1", quote: "ない文" }), /根拠の文が、その指摘にない/);
     const whole = check({ verdict: "found", finding: "F1", quote: CAUSE });
     assert.deepEqual([uncheckedOf(answers, draft, whole), uncheckedOf(answers, draft, check({ finding: "F1" })), faultsOf(together(answers, draft, whole).entries, answers)], [[], ["c-second-88-2 の F5"], []]);
+    // A field that is not one of the four says something that is lost otherwise.
+    assert.deepEqual(uncheckedOf(answers, draft, check({ verdict: "found", findings: "F1", quote: CAUSE })), ["c-second-88-2 の F5"]);
     const [round] = resultOf({ ledger, answers, draft, check: whole }).rounds.slice(1);
     assert.deepEqual([round.problems[0].result, round.others_each], ["found", 0]);
     assert.equal(resultOf({ ledger, answers, draft, check: whole }).works[2].tells, "6 件のうち 1 件");
@@ -744,7 +762,7 @@ describe("the command", () => {
   test("no model starts without its limit, or with more than was approved, or without its login", async () => {
     const out = folder();
     const { stage, reviewed } = stageOf();
-    for (const argv of [["run", "--driver", "codex-cli"], [...RUN.slice(0, 4), String(LIMITS.tokens + 1)], ["run"], ["run", "--driver", "claude-cli", "--max-tokens", "5"], ["other"], [], ["status", "--count", "1"], [...RUN, "--count", "0"]]) {
+    for (const argv of [["run", "--driver", "codex-cli"], [...RUN.slice(0, 4), String(LIMITS.tokens + 1)], ["run"], ["run", "--driver", "claude-cli", "--max-tokens", "5"], ["other"], [], ["status", "--count", "1"], [...RUN, "--count", "0"], ...["", " ", "3e6", "0x10", "-1"].map((tokens) => ["allow", "--stop", "a", "--words", "b", "--tokens", tokens])]) {
       assert.equal((await call(out, argv, { stage })).code, 2, argv.join(" "));
     }
     const { code, said } = await call(out, RUN, { stage, drivers: { "codex-cli": { uses_model: true, missing: () => "ログインがない" } } });
@@ -812,12 +830,19 @@ describe("the command", () => {
     // field that is not its own: the finding there still waits for the user.
     await enter(out, "check.json", (ids, code) => (draft[code].known ? Object.fromEntries(Object.keys(ids).map((id) => [id, draft[code].known[id].verdict])) : ids));
     assert.match((await call(out, ["score"])).said, /終わっていません（3 件）/);
-    await enter(out, "draft.json", (entry) => (entry.findings?.F1 ? { ...entry, known: {} } : entry));
-    for (const command of ["check", "score"]) {
-      const { code, said } = await call(out, [command]);
-      assert.deepEqual([code, said.match(/known は、この答えに記入する欄ではない/g).length], [1, 3], command);
+    // Nor does what the user was shown change any more: how often the two
+    // differ would be lost, and the grounds on which the user agreed.
+    for (const [change, told] of [
+      [(entry) => (entry.findings?.F1 ? { ...entry, known: {} } : entry), /known は、この答えに記入する欄ではない/],
+      [(entry) => (entry.pull === 44 ? { ...entry, known: { ...entry.known, F7: judged("missed", null, null, true) } } : entry), /載せた後に変わった下書きがあります: \w+ の F7/],
+    ]) {
+      await enter(out, "draft.json", change);
+      for (const command of ["check", "score"]) {
+        const { code, said } = await call(out, [command]);
+        assert.deepEqual([code, told.test(said)], [1, true], command);
+      }
+      await enter(out, "draft.json", (_, code) => draft[code]);
     }
-    await enter(out, "draft.json", (_, code) => draft[code]);
     // The user agrees with everything but one row. The codes are drawn anew each
     // time, and with them which row comes first. Any row of #88 leaves the
     // numbers below as they are; one of #54 or #44 may not.
@@ -927,9 +952,12 @@ describe("the command", () => {
     // The project chat was there before the review, and shows nothing of it.
     await leave(out, "start-88", "{}\n", `rollout-${PROJECT_CHAT}`);
     assert.equal(await allowed(...all, "--later", "none"), 1);
-    // What the record shows is no less there for a line that is cut off.
-    await leave(out, "start-88", '{"payload":{"output":"[{\\"text\\":\\"見た\\\\n1 https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126');
-    assert.match((await call(out, ["status"])).said, /確かな跡: #126。記録の場所: .*chat\.jsonl/);
+    // What the record shows is no less there for a line that is cut off. No
+    // less can have been used than it tells.
+    const count = JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { total_tokens: 2_000_000 } } } });
+    await leave(out, "start-88", `${count}\n{"payload":{"output":"[{\\"text\\":\\"見た\\\\n1 https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126`);
+    assert.match((await call(out, ["status"])).said, /確かな跡: #126。記録の場所: .*chat\.jsonl[^]*少なくとも 2,000,000 トークン/);
+    assert.equal(await allowed(...all.slice(0, 5), "1999999", "--later", "none"), 1);
     assert.equal(await allowed(...all, "--later", "none"), 0);
     assert.match((await call(out, ["status"])).said, /使った量は 3,000,000 トークン[^]*later:start-88\.1[^]*#126/);
     assert.deepEqual([await allowed("--stop", "later:start-88.1", "--words", "進める", "--later", "none"), await allowed("--stop", "later:start-88.1", "--words", "進める")], [2, 0]);

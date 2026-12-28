@@ -18,6 +18,7 @@ import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readModelChoice } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
 import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
+import { usedIn } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { leftBehind, makeScratch, removeFolder, scratchFolders } from "./lib/scratch.mjs";
@@ -25,7 +26,7 @@ import { makeTools } from "./lib/world.mjs";
 import { LATER, append, failuresOf, next, readLedger, usedOf } from "./past/ledger.mjs";
 import { LIMITS, PULLS, REQUESTS, SLOTS, SOURCE, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { missingVersions, pastScene, signsLeft } from "./past/scene.mjs";
-import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, resultOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
+import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, movedIn, resultOf, rowsOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
 import { UsageError, outsideOfRepositories } from "./run.mjs";
 
 const REPOSITORY = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -63,7 +64,7 @@ function parse([command, ...rest]) {
     throw new UsageError(`--later must be one of ${LATER.join(", ")}`);
   }
   const whole = (name, least) => {
-    if (name in given && !(Number.isInteger(Number(given[name])) && Number(given[name]) >= least)) {
+    if (name in given && !(/^\d+$/.test(given[name]) && Number(given[name]) >= least)) {
       throw new UsageError(`--${name} must be a whole number from ${least}`);
     }
     return name in given ? Number(given[name]) : null;
@@ -94,7 +95,7 @@ const write = async (path, content) => {
 const number = (value) => value.toLocaleString("en");
 
 // Everything that is kept, by its place.
-const placesIn = (out) => ({ ledger: join(out, "ledger.jsonl"), keep: join(out, "private"), sheet: join(out, "sheet.md"), draft: join(out, "draft.json"), check: join(out, "check.md"), checked: join(out, "check.json"), result: join(out, "result.md"), data: join(out, "result.json") });
+const placesIn = (out) => ({ ledger: join(out, "ledger.jsonl"), keep: join(out, "private"), sheet: join(out, "sheet.md"), draft: join(out, "draft.json"), check: join(out, "check.md"), checked: join(out, "check.json"), shown: join(out, "shown.json"), result: join(out, "result.md"), data: join(out, "result.json") });
 
 // The state as it is now: the ledger, the answers by their code, the draft, and
 // what it tells of the reviews (see `next`).
@@ -109,12 +110,14 @@ async function stateOf(places) {
 
 // What is left on record of a review of which something is not known: beside the
 // results or, when it broke off before that, in the temporary folder of its run.
-// `unread` says why it could not be searched.
+// `unread` says why it could not be searched, and `least` is what it used at least.
 async function recordOf({ slot, attempt, kept }, { places, repository }) {
   const name = `${readLedger(places.ledger).opened.codes[slot]}-${attempt}`;
   const folders = [join(places.keep, name, "codex-sessions"), ...(await scratchFolders()).map((folder) => join(folder, "apart", name, "codex-home", "sessions"))];
-  return signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "")
+  const used = await Promise.all(folders.map((folder) => usedIn(folder).catch(() => null)));
+  const found = await signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "")
     .catch((error) => ({ files: [], signs: [], unread: String(error.code ?? error.message).split("\n")[0] }));
+  return { ...found, least: Math.max(...used.map((one) => one?.least.total ?? 0)) };
 }
 
 // Makes the reviews: the two versions of the request, the stand-ins, and the
@@ -174,9 +177,13 @@ async function tellNext(to, about) {
     say("予定のレビューは、すべて終わりました。sheet、check、score の順に進めます。");
   } else if (to.stop) {
     say(`止まっています（${to.stop}）: ${to.why}。`);
+    if (to.of) {
+      const { files, signs, unread, least } = await recordOf(to.of, about);
+      const lacks = to.of.kept?.unsearched;
+      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。`);
+    }
     if (to.settle?.includes("later")) {
-      const { files, signs, unread } = await recordOf(to.of, about);
-      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、先に終わるのを待ちます。`);
+      say(`記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、先に終わるのを待ちます。`);
     }
     if (to.settle) {
       const options = { tokens: " --tokens <使った量>", later: ` --later <${LATER.join("|")}>` };
@@ -299,7 +306,11 @@ async function allow({ stop, words, tokens, later = null }, to, about) {
       throw new UsageError(`this stop ${value === null ? "needs" : "takes no"} --${name}`);
     }
   }
-  const { files = [], signs = [] } = later === null ? {} : await recordOf(to.of, about);
+  const { files = [], signs = [], least = 0 } = to.of ? await recordOf(to.of, about) : {};
+  if (tokens !== null && tokens < least) {
+    say(`記録に、少なくとも ${number(least)} トークンを使ったとあります。それより少ない量は書けません。`);
+    return 1;
+  }
   if (later === "none" && files.length === 0) {
     say("中身のある記録が残っていないか、調べられないので、見ていないとは言えません。--later unclear と書きます。");
     return 1;
@@ -437,7 +448,14 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
       return 1;
     }
     const checked = await read(places.checked, {});
+    const [rows, shown] = [rowsOf(found, draft), await read(places.shown, {})];
+    const moved = movedIn(rows, shown, { all: given.command === "score" && to.done });
+    if (moved.length > 0) {
+      say(`確認の表にまだないか、載せた後に変わった下書きがあります: ${moved.join("、")}。\n表にないものは、check で載せます。変わったものは、${places.shown} にあるとおりに draft.json を戻し、違う判定は、ユーザーの判断として check.json に書きます。`);
+      return 1;
+    }
     if (given.command === "check") {
+      await write(places.shown, Object.fromEntries([...Object.entries(shown), ...Object.entries(rows).map(([code, ids]) => [code, { ...shown[code], ...ids }])]));
       await write(places.checked, emptyCheck(found, draft, checked));
       say(`書き出しました: ${await write(places.check, checkSheet(draft, found))}\n記入するところ: ${places.checked}`);
       return 0;
@@ -449,7 +467,7 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
     }
     const wrong = faultsOf(together(found, draft, checked).entries, found);
     if (wrong.length > 0) {
-      say(`ユーザーの確認に、根拠が足りない判定があります。\n${wrong.map((fault) => `- ${fault}`).join("\n")}`);
+      say(`ユーザーの確認に、根拠が足りない判定があります。draft.json ではなく、check.json を直します。\n${wrong.map((fault) => `- ${fault}`).join("\n")}`);
       return 1;
     }
     const result = resultOf({ ledger, answers: found, draft, check: checked });

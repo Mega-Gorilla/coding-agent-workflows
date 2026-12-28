@@ -89,24 +89,33 @@ export async function laterSigns(text, pull, repository) {
   return [...signs];
 }
 
+// What a person has to judge by, and sees nothing else of: each place once, as
+// { place, output }, with everything different that stood there. What is cut is
+// marked, and lies around `at`.
+const listed = (found) => [...found].map(([place, outputs]) => ({ place, output: [...outputs].join("\n---\n") }));
+const see = (found, place, output) => found.set(place, (found.get(place) ?? new Set()).add(output));
+function partOf(text, at = 0) {
+  const from = Math.max(0, at - 150);
+  return `${from > 0 ? "…" : ""}${text.slice(from, from + 300).trim()}${text.length > from + 300 ? "…" : ""}`;
+}
+
 // The higher numbers that a text names without the repository, and that stand
 // in nothing the reviewer was given: neither in `given` nor in the files of the
 // two versions that the diff is between. One may mean something else, such as a
-// number made up for a test, so a person has to see it. Each comes as { place,
-// output }, with its line.
+// number made up for a test, so a person has to see it, with its lines.
 const NUMBER = /(?:#|\b(?:PR|issues?|pull(?:s| request)?)[ /#]*)(\d{1,4})\b/gi;
 export async function laterNumbers(text, given, pull, repository) {
   const files = await look(repository, ["grep", "-ohiE", "(#|PR|issues?|pulls?)[ /#]*[0-9]+", pull.base, pull.head], { fine: [0, 1] });
   const known = new Set([...`${given}\n${files}`.matchAll(NUMBER)].map(([, number]) => Number(number)));
   const found = new Map();
   for (const line of text.split("\n")) {
-    for (const number of [...line.matchAll(NUMBER)].map(([, digits]) => Number(digits))) {
-      if (number > pull.newest && !known.has(number) && !found.has(number)) {
-        found.set(number, { place: `#${number}`, output: line.trim().slice(0, 300) });
+    for (const { 1: number, index } of line.matchAll(NUMBER)) {
+      if (Number(number) > pull.newest && !known.has(Number(number))) {
+        see(found, `#${Number(number)}`, partOf(line, index));
       }
     }
   }
-  return [...found.values()];
+  return listed(found);
 }
 
 // The places that a command names and that the reviewer has no reason to read.
@@ -141,13 +150,15 @@ export function placesOutside(calls, { tmp, checkout, remote }) {
   };
   const found = new Map();
   for (const { text, output } of calls) {
-    for (const word of wordsOf(text.replaceAll("\\\\", "\\"))) {
-      if (word !== "" && !found.has(word) && outside(word)) {
-        found.set(word, { place: word, output: (output ?? "（出力の記録なし）").slice(0, 300) });
+    // The mark of a line break may stand right before a place, and looks like
+    // the beginning of a folder in one.
+    for (const word of new Set([text, text.replace(/(?<!\\)\\[nrt]/g, "\n")].flatMap((one) => wordsOf(one.replaceAll("\\\\", "\\"))))) {
+      if (word !== "" && outside(word)) {
+        see(found, word, partOf(output ?? "（出力の記録なし）"));
       }
     }
   }
-  return [...found.values()];
+  return listed(found);
 }
 
 // The records of the chats below a folder, as { path, text }.
@@ -233,7 +244,7 @@ export function pastScene(pull, { repository, answers = {} }) {
     // What a person has to look at is told with the call that it stands in.
     const { calls, said, whole } = await toolCalls(world.folders.codexHome);
     const text = [left.body ?? "", ...said, ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
-    const outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(text, left.request, pull, repository))];
+    const outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(plainOf(text), left.request, pull, repository))];
     Object.assign(left, { later, outside, whole, codex });
   }
 

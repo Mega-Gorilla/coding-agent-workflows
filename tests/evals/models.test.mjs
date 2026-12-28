@@ -793,7 +793,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
       return (await toolCalls(home)).whole;
     };
     const text = { type: "input_text", text: "ok 1" };
-    for (const [there, given] of [[true, ["", [text], JSON.stringify([text]), [text, { type: "input_image", image_url: "x" }]]], [false, [undefined, null, 1, {}, [], [{ type: "input_text" }], [text, { ...text, text: null }], JSON.stringify([text, { type: "input_text" }])]]]) {
+    for (const [there, given] of [[true, ["", [text], JSON.stringify([text]), [text, { type: "input_image", image_url: "x" }]]], [false, [undefined, null, 1, {}, [], [{ type: "input_text" }], [text, { ...text, text: null }], [text, { type: "a_kind_of_later" }], JSON.stringify([text, { type: "input_text" }])]]]) {
       for (const one of given) {
         assert.equal(await read(call, { ...output, output: one }, message), there, `output ${JSON.stringify(one)}`);
       }
