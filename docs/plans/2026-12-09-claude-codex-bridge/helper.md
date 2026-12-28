@@ -541,7 +541,7 @@ Reviewer: Codex (<model>, reasoning effort: <level>)
 Implementer: <agent> (<model>)
 ```
 
-実装担当が Claude Code なら `Implementer: Claude`、[10.6](chats-and-sessions.md#106-codex-による実装) の Codex なら `Implementer: Codex` にモデルの情報を添える。署名は表示用であり、審査の独立性や投稿の信頼性を証明しない。
+実装担当が Claude Code なら `Implementer: Claude`、分離の前の計画（[10.6](chats-and-sessions.md#106-codex-による実装)）の Codex なら `Implementer: Codex` にモデルの情報を添える。署名は表示用であり、審査の独立性や投稿の信頼性を証明しない。
 
 | 決まり | 内容 |
 | --- | --- |
