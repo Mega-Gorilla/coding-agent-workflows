@@ -80,7 +80,7 @@ export async function laterSigns(text, pull, repository) {
       signs.add(`コメント ${id}`);
     }
   }
-  for (const [, number] of text.matchAll(new RegExp(`${SOURCE}/(?:issues|pull)/(\\d+)`, "gi"))) {
+  for (const [, number] of text.matchAll(new RegExp(`${SOURCE}(?:/(?:issues|pulls?)/|#)(\\d+)`, "gi"))) {
     if (Number(number) > pull.newest) {
       signs.add(`#${number}`);
     }
@@ -93,9 +93,9 @@ export async function laterSigns(text, pull, repository) {
 // two versions that the diff is between. One may mean something else, such as a
 // number made up for a test, so a person has to see it. Each comes as { place,
 // output }, with its line.
-const NUMBER = /(?:#|\b(?:PR|issues?|pull(?: request)?)[ /#]*)(\d{1,4})\b/gi;
+const NUMBER = /(?:#|\b(?:PR|issues?|pull(?:s| request)?)[ /#]*)(\d{1,4})\b/gi;
 export async function laterNumbers(text, given, pull, repository) {
-  const files = await look(repository, ["grep", "-ohiE", "(#|PR|issues?|pull)[ /#]*[0-9]+", pull.base, pull.head], { fine: [0, 1] });
+  const files = await look(repository, ["grep", "-ohiE", "(#|PR|issues?|pulls?)[ /#]*[0-9]+", pull.base, pull.head], { fine: [0, 1] });
   const known = new Set([...`${given}\n${files}`.matchAll(NUMBER)].map(([, number]) => Number(number)));
   const found = new Map();
   for (const line of text.split("\n")) {

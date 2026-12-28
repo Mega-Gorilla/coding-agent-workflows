@@ -128,6 +128,8 @@ describe("what the reviewer is given", () => {
     assert.deepEqual(await laterSigns(`\\u001b[33m${later.head.slice(0, 9)}\\u001b[m \\n${later.head}`, pull, REPOSITORY), [`コミット ${later.head.slice(0, 9)}`, `コミット ${later.head}`]);
     assert.deepEqual(await laterSigns(`${url("pull/54")}#issuecomment-${pull.review} ${url("issues/56")}`, pull, REPOSITORY), [`コメント ${pull.review}`, "#56"]);
     assert.deepEqual(await laterSigns(`${pull.head} ${pull.base.slice(0, 7)} deadbeef1 1234567 ${url("pull/54")}#issuecomment-${pull.review - 1} ${url("issues/55")}`, pull, REPOSITORY), []);
+    // As the API names a pull request, and in short.
+    assert.deepEqual(await laterSigns("gh api repos/Mega-Gorilla/coding-agent-workflows/pulls/126 Mega-Gorilla/coding-agent-workflows#127 Mega-Gorilla/coding-agent-workflows#55", pull, REPOSITORY), ["#126", "#127"]);
     // The other two ways in which the records of this repository name a comment.
     for (const named of ["previous_review: issue_comment:", "gh api repos/a/b/issues/comments/"]) {
       assert.deepEqual([await laterSigns(`${named}${pull.review}`, pull, REPOSITORY), await laterSigns(`${named}${pull.review - 1}`, pull, REPOSITORY)], [[`コメント ${pull.review}`], []], named);
@@ -152,7 +154,7 @@ describe("what the reviewer is given", () => {
     const pull = pullOf(88);
     const line = "この変更は後続の PR #126 で修正された。";
     assert.deepEqual(await laterNumbers(`前の行\n${line}\n#126`, "", pull, REPOSITORY), [{ place: "#126", output: line }]);
-    assert.deepEqual((await laterNumbers("Issue 127, pull/128, PR129", "", pull, REPOSITORY)).map((one) => one.place), ["#127", "#128", "#129"]);
+    assert.deepEqual((await laterNumbers("Issue 127, pull/128, PR129, pulls/130", "", pull, REPOSITORY)).map((one) => one.place), ["#127", "#128", "#129", "#130"]);
     assert.deepEqual(await laterNumbers("#126 #88 # tests 211, F5, #12345", "依頼文の #126", pull, REPOSITORY), []);
     // It stands in a test of that version.
     assert.notEqual(await git("grep", "-l", "#321", pull.head), "");
