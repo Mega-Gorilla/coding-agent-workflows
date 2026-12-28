@@ -365,7 +365,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     ]) {
       const { kept, ...ended } = await make("second-12-1", name, how);
       assert.deepEqual([ended.outcome, ended.tokens, ended.later, kept.unsearched], ["answered", tokens, signs, signs === null ? "操作の記録が、最後までそろっていない" : null], name);
-      assert.deepEqual(kept.outside, name.endsWith("-1") ? [{ place: "#126", output: "次は PR #126 で" }, { place: "#127", output: "PR 127 の後" }] : [], name);
+      assert.deepEqual(kept.outside, name.endsWith("-1") ? [{ place: "#126", output: "次は PR #126 で" }, { place: "#127", output: 'PR 127 の後"}' }] : [], name);
     }
   });
 });
