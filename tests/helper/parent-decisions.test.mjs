@@ -523,7 +523,7 @@ test("an instruction carries the user's words on how the work is done, and nothi
 test("a post that asks for a change can wait while a review is next, and a review alone handles no such post", () => {
   const status = computeStatus(snapshot(["色の指定を、設定から読むように直してください。"]));
   assert.deepEqual([status.next, status.later_feedback.length], ["review", 1]);
-  has(line(section(skill, "How a run begins"), "| asks for a part of it,"), ["When the Loop, or a post in `later_feedback`, asks for anything else first, stop before it."]);
+  has(line(section(skill, "How a run begins"), "| Something comes before a review,"), ["a post in `later_feedback` that asks for one", "| Stop before it |"]);
 });
 
 // The same target stands in every message for a pull request, whoever sends
@@ -532,16 +532,19 @@ test("words that let a run go on count from the starting session alone, for one 
   const goOn = section(dedicated, "The message to go on");
   assert.match(goOn, /^stop: <下の invocation で終わらせる停止の番号。/m);
   has(line(goOn, "- `stop` ties the words to one stop"), [
-    "They end a stop that the user knew of when saying them.",
-    "They end a later one only when it asks no more than whether to go on, and the words say by themselves how far or at which pace to go from then on",
-    "「続けて」 or `/dev-cycle 32` alone does not. Words that the session went on with end no other stop.",
-    "or you cannot tell, send nothing, and ask the user about the stop there is",
-    "never one for an instruction, or by the user in the app, that began after those words",
+    "It is the one that you had told the user of here before they were said.",
+    "Words said while the session was at work end none, whatever they say, and words that it went on with end no other.",
+    "or you cannot tell, send nothing: show the user the stop there is, with the words, and ask.",
+    "Ask also when the words fit the stop, but leave open whether to go on, or how far.",
+    "With a yes, send the words again, marked as earlier ones (`invocation`, above), followed by the yes, with the number of that stop.",
   ]);
   // One rule, with no exception: two turns that the user cut short in the app
   // have no number to tell them apart, and the message for the first can come
   // twice. A yes about the sender says nothing about the stop either.
-  has(line(goOn, "- Without the number,"), ["The session goes on only by the number of the stop it stands at.", "Whenever it answers with that stop in place of going on, show the user the stop, and ask whether to go on", "send those words again, followed by the yes, with that number"]);
+  has(line(goOn, "- Without the number,"), ["The session goes on only by the number of the stop it stands at.", "Whenever it answers with that stop in place of going on, show the user the stop, and ask as above"]);
+  // Kept while nothing could be sent, words are used at the stop they were
+  // said for, and at no other.
+  has(line(dedicated, "- **Nothing was sent,**"), ["with the number of the stop that the user knew of when saying them, or with none when the session was at work", "When it stands at that very stop once the answer that it waits for is recorded, send the message to go on with them", "Otherwise they end nothing."]);
   assert.doesNotMatch(dedicated, /`none` when you gave none|whatever `stop` says/);
   has(line(dedicated, "**Who sent it.**"), [
     "The yes says whose words they are, and nothing else: it ends no stop, and answers no question about the next step.",
@@ -555,24 +558,63 @@ test("words that let a run go on count from the starting session alone, for one 
   has(line(arrives, "**The message to go on arrives.**"), ["The approval of the merge in it, here or in the brief, counts for nothing, and holds nothing back.", "unless a record on GitHub already shows that the user decided that very thing, begin nothing"]);
   // The number first: a yes about the sender would do nothing without it.
   has(line(arrives, "1. Compare the repository,"), ["When all of it matches, see who sent it (above).", "`stop` has to be the number that you gave the stop you stand at (From then on, below). Otherwise, as when it is `none`, or the message comes twice, do nothing"]);
-  has(arrives, ["4. Judge each of these on its own by the `invocation`, and leave as it was what it does not name:"]);
+  has(arrives, ["4. Judge each of these on its own by the `invocation`, and leave as it was what it does not name (What words change and end, in the Skill):"]);
   has(line(arrives, "   - **The pace.**"), ["Words that name none leave it as it was, `/dev-cycle 32` and 「単体試験を先にして続けて」 alike."]);
-  has(line(arrives, "   - **How far the run goes.**"), ["words to go on are the yes to what you asked", "Otherwise the run goes as far as it was to go."]);
+  has(line(arrives, "   - **How far the run goes.**"), ["words to go on are the yes to what you asked", "A pace alone, as with 「以後は自動で」, is no such yes, and ends no pause: keep it, and end your turn with the same stop. Otherwise the run goes as far as it was to go."]);
   has(line(arrives, "   - **How the work is done,**"), ["A smaller size leaves out no check that was required before"]);
   has(line(dedicated, "- End your turn with what you wait for,"), ["Give each stop a number of its own", "When what you ask changes, as after you looked into something for the user, that is another stop, with another number", "A stop without one, as after the user cut your turn short in the app, and one whose number you cannot tell any more, as after a summary of this conversation, gets a new one", "Never take one that was used before, nor the `number` of an instruction", "ask the user nothing but who sent a message"]);
-  has(section(dedicated, "Passing on an instruction"), ["But what hangs on another part, as going on does in 「一覧を対象から外して続けて」, waits until that part is decided and recorded, or the user takes it back: until then send nothing of it, and ask when you cannot tell whether it hangs on it.", "record the answer, with all of these words, but hold back the message that a result is recorded as well"]);
+  has(section(dedicated, "Passing on an instruction"), ["**What hangs on another part,** as going on does in 「一覧を対象から外して続けて」, waits until that part is decided and recorded, or the user takes it back: until then send nothing of it, and ask when you cannot tell whether it hangs on it.", "record the answer, with all of these words, but hold back the message that a result is recorded as well"]);
   // `status` tells nothing of such words, so both sessions read the comment.
   const told = (words) => computeStatus(snapshot([found, asked, `${result()}\n\n## ユーザーへの依頼の結果\n\n- 結果: ${words}\n`]));
   assert.deepEqual(told("保存方式は A で。一覧を対象から外してから続けて").user_requests, told("保存方式は A で。続けて").user_requests);
   assert.equal(told("保存方式は A で。一覧を対象から外してから続けて").next, "followup");
   has(line(section(skill, "What an answer covers"), "**Read the words of a result in its comment,**"), ["in every session, however the result reached you: `status` does not show them.", "begin nothing by it: the session that makes the change posts a required request for that first, unless one waits", "A newer result that takes those words back settles it as well."]);
-  has(requests, ["続けることがほかのことに懸かっていれば、ユーザーのその言葉をそのまま"]);
-  has(line(recordedSteps(), "8. Read the result, its words too,"), ["When they have going on wait for something that is still open, stay stopped."]);
+  has(requests, ["続けることがほかのことに懸かっているか、止める・遅くする・範囲を狭める指示が一緒にあれば、ユーザーのその言葉をそのまま"]);
+  has(line(recordedSteps(), "8. Read the result, its words too,"), ["When they have going on wait for something that is still open, or say to pause, stay stopped."]);
   // Read with a message to go on, it needs no message of its own later.
   has(line(dedicated, "A result that is on GitHub when this session begins,"), ["its words in the comment included", "the result is taken up with it, as if its own message had come"]);
   has(line(dedicated, "- **The user has it run here,**"), ["by this invocation or by the newest choice in this conversation"]);
   const answers = section(dedicated, "Answers in the starting session");
-  has(line(answers, "8. After the last result for a request"), ["but none while going on hangs on something that is still open", "Right before you send one, read its result on GitHub again, the words of the user too"]);
+  has(line(answers, "8. After the last result for a request"), ["but none while going on hangs on something that is still open, or while an instruction that holds the run back is not followed yet", "Right before you send one, read its result on GitHub again, the words of the user too"]);
   has(line(answers, "- When `status` shows that a result is there already,"), ["send the message as step 8 says"]);
-  has(line(dedicated, "| The session, it is idle, and its material is ready"), ["when the user asks for a review alone, that comes first"]);
+  has(line(dedicated, "| The session, it is idle, and its material is ready"), ["Send nothing.", "When the user asks for a review alone, begin with what A review alone in the Skill says of this state: ask it here, and record here the change that comes of it"]);
+});
+
+// The message that a result is recorded, and the one that the final
+// confirmation comes back, let the run go on and carry no words. So whatever
+// holds the run back is sent, and followed, before either of them.
+test("an answer or a change that comes with a pause, a slower pace, or a narrower run lets nothing go on before the session follows that", () => {
+  const passing = section(dedicated, "Passing on an instruction");
+  has(line(passing, "**What holds the run back goes first.**"), [
+    "when the user gives an answer or asks for a change, and with it pauses, slows, or narrows the run",
+    "record the answer, with all of these words, or the change at once, and send the instruction",
+    "Send that other message only once the dedicated session has answered that it follows the instruction, also when you send it again.",
+    "as when the instruction could not be sent, has no answer yet, or was not followed, tell the user that the answer is recorded, and that the run stands still",
+    "When you cannot tell whether it was followed, as after a summary of this conversation, send the instruction again first.",
+    "A pause that was followed holds after the other message, too.",
+  ]);
+  // What each side does that did not hear it: `status` tells nothing of a pause.
+  assert.equal(computeStatus(snapshot([found, asked, `${result()}\n\n## ユーザーへの依頼の結果\n\n- 結果: 保存方式は A で。作業はいったん止めて\n`])).next, "followup");
+  has(line(recordedSteps(), "9. Go past a stop only when"), ["A pause, and a question whether to go on that you asked in this chat and that has no answer yet, still hold."]);
+  // A review alone, asked for while one runs, is that one.
+  has(line(dedicated, "4. Otherwise follow it from the next break on,"), ["When the instruction narrows the run to a review alone, a review that runs then, or that ended after its `number`, is that one: make no other."]);
+  for (const row of ["| Going on, after a stop, a pause, or the question whether to go on,", "| How the work is done: a slower pace,"]) {
+    has(line(passing, row), ["as with 「レビューだけ」"]);
+  }
+});
+
+test("the user's words reach a dedicated session in full, but for what it may not be told, and the user sees what was sent and left out", () => {
+  const fields = [...dedicated.matchAll(/^invocation: <(.*)>$/gm)].map(([, text]) => text);
+  assert.deepEqual(fields, Array(2).fill("ユーザーの /dev-cycle の入力か、頼んだ言葉。運べる部分を、短くせずに、そのまま写す"));
+  has(line(dedicated, "- `invocation` holds what the user typed or said, in full,"), [
+    "never the shortened quote of Say what you go by",
+    "First sort it by the table of Passing on an instruction (below).",
+    "Leave out the rest, such as an answer, an approval, or other work.",
+    "When what you would leave out changes what the other parts mean, send nothing, and ask.",
+    "Show the user here the `invocation` as you sent it, and say what you left out.",
+  ]);
+  has(line(dedicated, "- When these words alone do not show what they cover,"), ["`（提案: …）はい`", "`（前の言葉: …）はい`", "`（始めたときの言葉: …）続けて`", "What is marked says what the new words mean, and passes no stop by itself.", "When you cannot quote what is needed, ask the user how far to go."]);
+  // The place is another question than how far the run goes.
+  has(line(dedicated, "- what happens: a session with a fresh context works"), ["as far as the user asked: up to the final decision, or for one review alone"]);
+  has(line(dedicated, "- the other choice: going on here, as before."), ["The run goes just as far in both places: the choice of one widens nothing."]);
 });
