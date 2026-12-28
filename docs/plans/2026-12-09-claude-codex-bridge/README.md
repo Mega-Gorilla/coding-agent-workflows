@@ -25,7 +25,7 @@
 
 ## 1. 一枚で分かる全体像
 
-ユーザーは実装担当に話しかける。実装担当が修正とユーザー対応を行い、別のチャットの Codex が計画とコードをレビューする。0.18.2 で起動できる実装担当は Claude Code である。既存 PR で Codex を選ぶ計画は [10.6](chats-and-sessions.md#106-codex-による実装) にまとめた。Codex のレビューは 2 種類のチャットで行う。プロジェクトのチャットは全体の整合性を見て、毎回新しいコードレビュー用チャットはコードを見る。複数の PR を同時に進めるときは、Claude 側も、ユーザーと話す親のセッションと、PR ごとの作業セッションに分ける（[10.5](chats-and-sessions.md#105-claude-側のセッション)）。両者をつなぐのは、必要なときだけ起動して終了する小さなヘルパーである。正式な記録は GitHub に置く。
+ユーザーは実装担当に話しかける。実装担当が修正とユーザー対応を行い、別のチャットの Codex が計画とコードをレビューする。実装担当は Claude Code である。Codex を実装担当にする計画は、2026-12-23 に Dev Loop へ移した（[1.1](#11-現行-caw-と-dev-loop)）。Codex のレビューは 2 種類のチャットで行う。プロジェクトのチャットは全体の整合性を見て、毎回新しいコードレビュー用チャットはコードを見る。複数の PR を同時に進めるときは、Claude 側も、ユーザーと話す親のセッションと、PR ごとの作業セッションに分ける（[10.5](chats-and-sessions.md#105-claude-側のセッション)）。両者をつなぐのは、必要なときだけ起動して終了する小さなヘルパーである。正式な記録は GitHub に置く。
 
 ```mermaid
 flowchart LR
@@ -55,6 +55,23 @@ flowchart LR
 1. ヘルパーが何をして、何をしないか（[3 章](helper.md#3-ヘルパーの仕様)）
 2. Codex にどの権限で何を渡すか（[4 章](permissions.md#4-権限と作業場所)、[6 章](helper.md#6-codex-への依頼の組み立て)）
 3. どの順に作り、どこで確かめるか（[8 章](#8-段階と子-issue)、[9 章](acceptance-tests.md#9-受け入れ試験)）
+
+### 1.1 現行 CAW と Dev Loop
+
+**2026-12-23 に、ユーザーが開発を 2 つに分けた。この計画が扱うのは、`main` の現行 CAW だけである。** 経緯は [#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#108](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108) にある。
+
+| 項目 | 現行 CAW（この計画） | Dev Loop |
+| --- | --- | --- |
+| ブランチ | `main` | [`dev-loop`](https://github.com/Mega-Gorilla/coding-agent-workflows/tree/dev-loop) |
+| 親 Issue | [#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) | [#108](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108) |
+| 利用時の実装担当 | Claude Code | まず Codex、次に Claude Code |
+| 利用時のレビュー | 独立した Codex | 独立した Codex |
+| 作業の記録 | GitHub が正本。手元の JSON は照合に使う | DB を正本にする |
+
+- **Dev Loop へ移したもの:** Codex を実装担当にする計画（[10.6](chats-and-sessions.md#106-codex-による実装)、[12 章](#12-決定事項)の 21）と、審査の記録を DB に移す検討（[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98)、12 章の 23）。`main` では実装しない。
+- **`main` に残すもの:** すでにマージした部分（役割と文面の共通化、毎回新しいチャットでの全差分のレビュー、投稿の記録）と、[停止・再開条件](stop-and-resume.md)の責務と原則。後者には、まだ実装していない条件もある。
+- **閉じたもの:** #84、#89、#96 は、マージせずに閉じた。
+- 分ける前に書いた Codex の実装の記述は、経緯の記録として残してある。この節と食い違うときは、この節を優先する。
 
 ## 2. 設計方針
 
@@ -209,7 +226,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 - **レビューが終わらない。** 5 件の PR のどれでも、2 回目のレビューで新しい指摘が出た。2 回目以降に新しく出た指摘 9 件のうち、5 件は、前の指摘への修正が原因だった。めったに起きない場合への指摘でも承認が止まり、直すたびに変更が増えた。
 - **合意に反する修正が push される。** 別のリポジトリの PR では、1 段階ずつ進めていたのに、完了条件に反する修正が push された。Claude の報告には影響が書いてあったが、条件に反するとは書いていなかった。分かったのは、次のレビューで指摘されたときである。
 
-実装担当が Claude Code でも Codex でも、合意した範囲内の実装方法、試験の追加、挙動を保つ整理は自分で決める。受け入れ条件、範囲、互換性、保証内容などを変えるには、レビュアーが合意していても、反映前にユーザーの明示判断が要る。ユーザーの選択で行き詰まりを解消できる、または実装・検証・保守の負担を大幅に減らせる具体案があれば、現行案が実現可能でも初回から相談する。判断が不要なら、長い試験でも順調に進む限り続ける。手順と停止条件は [5.5](flow.md#55-ユーザーの対応が必要になったとき) と [5.6](flow.md#56-承認までの見直し) にある。実装用 Codex の起動は [#81 の段階 C](chats-and-sessions.md#106-codex-による実装) まで有効にしない。
+合意した範囲内の実装方法、試験の追加、挙動を保つ整理は、実装担当が自分で決める。受け入れ条件、範囲、互換性、保証内容などを変えるには、レビュアーが合意していても、反映前にユーザーの明示判断が要る。ユーザーの選択で行き詰まりを解消できる、または実装・検証・保守の負担を大幅に減らせる具体案があれば、現行案が実現可能でも初回から相談する。判断が不要なら、長い試験でも順調に進む限り続ける。手順と停止条件は [5.5](flow.md#55-ユーザーの対応が必要になったとき) と [5.6](flow.md#56-承認までの見直し) にある。
 
 **普段の PR に使う前に確かめること**
 
@@ -271,7 +288,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 7b | 子 J の、結び付いた PR が 2 件以上あるときの再開を緩める。ヘルパーの `status` だけの小さい PR である。8 の前に行い、7a と並べて進める（2026-12-15 にユーザーが決定） | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 7c | ユーザーの回答が効く範囲を記録し、`HEAD` が動いたら見直す。7d の検討から分けた。7d より先に実装する（2026-12-15 にユーザーが決定） | [#71](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/71) |
 | 7d | `dev-cycle` を、PR ごとの専用のセッションで動かす。子 I から切り出した。10 の前に入れる案で、着手の時期はユーザーが決める（2026-12-15 にユーザーが Issue の作成を決定）。7c の後に実装する（2026-12-15 にユーザーが決定）。PR を 4 つに分ける。PR 1 は、提案と開始、既にある子の利用、Skill の文面の版（package 0.16.0、[10.5](chats-and-sessions.md#pr-1-件を専用のセッションで進める)）。PR 2 は、正式な判断を親で受けること（package 0.17.0）。PR 3 は、最終確認とマージを親で行うこと（package 0.19.0） | [#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69) |
-| 7d2 | 既存 PR 1 件を Codex で引き継ぐ。役割と文面の共通化（0.17.2）、毎回新規・全差分のレビュー（0.18.0）まで完了。[10.6 の段階 A](chats-and-sessions.md#106-codex-による実装) で審査結果の有効性と[停止・再開条件](stop-and-resume.md)を検証する。#69 の完了は待たない | [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) |
+| 7d2 | 既存 PR 1 件を Codex で引き継ぐ。役割と文面の共通化（0.17.2）、毎回新規・全差分のレビュー（0.18.0）まで完了した。残りは、2026-12-23 に Dev Loop へ移した（[1.1](#11-現行-caw-と-dev-loop)） | [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) |
 | 7d2a | [計画 PR #92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) に続き、[実装 PR #94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) を main にマージし、審査の投稿と参照元の記録を実装した（0.18.1）。#84・#89 の停止を維持する | [#93](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/93) |
 | 8 | 子 J の 2 つ目の PR。小と中の Issue からの実装と PR の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
 | 9 | 子 J の 3 つ目の PR。大の Issue の計画と子 Issue の作成 | [#45](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/45) |
@@ -281,7 +298,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 12 | 子 C から引き継いだ受け入れ試験を、実モデルの評価で確かめる | [#63](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/63) |
 | 13 | 子 K の第 2 段階（画像の添付。時期は仮で、ユーザーが決める）と、第 3 段階（11 の方法での資料の評価） | [#62](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/62) |
 | 14 | 子 G（試験版を終えることを含む）、子 E、子 I | [#26](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/26)、[#25](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/25)、[#27](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/27) |
-| 将来 | 実運用の結果をもとに審査記録の SQLite 移行を判断する。#81 の完了条件には含めない | [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) |
+| 移管 | 審査の記録を DB に移す検討。2026-12-23 に Dev Loop へ移した（[1.1](#11-現行-caw-と-dev-loop)）。現行 CAW では、手元の JSON を続ける | [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) |
 
 ## 12. 決定事項
 
@@ -311,7 +328,7 @@ GitHub やファイルの内容によって、進み方を変えることはな�
 | 20 | `dev-cycle` を、どのセッションで動かすか | その PR だけに使っているセッションか、専用の新しいセッションで動かす。ほかの作業にも使っているセッションでは、専用のセッションを提案し、ユーザーが選んだときだけ始める。親での明示の入力と、その選択を、子での起動の許可とする（[#69](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/69)、[10.5](chats-and-sessions.md#pr-1-件を専用のセッションで進める)） | 長いセッションでは、古い文面で依頼を書いて受け付けられないことや、レビューの途中で会話が要約されることがあった。新しい文脈の子は、短い指示と GitHub の記録だけで、マージまで進められた |
 | 21 | 既存 PR の実装担当を誰にするか | ユーザーが Claude Code か Codex を明示的に選ぶ。Codex の起動は [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の後続作業とし、実装用の一つのチャットで判断と承認を受ける（[10.6](chats-and-sessions.md#106-codex-による実装)） | 一方の利用上限に達しても、実装と審査の独立性を保って作業を引き継ぐため |
 | 22 | 履歴が矛盾したときの責務 | ヘルパーは事実と安全条件を照合する。実装担当が影響を調べ、意図が定まらないときはユーザーに尋ねる。再開時は解消した停止理由だけを外す | 失敗や辞退を残し、関係のない作業を止めずに進めるため。[停止・再開条件](stop-and-resume.md) を参照 |
-| 23 | 審査の記録と保存方法（#81・#93） | GitHub を正本とし、既存の PR ロック内で[試行ごとの JSON](helper.md#審査の投稿記録) に照合用の事実を残す。初版は単一 PC の JSON を維持し、常駐サーバーは設けない | [#89 時点の比較試験](verification-log.md#審査記録の保存方式の比較)では保存先を替えても判定が変わらなかった。[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) で試験運用後の部分更新・復旧負担・競合・処理時間と移行費用を比べる |
+| 23 | 審査の記録と保存方法（#81・#93） | GitHub を正本とし、既存の PR ロック内で[試行ごとの JSON](helper.md#審査の投稿記録) に照合用の事実を残す。初版は単一 PC の JSON を維持し、常駐サーバーは設けない | [#89 時点の比較試験](verification-log.md#審査記録の保存方式の比較)では保存先を替えても判定が変わらなかった。DB との比較（[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98)）は、**2026-12-23 に、21 と一緒に Dev Loop へ移した**（[1.1](#11-現行-caw-と-dev-loop)） |
 | 24 | 早期相談と記録破損時の停止（#16・#81） | ユーザーの判断で行き詰まりを解消したり実装・検証・保守の負担を大幅に減らしたりできる具体案がある場合は、通常の見直し回数を待たず[選択肢を示す](flow.md#56-承認までの見直し)。[照合用 JSON の破損](stop-and-resume.md#手元の記録の破損)は直ちに対象 PR を止める | 進め方を選び直す機会を逃さず、許可の復活や重複投稿も防ぐ。[受け入れ試験](acceptance-tests.md#記録の破損と早期相談)では、相談・続行・即時停止を区別する |
 
 **10 の判断に使った調査**

@@ -4,7 +4,9 @@
 
 **通常、止めるのは、根拠が足りない操作と、それに依存する作業だけ。再開時は、止めた理由を一つずつ確かめ直す。** たとえば、回答先が分かれば、その回答を使って修正方針を検討できる。別の試験が失敗していれば、失敗は残る。 ただし、[照合に必要な JSON の破損](#手元の記録の破損)が分かったら対象 PR の自動処理を止める。
 
-[#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の段階 A の計画。2026-12-20 に [#92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) と [#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) が main にマージされ、0.18.1 で[投稿の記録](../../helper.md#投稿の記録)を実装した。以下の再開条件には未実装のものがある。#84・[#89](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89) は停止中。別環境で[試作との比較](acceptance-tests.md#段階-a-の判定)だけを行い、#89 の再審査やマージは行わない。
+[#16](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/16) と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の段階 A の計画。2026-12-20 に [#92](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/92) と [#94](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/94) が main にマージされ、0.18.1 で[投稿の記録](../../helper.md#投稿の記録)を実装した。以下の再開条件には未実装のものがある。
+
+**2026-12-23 に、段階 A の残りの実装は [Dev Loop（#108）](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/108) へ移した**（[1.1](README.md#11-現行-caw-と-dev-loop)）。#84・[#89](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/89)・[#96](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/96) は、マージせずに閉じた。[試作との比較](acceptance-tests.md#段階-a-の判定)の計画は、記録として残す。この文書の責務と原則は、現行 CAW の判断の基準として残す。
 
 ## 誰が何を決めるか
 
