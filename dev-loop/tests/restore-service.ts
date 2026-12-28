@@ -6,6 +6,7 @@ import type { ClientConfig } from 'pg'
 import { updates, type Answer, type Body, type Op, type Receipt, type Status } from '../src/contracts/index.js'
 import type { BrowsePage } from '../src/contracts/browse.js'
 import type { ReadOptions } from '../src/rules/read.js'
+import type { Resolve } from '../src/rules/sources.js'
 import { current, Fixtures, item, one, repo, request, token } from './fixtures.js'
 import { approved, report } from './report-fixtures.js'
 
@@ -18,6 +19,11 @@ const errors: Record<number, string> = {
 
 function sources({ state, targets, decisions, plans, reviews, reports, launchers }: Fixtures) {
   return { state, targets, decisions, plans, reviews, reports, launchers }
+}
+// Only the pinned 007 server and its proof builder use a synthetic owner.
+function legacyOwner(f: Fixtures, restore_id = current.restore_id) {
+  const { actor, session, device } = f.state.identity
+  return { actor, session, device, restore_id, generation: current.generation }
 }
 type Client = ReturnType<typeof client>
 function client(url: string) {
@@ -51,7 +57,12 @@ async function withApi(db: ClientConfig, version: Version, f: Fixtures,
     ...await base.resolve(credential, repoId), pr: pr => permitted.has(pr) ? 'full' : undefined,
     issue: () => false, research: () => false, file: () => false,
   }) }
-  const api = await listen(db, f.resolve, read)
+  const resolve: Resolve = version === 8 ? f.resolve : async (...args) => {
+    const { access, stillCurrent } = await f.resolve(...args)
+    const owner = { ...legacyOwner(f, access.identity.restore_id), expires: f.state.identity.expires }
+    return { access: { ...access, owner }, stillCurrent }
+  }
+  const api = await listen(db, resolve, read)
   try {
     await run(client(api.address))
   } finally { await api.stop() }
@@ -64,7 +75,21 @@ export async function rejectApi(db: ClientConfig, version: Version) {
 
 const paths = (r: Receipt) => ['receipts/' + r.receipt_id, 'receipts?command_id=' + r.command_id]
 const command = () => ({ ...current, command_id: uuid() })
-function facts({ report, plan, reviews, allowed, blocked, ...history }: Status) { return history }
+function facts({ report, plan, reviews, owner, generation, allowed, blocked, ...history }: Status) { return history }
+// These fixtures have no changes since sync. Only the 008 API exposes the observed revision.
+function expectedHistory(baseline: Status, version: Version) {
+  const history = facts(baseline)
+  return version === 8 ? { ...history, observed_revision: baseline.basis_revision } : history
+}
+function invalidated(state: Status, baseline: Status, version: Version) {
+  assert.deepEqual(facts(state), expectedHistory(baseline, version))
+  assert.deepEqual(state.allowed, ['inspect'])
+  assert.partialDeepStrictEqual(state.plan, { plan_id: baseline.plan!.plan_id, state: 'held', reason: 'assignment_changed' })
+  for (const kind of ['code', 'consistency'] as const)
+    assert.partialDeepStrictEqual(state.reviews?.[kind], { review_id: baseline.reviews![kind].review_id, usable: false })
+  assert.partialDeepStrictEqual(state.report, { report_id: baseline.report.report_id,
+    state: 'stale', reason: 'owner_changed', usable: false })
+}
 
 export class RestoreService {
   readonly fixtures = new Fixtures()
@@ -78,14 +103,16 @@ export class RestoreService {
   private declinedPR!: Status
 
   async seed(db: ClientConfig) {
-    const f = this.fixtures
-    f.state.identity.expires = f.state.owner.expires = Date.UTC(2099, 0, 1)
+    const f = new class extends Fixtures { override owner() { return legacyOwner(this) } }()
+    f.state.identity.expires = Date.UTC(2099, 0, 1)
     await withApi(db, 7, f, async ({ call, status, http }) => {
       for (const pr of [control, corrected]) {
         await f.resolve(token, repo, pr) // Capture the original target revision before sync.
         const post = call(pr)
         await post('sync', { ...command(), target_epoch: 0 })
-        const registration = await post('request', { ...command(), kind: 'decision', items: [one] })
+        // The effective decline remains optional so that the release exercise has no required wait.
+        const registration = await post('request', { ...command(), kind: 'decision',
+          items: [{ ...one, required: pr === control }] })
         const key = { ...item, request_id: registration.request_id!, kind: 'decision' } as const
         const scope = { repo_id: repo, pr, target_epoch: 1 }
         if (pr === control) {
@@ -125,12 +152,16 @@ export class RestoreService {
       assert.partialDeepStrictEqual(this.declinedPR.declines, [{ ...intent, receipt_id: r.receipt_id }])
       assert.deepEqual(await status(), this.after)
     })
+    Object.assign(this.fixtures, structuredClone(sources(f)))
   }
 
   async migrated(db: ClientConfig) {
     await withApi(db, 8, this.fixtures, async ({ http, status }) => {
-      assert.deepEqual(await status(), this.after)
-      assert.deepEqual(await status(corrected), this.declinedPR)
+      const state = await status(), declined = await status(corrected)
+      for (const s of [state, declined]) assert.partialDeepStrictEqual(s, { owner: null, generation: 0 })
+      invalidated(state, this.after, 8)
+      assert.deepEqual(facts(declined), expectedHistory(this.declinedPR, 8))
+      assert.deepEqual(declined.allowed, ['inspect'])
       for (const receipt of [this.declined, this.accepted, this.registered])
         for (const path of paths(receipt)) assert.deepEqual(await http(control, path), receipt)
       assert.deepEqual(await http(control, 'answers', token, 200, this.replay), { ...this.accepted, duplicate: true })
@@ -152,7 +183,6 @@ export class RestoreService {
         await http(control, 'answers', token, stale, this.replay)
         await http(control, 'requests', token, stale, this.fresh)
       }
-      f.state.owner.restore_id = restoreId
       await http(control, 'status', 'expired', 401)
       if (version === 7) {
         for (const path of ['status', ...paths(this.changed)]) await http(corrected, path, viewer, 403)
@@ -164,16 +194,10 @@ export class RestoreService {
       }
       if (held) return
       const state = await http<Status>(control, 'status', viewer)
-      const baseline = this.after
-      assert.deepEqual(facts(state), facts(baseline))
-      assert.deepEqual(state.allowed, ['inspect'])
-      assert.partialDeepStrictEqual(state.plan, { plan_id: baseline.plan!.plan_id, state: 'held', reason: 'assignment_changed' })
-      for (const kind of ['code', 'consistency'] as const)
-        assert.partialDeepStrictEqual(state.reviews?.[kind], { review_id: baseline.reviews![kind].review_id, usable: false })
+      invalidated(state, this.after, version)
+      if (version === 8) assert.partialDeepStrictEqual(state, { owner: null, generation: 0 })
       for (const receipt of [this.declined, this.accepted])
         for (const path of paths(receipt)) assert.deepEqual(await http(control, path, viewer), receipt)
-      assert.partialDeepStrictEqual(state.report, { report_id: baseline.report.report_id,
-        state: 'stale', reason: 'owner_changed', usable: false })
       const page = await http<BrowsePage>(control, history + control, viewer)
       assert.equal(page.total, 2)
       assert.partialDeepStrictEqual(page.items.find(r => r.receipt_id === this.declined.receipt_id),

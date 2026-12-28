@@ -24,7 +24,9 @@ type Revision = {
 }
 type Update = Extract<Sync, { change_ref: string }>
 
-export async function revision(db: PoolClient, input: Input, access: Access): Promise<Revision> {
+type AssignmentCheck = Pick<Input, 'repo_id' | 'pr'> & { op: 'claim' | 'release', body?: never }
+
+export async function revision(db: PoolClient, input: Input | AssignmentCheck, access: Access): Promise<Revision> {
   const { snapshot } = access
   const scope = [input.repo_id, input.pr]
   const { rows: [basis] } = await db.query<Basis>(`
@@ -36,7 +38,8 @@ export async function revision(db: PoolClient, input: Input, access: Access): Pr
   const { rows: [last] } = await db.query(`
     SELECT max(event_seq) FILTER (WHERE status=201) AS accepted,
       bool_or(details->>'error'='target_changed' AND event_seq>$3) AS held
-    FROM receipts WHERE repo_id=$1 AND pr=$2`, [...scope, basis?.event_seq ?? 0])
+    FROM receipts WHERE repo_id=$1 AND pr=$2
+      AND operation NOT IN ('claim','reconnect','heartbeat','release','expire')`, [...scope, basis?.event_seq ?? 0])
 
   // PR first, then shared issues in the same order across PRs. Read versions
   // in a new statement after any wait. GET uses a read-only repeatable snapshot.
@@ -47,7 +50,8 @@ export async function revision(db: PoolClient, input: Input, access: Access): Pr
   const related = `i.repo_id=$1 AND (i.issue=ANY($3::integer[]) OR EXISTS (
     SELECT 1 FROM issue_pr p WHERE p.repo_id=i.repo_id AND p.pr=$2 AND p.issue=i.issue))`
   const args = [...scope, ids]
-  if (input.body) await db.query(`SELECT issue FROM issues i WHERE ${related} ORDER BY issue FOR UPDATE`, args)
+  if (input.body || input.op === 'claim' || input.op === 'release')
+    await db.query(`SELECT issue FROM issues i WHERE ${related} ORDER BY issue FOR UPDATE`, args)
   const { rows } = await db.query<Link>(`
     SELECT i.issue,i.condition_version,links.role FROM issues i LEFT JOIN ${effectiveLinks}
       ON links.repo_id=i.repo_id AND links.pr=$2 AND links.issue=i.issue WHERE ${related}`, args)
@@ -78,11 +82,20 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
   const scope = [repo_id, pr]
   const change = access.changes.get(change_ref)
   if (!change) throw new Fault(503, 'unavailable')
+  if (!access.lease?.claim_receipt || change.claim_receipt !== access.lease.claim_receipt) conflict()
   if (!basis || basis_receipt !== basis.receipt_id || change.basis_receipt !== basis_receipt ||
       change.pr !== pr || change.repo_id !== repo_id || change.target_epoch !== epoch ||
       change.expected_seq !== current.accepted) conflict()
   const { observations, items, reason, links } = change
   if (!observations.length || !reason.trim() || !same(observations.at(-1)!.snapshot, snapshot)) conflict()
+
+  // Only a single, isolated move may be made by the old branch's holder.
+  const moves = observations.some(({ snapshot: { head } }) =>
+    head.repo_id !== basis.snapshot.head.repo_id || head.ref !== basis.snapshot.head.ref)
+  if (moves && (observations.length !== 1 || items.length || Object.keys(links).length ||
+      Object.keys(change.issue_before ?? {}).length || current.pending.size ||
+      !same(snapshot.base, basis.snapshot.base) || !same(snapshot.requirements, basis.snapshot.requirements) ||
+      snapshot.criteria !== basis.snapshot.criteria || snapshot.decisions !== basis.snapshot.decisions)) conflict()
 
   // The adapter links each observation to its immediate predecessor. An
   // identical head at the endpoints cannot prove that nothing intervened.

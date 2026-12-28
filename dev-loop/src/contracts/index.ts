@@ -24,7 +24,9 @@ const item = { request_id: Id, item_id: Id, item_epoch: PositiveInt }
 const nonBlank = Type.Intersect([text, Type.String({ pattern: '\\S' })])
 export const TestSpec = Type.Object({ definition: nonBlank, version: nonBlank, conditions: nonBlank })
 const sync = { ...common, target_epoch: epoch }
-export const Sync = Type.Union([strict(sync), strict({ ...sync, basis_receipt: Id, change_ref: Id })])
+export const Sync = Type.Union([
+  strict({ ...sync, generation: Type.Literal(0), target_epoch: Type.Literal(0) }),
+  strict(sync), strict({ ...sync, basis_receipt: Id, change_ref: Id })])
 const registration = {
   ...common, kind,
   items: Type.Array(strict({
@@ -141,8 +143,9 @@ const reviewStatus = strict({
 })
 export const Status = strict({
   repo_id: RepoId, pr: PositiveInt, target_epoch: PositiveInt, head: ref, base: ref, merge_base: sha,
-  checked_at: text, generation, owner: text,
-  basis_receipt: Id, basis_revision: Id, accepted_seq: PositiveInt,
+  checked_at: text, generation: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  owner: Type.Union([text, Type.Null()]),
+  basis_receipt: Id, basis_revision: Id, observed_revision: Id, accepted_seq: PositiveInt,
   plan: Type.Optional(strict({
     expected_plan: Id, plan_id: Id, plan_version: PositiveInt, ...review,
     state: Type.Union([Type.Literal('registered'), Type.Literal('pending'), ...verdict.anyOf, Type.Literal('held')]),

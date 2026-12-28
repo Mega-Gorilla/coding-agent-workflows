@@ -6,7 +6,7 @@ import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, answer, current, decision, item, one, repo, request, token, two } from './fixtures.js'
+import { Fixtures, answer, current, decision, initial, item, one, repo, request, syncToken, two } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
 import { report } from './report-fixtures.js'
@@ -37,7 +37,7 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
     const pr = nextPr++
     const issue = 100 + pr // Each case can advance its own requirement.
     const scope = { repo_id: repo, pr, target_epoch: 1 }
-    async function call<T>(path: string, body?: object, expected = body ? 201 : 200, credential = token) {
+    async function call<T>(path: string, body?: object, expected = body ? 201 : 200, credential = fixtures.token(pr)) {
       const res = await api.inject({
         url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
         method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + credential },
@@ -54,7 +54,8 @@ test('F252 and F253: explicit answers, revisions and refusals', async t => {
       await pool.query("INSERT INTO issue_pr VALUES ($1,$2,$3,'requirement','explicit')", [repo, issue, pr])
       fixtures.state.snapshot.requirements = { [issue]: 'v1' }
     }
-    await post('targets/sync', { target_epoch: 0 })
+    await post('targets/sync', initial, 201, syncToken)
+    await fixtures.claim(pool, pr)
     return { call, post, scope, issue, status: () => call<Status>('status') }
   }
 

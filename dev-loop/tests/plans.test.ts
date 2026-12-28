@@ -6,7 +6,7 @@ import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Plan, Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, current, one, repo, request, token } from './fixtures.js'
+import { Fixtures, current, initial, one, repo, request, syncToken, token } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
 
@@ -24,19 +24,20 @@ test('Private plans on PostgreSQL', async t => {
   const finding = { id: 'F1', condition: 'owner', example: 'old session', verify: 'two sessions' }
 
   async function start(pr: number) {
-    const send = (body?: object, credential = token, path = 'plans') => api.inject({
+    const send = (body?: object, credential = f.token(pr), path = 'plans') => api.inject({
       url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
       method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + credential },
       payload: body && { command_id: randomUUID(), ...body },
     })
-    async function call(body?: object, code = body ? 201 : 200, credential = token, path = 'plans') {
+    async function call(body?: object, code = body ? 201 : 200, credential = f.token(pr), path = 'plans') {
       const res = await send(body, credential, path)
       assert.equal(res.statusCode, code, path + ' ' + res.body)
       assert.doesNotMatch(res.body, /return_scope|rejected_result/)
       return res.json<Receipt>()
     }
-    const status = async () => (await send(undefined, token, 'status')).json<Status>()
-    const sync = await call({ ...current, target_epoch: 0 }, 201, token, 'targets/sync')
+    const status = async () => (await send(undefined, f.token(pr), 'status')).json<Status>()
+    const sync = await call(initial, 201, syncToken, 'targets/sync')
+    await f.claim(pool, pr)
     const input = examplePlan(f, pr, sync.receipt_id)
     const plan = (await call(input)).receipt_id
     const first = assignment(f, pr, plan)
@@ -59,9 +60,9 @@ test('Private plans on PostgreSQL', async t => {
       findings: Array.from({ length: 100 }, (_, i) => ({ ...finding, id: String(i) })),
     }), 422)
     await call(undefined, 403, approved.credential, 'status')
-    await call({ ...current, target_epoch: 0 }, 403, approved.credential, 'targets/sync')
+    await call(initial, 403, approved.credential, 'targets/sync')
     await call({ ...approved.body, review_request_id: 'unknown' }, 403, approved.credential)
-    for (const override of [{ target_epoch: 2 }, { generation: 6 }]) {
+    for (const override of [{ target_epoch: 2 }, { generation: current.generation + 1 }]) {
       await call({ ...approved.body, ...override }, 409, approved.credential)
     }
     for (const override of [{ complete: false }, { fresh: false }, { read_only: false }, { inputs_verified: false },
@@ -71,9 +72,10 @@ test('Private plans on PostgreSQL', async t => {
       await finish(bad, 422)
     }
     await finish(completion(f, first.assignment_ref, round, { reviewer: 'different' }), 409)
-    const owner = f.state.owner
-    owner.session = 'different'
-    try { await finish(approved, 409) } finally { owner.session = 's' }
+    const owner = f.owner(11)
+    const session = (value: string) => admin.query('UPDATE assignments SET session=$1 WHERE pr=11', [value])
+    await session('different')
+    try { await finish(approved, 409) } finally { await session(owner.session) }
     const accepted = await finish(approved)
     const replay = await call({ ...approved.body, command_id: accepted.command_id }, 200, approved.credential)
     assert.deepEqual(replay, { ...accepted, duplicate: true })
@@ -158,13 +160,13 @@ test('Private plans on PostgreSQL', async t => {
   await t.test('Only the referenced item revision needs its original decision before acceptance', async () => {
     const pr = 20
     const { call, status, finish, plan, first, round } = await start(pr)
-    const task = await call({ ...current, ...request() }, 201, token, 'requests')
+    const task = await call({ ...current, ...request() }, 201, f.token(pr), 'requests')
     const change = { request_id: task.request_id!, ...task.items![0], expected_seq: task.event_seq,
       proposal_ref: 'revise', definition: one.definition, version: one.version, conditions: 'new' }
     const choice = { repo_id: repo, pr, target_epoch: 1, action: 'revise', ...change } as const
     const ref = f.register(choice)
     const edit = f.amend(pr, await status(), [{ ...change, decision_ref: ref }])
-    const basis = await call({ ...current, ...edit }, 201, token, 'targets/sync')
+    const basis = await call({ ...current, ...edit }, 201, f.token(pr), 'targets/sync')
     f.decisions.delete(ref)
     const prior = await finish(completion(f, first.assignment_ref, round))
     f.decisions.set(ref, choice)
@@ -290,7 +292,7 @@ test('Private plans on PostgreSQL', async t => {
     await admin.query("INSERT INTO issues VALUES ($1,98,'v1') ON CONFLICT DO NOTHING", [repo])
     async function reference(role: 'reference' | null) {
       const proof = f.amend(pr, await status(), [], undefined, { 98: role })
-      return (await call({ ...current, ...proof }, 201, token, 'targets/sync')).receipt_id
+      return (await call({ ...current, ...proof }, 201, f.token(pr), 'targets/sync')).receipt_id
     }
     await reference('reference')
     const approved = await finish(completion(f, first.assignment_ref, round))
@@ -323,7 +325,7 @@ test('Private plans on PostgreSQL', async t => {
     const before = await status()
     f.state.snapshot.head.sha = 'f'.repeat(40)
     assert.equal((await status()).plan?.next, 'sync')
-    const sync = await call({ ...current, ...f.amend(pr, before, []) }, 201, token, 'targets/sync')
+    const sync = await call({ ...current, ...f.amend(pr, before, []) }, 201, f.token(pr), 'targets/sync')
     const trail = f.plans.trails.get(input.plan_ref)!
     trail.push({ ...trail[0], target_epoch: 2 })
     const applied = await call(apply(f, pr, plan, approved.receipt_id, sync.receipt_id, trail))

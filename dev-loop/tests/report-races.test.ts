@@ -5,7 +5,7 @@ import { Pool, type PoolClient } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import type { Body, Op, Receipt, Result, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, current, repo, token } from './fixtures.js'
+import { Fixtures, initial, repo, syncToken } from './fixtures.js'
 import { cluster } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
@@ -22,14 +22,15 @@ test('Report registration on concurrent PostgreSQL connections', async t => {
   async function setup(pr: number) {
     const f = new Fixtures()
     const send = service(pool, f.resolve)
-    const scope = { repo_id: repo, pr, token }
-    async function call<T = Receipt>(op: Op, body?: Body, id?: string, who = token) {
+    const scope = { repo_id: repo, pr, token: syncToken }
+    async function call<T = Receipt>(op: Op, body?: Body, id?: string, who = scope.token) {
       const result = await send({ ...scope, op, body, id, token: who })
       assert.equal(result.status, body ? 201 : 200, op + ' ' + JSON.stringify(result.data))
       return result.data as T
     }
     const status = () => call<Status>('status')
-    await call('sync', { ...current, target_epoch: 0, command_id: randomUUID() })
+    await call('sync', { ...initial, command_id: randomUUID() })
+    scope.token = (await f.claim(pool, pr)).token
     await approved(f, call, status)
     const counts = async () => (await admin.query<{ receipts: number, reports: number, inputs: number }>(`SELECT
       (SELECT count(*)::int FROM receipts WHERE repo_id=$1 AND pr=$2 AND operation='report') AS receipts,

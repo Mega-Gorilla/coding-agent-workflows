@@ -6,7 +6,7 @@ import type { Fixtures } from './fixtures.js'
 export function round(f: Fixtures, s: Status, kind: 'code'|'consistency' = 'code',
                       optional: Proof<'assignment'>['optional'] = []) {
   const { repo_id, pr, target_epoch, basis_receipt, generation } = s
-  const { actor, session, device, restore_id } = f.state.owner
+  const { actor, session, device, restore_id } = f.owner(pr)
   const common = { target_epoch, generation, restore_id }
   const prev = s.reviews![kind]
   const code_review_id = s.reviews!.code.review_id!

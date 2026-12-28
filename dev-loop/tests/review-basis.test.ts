@@ -6,7 +6,7 @@ import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, answer, current, decision, item, one, repo, request, token, two } from './fixtures.js'
+import { Fixtures, answer, current, decision, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster } from './postgres.js'
 import { report } from './report-fixtures.js'
@@ -32,7 +32,7 @@ test('Review dependencies on PostgreSQL', async t => {
       await admin.query("INSERT INTO issues VALUES ($1,$2,'v1')", [repo, issue])
       await admin.query("INSERT INTO issue_pr VALUES ($1,$2,$3,'requirement','explicit')", [repo, issue, pr])
     }
-    async function call<T>(path: string, body?: object, code = body ? 201 : 200, credential = token) {
+    async function call<T>(path: string, body?: object, code = body ? 201 : 200, credential = f.token(pr)) {
       const res = await api.inject({ url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
         method: body ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + credential },
         payload: body && { command_id: randomUUID(), ...current, ...body } })
@@ -41,7 +41,8 @@ test('Review dependencies on PostgreSQL', async t => {
     }
     const post = call<Receipt>
     const status = (code?: number) => call<Status>('status', undefined, code)
-    const sync = await post('targets/sync', { target_epoch: 0 })
+    const sync = await post('targets/sync', initial, 201, syncToken)
+    await f.claim(pool, pr)
     const input = examplePlan(f, pr, sync.receipt_id)
     const plan = (await post('plans', input)).receipt_id
     const q = assignment(f, pr, plan)
@@ -99,7 +100,7 @@ test('Review dependencies on PostgreSQL', async t => {
     const last = close(x, 'withdraw')
     await post('requests', last)
     const run = round(f, await status())
-    async function recover(path: string, body: { command_id: string }, credential = token) {
+    async function recover(path: string, body: { command_id: string }, credential = f.token(pr)) {
       for (const { decision_ref } of [first, last]) {
         const proof = f.decisions.get(decision_ref)!
         f.decisions.delete(decision_ref)

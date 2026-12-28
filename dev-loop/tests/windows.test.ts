@@ -14,16 +14,16 @@ import { History } from '../src/operations/history.js'
 import { cluster } from './postgres.js'
 import type { Status } from '../src/contracts/index.js'
 import type { Identity } from '../src/rules/access.js'
-import type { Decision, Snapshot, UserDecision } from '../src/rules/sources.js'
-import { Fixtures, repo, current, answer, request, one, two, token } from './fixtures.js'
+import type { Decision, UserDecision } from '../src/rules/sources.js'
+import { Fixtures, repo, current, initial, age, answer, request, one, two, syncToken, token } from './fixtures.js'
 import { examplePlan, assignment, completion, apply } from './plan-fixtures.js'
 import { round } from './review-fixtures.js'
 import { report } from './report-fixtures.js'
 
 const env = { SystemRoot: process.env.SystemRoot, TEMP: process.env.DL_TMP, TMP: process.env.DL_TMP }
 
-function evidence({ plans, launchers, reviews, reports, state }: Fixtures) {
-  return { plans, launchers, reviews, reports, owner: state.owner }
+function evidence({ plans, launchers, reviews, reports, claims }: Fixtures) {
+  return { plans, launchers, reviews, reports, claims }
 }
 
 // Drop the reply after the real API has committed, then pass the CLI's lookup through.
@@ -51,7 +51,7 @@ async function dropReply(url: string) {
     close: () => new Promise<void>(resolve => proxy.close(() => resolve())) }
 }
 
-async function launch(db: ClientConfig, target: Snapshot, decisions: [string, UserDecision][] = [], root?: string) {
+async function launch(db: ClientConfig, upstream: Fixtures, decisions: [string, UserDecision][] = [], root?: string) {
   const child = fork(new URL('./server.js', import.meta.url), [], { env, execArgv: [], serialization: 'advanced' })
   const ended = once(child, 'exit')
   async function send(message: object): Promise<string> {
@@ -61,10 +61,16 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Us
     assert.equal(typeof value, 'string', 'API process terminated during setup')
     return value
   }
-  const url = await send({ db, target, decisions, root })
+  const url = await send({ db, target: upstream.targets.get(42), decisions, root })
+  await send(evidence(upstream))
   const cmd = fileURLToPath(new URL('../src/cli/index.js', import.meta.url))
   return {
     send, url,
+    async claim() {
+      const pool = new Pool(db)
+      try { await upstream.claim(pool, 42) } finally { await pool.end() }
+      await send(evidence(upstream))
+    },
     async close() {
       if (child.connected) child.send({ stop: true })
       assert.deepEqual(await ended, [0, null])
@@ -78,7 +84,7 @@ async function launch(db: ClientConfig, target: Snapshot, decisions: [string, Us
       assert.equal(stderr.length, 0)
       return stdout
     },
-    async cli(op: string, body?: object, extra: string[] = [], ok = true, credential = token,
+    async cli(op: string, body?: object, extra: string[] = [], ok = true, credential = upstream.token(42),
               expectedLaunch?: 'simulated' | 'observed' | 'lost') {
       const proxy = expectedLaunch === 'lost' ? await dropReply(url) : undefined
       return new Promise<Record<string, any>>((resolve, reject) => {
@@ -142,12 +148,13 @@ test('W/H6: separate CLI and API, reuse, decline, research and plan approval sur
   })
   const upstream = new Fixtures()
   const { access } = await upstream.resolve(token, repo, 42)
-  const server = running = await launch(pg.app, access.snapshot, [], root)
+  const server = running = await launch(pg.app, upstream, [], root)
   const { cli } = server
-  const sync = await cli('sync', { ...current, target_epoch: 0 })
+  const sync = await cli('sync', initial, [], true, syncToken)
+  await server.claim()
   assert.ok(Number.isFinite(Date.parse(sync.checked_at)))
   const target = { ...current, target_epoch: sync.target_epoch }
-  for (const wrong of [{ generation: '7' }, { unknown: 1 }]) {
+  for (const wrong of [{ generation: String(current.generation) }, { unknown: 1 }]) {
     const result = await cli('request', { ...current, ...request(), ...wrong }, [], false)
     assert.equal(result.error, 'invalid_input')
   }
@@ -199,7 +206,7 @@ test('W/H6: separate CLI and API, reuse, decline, research and plan approval sur
   assert.partialDeepStrictEqual(matches, { total: 1, items: [{ receipt_id: declined.receipt_id }] })
   await server.close()
   running = undefined
-  running = await launch(pg.app, access.snapshot, decisions, root)
+  running = await launch(pg.app, upstream, decisions, root)
   assert.deepEqual((await running.cli('history', undefined, search)).items, matches.items)
   const found = await running.cli('history', undefined, ['--issue', '7', '--run-kind', 'research', '--run-id', run_id])
   assert.equal(found.total, 1)
@@ -253,7 +260,7 @@ test('W/H6: separate CLI and API, reuse, decline, research and plan approval sur
   const revised = await running.cli('sync', change)
   await running.close()
   running = undefined
-  running = await launch(pg.app, access.snapshot, decisions)
+  running = await launch(pg.app, upstream, decisions)
   const latest = await running.cli('status')
   assert.equal(latest.basis_receipt, revised.receipt_id)
   assert.deepEqual(latest.declines, before.declines)
@@ -266,7 +273,7 @@ test('W/H6: separate CLI and API, reuse, decline, research and plan approval sur
   // Supply the trusted evidence over test IPC only, after the API assigns each ID.
   const sources = evidence(upstream)
   const planServer = running
-  async function submitPlan(body: object, credential = token) {
+  async function submitPlan(body: object, credential = upstream.token(42)) {
     await planServer.send(sources)
     return planServer.cli('plan', body, [], true, credential)
   }
@@ -283,8 +290,7 @@ test('W/H6: separate CLI and API, reuse, decline, research and plan approval sur
   const applied = await submitPlan(apply(upstream, 42, plan_id, approval.receipt_id, latest.basis_receipt, trail))
   await running.close()
   running = undefined
-  running = await launch(pg.app, access.snapshot, decisions)
-  await running.send(sources)
+  running = await launch(pg.app, upstream, decisions)
   const resumed = await running.cli('status')
   assert.deepEqual(resumed.requests, latest.requests)
   assert.partialDeepStrictEqual(resumed.plan, {
@@ -299,20 +305,30 @@ test('W/H6: separate CLI and API, reuse, decline, research and plan approval sur
   assert.deepEqual(await running.cli('receipt', undefined, ['--id', applied.receipt_id], false, credential),
     { error: 'forbidden' })
 
-  // A source that witnessed A -> B -> A must not resurrect the answers
-  // when a fresh API process sees the same SHA again.
+  // A cold restart after expiry and A -> B -> A preserves the decline
+  // without reviving either write access or the old measurement answers.
   await running.close()
   running = undefined
+  const admin = new Pool(pg.admin)
+  try { await age(admin, 42, 300) } finally { await admin.end() }
   upstream.state.snapshot.head.sha = 'e'.repeat(40)
   await upstream.resolve(token, repo, 42)
   upstream.state.snapshot.head.sha = access.snapshot.head.sha
-  const restored = await upstream.resolve(token, repo, 42)
-  running = await launch(pg.app, restored.access.snapshot, decisions)
-  await running.send(sources)
+  await upstream.resolve(token, repo, 42)
+  running = await launch(pg.app, upstream, decisions)
   const held = await running.cli('status')
+  assert.partialDeepStrictEqual(held, { owner: null, generation: resumed.generation + 1 })
+  assert.deepEqual(held.allowed, ['inspect'])
+  assert.deepEqual(held.declines, before.declines)
   assert.equal(held.answers.length, 0)
   assert.equal(held.blockers[0].code, 'target_changed')
   assert.partialDeepStrictEqual(held.plan, { state: 'held', reason: 'target_changed' })
+  const denied = await fetch(running.url + '/v1/repos/' + repo + '/pulls/42/requests', {
+    method: 'POST', headers: { authorization: 'Bearer ' + upstream.token(42), 'content-type': 'application/json' },
+    body: JSON.stringify({ ...target, ...request(), command_id: randomUUID() }), signal: AbortSignal.timeout(10000),
+  })
+  assert.equal(denied.status, 409)
+  assert.deepEqual(await denied.json(), { error: 'stale_owner' })
 })
 
 test('W: a lost launch response never triggers execution, and verified reviews survive a cold restart', async t => {
@@ -323,18 +339,18 @@ test('W: a lost launch response never triggers execution, and verified reviews s
   })
   await migrate(pg.migrator)
   const upstream = new Fixtures()
-  const { access } = await upstream.resolve(token, repo, 42)
+  await upstream.resolve(token, repo, 42)
   const sources = evidence(upstream)
   async function restart() {
     await running?.close()
     running = undefined
-    running = await launch(pg.app, access.snapshot)
-    await running.send(sources)
+    running = await launch(pg.app, upstream)
     return running
   }
   let api = await restart()
-  const sync = await api.cli('sync', { ...current, target_epoch: 0 })
-  async function plan(body: object, credential = token) {
+  const sync = await api.cli('sync', initial, [], true, syncToken)
+  await api.claim()
+  async function plan(body: object, credential = upstream.token(42)) {
     await api.send(sources)
     return api.cli('plan', body, [], true, credential)
   }

@@ -7,7 +7,7 @@ import { Fixtures } from './fixtures.js'
 const sources = new Fixtures()
 let server: Awaited<ReturnType<typeof listen>> | undefined
 type Message = { db: ClientConfig, decisions: [string, UserDecision][], target: Snapshot, root?: string }
-  | (Pick<Fixtures, 'plans' | 'launchers' | 'reviews' | 'reports'> & { owner: Fixtures['state']['owner'] })
+  | Pick<Fixtures, 'plans' | 'launchers' | 'reviews' | 'reports' | 'claims'>
   | { decision: UserDecision } | { status: Status, item: Amendment } | { readable: boolean } | { stop: true }
 process.on('message', async (message: Message) => {
   if ('db' in message) {
@@ -24,7 +24,8 @@ process.on('message', async (message: Message) => {
     Object.assign(sources.plans, message.plans)
     Object.assign(sources.reviews, message.reviews)
     Object.assign(sources.reports, message.reports)
-    sources.state.owner = message.owner
+    for (const [credential, { pr, generation, claim_receipt }] of message.claims)
+      sources.bind(pr, generation, claim_receipt, credential)
     sources.launchers.clear()
     for (const [credential, identity] of message.launchers) sources.launchers.set(credential, identity)
     process.send!('ready')

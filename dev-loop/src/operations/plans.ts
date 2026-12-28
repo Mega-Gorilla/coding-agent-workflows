@@ -11,7 +11,7 @@ import type { revision } from './revisions.js'
 
 type Revision = Awaited<ReturnType<typeof revision>>
 type Answers = Awaited<ReturnType<typeof decisions>>
-type Row = { id: string, ref: string, version: number, proof: Proof, answer_points: Point[] | null }
+type Row = { id: string, event_seq: number, ref: string, version: number, proof: Proof, answer_points: Point[] | null }
 type Finding = { request: string, id: string, question: boolean }
 type Position = NonNullable<Status['plan']>
 const key = (f: Pick<Finding, 'request' | 'id'>) => f.request + '/' + f.id
@@ -21,7 +21,7 @@ function unavailable(): never { throw new Fault(503, 'unavailable') }
 
 async function records(db: PoolClient, a: Access, id?: string) {
   const { rows } = await db.query<Row>(`
-    SELECT e.receipt_id AS id, p.plan_version AS version,
+    SELECT e.receipt_id AS id, e.event_seq, p.plan_version AS version,
       coalesce(p.plan_ref,q.assignment_ref,r.result_ref,x.applicability_ref) AS ref,
       coalesce(p.proof,q.proof - 'answer_points',r.proof,x.proof) AS proof,
       q.proof->'answer_points' AS answer_points
@@ -43,6 +43,27 @@ function readable(a: Access, row: Row) {
 export async function checkPlanReceipt(db: PoolClient, a: Access, id: string) {
   const [row] = await records(db, a, id)
   if (!row || !matches(a, row.proof) || !readable(a, row)) unavailable()
+}
+
+// A migrated proof can name the very same principal and generation as a new
+// claim. Compare receipt order within this PR before using it as authority.
+export function sameAssignment(a: Access, seq: number, owner: ProofOf<'request'>['owner']) {
+  const claim = a.lease?.claim_seq
+  const current = ownerKey(a)
+  return !!current && claim !== undefined && claim > 0 && seq > claim && same(current, owner)
+}
+
+// The original scoped grant may still read its own saved receipt. For a new
+// return, reject a former assignment before creating even a refusal receipt.
+export async function checkPlanGrant(db: PoolClient, a: Access) {
+  const { identity: i } = a
+  if (i.role !== 'plan_return') return
+  const grant = i.grant
+  if (!grant || grant.pr !== a.pr) throw new Fault(403, 'forbidden')
+  const [row] = await records(db, a, grant.review_request_id)
+  if (!row || row.proof.kind !== 'request' || row.ref !== grant.assignment_ref ||
+      row.proof.launcher !== i.actor) throw new Fault(403, 'forbidden')
+  if (!sameAssignment(a, row.event_seq, row.proof.owner)) throw new Fault(409, 'stale_owner')
 }
 
 // Select by successful receipt order, never by availability of the source.
@@ -106,7 +127,7 @@ function checkResult(p: ProofOf<'result'>, a: Access, h: History) {
   const q = h.request
   if (!q || h.result || p.review_request_id !== q.id || p.assignment_ref !== q.ref ||
       p.launcher !== q.p.launcher || p.reviewer !== q.p.reviewer ||
-      !same(q.p.owner, ownerKey(a))) conflict()
+      !sameAssignment(a, q.row.event_seq, q.p.owner)) conflict()
   if (p.launcher !== a.identity.actor || q.ref !== a.identity.grant?.assignment_ref ||
       p.reviewer === a.identity.session) throw new Fault(403, 'forbidden')
   const issues = [...p.findings, ...p.questions]
@@ -173,6 +194,9 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
   const base = { expected_plan: h.cursor!, plan_id: plan.id, plan_version: plan.version }
   const held = (reason: string, next: string): Position => ({ ...base, state: 'held', reason, next })
   if (current.changed || current.pending.size) return held('target_changed', 'sync')
+  const assigned = request ? a.planOwnerAuthorized && sameAssignment(a, request.row.event_seq, request.p.owner)
+    : !!ownerKey(a)
+  if (!assigned) return held('assignment_changed', 'register')
   // Check the decisions fixed in the DB before reading their external containers.
   const from = h.recorded.at(-1)!
   if (from.decisions.some(d => decisionChanged(a, d)) || [...h.needed].some(({ proof }) =>
@@ -189,9 +213,6 @@ async function position(db: PoolClient, a: Access, current: Revision, h: History
     if (answer === 'changed') return held('decision_changed', 'register')
   }
   if (!await dependencies(db, a, current, target, answers)) return held('plan_evidence', 'restore_source')
-  if (request && (!a.planOwnerAuthorized || !same(request.p.owner, ownerKey(a)) || !(a.owner.expires > Date.now()))) {
-    return held('assignment_changed', 'register')
-  }
   if (trail.length < h.recorded.length) return held('plan_evidence', 'restore_source')
   const interval = path(trail, h.recorded)
   if (!interval || interval.some(p => p.premise !== plan.p.point.premise)) return held('premise_changed', 'register')
@@ -278,8 +299,9 @@ export async function preparePlan(db: PoolClient, a: Access, current: Revision, 
   if (p.evidence_revision !== trail.at(-1)!.evidence_revision) conflict()
   Object.assign(details, { plan_id: plan.id, plan_version: plan.version, evidence_revision: p.evidence_revision })
   if (p.kind === 'request') {
-    if (!same(p.owner, ownerKey(a)) || p.reviewer === a.owner.actor ||
-        p.reviewer === a.owner.session || p.launcher === a.owner.actor ||
+    const owner = ownerKey(a)
+    if (!owner || !same(p.owner, owner) || p.reviewer === owner.actor ||
+        p.reviewer === owner.session || p.launcher === owner.actor ||
         p.reviewer === p.launcher || !complete(open, p.responses) || answerState(a, p) !== 'confirmed' ||
         p.responses.some(r => open.get(key(r))!.question !== Boolean(r.decision))) invalid()
     const points = trail.slice(h.recorded.length)

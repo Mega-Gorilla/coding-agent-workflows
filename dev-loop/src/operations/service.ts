@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import type { Input, Plan, Receipt, Report, Result, Service, Status } from '../contracts/index.js'
 import { authorizeOperation, returnScope } from '../rules/plans.js'
-import { checkPlanReceipt, preparePlan } from './plans.js'
+import { readLease } from './assignments.js'
+import { checkPlanGrant, checkPlanReceipt, preparePlan } from './plans.js'
 import { checkTarget, currentOwner, type Access, type Observation, type Resolve } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
 import { checkReceipt } from './decisions.js'
@@ -14,6 +15,7 @@ import { checkReportReceipt, prepareReport, reportContext, reportStatus } from '
 
 type ReturnScope = NonNullable<ReturnType<typeof returnScope>>
 type Details = Partial<Receipt> & {
+  fingerprint_version?: 2
   return_scope?: ReturnScope
   rejected_result?: { ref: string, fingerprint: string } | null
 }
@@ -23,7 +25,7 @@ type Stored = Omit<Receipt, 'duplicate' | 'outcome' | 'recorded_at'> & {
 
 function view(row: Stored, duplicate: boolean): Receipt {
   const { receipt_id, command_id, actor, operation, event_seq, target_epoch } = row
-  const { return_scope, rejected_result, ...details } = row.details
+  const { return_scope, rejected_result, fingerprint_version, ...details } = row.details
   return {
     receipt_id, command_id, actor, operation, event_seq, target_epoch, duplicate,
     recorded_at: row.recorded_at.toISOString(),
@@ -31,10 +33,11 @@ function view(row: Stored, duplicate: boolean): Receipt {
   }
 }
 
-function fingerprint(input: Input, access: Access) {
+function fingerprint(input: Input, access: Access, version?: 2) {
   const { repo_id, pr, op, id, body } = input
-  const { actor, session, device } = access.identity
-  return digest({ repo_id, pr, op, id, body, actor, session, device })
+  const { actor, session, device, agent, claim, bootstrap, role, grant } = access.identity
+  const prior = { repo_id, pr, op, id, body, actor, session, device }
+  return digest(version === undefined ? prior : { ...prior, agent, claim, bootstrap, role, grant })
 }
 
 // Never let a rejected submission depend on a reference outside the caller's grant.
@@ -62,6 +65,10 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
       AND (command_id=$3 OR receipt_id=$4)`,
     [repo_id, pr, body?.command_id ?? input.command, body ? null : input.id])
   if (!row) return
+  if (['claim', 'reconnect', 'heartbeat', 'release', 'expire'].includes(row.operation)) {
+    if (body) throw new Fault(409, 'conflict')
+    return
+  }
   const scope = returnScope(access)
   const { return_scope, rejected_result } = row.details
   if (scope && !isDeepStrictEqual(scope, return_scope)) throw new Fault(403, 'forbidden')
@@ -70,7 +77,7 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
     const current = rejected_result && rejectedResult(access, return_scope, rejected_result.ref)
     if (!current || !isDeepStrictEqual(current, rejected_result)) throw new Fault(503, 'unavailable')
   }
-  if (body && row.fingerprint !== fingerprint(input, access)) throw new Fault(409, 'conflict')
+  if (body && row.fingerprint !== fingerprint(input, access, row.details.fingerprint_version)) throw new Fault(409, 'conflict')
   if (row.status === 201) await checkAccepted(db, access, row)
   return { status: 200, data: view(row, Boolean(body)) }
 }
@@ -81,7 +88,11 @@ export async function checkAccepted(db: PoolClient, access: Access,
   if (row.operation === 'report') await checkReportReceipt(db, access, row.receipt_id)
   else if (row.operation === 'plan') await checkPlanReceipt(db, access, row.receipt_id)
   else if (row.operation.startsWith('review_')) await checkReviewReceipt(db, access, row.receipt_id)
-  else await checkReceipt(db, access, row)
+  else {
+    // Fingerprint metadata is not part of an answer or of its source proof.
+    const { fingerprint_version, ...details } = row.details
+    await checkReceipt(db, access, { ...row, details })
+  }
 }
 
 export async function status(db: PoolClient, input: Input, access: Access,
@@ -89,7 +100,8 @@ export async function status(db: PoolClient, input: Input, access: Access,
   const { epoch, changed, basis, accepted } = current
   if (!basis) throw new Fault(404, 'not_found')
   const { repo_id, pr } = input
-  const { identity, owner, snapshot, checked_at } = access
+  const { identity, snapshot, checked_at } = access
+  const lease = access.lease!
   const ctx = await reportContext(db, access, current)
   const { state, position: { plan }, review: { reviews, canCancel, busy } } = ctx
   const report = await reportStatus(db, access, current, ctx)
@@ -108,8 +120,10 @@ export async function status(db: PoolClient, input: Input, access: Access,
   if (canWrite && ctx.ready) allowed.push('report')
   else blocked.push('report')
   return { repo_id, pr, target_epoch: epoch, head: snapshot.head, base: snapshot.base,
-    basis_receipt: basis.receipt_id, basis_revision: basis.snapshot.source_revision, accepted_seq: accepted,
-    merge_base: snapshot.merge_base, checked_at, generation: owner.generation, owner: owner.actor,
+    basis_receipt: basis.receipt_id, basis_revision: basis.snapshot.source_revision,
+    observed_revision: snapshot.source_revision, accepted_seq: accepted,
+    merge_base: snapshot.merge_base, checked_at, generation: lease.generation,
+    owner: lease.aligned && (lease.state === 'active' || lease.state === 'unknown') ? lease.actor : null,
     ...state, ...(plan && { plan }), reviews, report, allowed, blocked }
 }
 
@@ -124,8 +138,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   if (read) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
   let seq: number | undefined
   if (!read) {
-    // A command can precede the first successful sync. Its rejection also
-    // needs a stable PR-scoped receipt, without inventing a target version.
+    // A prior rejection can already have created a PR row before the first sync.
     const lock = async () => (await db.query(
       'SELECT next_seq FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', scope)).rows[0]?.next_seq
     seq = await lock()
@@ -139,6 +152,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   if (!observed.stillCurrent()) throw new ObservationChanged()
   authorizeOperation(access, input)
   await checkRestore(db, identity)
+  access.lease = await readLease(db, access)
   await checkReviewGrant(db, access)
   if (op !== 'status') {
     const old = await previous(db, input, access)
@@ -150,7 +164,11 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   const epoch = current?.epoch ?? body!.target_epoch
   let acceptedEpoch = epoch || 1
   if (!body) return { status: 200, data: await status(db, input, access, current!) }
+  // revision() may have waited for a shared Issue. Never rely on the pre-wait clock.
+  access.lease = await readLease(db, access)
   authorizeOperation(access, input, true)
+  if (identity.bootstrap && epoch) throw new Fault(409, 'stale_source')
+  await checkPlanGrant(db, access)
   const id = randomUUID()
   let code = 201
   let details: Details
@@ -184,8 +202,8 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
     INSERT INTO receipts (repo_id, pr, receipt_id, command_id, event_seq, actor, operation,
       fingerprint, target_epoch, status, details)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
-    [...scope, id, body.command_id, seq, identity.actor, op, fingerprint(input, access),
-     code === 201 ? acceptedEpoch : epoch, code, receiptDetails()])
+    [...scope, id, body.command_id, seq, identity.actor, op, fingerprint(input, access, 2),
+     code === 201 ? acceptedEpoch : epoch, code, { ...receiptDetails(), fingerprint_version: 2 }])
   // Global assignment and execution IDs can race under different PR locks.
   // Keep the losing command's authorized refusal, not an accepted receipt.
   const reserved = op === 'review_start' || op === 'review_launch' ||
@@ -209,27 +227,51 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   return { status: code, data: view(row, false) }
 }
 
+// A lock taken inside a REPEATABLE READ transaction cannot refresh its snapshot.
+// Release the first client before rechecking, including with a single-client pool.
+export async function verifyReads(pool: Pool, observed: Access[]) {
+  if (!observed.length) return
+  await atomic(pool, async db => {
+    await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY')
+    for (const access of observed) {
+      if (!isDeepStrictEqual(access.lease, await readLease(db, access, true))) throw new Fault(503, 'unavailable')
+    }
+    await checkRestore(db, observed[0].identity)
+  })
+}
+
 export function service(pool: Pool, resolve: Resolve): Service {
   return async input => {
     async function attempt(lookupOnly: boolean, refresh = true): Promise<Result> {
       const { repo_id, pr, token } = input
-      const observed = await resolve(token, repo_id, pr)
-      const { access } = observed
+      const source = await resolve(token, repo_id, pr)
+      const access: Access = { ...source.access, lease: undefined }
+      const observed = { access, stillCurrent: () => source.stillCurrent() }
       authorizeOperation(access, input)
       checkTarget(access)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
       try {
-        return await atomic(pool, async db => {
+        const result = await atomic(pool, async db => {
           const result = await execute(db, input, observed, lookupOnly)
-          if ((input.op === 'report' || input.op === 'plan' || input.op.startsWith('review_')) && result.status !== 200)
+          if (result.status !== 200) {
             await checkRestore(db, access.identity)
+            const latest = await readLease(db, access)
+            // A successful head transition invalidates this holder for future writes.
+            // Check its original claim through commit, not ownership of the new branch.
+            if (input.op === 'sync' && result.status === 201 && access.lease?.aligned &&
+                latest.claim_receipt === access.lease.claim_receipt) latest.aligned = true
+            access.lease = latest
+          }
           if (!observed.stillCurrent()) throw new ObservationChanged()
-          // The insert itself may have waited after the first ownership check.
-          // Replays (200) only read a previous receipt, even after a handoff.
-          const write = result.status === 200 ? undefined : input.body
-          authorizeOperation(access, input, Boolean(write))
+          authorizeOperation(access, input, result.status !== 200)
           return result
         })
+        if (result.status === 200) {
+          await verifyReads(pool, [access])
+          if (!observed.stillCurrent()) throw new ObservationChanged()
+          authorizeOperation(access, input)
+        }
+        return result
       } catch (error) {
         // A lookup miss can reveal existence just as a successful lookup can.
         if (error instanceof ObservationChanged || (error instanceof Fault && !observed.stillCurrent())) {

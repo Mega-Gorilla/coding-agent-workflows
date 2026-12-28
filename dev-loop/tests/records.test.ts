@@ -2,13 +2,14 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { Pool, type PoolClient } from 'pg'
+import { assignment } from '../src/operations/assignments.js'
 import { reader } from '../src/operations/browse.js'
 import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
-import type { Receipt, Status } from '../src/contracts/index.js'
+import { updates, type Receipt, type Status } from '../src/contracts/index.js'
 import { History } from '../src/operations/history.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, answer, current, decision, item, one, repo, request, token, two } from './fixtures.js'
+import { Fixtures, age, answer, current, decision, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
 import { cluster } from './postgres.js'
 
 test('PR-scoped records', async t => {
@@ -24,17 +25,17 @@ test('PR-scoped records', async t => {
   await migrate(pg.migrator)
 
   function calls(pr: number) {
-    const send = (path: string, payload?: object) => api.inject({
+    const send = (path: string, payload?: object, credential = fixture.token(pr)) => api.inject({
       url: '/v1/repos/' + repo + '/pulls/' + pr + '/' + path,
-      method: payload ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + token }, payload,
+      method: payload ? 'POST' : 'GET', headers: { authorization: 'Bearer ' + credential }, payload,
     })
-    async function call<T>(path: string, payload?: object, expected = payload ? 201 : 200) {
-      const res = await send(path, payload)
+    async function call<T>(path: string, payload?: object, expected = payload ? 201 : 200, credential?: string) {
+      const res = await send(path, payload, credential)
       assert.equal(res.statusCode, expected, path + ' ' + res.body)
       return res.json<T>()
     }
-    const post = (path: string, body: object, code?: number) =>
-      call<Receipt>(path, { command_id: randomUUID(), ...current, ...body }, code)
+    const post = (path: string, body: object, code?: number, credential?: string) =>
+      call<Receipt>(path, { command_id: randomUUID(), ...current, ...body }, code, credential)
     const start = (request_id: string, item_id = 'V1') =>
       post('measurements/start', { ...item, item_id, request_id })
     const path = (start: Receipt) => 'measurements/' + start.measurement_id + '/result'
@@ -44,7 +45,11 @@ test('PR-scoped records', async t => {
     return {
       post, call, start, path, measure,
       submit: (path: string, body: object) => send(path, { command_id: randomUUID(), ...current, ...body }),
-      sync: () => post('targets/sync', { target_epoch: 0 }),
+      async sync() {
+        const receipt = await post('targets/sync', initial, 201, syncToken)
+        await fixture.claim(pool, pr)
+        return receipt
+      },
       status: () => call<Status>('status'),
       accept: (req: Receipt, m: Receipt) => {
         const ref = decision(pr, req.request_id!, m.receipt_id)
@@ -181,6 +186,14 @@ test('PR-scoped records', async t => {
       const pending = await peer.status()
       assert.deepEqual(pending.answers.map(a => a.receipt_id), [other.receipt_id])
       assert.deepEqual(await answers(), [other.receipt_id])
+      // The adapter reports no waiting work, but the database still holds V1.
+      const { access, stillCurrent } = await fixture.resolve(fixture.token(17), repo, 17)
+      const release = await assignment(pool, { repo_id: repo, pr: 17, op: 'release', ...current,
+        command_id: randomUUID() }, { ...access, agent: access.identity.agent!, stillCurrent,
+        clockTrusted: true, open: true, blockers: [], handoffs: [], release: { shared: true, stopped: true,
+          required_wait: false, unshared: false, running: false, reviewing: false, posting: false } })
+      assert.equal(release.error, 'conflict')
+      assert.equal((await peer.status()).owner, pending.owner)
       fixture.state.snapshot.requirements = {}
       assert.equal((await ref.status()).answers[0].receipt_id, retained.receipt_id)
       assert.deepEqual(await answers(18), [retained.receipt_id])
@@ -312,7 +325,7 @@ test('PR-scoped records', async t => {
       for (const invalid of [{ merge_base: '' }, { head: { ...original.head, sha: 'bad' } },
                              { criteria: ' ' }, { base: { ...original.base, ref: 'main' } }]) {
         fixture.state.snapshot = { ...original, ...invalid }
-        await c.post('targets/sync', { target_epoch: 0 }, 503)
+        await c.post('targets/sync', initial, 503, syncToken)
       }
     } finally { fixture.state.snapshot = original }
     assert.equal((await admin.query('SELECT FROM pulls WHERE pr=14')).rowCount, 0)
@@ -592,17 +605,18 @@ test('PR-scoped records', async t => {
     assert.equal((await c.status()).blockers.length, 1)
   })
 
-  await t.test('R: retry of a pre-sync refusal cannot become a new request', async () => {
+  await t.test('R: an unbound command gets no receipt before sync or after a claim', async () => {
     const c = calls(33)
     await c.post('targets/sync', { target_epoch: 1 }, 409)
     const body = { ...request(), command_id: randomUUID() }
-    const denied = await c.post('requests', body, 409)
-    assert.equal(denied.error, 'stale_source')
-    assert.deepEqual(await c.call('receipts?command_id=' + body.command_id), denied)
+    const denied = await c.post('requests', body, 409, token)
+    assert.deepEqual(denied, { error: 'stale_owner' })
+    await c.call('receipts?command_id=' + body.command_id, undefined, 404)
     await c.sync()
-    assert.deepEqual(await c.post('requests', body, 200), { ...denied, duplicate: true })
+    assert.deepEqual(await c.post('requests', body, 409, token), denied)
+    await c.call('receipts?command_id=' + body.command_id, undefined, 404)
     assert.equal((await c.status()).blockers.length, 0)
-    await c.post('requests', request())
+    await c.post('requests', body)
   })
 
   await t.test('R: rollback after the receipt insert and recover a lost COMMIT response', async t => {
@@ -614,7 +628,7 @@ test('PR-scoped records', async t => {
       await c.post('requests', body, 503)
       for (const name of ['requests', 'receipts', 'items']) {
         const { rows: [count] } = await admin.query('SELECT count(*) AS n FROM ' + name + ' WHERE pr=32')
-        assert.equal(count.n, name === 'receipts' ? '1' : '0')
+        assert.equal(count.n, name === 'receipts' ? '2' : '0')
       }
     } finally {
       await admin.query('ALTER TABLE items DROP CONSTRAINT injected')
@@ -636,14 +650,59 @@ test('PR-scoped records', async t => {
     })
     db.release()
     const saved = await service(isolated, fixture.resolve)({ op: 'request', repo_id: repo, pr: 32,
-      token, body: { ...current, ...body } })
+      token: fixture.token(32), body: { ...current, ...body } })
     assert.ok(dropped)
     assert.equal(saved.status, 200)
     assert.notEqual((await isolated.query('SELECT pg_backend_pid() AS id')).rows[0].id, pid)
     const stored = await c.call<Receipt>('receipts?command_id=' + body.command_id)
     assert.deepEqual(saved.data, { ...stored, duplicate: true })
-    assert.equal(stored.event_seq, 2)
+    assert.equal(stored.event_seq, 3)
     assert.equal((await c.status()).blockers.length, 1)
+  })
+
+  await t.test('B2: every registered update requires the current claim or a dedicated credential', async () => {
+    const pr = 43, c = calls(pr)
+    await c.sync()
+    const previous = fixture.token(pr)
+    const plan = { expected_plan: 'p', plan_id: 'p' }
+    const cases: [typeof updates[number]['op'], object, 'dedicated'?][] = [
+      ['sync', {}], ['request', request()], ['start', { ...item, request_id: 'q' }], ['result', { result: 'pass' }],
+      ['answer', { ...item, request_id: 'q', kind: 'decision', answer: 'acknowledge', decision_ref: 'd' }],
+      ['plan', { action: 'register', expected_plan: null, previous_plan_id: null, basis_receipt: 'b', plan_ref: 'p' }],
+      ['plan', { ...plan, action: 'request', assignment_ref: 'a' }],
+      ['plan', { ...plan, action: 'apply', basis_receipt: 'b', approval_receipt: 'r', applicability_ref: 'a' }],
+      ['plan', { ...plan, action: 'result', review_request_id: 'q', result_ref: 'r' }, 'dedicated'],
+      ['report', { expected_report: null, expected_plan: 'p', basis_receipt: 'b', code_review_id: 'c',
+        consistency_review_id: 'v', report_ref: 'r' }],
+      ['review_start', { expected_review: null, expected_plan: 'p', basis_receipt: 'b', assignment_ref: 'a', kind: 'code' }],
+      ['review_interrupt', { mode: 'cancel' }],
+      ['review_interrupt', { mode: 'ended', attempt_id: 'a', termination_ref: 'e' }, 'dedicated'],
+      ['review_launch', { attempt_id: 'a', launch_ref: 'l' }, 'dedicated'],
+      ['review_result', { attempt_id: 'a', result_ref: 'r' }, 'dedicated'],
+    ]
+    assert.deepEqual(new Set(cases.map(([op]) => op)), new Set(updates.map(u => u.op)))
+    for (const [op, body, dedicated] of cases) {
+      const path = updates.find(u => u.op === op)!.path.replace(':id', 'id')
+      const denied = await c.post(path, body, dedicated ? 403 : 409, dedicated ? previous : token)
+      assert.deepEqual(denied, { error: dedicated ? 'forbidden' : 'stale_owner' })
+    }
+    assert.equal((await admin.query('SELECT FROM receipts WHERE pr=43')).rowCount, 2)
+    const { generation, head } = await c.status()
+    await age(admin, pr, 300)
+    const free = await c.status()
+    const next = await fixture.claim(pool, pr, free.generation, free.target_epoch,
+      [{ repo_id: repo, pr, generation, sha: head.sha, confirmed: true }])
+    const { access: { identity } } = await fixture.resolve(next.token, repo, pr)
+    const body = { ...request(), generation: next.generation, command_id: randomUUID() }
+    for (const mismatch of [{ session: 'other' }, { agent: 'other' }, { claim: { ...identity.claim!, pr: 44 } },
+      { claim: { ...identity.claim!, generation } }, { claim: { ...identity.claim!, claim_receipt: randomUUID() } }]) {
+      const credential = randomUUID()
+      fixture.launchers.set(credential, { ...identity, ...mismatch })
+      assert.deepEqual(await c.post('requests', body, 409, credential), { error: 'stale_owner' })
+    }
+    assert.deepEqual(await c.post('requests', body, 409, previous), { error: 'stale_owner' })
+    assert.deepEqual(await c.post('requests', { ...body, generation }, 409), { error: 'stale_owner' })
+    assert.equal((await c.post('requests', body)).event_seq, 5)
   })
 
   await t.test('P: recheck permission and generation after an actual row-lock wait', async t => {
@@ -664,11 +723,11 @@ test('PR-scoped records', async t => {
           const waiters = await blocker.query('SELECT FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))')
           assert.ok(waiters.rowCount)
         })
-        if (revoke === 'generation') fixture.state.owner.generation++
+        if (revoke === 'generation') await age(blocker, 40, 300)
         else fixture.readable = false
         await blocker.query('COMMIT')
         await pending
-        fixture.state.owner.generation = current.generation
+        if (revoke === 'generation') await age(blocker, 40, 0)
         fixture.readable = true
       }
       assert.equal((await blocker.query('SELECT FROM requests WHERE pr=40')).rowCount, 0)
@@ -676,7 +735,6 @@ test('PR-scoped records', async t => {
       assert.equal((await c.status()).basis_receipt, basis.basis_receipt)
     } finally {
       fixture.state.snapshot.criteria = criteria
-      fixture.state.owner.generation = current.generation
       fixture.readable = true
       await blocker.query('ROLLBACK')
       blocker.release()
@@ -687,26 +745,21 @@ test('PR-scoped records', async t => {
     const c = calls(42)
     const sync = await c.sync()
     const blocker = await admin.connect()
-    const now = Date.now()
-    const expires = fixture.state.owner.expires
-    t.mock.timers.enable({ apis: ['Date'], now })
     try {
-      fixture.state.owner.expires = now + 5000
       await blocker.query('BEGIN; LOCK TABLE receipts IN SHARE MODE')
       const denied = c.post('requests', request(), 409)
       await t.waitFor(async () => {
         assert.ok((await blocker.query(`SELECT FROM pg_stat_activity
           WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`)).rowCount)
       })
-      t.mock.timers.tick(5000)
+      await age(blocker, 42, 300)
       await blocker.query('COMMIT')
       assert.equal((await denied).error, 'stale_owner')
       assert.equal((await admin.query('SELECT FROM requests WHERE pr=42')).rowCount, 0)
-      assert.equal((await admin.query('SELECT FROM receipts WHERE pr=42')).rowCount, 1)
-      const retry = await c.post('targets/sync', { target_epoch: 0, command_id: sync.command_id }, 200)
+      assert.equal((await admin.query('SELECT FROM receipts WHERE pr=42')).rowCount, 2)
+      const retry = await c.post('targets/sync', { ...initial, command_id: sync.command_id }, 200, syncToken)
       assert.deepEqual(retry, { ...sync, duplicate: true })
     } finally {
-      fixture.state.owner.expires = expires
       await blocker.query('ROLLBACK')
       blocker.release()
     }
@@ -725,7 +778,7 @@ test('PR-scoped records', async t => {
     actor.device = 'pc2'
     await c.post('requests', request(), 409)
     actor.device = 'pc'
-    await c.post('requests', { ...request(), generation: 6 }, 409)
+    await c.post('requests', { ...request(), generation: current.generation + 1 }, 409)
     await c.post('requests', { ...request(), restore_id: 'old' }, 409)
     for (const [code, set] of [
       [403, () => { fixture.readable = false }],
@@ -735,7 +788,7 @@ test('PR-scoped records', async t => {
       const expires = actor.expires
       set()
       const view = await c.call('receipts/' + sync.receipt_id, undefined, code)
-      const replay = await c.post('targets/sync', { target_epoch: 0, command_id: sync.command_id }, code)
+      const replay = await c.post('targets/sync', { ...initial, command_id: sync.command_id }, code, syncToken)
       for (const data of [view, replay]) assert.deepEqual(Object.keys(data as object), ['error'])
       fixture.readable = fixture.reachable = true
       actor.expires = expires

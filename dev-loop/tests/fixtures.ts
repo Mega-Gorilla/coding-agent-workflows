@@ -1,17 +1,33 @@
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import type { Pool, PoolClient } from 'pg'
 import type { Identity } from '../src/rules/access.js'
 import type { PlanSources } from '../src/rules/plans.js'
 import { replyChange, type Post, type Proof, type ReviewSources } from '../src/rules/reviews.js'
 import { sameChecks, type Checks, type ReportSources } from '../src/rules/reports.js'
 import { Fault } from '../src/operations/common.js'
+import { assignment, type Handoff } from '../src/operations/assignments.js'
 import type { ReadOptions } from '../src/rules/read.js'
 import type { Access, Amendment, ChangeSet, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
 import type { Registration, Status } from '../src/contracts/index.js'
 
 export const repo = '9007199254740993'
 export const token = 'synthetic-session'
-export const current = { restore_id: 'initial', generation: 7, target_epoch: 1 }
+export const syncToken = 'synthetic-sync'
+export const claimToken = 'synthetic-claim'
+export const initial = { restore_id: 'initial', generation: 0, target_epoch: 0 }
+export const current = { restore_id: 'initial', generation: 1, target_epoch: 1 }
+
+// Keep the two instants exactly 300 seconds apart, including microseconds.
+export async function age(db: Pool | PoolClient, pr: number, seconds: number) {
+  const result = await db.query(`
+    WITH beat AS (SELECT clock_timestamp() - $3 * interval '1 second' AS at)
+    UPDATE assignments SET last_heartbeat_at=at, lease_expires_at=at+interval '300 seconds'
+    FROM beat WHERE repo_id=$1 AND pr=$2 AND released_at IS NULL`, [repo, pr, seconds])
+  assert.equal(result.rowCount, 1)
+}
+
 export const item = { item_id: 'V1', item_epoch: 1 }
 export const one = { item_id: 'V1', definition: 'checkout', version: '1', conditions: 'windows', required: true }
 export const two = { ...one, item_id: 'V2' }
@@ -34,6 +50,8 @@ export class Fixtures {
   readonly plans: PlanSources = { records: new Map(), trails: new Map(), decisions: new Map(),
     replacedDecisions: [] }
   readonly launchers = new Map<string, Identity>()
+  readonly claims = new Map<string, NonNullable<Identity['claim']>>()
+  private readonly credentials = new Map<number, string>()
   decisions = new Map<string, UserDecision>()
   readable = true
   reachable = true
@@ -43,16 +61,54 @@ export class Fixtures {
   readonly targets = new Map<number, Snapshot>()
   readonly state: Omit<Access, 'decisions' | 'snapshot' | 'changes'> & { snapshot: Omit<Snapshot, 'source_revision'> } = {
     pr: 1,
-    identity: { actor: 'dev', device: 'pc', session: 's', role: 'implementer', repo_id: repo,
+    identity: { actor: 'dev', agent: 'codex', device: 'pc', session: 's', role: 'implementer', repo_id: repo,
       write: true, expires: Date.now() + 600_000, restore_id: 'initial' },
-    owner: { actor: 'dev', device: 'pc', session: 's', expires: Date.now() + 600_000, ...current },
     snapshot: {
       base: { repo_id: repo, ref: 'refs/heads/dev-loop', sha: 'a'.repeat(40) },
-      head: { repo_id: '3', ref: 'refs/heads/feature', sha: 'b'.repeat(40) },
+      head: { repo_id: '3', ref: 'refs/heads/feature-{pr}', sha: 'b'.repeat(40) },
       merge_base: 'c'.repeat(40), criteria: 'c1', decisions: 'd1', requirements: {},
     },
     checked_at: new Date().toISOString(),
   }
+
+  // Bootstrap credentials stay separate. Each successful claim issues a new
+  // credential, so replaying an earlier one keeps its original claim receipt.
+  token(pr: number) { return this.credentials.get(pr) ?? token }
+  bind(pr: number, generation: number, claim_receipt: string, credential: string = randomUUID()) {
+    const claim = { pr, generation, claim_receipt }
+    if (this.claims.has(credential)) assert.deepEqual(this.claims.get(credential), claim)
+    this.claims.set(credential, claim)
+    this.credentials.set(pr, credential)
+    return credential
+  }
+  async claim(pool: Pool, pr: number, generation = 0, target_epoch = 1, handoffs: Handoff[] = []) {
+    const { access, stillCurrent } = await this.resolve(claimToken, repo, pr)
+    const { identity, snapshot, checked_at } = access
+    const result = await assignment(pool, { op: 'claim', repo_id: repo, pr, generation, target_epoch,
+      command_id: randomUUID(), restore_id: identity.restore_id }, { identity, agent: identity.agent!, pr,
+      snapshot, checked_at, stillCurrent, clockTrusted: true, open: true, blockers: [], handoffs })
+    assert.equal(result.status, 201, JSON.stringify(result))
+    assert.equal(result.generation, generation + 1)
+    assert.ok(result.receipt_id)
+    const { generation: issued, receipt_id } = result
+    return { ...result, generation: issued, receipt_id, token: this.bind(pr, issued, receipt_id) }
+  }
+
+  owner(pr: number) {
+    const { actor, device, session, restore_id } = this.state.identity
+    const { generation } = this.claims.get(this.token(pr))!
+    return { actor, device, session, restore_id, generation }
+  }
+
+  private principal(credential: string): Identity | undefined {
+    const { identity } = this.state
+    if (credential === token) return identity
+    if (credential === syncToken) return { ...identity, bootstrap: 'sync' }
+    if (credential === claimToken) return { ...identity, bootstrap: 'claim' }
+    const claim = this.claims.get(credential)
+    return claim ? { ...identity, claim } : this.launchers.get(credential)
+  }
+
   register(value: UserDecision) {
     const ref = randomUUID()
     this.decisions.set(ref, structuredClone(value))
@@ -61,12 +117,18 @@ export class Fixtures {
   readonly changes = new Map<string, ChangeSet>()
   private readonly previous = new Map<string, string>()
 
+  private snapshot(pr: number) {
+    const { head } = this.state.snapshot
+    return { ...this.state.snapshot, head: { ...head, ref: head.ref.replace('{pr}', repo + '-' + pr) } }
+  }
+
   private observeTarget(pr: number) {
     const prior = this.targets.get(pr)
-    if (!prior || !isDeepStrictEqual(prior, { ...this.state.snapshot, source_revision: prior.source_revision })) {
+    const snapshot = this.snapshot(pr)
+    if (!prior || !isDeepStrictEqual(prior, { ...snapshot, source_revision: prior.source_revision })) {
       const source_revision = randomUUID()
       if (prior) this.previous.set(source_revision, prior.source_revision)
-      this.targets.set(pr, { ...structuredClone(this.state.snapshot), source_revision })
+      this.targets.set(pr, { ...structuredClone(snapshot), source_revision })
     }
     return this.targets.get(pr)!
   }
@@ -74,13 +136,14 @@ export class Fixtures {
   amend(pr: number, status: Status, items: Amendment[], trail?: Snapshot[], links: ChangeSet['links'] = {}) {
     const { basis_receipt, target_epoch, accepted_seq: expected_seq } = status
     const change_ref = randomUUID()
+    const claim_receipt = this.claims.get(this.token(pr))?.claim_receipt
     const latest = this.observeTarget(pr)
     const observations = (trail ?? [latest]).map(snapshot => ({
       before: snapshot.source_revision === status.basis_revision
         ? status.basis_revision : this.previous.get(snapshot.source_revision) ?? '', snapshot,
     }))
     this.changes.set(change_ref, structuredClone({ repo_id: repo, pr, basis_receipt, target_epoch,
-      expected_seq, observations, items, links, reason: 'confirmed scope of change' }))
+      claim_receipt, expected_seq, observations, items, links, reason: 'confirmed scope of change' }))
     return { basis_receipt, change_ref }
   }
 
@@ -133,7 +196,7 @@ export class Fixtures {
 
   readOptions(root: string): ReadOptions {
     return { root, resolve: async (credential, repoId) => {
-      const principal = () => credential === token ? this.state.identity : this.launchers.get(credential)
+      const principal = () => this.principal(credential)
       const identity = structuredClone(principal())
       if (!identity) throw new Fault(401, 'unauthorized')
       if (!this.reachable) throw new Fault(503, 'unavailable')
@@ -144,19 +207,18 @@ export class Fixtures {
   }
 
   resolve: Resolve = async (credential, repoId, pr) => {
-    if (credential !== token && !this.launchers.has(credential)) throw new Fault(401, 'unauthorized')
+    if (!this.principal(credential)) throw new Fault(401, 'unauthorized')
     if (!this.reachable) throw new Fault(503, 'unavailable')
     if (!this.readable || repoId !== repo) throw new Fault(403, 'forbidden')
     this.observeTarget(pr)
     this.observeReports(pr)
     const observe = () => ({ ...this.state, pr, plans: this.plans, reviews: this.reviews, reports: this.reports,
       planOwnerAuthorized: this.state.identity.write && this.state.identity.role === 'implementer',
-      identity: credential === token ? this.state.identity : this.launchers.get(credential)!,
-      snapshot: { ...this.state.snapshot, source_revision: this.targets.get(pr)!.source_revision },
+      identity: this.principal(credential)!,
+      snapshot: { ...this.snapshot(pr), source_revision: this.targets.get(pr)!.source_revision },
       changes: new Map([...this.changes].filter(([, d]) => d.repo_id === repoId && d.pr === pr)),
       decisions: new Map([...this.decisions].filter(([, d]) => d.repo_id === repoId && d.pr === pr)) })
     const access = structuredClone(observe())
-    return { access, stillCurrent: () => (credential === token || this.launchers.has(credential)) &&
-      this.readable && this.reachable && isDeepStrictEqual(access, observe()) }
+    return { access, stillCurrent: () => this.readable && this.reachable && isDeepStrictEqual(access, observe()) }
   }
 }

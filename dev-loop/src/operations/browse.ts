@@ -11,7 +11,8 @@ import { checkRevision, syncRevisions } from './decisions.js'
 import { prHistory } from './pr-history.js'
 import { research, attachment } from './research.js'
 import { revision } from './revisions.js'
-import { checkAccepted, status } from './service.js'
+import { readLease } from './assignments.js'
+import { checkAccepted, status, verifyReads } from './service.js'
 
 const unavailable = () => new Fault(503, 'unavailable')
 
@@ -164,8 +165,7 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       sameViewer(view, access.identity)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
       if (view.pr(pr) === 'full') checkTarget(access)
-      const active = access.owner.expires > Date.now()
-      observed.set(pr, { access, stillCurrent: () => source.stillCurrent() && active === (access.owner.expires > Date.now()) })
+      observed.set(pr, { access: { ...access, lease: undefined }, stillCurrent: () => source.stillCurrent() })
     }
     const inspect = (db: PoolClient) => boundaries(db, input, view, observed)
     const { result, before } = await snapshot(async db => {
@@ -175,6 +175,7 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       for (const { pr } of before.scope) {
         const source = observed.get(pr)!
         const basis = before.revisions.get(pr)
+        if (basis) source.access.lease = await readLease(db, source.access)
         const now = basis?.basis
           ? await status(db, { repo_id, pr, token, op: 'status' }, source.access, basis)
           : undefined
@@ -189,6 +190,9 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       return { result: page(repo_id, input.query, approved, as_of.toISOString()), before }
     })
     if (!same(before, await snapshot(inspect)) || Date.now() >= before.expires) throw unavailable()
+    await verifyReads(pool, [...observed.values()].map(s => s.access).filter(a => a.lease))
+    check()
+    if (Date.now() >= before.expires) throw unavailable()
     return result
   }
 }

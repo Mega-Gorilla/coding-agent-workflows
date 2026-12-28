@@ -37,7 +37,7 @@ export function passing(s: Status): Checks {
 export function report(f: Fixtures, s: Status, optional: Selection[] = []): Report {
   const { repo_id, pr, target_epoch, head, base, merge_base, basis_receipt } = s
   const { expected_plan, plan_id, approval_receipt } = s.plan!
-  const { generation, restore_id, session, device, actor } = f.state.owner
+  const { generation, restore_id, session, device, actor } = f.owner(pr)
   const code_review_id = s.reviews!.code.review_id!, consistency_review_id = s.reviews!.consistency.review_id!
   function post(id: string) {
     const p = f.reviews.posts.get(id)

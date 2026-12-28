@@ -5,7 +5,9 @@ import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
 import { Id, PositiveInt, RepoId, strict } from '../contracts/index.js'
 import { authorize, type Identity } from '../rules/access.js'
-import { checkTarget, type Snapshot } from '../rules/sources.js'
+import { decisions, describe } from './decisions.js'
+import { revision } from './revisions.js'
+import { checkTarget, type Access, type Snapshot } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
 
 // Internal exercise against migration 008. No fallback to the stage 2 owner.
@@ -27,7 +29,8 @@ export type Handoff = Pull & { generation: number, sha: string, confirmed: boole
 export type AssignmentSource = {
   identity: Identity, agent: string, pr: number, snapshot: Snapshot, checked_at: string,
   stillCurrent: () => boolean, clockTrusted: boolean, open: boolean, blockers: readonly string[],
-  handoffs: readonly Handoff[],
+  handoffs: readonly Handoff[]
+  decisions?: Access['decisions'],
   release?: {
     shared: boolean, stopped: boolean, required_wait: boolean, unshared: boolean,
     running: boolean, reviewing: boolean, posting: boolean
@@ -38,6 +41,7 @@ type State = 'active' | 'unknown' | 'expired' | 'free'
 type Details = Partial<Times> & { generation?: number, blockers?: readonly string[], error?: string }
 type Result = Details & { status: number, receipt_id?: string, duplicate?: boolean, state?: State, owner?: string | null }
 type Current = Pull & Times & {
+  claim_receipt: string, claim_seq: number,
   generation: number, target_epoch: number, snapshot: Snapshot, state: State,
   actor: string, agent: string, device: string, session: string, restore_id: string,
   head_repo_id: string, head_ref: string, invalid: boolean
@@ -49,17 +53,35 @@ function verify(input: AssignmentInput, source: AssignmentSource) {
   checkTarget(source)
   if (source.pr !== input.pr || snapshot.base.repo_id !== input.repo_id) throw new Fault(403, 'forbidden')
   if (input.op !== 'status' && input.restore_id !== identity.restore_id) throw new Fault(409, 'stale_owner')
+  if (input.op !== 'status' && identity.agent !== agent) throw new Fault(403, 'forbidden')
+  if (input.op === 'claim' && (identity.bootstrap !== 'claim' || identity.claim)) throw new Fault(403, 'forbidden')
   if (source.stillCurrent() !== true || source.clockTrusted !== true || !Value.Check(Id, agent) ||
-      !snapshot.head.ref.startsWith('refs/heads/') || !Array.isArray(source.blockers) ||
+      !Array.isArray(source.blockers) ||
       typeof source.open !== 'boolean') throw new Fault(503, 'unavailable')
 }
 
 function matches(a: Pull, b: Pull) { return a.repo_id === b.repo_id && a.pr === b.pr }
 class LocksChanged extends Error {}
 
-// Only a new claim may need to close another PR's expired assignment.
-const related = `(p.repo_id,p.pr)=($1,$2) OR (p.repo_id,p.pr) IN (
-  SELECT repo_id,pr FROM assignments WHERE released_at IS NULL AND head_repo_id=$3 AND head_ref=$4)`
+// A migrated PR can still have an unfinished operation without an assignment.
+// Attribute it to the target at start, even if its PR now uses another head.
+const unfinished = `(
+  SELECT r.repo_id,r.pr,r.target_epoch FROM reviews r
+  LEFT JOIN review_terminals t USING(repo_id,pr,review_id) WHERE t.review_id IS NULL
+  UNION ALL
+  SELECT m.repo_id,m.pr,m.target_epoch FROM measurements m
+  LEFT JOIN results t USING(repo_id,pr,measurement_id) WHERE t.measurement_id IS NULL
+  UNION ALL
+  SELECT q.repo_id,q.pr,q.target_epoch FROM plan_requests q
+  WHERE NOT EXISTS (SELECT FROM plan_results n
+    WHERE (n.repo_id,n.pr,n.review_request_id)=(q.repo_id,q.pr,q.receipt_id))
+) AS running`
+
+const related = `(p.repo_id,p.pr)=($1,$2) OR ($3::text IS NOT NULL AND (p.repo_id,p.pr) IN (
+  SELECT repo_id,pr FROM assignments WHERE released_at IS NULL AND head_repo_id=$3 AND head_ref=$4
+  UNION ALL
+  SELECT repo_id,pr FROM ${unfinished} JOIN targets USING(repo_id,pr,target_epoch)
+    WHERE snapshot #>> '{head,repo_id}'=$3 AND snapshot #>> '{head,ref}'=$4))`
 
 async function current(db: PoolClient, keys: unknown[], locked?: Pull[]) {
   // A separate READ COMMITTED statement after FOR UPDATE sees the winner
@@ -68,11 +90,13 @@ async function current(db: PoolClient, keys: unknown[], locked?: Pull[]) {
     WITH observed AS (SELECT clock_timestamp() AS at)
     SELECT p.repo_id,p.pr,p.generation::float8, basis.target_epoch,basis.snapshot,
       a.actor,a.agent,a.device,a.session,a.restore_id,a.head_repo_id,a.head_ref,
+      a.claim_receipt,coalesce(c.event_seq,0) AS claim_seq,
       a.generation<>p.generation OR a.last_heartbeat_at>at AS invalid,
       coalesce(assignment_state(a.last_heartbeat_at,a.lease_expires_at,at),'free') AS state,
       to_json(a.last_heartbeat_at) AS last_heartbeat_at,to_json(a.lease_expires_at) AS lease_expires_at
     FROM pulls p CROSS JOIN observed
     LEFT JOIN assignments a ON (a.repo_id,a.pr)=(p.repo_id,p.pr) AND a.released_at IS NULL
+    LEFT JOIN receipts c ON (c.repo_id,c.pr,c.receipt_id)=(a.repo_id,a.pr,a.claim_receipt)
     LEFT JOIN LATERAL (
       SELECT r.target_epoch,coalesce(c.snapshot,t.snapshot) AS snapshot
       FROM receipts r JOIN targets t USING(repo_id,pr,target_epoch)
@@ -125,9 +149,27 @@ function sameHead(p: Current, { head }: Snapshot) {
   return p.head_repo_id === head.repo_id && p.head_ref === head.ref
 }
 
+async function idle(db: PoolClient, p: Current, source: AssignmentSource, release: boolean) {
+  const { repo_id, pr, target_epoch } = p
+  const { rowCount } = await db.query(`SELECT FROM ${unfinished}
+    WHERE repo_id=$1 AND pr=$2 LIMIT 1`, [repo_id, pr])
+  if (rowCount) throw new Fault(409, 'conflict')
+  if (!release) return
+  const access = assignmentAccess(source)
+  const { changed, pending } = await revision(db, { repo_id, pr, op: 'release' }, access)
+  const state = describe(await decisions(db, access, target_epoch), changed, pending)
+  if (state.blockers.some(b => b.code === 'unanswered' || b.code === 'declined'))
+    throw new Fault(409, 'conflict')
+}
+
+function assignmentAccess({ identity, pr, snapshot, checked_at, decisions }: AssignmentSource): Access {
+  return { identity, pr, snapshot, checked_at, changes: new Map(), decisions: decisions ?? new Map() }
+}
+
 async function claim(db: PoolClient, rows: Current[], source: AssignmentSource) {
   if (!source.open || rows.some(p => p.state === 'active' || p.state === 'unknown')) throw new Fault(409, 'conflict')
   for (const p of rows) {
+    await idle(db, p, source, false)
     if (p.state === 'free') continue
     const { repo_id, pr, generation, restore_id, lease_expires_at } = p
     const proof = source.handoffs.find(h => matches(h, p) && h.generation === generation)
@@ -156,7 +198,8 @@ async function claim(db: PoolClient, rows: Current[], source: AssignmentSource) 
 function requireOwner(p: Current, source: AssignmentSource, release: boolean) {
   const { identity: who, agent, snapshot, release: ready } = source
   if (p.state === 'free' || p.state === 'expired' || p.actor !== who.actor || p.agent !== agent ||
-      p.device !== who.device || p.session !== who.session || !sameHead(p, snapshot)) throw new Fault(409, 'stale_owner')
+      who.bootstrap || who.claim?.pr !== p.pr || who.claim.generation !== p.generation ||
+      who.claim.claim_receipt !== p.claim_receipt || p.device !== who.device || p.session !== who.session || !sameHead(p, snapshot)) throw new Fault(409, 'stale_owner')
   if (release && (ready?.shared !== true || ready.stopped !== true || ready.required_wait !== false ||
       ready.unshared !== false || ready.running !== false || ready.reviewing !== false || ready.posting !== false))
     throw new Fault(409, 'conflict')
@@ -171,8 +214,12 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
     if (!same(p.snapshot, snapshot)) throw new Fault(409, 'target_changed')
     if (input.target_epoch !== p.target_epoch) throw new Fault(409, 'stale_source')
     if (input.generation !== effective(p)) throw new Fault(409, 'stale_owner')
-    if (op === 'claim') await claim(db, rows, source)
-    else requireOwner(p, source, op === 'release')
+    if (op === 'claim') {
+      const { changed, pending } = await revision(db, { repo_id, pr, op }, assignmentAccess(source))
+      if (changed || pending.size) throw new Fault(409, 'target_changed')
+      await claim(db, rows, source)
+    } else requireOwner(p, source, op === 'release')
+    if (op === 'release') await idle(db, p, source, true)
 
     const generation = input.generation + (op === 'claim' || op === 'release' ? 1 : 0)
     const { receipt_id, details, at } = await record(db, p, event, { generation, blockers })
@@ -195,6 +242,7 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
     await checkRestore(db, source.identity)
     // The original lease must still hold after any wait. Roll back the
     // provisional event and generation before recording a refusal.
+    if (op === 'release') await idle(db, p, source, true)
     const limit = op === 'claim' ? details.lease_expires_at : p.lease_expires_at
     const { rowCount } = await db.query('SELECT WHERE clock_timestamp() < $1::timestamptz', [limit])
     if (!rowCount) throw new Fault(409, 'stale_owner')
@@ -210,6 +258,28 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
   }
 }
 
+// The gate and the following statement use separate READ COMMITTED snapshots.
+async function readGate(db: PoolClient, repo: string, pr: number) {
+  const { rows: [gate] } = await db.query(
+    'SELECT pg_try_advisory_xact_lock_shared(hashtext($1), $2::int) AS ready', [repo, pr])
+  if (!gate.ready) throw new Fault(503, 'unavailable')
+}
+
+export async function readLease(db: PoolClient, { identity, pr }: Access, gate = false): Promise<NonNullable<Access['lease']>> {
+  if (gate) await readGate(db, identity.repo_id, pr)
+  const [p] = await current(db, [identity.repo_id, pr, null, null])
+  if (p?.invalid || (p?.claim_receipt && p.restore_id !== identity.restore_id))
+    throw new Fault(503, 'unavailable')
+  return {
+    state: p?.state ?? 'free', generation: p ? effective(p) : 0,
+    claim_receipt: p?.claim_receipt ?? null, claim_seq: p?.claim_seq ?? 0,
+    actor: p?.actor ?? null, agent: p?.agent ?? null, device: p?.device ?? null,
+    session: p?.session ?? null, restore_id: identity.restore_id,
+    last_heartbeat_at: p?.last_heartbeat_at ?? null, lease_expires_at: p?.lease_expires_at ?? null,
+    aligned: !!p?.snapshot && sameHead(p, p.snapshot),
+  }
+}
+
 async function execute(db: PoolClient, input: AssignmentInput, source: AssignmentSource, lookup: boolean): Promise<Result> {
   const { repo_id, pr, op } = input
   const { identity: { actor, device, session, restore_id }, agent, snapshot: { head } } = source
@@ -221,7 +291,7 @@ async function execute(db: PoolClient, input: AssignmentInput, source: Assignmen
     `SELECT p.repo_id,p.pr FROM pulls p WHERE ${related} ORDER BY p.repo_id,p.pr FOR UPDATE OF p`, keys)).rows
   await checkRestore(db, source.identity)
   verify(input, source)
-  const fingerprint = digest({ input, actor, agent, device, session })
+  const fingerprint = digest({ input, actor, agent, device, session, claim: source.identity.claim })
   if (op !== 'status') {
     const { rows: [old] } = await db.query(`SELECT receipt_id,fingerprint,details FROM receipts
       WHERE repo_id=$1 AND pr=$2 AND command_id=$3`, [repo_id, pr, input.command_id])
@@ -231,13 +301,7 @@ async function execute(db: PoolClient, input: AssignmentInput, source: Assignmen
     }
     if (lookup) throw new Fault(503, 'unavailable')
   }
-  if (op === 'status') {
-    // A pending heartbeat may still replace the old deadline. Take a new
-    // snapshot in current() only after acquiring the corresponding read lock.
-    const { rows: [gate] } = await db.query(
-      'SELECT pg_try_advisory_xact_lock_shared(hashtext($1), $2::int) AS ready', [repo_id, pr])
-    if (!gate.ready) throw new Fault(503, 'unavailable')
-  }
+  if (op === 'status') await readGate(db, repo_id, pr)
   const rows = await current(db, keys, locked)
   const p = rows.find(r => matches(r, input))
   if (!p || rows.some(r => !r.snapshot || r.invalid || (r.state !== 'free' && r.restore_id !== restore_id)))

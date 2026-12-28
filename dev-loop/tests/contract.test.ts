@@ -13,7 +13,7 @@ import { Fault } from '../src/operations/common.js'
 import type {
   Answer, Input, Plan, Receipt, RequestBody, ReviewInterrupt, ReviewLaunch, ReviewResult, ReviewStart, Status,
 } from '../src/contracts/index.js'
-import { current, item, one, repo as repo_id, request as fixtureRequest, token } from './fixtures.js'
+import { current, initial, item, one, repo as repo_id, request as fixtureRequest, token } from './fixtures.js'
 
 const pr = 42
 const base = '/v1/repos/' + repo_id + '/pulls/42/'
@@ -65,7 +65,7 @@ const sha = 'a'.repeat(40)
 const status: Status = {
   repo_id, pr, target_epoch: 1, head: { repo_id, ref: 'feature', sha }, base: { repo_id, ref: 'main', sha },
   merge_base: sha, checked_at: now, generation: 1, owner: 'tester',
-  basis_receipt: 'r1', basis_revision: 's1', accepted_seq: 1,
+  basis_receipt: 'r1', basis_revision: 's1', observed_revision: 's1', accepted_seq: 1,
   report: { report_id: null, state: 'none', reason: 'not_registered', next: 'register', usable: false, blockers: [] },
   requests: [], closures: [], answers: [], declines: [], blockers: [], allowed: ['inspect'], blocked: ['merge'],
 }
@@ -102,6 +102,7 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
     },
   })
   for (const [op, path, payload] of [
+    ['sync', 'targets/sync', { ...common, ...initial }],
     ['sync', 'targets/sync', common], ['sync', 'targets/sync', { ...common, basis_receipt: 'r1', change_ref: 'x1' }],
     ['request', 'requests', request],
     ['request', 'requests', { ...request, kind: 'operation' }],
@@ -124,7 +125,8 @@ test('C: OpenAPI, parsed input and JSON responses agree on every route', async t
     const shape = {
       type: 'object', additionalProperties: false, required: Object.keys(payload).filter(k => !optional.includes(k)),
       properties: {
-        generation: { type: 'integer', minimum: 1 }, command_id: { type: 'string' },
+        generation: payload.generation === 0 ? { enum: [0] } : { type: 'integer', minimum: 1 },
+        command_id: { type: 'string' },
         ...(op === 'answer' && { answer: { enum: [payload.answer] }, corrects_receipt: { type: 'string' } }),
         ...(op === 'plan' && { action: { enum: [payload.action] },
           expected_plan: payload.expected_plan === null ? { nullable: true, enum: [null] } : { type: 'string' } }),
@@ -181,7 +183,8 @@ test('C: invalid types, unknown keys, ambiguous selectors and missing tokens nev
     assert.equal(res.statusCode, 400)
     assert.deepEqual(res.json(), { error: 'invalid_input' })
   }
-  for (const payload of [{ change_ref: 'c1' }, { basis_receipt: 'r1' },
+  for (const payload of [{ change_ref: 'c1' }, { basis_receipt: 'r1' }, { generation: 0 },
+    { ...initial, basis_receipt: 'r1', change_ref: 'c1' },
     { basis_receipt: 'r1', change_ref: 'c1', observations: [] }]) {
     const res = await app.inject({ method: 'POST', url: base + 'targets/sync', headers, payload: { ...common, ...payload } })
     assert.equal(res.statusCode, 400)
@@ -541,7 +544,7 @@ test('C/R: reject duplicate options, then recover a lost HTTP response by comman
   for (const supplied of [false, true]) {
     calls.length = 0
     app.server.prependOnceListener('request', req => { socket = req.socket })
-    const { code, out, err } = await cli(url, [], supplied ? common : { ...current, target_epoch: 0 })
+    const { code, out, err } = await cli(url, [], supplied ? common : initial)
     assert.equal(code, supplied ? 1 : 0)
     assert.deepEqual(calls.map(c => c.op), ['sync', 'receipt'])
     const command_id = calls[0].body!.command_id

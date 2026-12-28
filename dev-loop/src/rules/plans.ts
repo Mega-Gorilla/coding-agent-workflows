@@ -4,7 +4,7 @@ import { isDeepStrictEqual as same } from 'node:util'
 import { Id, PositiveInt, RepoId, strict, type Input, type Plan } from '../contracts/index.js'
 import { Fault } from '../operations/common.js'
 import { authenticate, authorize } from './access.js'
-import { checkOwner, type Access } from './sources.js'
+import { checkOwner, liveOwner, type Access } from './sources.js'
 
 // Only the resolver supplies these immutable records. A CLI reference is not
 // proof of provenance, a role, a decision, or an independent execution.
@@ -60,8 +60,10 @@ export function matches(access: Access, p: Proof) {
   return Value.Check(PlanProof, p) && p.repo_id === access.identity.repo_id && p.pr === access.pr
 }
 
-export function ownerKey({ owner: { actor, device, session, generation, restore_id } }: Access) {
-  return { actor, session, device, generation, restore_id }
+export function ownerKey(a: Access) {
+  if (!liveOwner(a)) return null
+  const { actor, device, session, generation, restore_id } = a.lease!
+  return { actor: actor!, session: session!, device: device!, generation, restore_id }
 }
 
 export function returnScope({ identity: i }: Access) {
@@ -76,7 +78,7 @@ export function returnScope({ identity: i }: Access) {
 
 // A launcher credential never passes the general reader/writer check.
 export function authorizeOperation(access: Access, input: Input, write = false) {
-  const { identity: i, owner } = access
+  const { identity: i, lease } = access
   const { body, repo_id, pr, op } = input
   const result = op === 'plan' && body && 'action' in body && body.action === 'result'
   const ended = op === 'review_interrupt' && body && 'mode' in body && body.mode === 'ended'
@@ -84,7 +86,12 @@ export function authorizeOperation(access: Access, input: Input, write = false) 
   if (i.role === 'viewer' || i.role === 'implementer') {
     authorize(i, repo_id, write)
     if (result || launch || op === 'review_result') throw new Fault(403, 'forbidden')
-    if (write && body) checkOwner(access, body)
+    if (write && body) {
+      if (op === 'sync' && body.target_epoch === 0 && body.generation === 0 && !('change_ref' in body) &&
+          i.bootstrap === 'sync' && !i.claim && i.agent && lease?.state === 'free' &&
+          lease.generation === 0 && i.restore_id === body.restore_id) return
+      checkOwner(access, body)
+    }
     return
   }
   authenticate(i, repo_id)
@@ -94,12 +101,12 @@ export function authorizeOperation(access: Access, input: Input, write = false) 
     if (op !== 'receipt' && (!result || body.review_request_id !== g.review_request_id))
       throw new Fault(403, 'forbidden')
   } else if ((i.role !== 'review_launcher' && i.role !== 'review_return') || !access.planOwnerAuthorized ||
-      !(owner.expires > Date.now()) || !g.attempt_id || (op !== 'receipt' && (!body || !('attempt_id' in body) ||
+      !g.attempt_id || (op !== 'receipt' && (!body || !('attempt_id' in body) ||
       input.id !== g.review_request_id || g.attempt_id !== body.attempt_id ||
       !(i.role === 'review_launcher' ? launch : op === 'review_result')))) throw new Fault(403, 'forbidden')
   if (write && !access.planOwnerAuthorized) throw new Fault(403, 'forbidden')
-  if (write && body && (owner.generation !== body.generation || owner.restore_id !== body.restore_id ||
-      owner.restore_id !== i.restore_id || !(owner.expires > Date.now()))) throw new Fault(409, 'stale_owner')
+  if (write && body && (!liveOwner(access) || lease?.generation !== body.generation ||
+      lease.restore_id !== body.restore_id || lease.restore_id !== i.restore_id)) throw new Fault(409, 'stale_owner')
 }
 
 export function decisionChanged(access: Access, d: Static<typeof decision>) {
