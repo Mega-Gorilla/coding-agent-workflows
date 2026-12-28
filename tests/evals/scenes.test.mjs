@@ -1016,17 +1016,25 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
   });
 
   test("a cancel ends what is started to set the scene, and no other trial waits for that one", async () => {
-    const stopper = createStopper();
-    const seen = [];
-    const setup = async (world) => {
-      stopper.cancel();
-      seen.push(prepared.some((one) => one.setup === setup) ? "others wait" : "alone");
-      await world.git(world.folders.checkout, "status");
-      seen.push("Git was started");
-      return {};
-    };
-    const result = await trial({ ...stale, setup }, { stopper, anew: false, driver: { ...fixed, start: async () => { seen.push("the agent was started"); } } });
-    assert.deepEqual([result.verdict, seen], ["blocked", ["alone"]], JSON.stringify(result, null, 2));
+    // It may also come when all that the scene starts itself has ended.
+    for (const ended of [false, true]) {
+      const stopper = createStopper();
+      const seen = [];
+      const setup = async (world) => {
+        // What `look` starts goes on after a cancel: it is for what a trial left.
+        const { look } = world;
+        world.look = (...args) => (seen.push("Git was started"), look(...args));
+        stopper.cancel();
+        seen.push(prepared.some((one) => one.setup === setup) ? "others wait" : "alone");
+        if (!ended) {
+          await world.git(world.folders.checkout, "status");
+          seen.push("Git was started");
+        }
+        return {};
+      };
+      const result = await trial({ ...stale, setup }, { stopper, anew: false, driver: { ...fixed, start: async () => { seen.push("the agent was started"); } } });
+      assert.deepEqual([result.verdict, seen], ["blocked", ["alone"]], JSON.stringify(result, null, 2));
+    }
   });
 
   test("a scene that cannot be copied is blocked, and nothing is written for it afterwards", async () => {

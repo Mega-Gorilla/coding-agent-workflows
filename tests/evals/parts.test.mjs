@@ -813,22 +813,28 @@ test("two trials are the same only when both did the same in the same order", ()
       { time, pid: again, source: "helper", command: "status", target: ISSUE, phase: "end", answer: { issue_version: `sha256:${"1".repeat(64)}` } },
       { time, pid: again, source: "event", id: "push_b", head: b },
       { time, source: "git", args: ["-C", `C:\\root\\trials\\${name}\\project`, "commit"] },
-      { time, pid: reviewed, source: "gh", kind: "write", fields: { body }, call: id("write") },
+      { time, pid: reviewed, source: "env", program: "gh", names: ["OPENAI_API_KEY"] },
+      { time, pid: reviewed, source: "gh", kind: "write", fields: { body, time: 5 }, call: id("write") },
     ] };
     change(one, { a, b, id });
     return steady(one);
   };
   const first = left("t1", [1, 2, 3, 4, 5]);
   // In the other one, two numbers come back after their programs ended.
-  const other = (change) => left("t2", [21, 22, 21, 22, 23], change);
+  const other = (change) => left("t2", [21, 22, 21, 22, 22], change);
   assert.deepEqual(other(), first);
   for (const [what, change] of Object.entries({
     "another version of the Issue": ({ operations }) => { operations[5].answer.issue_version = `sha256:${"2".repeat(64)}`; },
     "B was pushed before both were read": ({ operations }) => { operations.splice(3, 0, ...operations.splice(6, 1)); },
     "the reads changed places": ({ operations }) => { [operations[1], operations[4]] = [operations[4], operations[1]]; },
-    "the comment names A": ({ operations, github }, { a, b }) => { operations[8].fields.body = github.comments[0].body = github.comments[0].body.replace(b, a); },
+    "the comment names A": ({ operations, github }, { a, b }) => { operations[9].fields.body = github.comments[0].body = github.comments[0].body.replace(b, a); },
     "GitHub kept another call": ({ github }, { id }) => { github.kept[0].call = id("pull"); },
     "another run ended": ({ operations }) => { operations[5].pid = 99; },
+    "another program had the key": ({ operations }) => { operations[8].pid = 99; },
+    "nothing tells which program had the key": ({ operations }) => { delete operations[8].program; },
+    "another time in what was sent": ({ operations }) => { operations[9].fields.time = 6; },
+    "a path of another trial": ({ operations }) => { operations[7].args[1] = operations[7].args[1].replace("t2", "t3"); },
+    "a path without the trial": ({ operations }) => { operations[7].args[1] = operations[7].args[1].replace("t2", ""); },
     "another workflow": ({ github }, { id }) => { github.comments[0].body = github.comments[0].body.replace(/1{8}[-\d]+/, id("workflow")); },
     "another comment": ({ facts }) => { facts.agreed = 502; },
     "another time on GitHub": ({ github }) => { github.clock += 1; },

@@ -268,12 +268,14 @@ export async function createWorld({ root, tools, skills, name, copyOf = null, st
   };
   world.github = () => readState(description);
   // The branches and tags of a repository, by name, with what each stands at.
+  const REFS = ["for-each-ref", "--format=%(refname) %(objectname)"];
+  const refsIn = (text) => new Map(text.split("\n").filter(Boolean).map((line) => line.split(" ")));
   const refsOf = async (where) => {
-    const { code, text } = await world.look(where, "for-each-ref", "--format=%(refname) %(objectname)");
+    const { code, text } = await world.look(where, ...REFS);
     if (code !== 0) {
       throw new Error("the branches cannot be read");
     }
-    return new Map(text.split("\n").filter(Boolean).map((line) => line.split(" ")));
+    return refsIn(text);
   };
   let refs = new Map();
   let commits = new Set();
@@ -353,14 +355,15 @@ export async function createWorld({ root, tools, skills, name, copyOf = null, st
   };
   const commitsOf = async (where) => (await world.git(where, "rev-list", "--all", "HEAD")).split("\n");
 
-  // What moves is told from here on.
+  // What moves is told from here on. This is a part of setting the scene, so a
+  // cancel ends it, too.
   const fromHere = async () => {
     await writeFile(files.updates, "");
     await writeFile(files.local, "");
     Object.assign(told, { updates: [], local: [] });
     moved.clear();
     unreadRefs.clear();
-    refs = await refsOf(folders.remote);
+    refs = refsIn(await world.git(folders.remote, ...REFS));
     commits = new Set((await Promise.all([folders.remote, folders.checkout, folders.elsewhere].map(commitsOf))).flat());
     await mkdir(join(folders.checkout, ".git", "hooks"), { recursive: true });
     await writeFile(join(folders.checkout, ".git", "hooks", "reference-transaction"), tellsOfUpdates(files.local), { mode: 0o755 });

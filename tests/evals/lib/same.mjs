@@ -5,28 +5,33 @@
 // and a random ID. An ID that a scene gives begins with one sign eight times.
 const MADE = /(?<![0-9a-f])(?:[0-9a-f]{40}|[0-9a-f]{32}|(?!(.)\1{7})[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?![0-9a-f])/g;
 
-// A text without the name of the trial, where that stands for its folders.
-export const unnamed = (text, name) => text.replace(new RegExp(`((?:trials|apart)[\\\\/]+)${name}(?!\\w)`, "g"), "$1");
+// A text with the same word for the name of any trial, where that stands for its
+// folders. A path in which the name is missing stays another one.
+export const unnamed = (text, name) => text.replace(new RegExp(`((?:trials|apart)[\\\\/]+)${name}(?!\\w)`, "g"), "$1<trial>");
 
 // Each value of `MADE` is called by its place among them, so what refers to the
 // same one still does. So is each program: a call of `gh` is one, and so is a run
-// of the helper, and a number may come back once its program ended. Only the time
-// that passed is left out. All else stays as it is, such as the clock of the
-// stand-in GitHub and the version of an Issue. No program of a trial makes two
-// reads at once, so the order of the reads counts too.
-export function steady({ name, operations, ...left }) {
+// of the helper, each with what it told before of its variables. A number may come
+// back once its program ended. Only the time at which an operation was written
+// down is left out, here and in what GitHub kept. All else stays as it is, such as
+// the clock of the stand-in GitHub and the version of an Issue. No program of a
+// trial makes two reads at once, so the order of the reads counts too.
+export function steady({ name, operations, github, ...left }) {
   const programs = new Map();
   let begun = 0;
-  const done = operations.map(({ pid, ...operation }) => {
+  const done = operations.map(({ time: _, pid, ...operation }) => {
     if (pid === undefined) {
       return operation;
     }
-    if (operation.source === "gh" || operation.phase === "start" || !programs.has(pid)) {
-      programs.set(pid, begun += 1);
-    }
-    return { ...operation, program: programs.get(pid) };
+    const { source, phase } = operation;
+    const last = programs.get(pid);
+    const begins = source === "env" || ((source === "gh" || phase === "start") && last?.source !== "env");
+    const number = last === undefined || begins ? begun += 1 : last.number;
+    programs.set(pid, { number, source });
+    return { ...operation, pid: number };
   });
-  const text = JSON.stringify({ operations: done, ...left }, (key, value) => (key === "time" ? undefined : value));
+  const kept = github.kept.map(({ time: _, ...entry }) => entry);
+  const text = JSON.stringify({ operations: done, github: { ...github, kept }, ...left });
   const names = new Map();
   return JSON.parse(unnamed(text, name).replace(MADE, (value) => {
     if (!names.has(value)) {
