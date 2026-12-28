@@ -6,13 +6,13 @@ import { migrate } from '../src/adapters/migrations.js'
 import type { Body, Op, Receipt, Result, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import { Fixtures, initial, repo, syncToken } from './fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testPool } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
 test('Report registration on concurrent PostgreSQL connections', async t => {
   const pg = await cluster()
-  const admin = new Pool(pg.admin), pool = new Pool(pg.app)
+  const admin = new Pool(pg.admin), pool = testPool(pg.app)
   t.after(async () => {
     try { await Promise.all([pool.end(), admin.end()]) }
     finally { await pg.close() }
@@ -143,7 +143,7 @@ test('Report registration on concurrent PostgreSQL connections', async t => {
   await t.test('Lost COMMIT response recovers the one registration by lookup', async t => {
     const { f, scope, send, status, counts } = await setup(5)
     const body = report(f, await status())
-    const isolated = new Pool({ ...pg.app, max: 1 })
+    const isolated = testPool({ ...pg.app, max: 1 })
     t.after(() => isolated.end())
     const db = await isolated.connect()
     const query = db.query

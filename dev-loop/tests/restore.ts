@@ -8,8 +8,8 @@ import { pathToFileURL } from 'node:url'
 import { digest } from '../src/adapters/files.js'
 import * as latest from '../src/adapters/migrations.js'
 import { repo } from './fixtures.js'
-import { cluster, preflight, type Cluster } from './postgres.js'
-import { assign, rejectRenewal } from './restore-assignments.js'
+import { closeClock, cluster, preflight, setTime, testClock, type Cluster } from './postgres.js'
+import { assign, rejectRenewal, restoredDeadline } from './restore-assignments.js'
 import { connect, diff, release, restore, snapshot } from './restore-db.js'
 import { capture, checkFinal, publishable, recover } from './restore-files.js'
 import { collect, examine } from './restore-read.js'
@@ -87,6 +87,7 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
 
   await assign(source, scenario.fixtures)
   const runs = [first, await collect(source, files, 8)]
+  await closeClock(source.app)
   const t1 = await capture(source, files, join(root, '008'))
   await source.stop()
   // Compare against the migrated snapshot to distinguish new work from the added generation column.
@@ -130,23 +131,30 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
       const { held, restoreId } = await recover(archive, pg)
       const target = await mkdtemp(join(root, 'published-'))
       const { files, excluded } = await publishable(archive, target, scope, seal)
-      async function verify(pending: boolean) {
+      async function verify(phase: 'restore' | 'clock' | 'ready') {
+        const pending = phase !== 'ready'
         await scenario.verify(pg.app, version, restoreId, pending, permitted)
         if (version === 8) {
           await rejectRenewal(pg, scenario.fixtures, restoreId, pending)
-          await examine(pg, target, runs, restoreId, files, pending)
+          if (phase !== 'clock') await examine(pg, target, runs, restoreId, files, pending)
         }
-        assert.deepEqual(await snapshot(pg), { ...held, deployment: { restore_id: restoreId, hold: pending } })
+        const deployment = { restore_id: restoreId, hold: phase === 'restore' }
+        assert.deepEqual(await snapshot(pg), { ...held, deployment })
       }
-      if (version === 8) {
+      const deadline = version === 8 ? await restoredDeadline(pg) : undefined
+      if (deadline !== undefined) {
         assert.equal(files.size, 4)
         assert.equal(excluded.size, 0)
+        // Even a trusted time past the last lease cannot release a held deployment.
+        setTime(pg.app, deadline + 1n)
+        const clock = await testClock(pg.app)
+        assert.equal(await clock.resume(), false)
       } else {
         assert.deepEqual(permitted, new Set([control]))
         assert.equal(files.size, 0)
         assert.deepEqual([...excluded.values()], ['changed', 'changed'])
       }
-      await verify(true)
+      await verify('restore')
       async function resume(final = t1) {
         await checkFinal(final, current)
         await release(pg, restoreId)
@@ -162,7 +170,16 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
         await checkFinal(t0, { ...current, end: t0.hash })
       }
       await resume()
-      await verify(false)
+      if (deadline !== undefined) {
+        // PR 602's unreleased lease keeps even PR 601 unavailable at the exact deadline.
+        const clock = await testClock(pg.app)
+        setTime(pg.app, deadline)
+        assert.equal(await clock.resume(), false)
+        await verify('clock')
+        setTime(pg.app, deadline + 1n)
+        assert.equal(await clock.resume(), true)
+      }
+      await verify('ready')
       await pg.stop()
     })
   }

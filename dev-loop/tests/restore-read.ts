@@ -11,7 +11,7 @@ import { History } from '../src/operations/history.js'
 import { service } from '../src/operations/service.js'
 import { guarded } from '../src/rules/read.js'
 import { Fixtures, repo, token } from './fixtures.js'
-import type { Cluster } from './postgres.js'
+import { testPool, type Cluster } from './postgres.js'
 import { evidence } from './restore-files.js'
 import { corrected as pr } from './restore-service.js'
 
@@ -50,7 +50,7 @@ export async function collect(pg: Cluster, root: string, version: 7 | 8) {
 type Run = Awaited<ReturnType<typeof collect>>
 
 export async function examine(pg: Cluster, root: string, runs: Run[], id: string, files: Set<string>, held: boolean) {
-  const pool = new Pool(pg.app)
+  const pool = testPool(pg.app)
   const f = new Fixtures()
   Object.assign(f.state.identity, { role: 'viewer', write: false, restore_id: id, expires: Date.UTC(2099, 0) })
   const view = await f.readOptions(root).resolve(token, repo)

@@ -8,6 +8,7 @@ import type { BrowsePage } from '../src/contracts/browse.js'
 import type { ReadOptions } from '../src/rules/read.js'
 import type { Resolve } from '../src/rules/sources.js'
 import { current, Fixtures, item, one, repo, request, token } from './fixtures.js'
+import { testClock } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
 
 export const control = 601, corrected = 602
@@ -47,7 +48,7 @@ function client(url: string) {
 }
 
 async function withApi(db: ClientConfig, version: Version, f: Fixtures,
-                       run: (api: Client) => Promise<void>, permitted = new Set([control, corrected])) {
+                       run?: (api: Client) => Promise<void>, permitted = new Set([control, corrected])) {
   const dist = version === 7 ? process.env.DL_OLD_DIST : join(import.meta.dirname, '..')
   assert.ok(dist && isAbsolute(dist))
   const { listen }: typeof import('../src/api/server.js') =
@@ -62,14 +63,18 @@ async function withApi(db: ClientConfig, version: Version, f: Fixtures,
     const owner = { ...legacyOwner(f, access.identity.restore_id), expires: f.state.identity.expires }
     return { access: { ...access, owner }, stillCurrent }
   }
-  const api = await listen(db, resolve, read)
+  // The wrong-version probe must fail the migration guard before opening a clock on 007.
+  const api = version === 8 && run
+    ? await listen(db, resolve, read, await testClock(db))
+    : await listen(db, resolve, read)
   try {
+    assert.ok(run, 'Wrong API started')
     await run(client(api.address))
   } finally { await api.stop() }
 }
 
 export async function rejectApi(db: ClientConfig, version: Version) {
-  await assert.rejects(withApi(db, version, new Fixtures(), async () => assert.fail('Wrong API started')),
+  await assert.rejects(withApi(db, version, new Fixtures()),
     version === 7 ? /Migration history mismatch/ : /Migration required/)
 }
 

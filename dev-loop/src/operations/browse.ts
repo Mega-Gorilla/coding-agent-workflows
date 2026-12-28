@@ -11,6 +11,7 @@ import { checkRevision, syncRevisions } from './decisions.js'
 import { prHistory } from './pr-history.js'
 import { research, attachment } from './research.js'
 import { revision } from './revisions.js'
+import { Attempt } from './time.js'
 import { readLease } from './assignments.js'
 import { checkAccepted, status, verifyReads } from './service.js'
 
@@ -116,7 +117,10 @@ async function permitted(db: PoolClient, facts: Facts, view: Visibility, access:
 export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, available = () => true): Browse {
   return async input => {
     const { repo_id, token, signal } = input
+    const ticket = input.op === 'file' ? undefined : await Attempt.begin(pool)
     const view = await options.resolve(token, repo_id)
+    let time = input.op === 'history' && input.query.kind !== 'research' && input.query.run_kind !== 'research' &&
+      input.query.pr && view.pr(input.query.pr) === 'full' ? ticket : undefined
     const observed = new Map<number, Observation>()
     const current = () => available() && !signal?.aborted && view.stillCurrent() &&
       [...observed.values()].every(s => s.stillCurrent())
@@ -129,14 +133,17 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       try {
         return await atomic(pool, async db => {
           await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+          await time?.enter(db)
           await checkRestore(db, view.identity)
           return read(db)
         })
       } catch (error) {
         // Even a diagnostic such as file_expired can identify a record.
         check()
-        if (error instanceof Fault && error.status < 500)
+        if (error instanceof Fault && error.status < 500) {
           await atomic(pool, db => checkRestore(db, view.identity))
+          if (time) throw time.diagnostic(error)
+        }
         throw error
       } finally { check() }
     }
@@ -164,7 +171,10 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       const { access } = source
       sameViewer(view, access.identity)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
-      if (view.pr(pr) === 'full') checkTarget(access)
+      if (view.pr(pr) === 'full') {
+        checkTarget(access)
+        time = ticket
+      }
       observed.set(pr, { access: { ...access, lease: undefined }, stillCurrent: () => source.stillCurrent() })
     }
     const inspect = (db: PoolClient) => boundaries(db, input, view, observed)
@@ -172,10 +182,14 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       const before = await inspect(db)
       if (!same(selected, before.scope)) throw unavailable()
       const rows = [...before.runs]
+      const stamp = await time?.sample()
       for (const { pr } of before.scope) {
         const source = observed.get(pr)!
         const basis = before.revisions.get(pr)
-        if (basis) source.access.lease = await readLease(db, source.access)
+        if (basis) {
+          if (!stamp) throw unavailable()
+          source.access.lease = await readLease(db, source.access, stamp)
+        }
         const now = basis?.basis
           ? await status(db, { repo_id, pr, token, op: 'status' }, source.access, basis)
           : undefined
@@ -190,8 +204,9 @@ export function reader(pool: Pool, resolve: Resolve, options: ReadOptions, avail
       return { result: page(repo_id, input.query, approved, as_of.toISOString()), before }
     })
     if (!same(before, await snapshot(inspect)) || Date.now() >= before.expires) throw unavailable()
-    await verifyReads(pool, [...observed.values()].map(s => s.access).filter(a => a.lease))
+    if (time) await verifyReads(pool, [...observed.values()].map(s => s.access).filter(a => a.lease), time)
     check()
+    time?.check()
     if (Date.now() >= before.expires) throw unavailable()
     return result
   }

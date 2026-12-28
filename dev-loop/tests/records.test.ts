@@ -10,12 +10,12 @@ import { updates, type Receipt, type Status } from '../src/contracts/index.js'
 import { History } from '../src/operations/history.js'
 import { service } from '../src/operations/service.js'
 import { Fixtures, age, answer, current, decision, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testClock, testPool } from './postgres.js'
 
 test('PR-scoped records', async t => {
   const pg = await cluster()
   const admin = new Pool(pg.admin)
-  const pool = new Pool({ ...pg.app, max: 2 })
+  const pool = testPool({ ...pg.app, max: 2 })
   const fixture = new Fixtures()
   const api = await makeApi(service(pool, fixture.resolve))
   t.after(async () => {
@@ -142,7 +142,7 @@ test('PR-scoped records', async t => {
 
       // H2. Queue an exclusive turn on the reader connection after projection,
       // before its fresh snapshot. Commit through a separate writer pool.
-      const readers = new Pool({ ...pg.app, max: 1 })
+      const readers = testPool({ ...pg.app, max: 1 })
       t.after(() => readers.end())
       const options = fixture.readOptions(process.env.DL_TMP!)
       const view = await options.resolve(token, repo)
@@ -634,7 +634,7 @@ test('PR-scoped records', async t => {
       await admin.query('ALTER TABLE items DROP CONSTRAINT injected')
     }
 
-    const isolated = new Pool({ ...pg.app, max: 1 })
+    const isolated = testPool({ ...pg.app, max: 1 })
     t.after(() => isolated.end())
     const db = await isolated.connect()
     const pid = (await db.query('SELECT pg_backend_pid() AS id')).rows[0].id
@@ -644,6 +644,8 @@ test('PR-scoped records', async t => {
       const value = await Reflect.apply(query, db, args)
       if (args[0] === 'COMMIT') {
         dropped = true
+        const now = process.hrtime.bigint
+        t.mock.method(process.hrtime, 'bigint', () => now() + 301_000_000_000n)
         throw new Error('lost response')
       }
       return value
@@ -774,6 +776,10 @@ test('PR-scoped records', async t => {
     assert.deepEqual(await c.status(), original)
     actor.role = 'viewer'
     await c.post('requests', request(), 403)
+    const clock = await testClock(pg.app)
+    clock.hold()
+    await c.post('requests', request(), 403)
+    assert.ok(await clock.resume())
     actor.role = 'implementer'
     actor.device = 'pc2'
     await c.post('requests', request(), 409)

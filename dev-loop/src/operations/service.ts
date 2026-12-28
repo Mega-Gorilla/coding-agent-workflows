@@ -3,7 +3,8 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import type { Input, Plan, Receipt, Report, Result, Service, Status } from '../contracts/index.js'
 import { authorizeOperation, returnScope } from '../rules/plans.js'
-import { readLease } from './assignments.js'
+import { Attempt, checkDisplay } from './time.js'
+import { readGate, readLease } from './assignments.js'
 import { checkPlanGrant, checkPlanReceipt, preparePlan } from './plans.js'
 import { checkTarget, currentOwner, liveOwner, sameBranch, type Access, type Observation, type Resolve } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
@@ -129,13 +130,14 @@ export async function status(db: PoolClient, input: Input, access: Access,
 
 class ObservationChanged extends Error {}
 
-async function execute(db: PoolClient, input: Input, observed: Observation, lookupOnly: boolean): Promise<Result> {
+async function execute(db: PoolClient, input: Input, observed: Observation, lookupOnly: boolean, time: Attempt): Promise<Result> {
   const { access } = observed
   const { body, repo_id, pr, op } = input
   const { identity } = access
   const scope = [repo_id, pr]
   const read = !body || lookupOnly
   if (read) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+  await time.enter(db)
   let seq: number | undefined
   if (!read) {
     // A prior rejection can already have created a PR row before the first sync.
@@ -152,7 +154,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   if (!observed.stillCurrent()) throw new ObservationChanged()
   authorizeOperation(access, input)
   await checkRestore(db, identity)
-  access.lease = await readLease(db, access)
+  access.lease = await readLease(db, access, await time.sample())
   await checkReviewGrant(db, access)
   if (op !== 'status') {
     const old = await previous(db, input, access)
@@ -165,7 +167,7 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   let acceptedEpoch = epoch || 1
   if (!body) return { status: 200, data: await status(db, input, access, current!) }
   // revision() may have waited for a shared Issue. Never rely on the pre-wait clock.
-  access.lease = await readLease(db, access)
+  access.lease = await readLease(db, access, await time.sample())
   authorizeOperation(access, input, true)
   if (identity.bootstrap && epoch) throw new Fault(409, 'stale_source')
   await checkPlanGrant(db, access)
@@ -229,19 +231,27 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
 
 // A lock taken inside a REPEATABLE READ transaction cannot refresh its snapshot.
 // Release the first client before rechecking, including with a single-client pool.
-export async function verifyReads(pool: Pool, observed: Access[]) {
+export async function verifyReads(pool: Pool, observed: Access[], time: Attempt) {
   if (!observed.length) return
   await atomic(pool, async db => {
     await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY')
+    await time.enter(db)
+    for (const { identity, pr } of [...observed].sort((a,b) => a.pr - b.pr))
+      await readGate(db, identity.repo_id, pr)
+    const stamp = await time.sample()
     for (const access of observed) {
-      if (!isDeepStrictEqual(access.lease, await readLease(db, access, true))) throw new Fault(503, 'unavailable')
+      if (!isDeepStrictEqual(access.lease, await readLease(db, access, stamp))) throw new Fault(503, 'unavailable')
     }
     await checkRestore(db, observed[0].identity)
-  })
+    const final = await time.finalSample()
+    for (const access of observed) checkDisplay(time, final, access.lease!)
+  }, () => time.check())
+  time.check()
 }
 
 export function service(pool: Pool, resolve: Resolve): Service {
   return async input => {
+    let time = await Attempt.begin(pool)
     async function attempt(lookupOnly: boolean, refresh = true): Promise<Result> {
       const { repo_id, pr, token } = input
       const source = await resolve(token, repo_id, pr)
@@ -251,25 +261,32 @@ export function service(pool: Pool, resolve: Resolve): Service {
       checkTarget(access)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
       try {
+        let write = false
         const result = await atomic(pool, async db => {
-          const result = await execute(db, input, observed, lookupOnly)
+          const result = await execute(db, input, observed, lookupOnly, time)
           if (result.status !== 200) {
             await checkRestore(db, access.identity)
-            const latest = await readLease(db, access)
+            const latest = await readLease(db, access, await time.sample())
             // A successful head transition invalidates this holder for future writes.
             // Check its original claim through commit, not ownership of the new branch.
             if (input.op === 'sync' && result.status === 201 && access.lease?.aligned &&
                 latest.claim_receipt === access.lease.claim_receipt) latest.aligned = true
             access.lease = latest
+            const stamp = await time.finalSample()
+            if (liveOwner(access)) time.confirm(stamp, latest.lease_expires_at!, true)
+            write = true
           }
-          if (!observed.stillCurrent()) throw new ObservationChanged()
-          authorizeOperation(access, input, result.status !== 200)
           return result
+        }, () => {
+          if (!observed.stillCurrent()) throw new ObservationChanged()
+          authorizeOperation(access, input, write)
+          time.check()
         })
         if (result.status === 200) {
-          await verifyReads(pool, [access])
+          await verifyReads(pool, [access], time)
           if (!observed.stillCurrent()) throw new ObservationChanged()
           authorizeOperation(access, input)
+          time.check()
         }
         return result
       } catch (error) {
@@ -280,21 +297,33 @@ export function service(pool: Pool, resolve: Resolve): Service {
         }
         if (error instanceof Fault) {
           authorizeOperation(access, input)
+          // A held clock cannot grant a write or identify a saved replay.
+          if (error.status === 503 && input.body && !lookupOnly) {
+            const { role, write } = access.identity
+            if (role === 'viewer' || role === 'implementer' && !write ||
+                role === 'plan_return' && !access.planOwnerAuthorized) authorizeOperation(access, input, true)
+          }
           // A scoped read can see the old expiry while a renewal is committing.
           // Confirm the denial against a fresh snapshot, just like a successful read.
           if ((!input.body || lookupOnly) && access.lease && error.status === 403)
-            await verifyReads(pool, [access])
+            await verifyReads(pool, [access], time)
         }
         throw error
       }
     }
     try {
       return await attempt(false).catch(error => {
-        if (input.body && error instanceof CommitUnknown) return attempt(true)
+        if (input.body && error instanceof CommitUnknown) {
+          time = time.forLookup()
+          return attempt(true)
+        }
         throw error
       })
     } catch (error) {
-      if (error instanceof Fault) return { status: error.status, data: { error: error.code } }
+      if (error instanceof Fault) {
+        const fault = time.diagnostic(error)
+        return { status: fault.status, data: { error: fault.code } }
+      }
       return { status: 503, data: { error: 'unavailable' } }
     }
   }

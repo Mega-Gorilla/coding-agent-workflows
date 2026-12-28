@@ -2,16 +2,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFile, fork } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { once } from 'node:events'
+import { EventEmitter, on, once } from 'node:events'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { createServer, request as forward } from 'node:http'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { Client, Pool, type ClientConfig } from 'pg'
+import { childClock, serveClock } from '../src/adapters/clock-ipc.js'
 import { migrate } from '../src/adapters/migrations.js'
+import { Attempt, bindClock } from '../src/operations/time.js'
 import { History } from '../src/operations/history.js'
-import { cluster } from './postgres.js'
+import { cluster, setTime, testClock, testPool } from './postgres.js'
 import type { Status } from '../src/contracts/index.js'
 import type { Identity } from '../src/rules/access.js'
 import type { Decision, UserDecision } from '../src/rules/sources.js'
@@ -52,27 +54,40 @@ async function dropReply(url: string) {
 }
 
 async function launch(db: ClientConfig, upstream: Fixtures, decisions: [string, UserDecision][] = [], root?: string) {
+  const clock = await testClock(db)
   const child = fork(new URL('./server.js', import.meta.url), [], { env, execArgv: [], serialization: 'advanced' })
+  serveClock(child, clock)
   const ended = once(child, 'exit')
   async function send(message: object): Promise<string> {
-    const response = once(child, 'message')
-    child.send(message)
-    const [value] = await Promise.race([response, ended])
-    assert.equal(typeof value, 'string', 'API process terminated during setup')
-    return value
+    const id = randomUUID()
+    const replies = on(child, 'message', { close: ['exit'], signal: AbortSignal.timeout(15000) })
+    child.send({ channel: 'fixture', id, payload: message })
+    for await (const [reply] of replies) {
+      if (reply?.channel !== 'fixture' || reply.id !== id) continue
+      assert.equal(typeof reply.value, 'string')
+      return reply.value
+    }
+    throw new Error('API process terminated during setup')
   }
-  const url = await send({ db, target: upstream.targets.get(42), decisions, root })
-  await send(evidence(upstream))
+  let url: string
+  try {
+    url = await send({ db, target: upstream.targets.get(42), decisions, root })
+    await send(evidence(upstream))
+  } catch (error) {
+    if (child.connected) child.disconnect()
+    await ended
+    throw error
+  }
   const cmd = fileURLToPath(new URL('../src/cli/index.js', import.meta.url))
   return {
     send, url,
-    async claim() {
-      const pool = new Pool(db)
-      try { await upstream.claim(pool, 42) } finally { await pool.end() }
+    async claim(generation = 0) {
+      const pool = testPool(db)
+      try { await upstream.claim(pool, 42, generation) } finally { await pool.end() }
       await send(evidence(upstream))
     },
     async close() {
-      if (child.connected) child.send({ stop: true })
+      if (child.connected) child.send({ channel: 'fixture', payload: { stop: true } })
       assert.deepEqual(await ended, [0, null])
     },
     async file(issue: number, run_id: string, receipt: string, file: string) {
@@ -118,7 +133,7 @@ async function attachResearch(db: ClientConfig, root: string, who: Identity) {
   const scope = { repo_id: repo, issue: 7 }
   const steps = Array.from({ length: 1000 }, (_, i) => i)
   const artifact = Buffer.from([0, 10, 255, 13, 128])
-  const pool = new Pool(db)
+  const pool = testPool(db)
   const history = new History(pool, root, () => steps)
   try {
     await pool.query("INSERT INTO issues VALUES ($1,7,'v1')", [repo])
@@ -133,6 +148,121 @@ async function attachResearch(db: ClientConfig, root: string, who: Identity) {
     return { run_id, receipt_id: done.receipt_id, artifact, jsonl: Buffer.from(expected) }
   } finally { await pool.end() }
 }
+
+test('Clock IPC correlates concurrent calls and discards late, invalid or revoked replies', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const sent: object[] = []
+  const parent = Object.assign(new EventEmitter(), {
+    connected: true, send(message: object) { sent.push(message); return true },
+  })
+  const clock = childClock(parent)
+  const epoch = randomUUID()
+  await assert.rejects(clock.start())
+  parent.emit('message', { channel: 'clock', op: 'state', epoch })
+  assert.equal(await clock.start(), epoch)
+
+  const first = clock.sample(epoch), second = clock.sample(epoch)
+  parent.emit('message', { ...sent[0], channel: 'fixture', at: '42' })
+  parent.emit('message', { ...sent[1], at: '9007199254740994' })
+  parent.emit('message', { ...sent[1], at: '1' })
+  parent.emit('message', { ...sent[0], at: '9007199254740993' })
+  assert.deepEqual(await Promise.all([first, second]), [9007199254740993n, 9007199254740994n])
+  for (const invalid of [{ epoch: randomUUID() }, { at: 1 }, { at: '1.5' }, { at: '9223372036854775808' }]) {
+    const sample = clock.sample(epoch)
+    parent.emit('message', { ...sent.at(-1), at: '2', ...invalid })
+    await assert.rejects(sample)
+  }
+  const slow = clock.sample(epoch), late = { ...sent.at(-1), at: '3' }
+  t.mock.timers.tick(6000)
+  await assert.rejects(slow)
+  const pending = clock.sample(epoch)
+  parent.emit('message', late)
+  parent.emit('message', { channel: 'clock', op: 'state' })
+  const held = clock.start(), resumed = randomUUID()
+  parent.emit('message', { channel: 'clock', op: 'state', epoch: resumed })
+  parent.emit('message', { ...sent.at(-1), at: '4' })
+  await assert.rejects(pending)
+  await assert.rejects(held)
+  assert.equal(clock.current(epoch), false)
+  assert.equal(await clock.start(), resumed)
+  await assert.rejects(clock.sample(epoch))
+  // A timely reply cannot be used after a slow final authority check.
+  const pool = bindClock(new Pool(), clock)
+  const attempt = await Attempt.begin(pool)
+  const response = attempt.finalSample()
+  parent.emit('message', { ...sent.at(-1), at: '4' })
+  const stamp = await response
+  attempt.check()
+  const elapsed = t.mock.method(process.hrtime, 'bigint', () => stamp.start + 5_000_000_000n)
+  try { assert.throws(() => attempt.check(), { status: 503 }) }
+  finally { elapsed.mock.restore(); await pool.end() }
+
+  const reconnect = clock.sample(resumed)
+  parent.connected = false
+  parent.emit('disconnect')
+  await assert.rejects(reconnect)
+  await assert.rejects(clock.start())
+})
+
+test('Clock rollback after API A reads expiry blocks API B heartbeat and update', async t => {
+  const pg = await cluster()
+  const running: Awaited<ReturnType<typeof launch>>[] = []
+  t.after(async () => {
+    try { await Promise.all(running.map(api => api.close())) } finally { await pg.close() }
+  })
+  await migrate(pg.migrator)
+  const origin = 2_000_000_000_123_456n
+  const at = (us: bigint) => setTime(pg.app, origin + us)
+  at(0n)
+  const clock = await testClock(pg.app)
+  const upstream = new Fixtures()
+  await upstream.resolve(token, repo, 42)
+  const a = await launch(pg.app, upstream)
+  running.push(a)
+  async function call(url: string, path: string, body?: object, credential = upstream.token(42)) {
+    const response = await fetch(url + '/v1/repos/' + repo + '/pulls/42/' + path, {
+      method: body ? 'POST' : 'GET', body: body && JSON.stringify({ ...body, command_id: randomUUID() }),
+      headers: { authorization: 'Bearer ' + credential, ...body && { 'content-type': 'application/json' } },
+      signal: AbortSignal.timeout(10000),
+    })
+    return { status: response.status, data: await response.json() }
+  }
+  assert.equal((await call(a.url, 'targets/sync', initial, syncToken)).status, 201)
+  await pg.withAdmin(db => db.query('UPDATE pulls SET generation=6 WHERE repo_id=$1 AND pr=42', [repo]))
+  await a.claim(6)
+  const b = await launch(pg.app, upstream)
+  running.push(b)
+  const heartbeat = async () => JSON.parse(await b.send({ heartbeat: randomUUID() }))
+  const update = () => call(b.url, 'requests', { ...current, generation: 7, ...request() })
+  const saved = () => pg.withAdmin(async db => (await db.query(`
+    SELECT to_jsonb(p) AS pull, (SELECT jsonb_agg(a) FROM assignments a) AS leases,
+      (SELECT jsonb_agg(r ORDER BY event_seq) FROM receipts r) AS receipts,
+      (SELECT count(*) FROM requests) AS requests FROM pulls p`)).rows)
+  const before = await saved()
+  at(90_000_000n)
+  assert.partialDeepStrictEqual(await call(b.url, 'status'), { status: 200, data: { generation: 7, owner: 'dev' } })
+  at(299_999_999n)
+  // The real IPC round trip takes longer than the remaining microsecond.
+  assert.deepEqual(await heartbeat(), { status: 503, error: 'unavailable' })
+  at(300_000_000n)
+  assert.partialDeepStrictEqual(await call(a.url, 'status'), { status: 200, data: { generation: 8, owner: null } })
+  assert.deepEqual(await saved(), before)
+
+  at(299_000_000n)
+  assert.deepEqual(await heartbeat(), { status: 503, error: 'unavailable' })
+  assert.deepEqual(await update(), { status: 503, data: { error: 'unavailable' } })
+  assert.equal(await clock.resume(), false)
+  at(300_000_000n)
+  assert.equal((await call(a.url, 'status')).status, 503)
+  assert.deepEqual(await saved(), before)
+  assert.equal(await clock.resume(), true)
+  assert.partialDeepStrictEqual(await heartbeat(), { status: 409, error: 'stale_owner' })
+  assert.deepEqual(await update(), { status: 409, data: { error: 'stale_owner' } })
+  const [after] = await saved()
+  assert.deepEqual(after.leases, before[0].leases)
+  assert.equal(after.requests, '0')
+  assert.deepEqual(after.receipts.slice(before[0].receipts.length).map((r: { status: number }) => r.status), [409])
+})
 
 test('W/H6: separate CLI and API, reuse, decline, research and plan approval survive a cold API restart', async t => {
   const pg = await cluster()

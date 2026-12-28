@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID as uuid } from 'node:crypto'
 import { test } from 'node:test'
-import { Pool } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import type { Body, Op, Receipt, Report, Status } from '../src/contracts/index.js'
 import { digest } from '../src/operations/common.js'
@@ -9,13 +8,13 @@ import { service } from '../src/operations/service.js'
 import type { Bundle } from '../src/rules/reports.js'
 import type { Proof } from '../src/rules/reviews.js'
 import { Fixtures, initial, repo, syncToken } from './fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testPool } from './postgres.js'
 import { approved, passing, report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
 test('Registered reports retain their original evidence and never grant merge rights', async t => {
   const pg = await cluster()
-  const pool = new Pool(pg.app), other = new Pool(pg.app)
+  const pool = testPool(pg.app), other = testPool(pg.app)
   t.after(async () => {
     try { await Promise.all([pool.end(), other.end()]) }
     finally { await pg.close() }

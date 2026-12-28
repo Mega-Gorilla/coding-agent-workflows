@@ -12,11 +12,11 @@ import { History } from '../src/operations/history.js'
 import { service } from '../src/operations/service.js'
 import { guarded } from '../src/rules/read.js'
 import { Fixtures, repo, token } from './fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testClock, testPool } from './postgres.js'
 
 test('H1/H3–H5: trace an Issue run through sharing, paging, revocation and missing files', async t => {
   const pg = await cluster()
-  const pool = new Pool(pg.app), admin = new Pool(pg.admin)
+  const pool = testPool(pg.app), admin = new Pool(pg.admin)
   const root = await mkdtemp(join(await realpath(process.env.DL_TMP!), 'reads-'))
   const f = new Fixtures()
   const base = f.readOptions(root)
@@ -45,8 +45,11 @@ test('H1/H3–H5: trace an Issue run through sharing, paging, revocation and mis
   await h.record({ ...actor, repo_id: other }, { ...scope, repo_id: other }, randomUUID(), start)
   const first = await h.record(actor, scope, randomUUID(), start)
   const run = first.run_id!
+  const clock = await testClock(pg.app)
+  clock.hold()
   assert.equal((await search('&issue=7')).total, 1)
   assert.equal((await search('&pr=42')).total, 0)
+  assert.ok(await clock.resume())
   const artifact = Buffer.from([0, 255, 2])
   const done = { op: 'result', run_id: run, outcome: 'found', artifact } as const
   const cmd = randomUUID(), finisher = { ...actor, actor: 'second' }

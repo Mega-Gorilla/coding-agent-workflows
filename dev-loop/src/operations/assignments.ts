@@ -8,6 +8,7 @@ import { authorize, type Identity } from '../rules/access.js'
 import { decisions, describe } from './decisions.js'
 import { revision } from './revisions.js'
 import { checkTarget, type Access, type Snapshot } from '../rules/sources.js'
+import { Attempt, checkDisplay, type Stamp } from './time.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
 
 // Internal exercise against migration 008. No fallback to the stage 2 owner.
@@ -83,11 +84,15 @@ const related = `(p.repo_id,p.pr)=($1,$2) OR ($3::text IS NOT NULL AND (p.repo_i
   SELECT repo_id,pr FROM ${unfinished} JOIN targets USING(repo_id,pr,target_epoch)
     WHERE snapshot #>> '{head,repo_id}'=$3 AND snapshot #>> '{head,ref}'=$4))`
 
-async function current(db: PoolClient, keys: unknown[], locked?: Pull[]) {
+// Keep whole seconds and the microsecond remainder separate for the SQL interval.
+const instant = (param: string) => `(timestamptz 'epoch' + (${param}::bigint / 1000000) * interval '1 second'
+  + (${param}::bigint % 1000000) * interval '1 microsecond')`
+
+async function current(db: PoolClient, keys: unknown[], stamp: Stamp, locked?: Pull[]) {
   // A separate READ COMMITTED statement after FOR UPDATE sees the winner
   // of a wait. Preserve microseconds in both comparisons and subsequent writes.
   const { rows } = await db.query<Current>(`
-    WITH observed AS (SELECT clock_timestamp() AS at)
+    WITH observed AS (SELECT ${instant('$5')} AS at)
     SELECT p.repo_id,p.pr,p.generation::float8, basis.target_epoch,basis.snapshot,
       a.actor,a.agent,a.device,a.session,a.restore_id,a.head_repo_id,a.head_ref,
       a.claim_receipt,coalesce(c.event_seq,0) AS claim_seq,
@@ -103,23 +108,25 @@ async function current(db: PoolClient, keys: unknown[], locked?: Pull[]) {
       LEFT JOIN sync_changes c ON (c.repo_id,c.pr,c.receipt_id)=(r.repo_id,r.pr,r.receipt_id)
       WHERE (r.repo_id,r.pr)=(p.repo_id,p.pr) AND (c.receipt_id IS NOT NULL OR t.sync_receipt=r.receipt_id)
       ORDER BY r.event_seq DESC LIMIT 1
-    ) basis ON true WHERE ${related}`, keys)
+    ) basis ON true WHERE ${related}`, [...keys, stamp.at])
   if (locked && (locked.length !== rows.length || rows.some(p => !locked.some(l => matches(p, l)))))
     throw new LocksChanged()
   return rows
 }
 
 type Event = { actor: string, op: Command['op'] | 'expire', command_id: string, fingerprint: string }
-async function record(db: PoolClient, p: Current, event: Event, details: Details) {
+async function record(db: PoolClient, p: Current, event: Event, details: Details, time: Attempt) {
   const { actor, op, command_id, fingerprint } = event
   const advance = !details.error && (op === 'claim' || op === 'release' || op === 'expire')
   const renew = !details.error && (op === 'claim' || op === 'heartbeat')
-  // Capture the actual acceptance time after waiting for the receipt table.
-  // The receipt, the returned result and the assignment all use this instant.
+  // Wait for INSERT's table lock before sampling. An independent local clock here
+  // could regress between two valid samples on other PRs.
+  await db.query('LOCK TABLE receipts IN ROW EXCLUSIVE MODE')
+  const { at } = await time.sample()
   const { rows: [entry] } = await db.query<{ receipt_id: string, details: Details, at: string }>(`
     WITH issued AS (
       UPDATE pulls SET next_seq=next_seq+1,generation=generation+$3
-      WHERE repo_id=$1 AND pr=$2 RETURNING repo_id,pr,next_seq-1 AS seq,clock_timestamp() AS at
+      WHERE repo_id=$1 AND pr=$2 RETURNING repo_id,pr,next_seq-1 AS seq,${instant('$13')} AS at
     )
     INSERT INTO receipts (repo_id,pr,receipt_id,command_id,event_seq,actor,operation,fingerprint,target_epoch,status,recorded_at,details)
     SELECT repo_id,pr,$4,$5,seq,$6,$7,$8,$9,$10,at,
@@ -127,7 +134,7 @@ async function record(db: PoolClient, p: Current, event: Event, details: Details
                          ELSE '{}'::jsonb END FROM issued
     RETURNING receipt_id,details,to_json(recorded_at) AS at`,
     [p.repo_id, p.pr, advance ? 1 : 0, randomUUID(), command_id, actor, op, fingerprint, p.target_epoch,
-      details.error ? 409 : 201, details, renew])
+      details.error ? 409 : 201, details, renew, at])
   return entry
 }
 
@@ -166,7 +173,7 @@ function assignmentAccess({ identity, pr, snapshot, checked_at, decisions }: Ass
   return { identity, pr, snapshot, checked_at, changes: new Map(), decisions: decisions ?? new Map() }
 }
 
-async function claim(db: PoolClient, rows: Current[], source: AssignmentSource) {
+async function claim(db: PoolClient, rows: Current[], source: AssignmentSource, time: Attempt) {
   if (!source.open || rows.some(p => p.state === 'active' || p.state === 'unknown')) throw new Fault(409, 'conflict')
   for (const p of rows) {
     await idle(db, p, source, false)
@@ -190,7 +197,7 @@ async function claim(db: PoolClient, rows: Current[], source: AssignmentSource) 
     const receipt = await record(db, { ...p, target_epoch: shared.target_epoch }, {
       actor: 'system', op: 'expire', command_id: `@expire:${generation}`,
       fingerprint: digest({ repo_id, pr, generation, restore_id, lease_expires_at }),
-    }, { generation: effective(p) })
+    }, { generation: effective(p) }, time)
     await close(db, p, receipt.receipt_id, 'expired', lease_expires_at)
   }
 }
@@ -206,7 +213,7 @@ function requireOwner(p: Current, source: AssignmentSource, release: boolean) {
 }
 
 async function update(db: PoolClient, p: Current, rows: Current[], input: Command,
-                      source: AssignmentSource, event: Event): Promise<Result> {
+                      source: AssignmentSource, event: Event, time: Attempt): Promise<Result> {
   const { op, repo_id, pr } = input
   const { identity: { actor, device, session, restore_id }, agent, snapshot, blockers } = source
   await db.query('SAVEPOINT assignment_change')
@@ -217,12 +224,12 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
     if (op === 'claim') {
       const { changed, pending } = await revision(db, { repo_id, pr, op }, assignmentAccess(source))
       if (changed || pending.size) throw new Fault(409, 'target_changed')
-      await claim(db, rows, source)
+      await claim(db, rows, source, time)
     } else requireOwner(p, source, op === 'release')
     if (op === 'release') await idle(db, p, source, true)
 
     const generation = input.generation + (op === 'claim' || op === 'release' ? 1 : 0)
-    const { receipt_id, details, at } = await record(db, p, event, { generation, blockers })
+    const { receipt_id, details, at } = await record(db, p, event, { generation, blockers }, time)
     if (op === 'claim') {
       await db.query(`
         INSERT INTO assignments (repo_id,pr,generation,head_repo_id,head_ref,actor,agent,device,session,
@@ -244,8 +251,7 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
     // provisional event and generation before recording a refusal.
     if (op === 'release') await idle(db, p, source, true)
     const limit = op === 'claim' ? details.lease_expires_at : p.lease_expires_at
-    const { rowCount } = await db.query('SELECT WHERE clock_timestamp() < $1::timestamptz', [limit])
-    if (!rowCount) throw new Fault(409, 'stale_owner')
+    time.confirm(await time.finalSample(), limit!, true)
     return { status: 201, receipt_id, duplicate: false, ...details }
   } catch (cause) {
     const collision = cause instanceof Error && 'code' in cause && cause.code === '23505' &&
@@ -253,21 +259,20 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
     if (!collision && !(cause instanceof Fault && cause.status === 409)) throw cause
     await db.query('ROLLBACK TO SAVEPOINT assignment_change')
     const error = cause instanceof Fault ? cause.code : 'conflict'
-    const { receipt_id } = await record(db, p, event, { error })
+    const { receipt_id } = await record(db, p, event, { error }, time)
     return { status: 409, receipt_id, error, duplicate: false }
   }
 }
 
 // The gate and the following statement use separate READ COMMITTED snapshots.
-async function readGate(db: PoolClient, repo: string, pr: number) {
+export async function readGate(db: PoolClient, repo: string, pr: number) {
   const { rows: [gate] } = await db.query(
     'SELECT pg_try_advisory_xact_lock_shared(hashtext($1), $2::int) AS ready', [repo, pr])
   if (!gate.ready) throw new Fault(503, 'unavailable')
 }
 
-export async function readLease(db: PoolClient, { identity, pr }: Access, gate = false): Promise<NonNullable<Access['lease']>> {
-  if (gate) await readGate(db, identity.repo_id, pr)
-  const [p] = await current(db, [identity.repo_id, pr, null, null])
+export async function readLease(db: PoolClient, { identity, pr }: Access, stamp: Stamp): Promise<NonNullable<Access['lease']>> {
+  const [p] = await current(db, [identity.repo_id, pr, null, null], stamp)
   if (p?.invalid || (p?.claim_receipt && p.restore_id !== identity.restore_id))
     throw new Fault(503, 'unavailable')
   return {
@@ -280,13 +285,14 @@ export async function readLease(db: PoolClient, { identity, pr }: Access, gate =
   }
 }
 
-async function execute(db: PoolClient, input: AssignmentInput, source: AssignmentSource, lookup: boolean): Promise<Result> {
+async function execute(db: PoolClient, input: AssignmentInput, source: AssignmentSource, lookup: boolean, time: Attempt): Promise<Result> {
   const { repo_id, pr, op } = input
   const { identity: { actor, device, session, restore_id }, agent, snapshot: { head } } = source
   const keys = [repo_id, pr, op === 'claim' ? head.repo_id : null, head.ref]
   const read = op === 'status' || lookup
   await db.query(read ? 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY'
                       : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+  await time.enter(db)
   const locked = read ? undefined : (await db.query<Pull>(
     `SELECT p.repo_id,p.pr FROM pulls p WHERE ${related} ORDER BY p.repo_id,p.pr FOR UPDATE OF p`, keys)).rows
   await checkRestore(db, source.identity)
@@ -302,11 +308,11 @@ async function execute(db: PoolClient, input: AssignmentInput, source: Assignmen
     if (lookup) throw new Fault(503, 'unavailable')
   }
   if (op === 'status') await readGate(db, repo_id, pr)
-  const rows = await current(db, keys, locked)
+  const rows = await current(db, keys, await time.sample(), locked)
   const p = rows.find(r => matches(r, input))
   if (!p || rows.some(r => !r.snapshot || r.invalid || (r.state !== 'free' && r.restore_id !== restore_id)))
     throw new Fault(503, 'unavailable')
-  if (op !== 'status') return update(db, p, rows, input, source, { actor, op, command_id: input.command_id, fingerprint })
+  if (op !== 'status') return update(db, p, rows, input, source, { actor, op, command_id: input.command_id, fingerprint }, time)
   const { state, last_heartbeat_at, lease_expires_at } = p
   const owned = state === 'active' || state === 'unknown'
   if (!same(p.snapshot, source.snapshot) || (owned && !sameHead(p, source.snapshot)))
@@ -322,27 +328,45 @@ export async function assignment(pool: Pool, input: AssignmentInput, observed: A
   const facts = () => ({ ...observed, stillCurrent: undefined })
   const initial = structuredClone(facts())
   const source = { ...initial, stillCurrent: () => observed.stillCurrent() === true && same(facts(), initial) }
+  let time = await Attempt.begin(pool)
   const attempt = (lookup: boolean) => atomic(pool, async db => {
-    const result = await execute(db, input, source, lookup)
+    const result = await execute(db, input, source, lookup, time)
     // New successes already rechecked restore immediately before the deadline.
-    if (result.status !== 201) await checkRestore(db, source.identity)
-    verify(input, source)
+    if (result.status !== 201) {
+      await checkRestore(db, source.identity)
+      const stamp = await time.finalSample()
+      if (result.state) checkDisplay(time, stamp, {
+        state: result.state, lease_expires_at: result.lease_expires_at ?? null })
+    }
     return result
+  }, () => {
+    verify(input, source)
+    time.check()
   })
   try {
     if (!Value.Check(inputSchema, input)) throw new Fault(400, 'invalid_input')
     verify(input, source)
+    let result: Result
     try {
-      return await attempt(false).catch(error => {
+      result = await attempt(false).catch(error => {
         if (error instanceof LocksChanged) return attempt(false)
         throw error
       })
     } catch (error) {
-      if (error instanceof CommitUnknown && input.op !== 'status') return await attempt(true)
-      throw error
+      if (!(error instanceof CommitUnknown) || input.op === 'status') throw error
+      time = time.forLookup()
+      result = await attempt(true)
     }
+    if (result.status === 200) {
+      verify(input, source)
+      time.check()
+    }
+    return result
   } catch (error) {
-    if (error instanceof Fault) return { status: error.status, error: error.code }
+    if (error instanceof Fault) {
+      const fault = time.diagnostic(error)
+      return { status: fault.status, error: fault.code }
+    }
     return { status: 503, error: 'unavailable' }
   }
 }

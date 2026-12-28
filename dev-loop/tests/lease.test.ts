@@ -9,11 +9,11 @@ import { reader } from '../src/operations/browse.js'
 import { service } from '../src/operations/service.js'
 import { age, claimToken, current, Fixtures, initial, item, one, repo, request, syncToken, token } from './fixtures.js'
 import { assignment as planRequest, examplePlan } from './plan-fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testPool } from './postgres.js'
 
 test('Business operations use the current PostgreSQL assignment', async t => {
   const pg = await cluster()
-  const pool = new Pool({ ...pg.app, statement_timeout: 10_000 }), admin = new Pool({ ...pg.admin, max: 1 })
+  const pool = testPool({ ...pg.app, statement_timeout: 10_000 }), admin = new Pool({ ...pg.admin, max: 1 })
   t.after(async () => {
     try { await Promise.all([pool.end(), admin.end()]) }
     finally { await pg.close() }
@@ -136,7 +136,7 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     assert.partialDeepStrictEqual(await status(), { generation: 1, owner: 'dev' })
     await age(admin, 4, 90)
     assert.partialDeepStrictEqual(await status(), { generation: 1, owner: 'dev' })
-    const isolated = new Pool({ ...pg.app, max: 1 })
+    const isolated = testPool({ ...pg.app, max: 1 })
     t.after(() => isolated.end())
     const db = await isolated.connect(), query = db.query
     let before: (() => Promise<void>) | undefined, after: (() => Promise<void>) | undefined

@@ -10,11 +10,11 @@ import type { Proof } from '../src/rules/reviews.js'
 import { age, Fixtures, current, initial, repo, syncToken, token } from './fixtures.js'
 import { assignment, completion, examplePlan } from './plan-fixtures.js'
 import { round } from './review-fixtures.js'
-import { cluster } from './postgres.js'
+import { cluster, testPool } from './postgres.js'
 
 test('Formal reviews on PostgreSQL', async t => {
   const pg = await cluster()
-  const admin = new Pool(pg.admin), pool = new Pool(pg.app)
+  const admin = new Pool(pg.admin), pool = testPool(pg.app)
   const f = new Fixtures()
   const api = await makeApi(service(pool, f.resolve))
   t.after(async () => {
@@ -346,7 +346,7 @@ test('Formal reviews on PostgreSQL', async t => {
   await t.test('Lost COMMIT acknowledgement on the permit recovers by lookup, never another 201', async t => {
     const { begin, state } = await setup(17)
     const { id, r } = await begin()
-    const isolated = new Pool({ ...pg.app, max: 1 })
+    const isolated = testPool({ ...pg.app, max: 1 })
     t.after(() => isolated.end())
     const db = await isolated.connect()
     const query = db.query
