@@ -32,26 +32,30 @@ function partsOf(body) {
   return parts.map(({ title, lines }) => ({ title, text: lines.join("\n").trim() }));
 }
 
-const NONE = /^(?:- )?(?:特に)?(?:なし|ありません|ない)。?$/;
+const NONE = /^(?:(?:- )?(?:特に)?(?:なし|ありません|ない)。?)?$/;
+// The headings that every answer has, also when it has nothing to say there.
+const FORM = ["レビュー結果", "質問", "未確認事項"];
 
 // What the scoring reads of an answer: the findings that ask for a fix (those
 // that its record keeps open), the optional suggestions and how many they are,
-// and what else it says beside its report of the scope and the checks, which
-// would show the request that it had.
+// and in `others` whatever else it says, under any heading. Only its report of
+// the scope and of the checks is left out: that would show the request it had.
 export function readAnswer(body) {
   const parts = partsOf(body);
   const under = (title) => parts.filter((part) => part.title === title).map(({ text }) => text).join("\n\n");
+  const apart = new Set(parts.filter(({ title }) => ["確認した範囲", "検証", "任意の提案", "判定"].includes(title)));
   const open = Object.entries(recordOf(body).statuses).filter(([, state]) => state === "open").map(([id]) => id);
   const findings = open.map((id) => {
     // Its heading is "[F1] …". Some answers leave the brackets out.
     const heading = new RegExp(`^(?:\\[${id}\\]|${id}(?!\\w))[:：]?`);
     const part = parts.find(({ title }) => title.startsWith(`[${id}]`)) ?? parts.find(({ title }) => heading.test(title));
+    apart.add(part);
     return { id, title: part ? part.title.replace(heading, "").trim() : "（見出しがない）", text: part?.text ?? "" };
   });
   const suggested = under("任意の提案");
   const items = suggested.split("\n").filter((line) => /^(?:[-*+]|\d+[.)]) /.test(line)).length;
   const blocks = suggested.split(/\n\s*\n/).filter((block) => block.trim() !== "").length;
-  return { findings, suggested, suggestions: suggested === "" || NONE.test(suggested) ? 0 : items || blocks, others: ["質問", "未確認事項"].map((title) => ({ title, text: under(title) })).filter(({ text }) => text !== "" && !NONE.test(text)) };
+  return { findings, suggested, suggestions: NONE.test(suggested) ? 0 : items || blocks, others: parts.filter((part) => !apart.has(part) && !(FORM.includes(part.title) && NONE.test(part.text))) };
 }
 
 // What a person has to read, by its code: the answers to be scored, and the

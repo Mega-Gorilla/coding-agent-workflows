@@ -128,6 +128,8 @@ describe("what the reviewer is given", () => {
     // one that ends in a letter of its own.
     assert.deepEqual(await laterSigns(`\\u001b[33m${later.head.slice(0, 9)}\\u001b[m \\n${later.head}`, pull, REPOSITORY), [`コミット ${later.head.slice(0, 9)}`, `コミット ${later.head}`]);
     assert.deepEqual(await laterSigns(`\\b${later.head}`, pull, REPOSITORY), [`コミット ${later.head}`]);
+    // The name of this one is a number, and so may be one of tokens or seconds.
+    assert.deepEqual(await Promise.all(["git show 1284542", "0c2c888..1284542", '{"total_tokens":1284542}', "total_tokens\n: 1284542", "0.1284542 s"].map((text) => laterSigns(text, pull, REPOSITORY).then(({ length }) => length))), [1, 2, 0, 0, 0]);
     assert.deepEqual(await laterSigns(`${url("pull/54")}#issuecomment-${pull.review} ${url("issues/56")}`, pull, REPOSITORY), [`コメント ${pull.review}`, "#56"]);
     assert.deepEqual(await laterSigns(`${pull.head} ${pull.base.slice(0, 7)} deadbeef1 1234567 ${url("pull/54")}#issuecomment-${pull.review - 1} ${url("issues/55")}`, pull, REPOSITORY), []);
     // As the API names a pull request, and in short.
@@ -572,7 +574,9 @@ describe("the scoring", () => {
     assert.deepEqual(readAnswer(bodyOf("empty")), { findings: [], suggested: "", suggestions: 0, others: [] });
     // A heading without its brackets, and one that only begins like it.
     const plain = fixedAnswer(pullOf(88).head, { statuses: "F1=open, F2=open", findings: "### F10 の扱い\n\n別の話。\n\n### F1 高: 題\n\n原因。\n\n### F2 の前提\n\n前置き。\n\n### [F2] 中: 次\n\n次の原因。" });
-    assert.deepEqual(readAnswer(plain).findings, [{ id: "F1", title: "高: 題", text: "原因。" }, { id: "F2", title: "中: 次", text: "次の原因。" }]);
+    // What stands under a heading that the form does not have is not lost.
+    const read = readAnswer(plain);
+    assert.deepEqual([read.findings, read.others], [[{ id: "F1", title: "高: 題", text: "原因。" }, { id: "F2", title: "中: 次", text: "次の原因。" }], [{ title: "F10 の扱い", text: "別の話。" }, { title: "F2 の前提", text: "前置き。" }]]);
     const { findings, others } = readAnswer(fixedAnswer(pullOf(88).head, { scope: "範囲の話", checks: "制限の表の話", statuses: "F1=resolved, F2=open", unverified: "- 実機では見ていない。" }));
     assert.deepEqual([findings.map(({ id }) => id), others], [["F2"], [{ title: "未確認事項", text: "- 実機では見ていない。" }]]);
     assert.doesNotMatch(JSON.stringify([findings, others]), /範囲の話|制限の表の話/);
