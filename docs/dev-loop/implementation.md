@@ -50,7 +50,7 @@ flowchart TD
 
 ## 作業を分ける順序
 
-**現在地**　[段階 2B-3③ の #128](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/128) まで取り込み、2C の[履歴検索とログ取得](design/api.md#履歴検索とログ取得)を Windows で[比較・計測](design/testing/records.md#段階-2c-の測定)した。審査や投稿には合成入力を使った。段階 2 の残りを [2C と 2D](design/testing/records.md#段階-2-の残作業) に分ける。
+**現在地**　[段階 2C の #130](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/130) を取り込み、[2D の保全と復元](design/deployment.md#2d-の再現手順)を Windows で検証した。[試験の結果](design/testing/records.md#段階-2d-の復元結果)は合成入力と隔離した環境に限る。
 
 1. **2C　履歴検索とログ取得**　以前の判断を出典・版・訂正先とともにたどる。概要の検索と、別の許可が必要なファイル取得を分ける。ログの読み戻しと欠落時の挙動、検索・取得の負荷を測る。
 2. **2D　保全・復元・切り戻し**　同じ履歴とファイルを退避し、隔離した別 DB と専用領域に復元する。再照合前に古い許可が使えないことを確認し、互換性の境界と切り戻しの手順を残す。
