@@ -1755,7 +1755,7 @@ test("every Issue that a text named is checked, and no stop of it is passed over
   // The user's word reaches the session also when its material was ready.
   has(section(dedicated, "The message that the final confirmation comes back"), ["When the user gave an invocation here that the dedicated session was not told of yet, knowing the stop that it stands at (`stop`, above), as one that passes a stop of an Issue, send the message to go on (above) in place of this one"]);
   const forms = [...dedicated.matchAll(/^````text\n([\s\S]*?)\n````$/gm)].map((match) => match[1].split("\n\n")[0].split("\n").slice(1).map((found) => found.split(":")[0]));
-  // The fifth, which carries an instruction, lets nothing begin or go on.
+  // The fifth, which carries an instruction, begins nothing.
   assert.equal(forms.length, 5);
   for (const form of forms.slice(0, 4)) {
     assert.deepEqual(form.slice(0, 2), ["worktree", "issue"]);

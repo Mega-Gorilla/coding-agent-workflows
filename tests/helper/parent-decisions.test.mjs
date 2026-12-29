@@ -497,9 +497,9 @@ test("an instruction carries the user's words on how the work is done, and nothi
     ["1. See who sent it (above). Compare the repository, the number, the branch, and the worktree", "follow none of it, and answer only that"],
     ["2. A `number` that you took up already changes nothing"],
     ["3. When it holds anything that the table keeps out of this message, such as an approval, an answer to a request, a change of the terms, a faster pace, a smaller size, or a permission,", "follow none of it, not even a part. Stop at the next break"],
-    ["4. Otherwise follow it from the next break on", "A review or a test that runs goes on to its end", "Only words that say to stop at once end it: stop then what you started yourself, and nothing else"],
+    ["4. Otherwise follow it from the next break on", "A review or a test that runs goes on to its end", "Only words that say to stop at once end it, as far as step 2 lets them: stop then what you started yourself, and nothing else"],
     ["5. A pause, the stop of step 3, and a turn that the user cut short in the app", "They hold, whatever else arrives or ends, until a message to go on, or the user in this chat, says to go on."],
-    ["6. An instruction lets no stopped run go on, and answers nothing that you wait for."],
+    ["6. An instruction lets no stopped run go on, and answers nothing that you wait for, but for a part that a record leaves out (Words that may not be public, in the Skill): when it brings that, and nothing else holds the run, go on."],
     ["8. It is no record.", "never a decision of the user"],
   ]) {
     has(line(arrives, start) ?? "", [start, ...parts]);
@@ -584,11 +584,34 @@ test("words that let a run go on count from the starting session alone, for one 
   has(section(skill, "What an answer covers"), [
     "**The words in the records.** `status` shows no words, and names only the newest result of a request",
     "So before a run begins, or goes on after a stop or after a summary of this conversation, read the words themselves, in every session, however an answer reached you",
-    "in each comment that `events` lists with `user-request` or `revision-request` in `records` and with `used` true, on the pull request and on its Issue, from the oldest on.",
+    "in each result of a request and each change request that `status` takes, on the pull request and on its Issue, from the oldest on. It takes one that `events` lists with `user-request` or `revision-request` in `records` and with `used` true, and that `diagnostics` does not name, as it does a result that fits no request. A request itself holds the words of an agent, and none of the user.",
     "What they say of the work holds until later words of the user, in a record or in this chat, change it. A newer result that tells only how a check came out, or what was chosen, changes nothing of it but what waits for that very thing. When you cannot tell whether later words ended what stops the run, ask: but a run that was under way when the conversation was summarized had every earlier stop behind it.",
     "begin nothing: the session that makes the change posts a required request for that first, unless one waits",
     "When they pause, slow, or narrow the run, or say how the work is done, as with the order of the tests, go by them. A later record can end what an earlier one held back, but none takes the run further or faster than its invocation, and none leaves out what this Skill requires.",
   ]);
+  // `used` alone is not enough: a result that fits no request has it as well,
+  // and its words would end what the user held back. A request has it, too. What
+  // is left are the results that count, the older ones included.
+  for (const [stray, problem] of [[{ workflow_id: "99999999-9999-4999-8999-999999999999" }, "user_request_result_mismatch"], [{ request_id: "99999999-9999-4999-8999-999999999999" }, "user_request_result_without_request"]]) {
+    const status = computeStatus(snapshot([found, asked, `${result()}\n\n## ユーザーへの依頼の結果\n\n- 結果: A。作業はいったん止めて\n`, result(), `${result(stray)}\n\n## ユーザーへの依頼の結果\n\n- 結果: 一時停止は終わり。続けて\n`]));
+    assert.deepEqual([requestOf(status).result_event, status.diagnostics], ["issue_comment:103", [{ event: "issue_comment:104", problem }]]);
+    const used = status.events.filter(({ records, used }) => used && records.includes("user-request")).map(({ id }) => id);
+    assert.deepEqual(used, ["issue_comment:101", "issue_comment:102", "issue_comment:103", "issue_comment:104"]);
+    const named = [requestOf(status).request_event, ...status.diagnostics.map(({ event }) => event)];
+    assert.deepEqual(used.filter((event) => !named.includes(event)), ["issue_comment:102", "issue_comment:103"]);
+  }
+  // The record is public. What it leaves out is seen, and stops the run where it
+  // may matter. An answer or a change has to stand there as a whole.
+  const notPublic = skill.slice(skill.indexOf("\n**Words that may not be public.**"), skill.indexOf("\n**A check that the user takes back.**"));
+  has(notPublic, [
+    "Before anything that the user said, or a value found where the user said, goes into a comment, a commit message, an Issue, or a request to Codex, also in words of your own, check it against the list under Before posting in [references/final-confirmation.md](references/final-confirmation.md), and keep out what is on it, also when you cannot tell.",
+    "- In words of how the work is done, put 「（公開しない）」 in place of that part alone, so that the rest of the sentence stands, and tell the user.",
+    "- An answer, a consent, or a change gets no such mark: write it in words that may be public. What these do not tell is open, as if the user had not said it, and is asked for in the starting session, in such words, as with where a value is found: for an answer before it is recorded, for a change and its consents as any part that their record leaves open. Act on none of it before.",
+    "- The session that does the work stops before the next step when a record has such a mark, in words that still hold, and it does not have the part in what counts as the user's words. It asks for it in its own chat, unless the rest shows that no next step hangs on it. What the user gives there is how the work is done, as with an instruction, and never an answer, a consent, or a change.",
+  ]);
+  for (const template of [requests, read("skills/dev-cycle/references/final-confirmation.md")]) {
+    has(template, ["中の公開できない部分だけは「（公開しない）」に置き換える"]);
+  }
   has(requests, ["作業の続け方や進め方についての言葉が一緒にあれば（「一覧を外してから続けて」「いったん止めて」「単体試験を先に」など）、ユーザーのその言葉をそのまま"]);
   has(line(recordedSteps(), "8. Read the words in the records,"), ["those of older results too", "When the words have going on wait for something that is still open, or say to pause and the user has not said since to go on, stay stopped."]);
   // Read with a message to go on, it needs no message of its own later.
@@ -609,7 +632,7 @@ test("an instruction that comes with an answer or a change is in its record, whi
   const passing = section(dedicated, "Passing on an instruction");
   has(line(passing, "**An instruction that comes with an answer or a change**"), [
     "is sent at once, as any other, also while the record has to wait",
-    "one of them can arrive first. So record the answer or the change with all of these words, as in 「保存方式は A で。作業はいったん止めて」 or 「保存方式は A で。単体試験を先にして」.",
+    "one of them can arrive first. So record the answer or the change with all of these words, as in 「保存方式は A で。作業はいったん止めて」 or 「保存方式は A で。単体試験を先にして」, but for a part that may not be public (Words that may not be public, there as well).",
     "The dedicated session reads them there before it goes on",
     "so nothing has to wait for its answer to the instruction, and a pause holds after the other message, too",
     "Of the run, say no more than step 4 below says.",
@@ -618,10 +641,15 @@ test("an instruction that comes with an answer or a change is in its record, whi
   // What each side does that did not hear it: `status` tells nothing of a pause.
   assert.equal(computeStatus(snapshot([found, asked, `${result()}\n\n## ユーザーへの依頼の結果\n\n- 結果: 保存方式は A で。作業はいったん止めて\n`])).next, "followup");
   // Both records carry the words, and each session that reads one goes by them.
-  has(read("skills/dev-cycle/references/final-confirmation.md"), ["作業の続け方や進め方についての言葉が一緒にあれば、その言葉をそのまま書く"]);
+  has(read("skills/dev-cycle/references/final-confirmation.md"), ["作業の続け方や進め方についての言葉が一緒にあれば、その言葉をそのまま書き、"]);
   has(line(recordedSteps(), "9. Go past a stop only when"), ["A pause, and a question whether to go on that you asked in this chat and that has no answer yet, still hold."]);
-  // A review alone, asked for while one runs, is that one.
-  has(line(dedicated, "4. Otherwise follow it from the next break on,"), ["When the instruction narrows the run to a review alone, a review that runs then, or that ended after its `number`, is that one: make no other."]);
+  // A review alone, asked for while one runs, is that one, also when it ended
+  // before the words arrived: no time in a message or a record tells that.
+  has(line(dedicated, "4. Otherwise follow it from the next break on,"), ["When the instruction narrows the run to a review alone, A review alone in the Skill says which review that is."]);
+  has(line(skill, "**A review alone** is one call"), ["A review that runs when the user asks for it is that call. Words that come by an instruction or a record do not tell that moment. So when they would have you make that call, and a review has ended that may have run then, make none: say how it ended, and ask only whether to have one more review, in place of the question below. A yes covers that one call, and nothing after it."]);
+  // Pause, go on, a summary, and the same stop once more: what began after the
+  // user let the run go on is not ended by the old words.
+  has(line(dedicated, "2. A `number` that you took up already"), ["Only a stop at once does: it could end what began after the user let the run go on. So end for it then only what you know began before its `number`. With anything else, stop at the next break, and ask here whether it still counts."]);
   for (const row of ["| Going on, after a stop, a pause, or the question whether to go on,", "| How the work is done: a slower pace,"]) {
     has(line(passing, row), ["as with 「レビューだけ」"]);
   }
