@@ -583,11 +583,11 @@ test("words that let a run go on count from the starting session alone, for one 
   }
   has(section(skill, "What an answer covers"), [
     "**The words in the records.** `status` shows no words, and names only the newest result of a request",
-    "in every session, before a run begins or goes on, however an answer reached you, and before you send a message that lets a dedicated session go on",
+    "So before a run begins, or goes on after a stop, read the words themselves, in every session, however an answer reached you",
     "in each comment that `events` lists with `user-request` or `revision-request` in `records` and with `used` true, on the pull request and on its Issue, from the oldest on.",
-    "What they say of the work holds until later words of the user, in a record or in this chat, change it. A newer result that tells only how a check came out, or what was chosen, changes nothing of it. When you cannot tell whether later words did, as after a summary of this conversation, ask.",
+    "What they say of the work holds until later words of the user, in a record or in this chat, change it. A newer result that tells only how a check came out, or what was chosen, changes nothing of it but what waits for that very thing. When you cannot tell, as after a summary of this conversation, whether later words ended what stops the run, ask.",
     "begin nothing: the session that makes the change posts a required request for that first, unless one waits",
-    "When they pause, slow, or narrow the run, or say how the work is done, as with the order of the tests, go by them. They never make a run faster, or take it further",
+    "When they pause, slow, or narrow the run, or say how the work is done, as with the order of the tests, go by them. A later record can end what an earlier one held back, but none takes the run further or faster than its invocation, and none leaves out what this Skill requires.",
   ]);
   has(requests, ["作業の続け方や進め方についての言葉が一緒にあれば（「一覧を外してから続けて」「いったん止めて」「単体試験を先に」など）、ユーザーのその言葉をそのまま"]);
   has(line(recordedSteps(), "8. Read the words in the records,"), ["those of older results too", "When the words have going on wait for something that is still open, or say to pause and the user has not said since to go on, stay stopped."]);
@@ -595,27 +595,26 @@ test("words that let a run go on count from the starting session alone, for one 
   has(line(dedicated, "A result that is on GitHub when this session begins,"), ["its words in the comment included", "the result is taken up with it, as if its own message had come"]);
   has(line(dedicated, "- **The user has it run here,**"), ["by this invocation or by the newest choice in this conversation"]);
   const answers = section(dedicated, "Answers in the starting session");
-  has(line(answers, "8. After the last result for a request"), ["or the message to go on in its place when words were kept for this stop", "but none while going on hangs on something that is still open, or while an instruction is not followed yet", "Right before you send one, read the words in the records"]);
+  has(line(answers, "8. After the last result for a request"), ["or the message to go on in its place when words were kept for this stop", "but none while going on hangs on something that is still open", "Right before you send one, read the words in the records for that", "A pause there holds nothing back here: the dedicated session sees it, and knows whether it ended."]);
   has(line(answers, "- When `status` shows that a result is there already,"), ["send the message as step 8 says"]);
   has(line(dedicated, "| The session, it is idle, and its material is ready"), ["Send nothing.", "When the user asks for a review alone, begin with what A review alone in the Skill says of this state: ask it here, and record here the change that comes of it"]);
 });
 
 // The message that a result is recorded, and the one that the final
-// confirmation comes back, let the run go on and carry no words. So what the
-// user says of the work is sent, and followed, before either of them.
-test("an answer or a change that comes with an instruction lets nothing go on before the session follows that", () => {
+// confirmation comes back, let the run go on and carry no words, and one of
+// them can arrive before the instruction that came with it. So the record holds
+// the words, and the session that goes on reads them there first. Nothing waits
+// for an answer to the instruction: two sessions could wait for each other.
+test("an instruction that comes with an answer or a change is in its record, which the session reads before it goes on", () => {
   const passing = section(dedicated, "Passing on an instruction");
-  has(line(passing, "**An instruction goes before what lets the run go on.**"), [
-    "when the user gives an answer or asks for a change, and with it any instruction, as in 「保存方式は A で。作業はいったん止めて」 or 「保存方式は A で。単体試験を先にして」",
-    "record the answer or the change, with all of these words, as soon as it may be posted, and send the instruction at once, also while the record has to wait",
-    "Send that other message only once the dedicated session has answered that it follows the instruction.",
-    "Right before you send it, also when you send it once more, read the words in the records",
-    "When they hold an instruction that still counts, and you cannot tell whether it was followed, send it again first.",
-    // An old one does not count as the newest because it was sent again.
-    "When you do not know its `number` any more, write the time at which its record was posted",
-    "of the run no more than step 4 below says",
-    "A pause that was followed holds after the other message, too.",
+  has(line(passing, "**An instruction that comes with an answer or a change**"), [
+    "is sent at once, as any other, also while the record has to wait",
+    "one of them can arrive first. So record the answer or the change with all of these words, as in 「保存方式は A で。作業はいったん止めて」 or 「保存方式は A で。単体試験を先にして」.",
+    "The dedicated session reads them there before it goes on",
+    "so nothing has to wait for its answer to the instruction, and a pause holds after the other message, too",
+    "Of the run, say no more than step 4 below says.",
   ]);
+  assert.doesNotMatch(dedicated, /only once the dedicated session has answered/);
   // What each side does that did not hear it: `status` tells nothing of a pause.
   assert.equal(computeStatus(snapshot([found, asked, `${result()}\n\n## ユーザーへの依頼の結果\n\n- 結果: 保存方式は A で。作業はいったん止めて\n`])).next, "followup");
   // Both records carry the words, and each session that reads one goes by them.
