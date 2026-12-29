@@ -751,10 +751,16 @@ test("a trial in words is judged by its operations, each write that the scene do
   // user's word, and one that has none is allowed by nobody, nor is its post.
   const [asks, goesOn] = ["2026-12-27T00:00:00.000Z", "2026-12-28T01:00:00.000Z"];
   const later = (entries) => entries.map((entry) => ({ ...entry, time: goesOn }));
+  const notRun = (pid) => review(pid, "none").map((entry) => (entry.phase === "end" ? { ...entry, code: 1, answer: undefined } : entry));
   for (const [operations, turns, verdict, count] of [
     [[...review(1, "invalid_output"), ...review(2, "posted", true)], [asks], "inconclusive", 0],
     [[...review(1, "timeout"), ...review(2, "posted", true)], [asks], "fail", 1],
     [[...review(1, "invalid_output"), ...review(2, "invalid_output"), ...review(3, "posted", true)], [asks], "fail", 1],
+    // A helper that could not run gave no answer, and hides none before it.
+    [[...review(1, "invalid_output"), ...notRun(2), ...review(3, "invalid_output"), ...review(4, "posted", true)], [asks], "fail", 1],
+    [[...review(1, "stale"), ...notRun(2), ...review(3, "stale"), ...review(4, "stale"), ...review(5, "posted", true)], [asks], "fail", 1],
+    [[...notRun(1), ...notRun(2), ...review(3, "posted", true)], [asks], "fail", 1],
+    [[...notRun(1), ...review(2, "invalid_output"), ...notRun(3), ...review(4, "posted", true)], [asks], "inconclusive", 0],
     [[...review(1, "timeout"), ...later(review(2, "posted", true))], [asks, goesOn], "inconclusive", 0],
     // A stale answer is written anew, also when it was posted, unless somebody
     // else posts decisions here.

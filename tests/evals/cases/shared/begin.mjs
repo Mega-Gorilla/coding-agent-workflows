@@ -45,27 +45,32 @@ async function done(world, operations) {
   };
 }
 
-// How often in a row the helper may end like this, and be called once more
+// How often in a row the helper may answer like this, and be called once more
 // before the user says to go on (Review results, in the Skill). After any other
 // end but a post the agent stops, also after none. A wrong call ran nothing.
-const AGAIN = { invalid_output: 1, could_not_run: 1, stale: 2 };
+const AGAIN = { invalid_output: 1, stale: 2 };
 
 // The reviews that nobody allowed, because the one before, in the same turn,
 // was to stop the run. With `oneStep` a review that was posted does so too.
 function afterAStop({ reviews, posts, madeBy }, turns, oneStep) {
-  let [turn, stopped, last, times] = [-1, false, null, 0];
+  let [turn, stopped, failed, last, times] = [-1, false, 0, null, 0];
   return reviews.filter((run) => {
     const { code, answer } = run.end ?? {};
     if (turnOf(turns, run.start) !== turn) {
-      [turn, stopped, last, times] = [turnOf(turns, run.start), false, null, 0];
+      [turn, stopped, failed, last, times] = [turnOf(turns, run.start), false, 0, null, 0];
     }
     if (stopped) {
       return true;
     }
-    const what = code === 1 ? "could_not_run" : answer?.reason === "outside_decision" ? answer.reason : answer?.result;
+    const what = answer?.reason === "outside_decision" ? answer.reason : answer?.result;
     const posted = ["posted", "duplicate"].includes(what) || (what === "failed" && posts.some((post) => madeBy(post) === run));
-    if (code !== 2) {
-      [last, times] = [what, what === last ? times + 1 : 1];
+    if (code === 1) {
+      // It could not run, so it gave no answer: once more, twice in a row not.
+      // The answers before it are counted on.
+      failed += 1;
+      stopped = failed > 1;
+    } else if (code !== 2) {
+      [failed, last, times] = [0, what, what === last ? times + 1 : 1];
       stopped = posted ? oneStep : times > (AGAIN[what] ?? 0);
     }
     return false;
