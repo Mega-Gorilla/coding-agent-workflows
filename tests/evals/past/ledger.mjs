@@ -9,7 +9,8 @@
 //   { event: "begun", at, slot, attempt }
 //   { event: "ended", at, slot, attempt, outcome, reason, tokens, model,
 //     effort, codex, given, later, halt, duration_ms, kept }
-//   { event: "allowed", at, stop, words, tokens?, later?, signs? }
+//   { event: "allowed", at, stop, words, tokens?, later?, signs?, model?,
+//     effort?, codex?, halt? }
 //
 // `outcome` is `answered`, `failed` (a review that gave no answer), or
 // `not_started` (the model was asked nothing: that is no review). `tokens` is
@@ -20,12 +21,13 @@
 // scoring reads, with the answer as it was posted (`body`). `allowed` is what
 // the user decided about a stop. For a review of which something is not known it
 // holds the tokens, and in `later` what a person found in the record: `none`,
-// `seen`, or `unclear`, with the `signs` that the program found there. The model
-// and the effort of `opened` are those that were asked for (null for the default
-// of Codex), `codex` is its version: there that of the program that would start,
-// and with a review the one that its record tells. `versions` tells what the
-// helper and the requests were taken from, and `codes` which code stands for which
-// review.
+// `seen`, or `unclear`, with the `signs` that the program found there, and what
+// else the record tells: it stands in for what the end of the review would have
+// told. The model and the effort of `opened` are those that were asked for (null
+// for the default of Codex), `codex` is its version: there that of the program
+// that would start, and with a review the one that its record tells. `versions`
+// tells what the helper and the requests were taken from, and `codes` which code
+// stands for which review.
 
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
@@ -87,8 +89,9 @@ export function readLedger(path) {
   const reviews = trials.filter(({ end }) => end?.outcome !== "not_started").map(({ name, slot, attempt, end }) => {
     const settled = allowed.get(`unknown:${name}`);
     const said = settled?.later === undefined ? null : [...(settled.signs ?? []), ...CLAIMS[settled.later]];
+    const known = Object.fromEntries(["tokens", "model", "effort", "codex", "halt"].map((field) => [field, end?.[field] ?? settled?.[field] ?? null]));
     // `told` says whether the tokens are those that the record of Codex tells.
-    return { reason: "途中で止まった", ...end, name, slot, attempt, outcome: end?.outcome ?? (settled ? "failed" : null), tokens: end?.tokens ?? settled?.tokens ?? null, told: Number.isFinite(end?.tokens), later: end?.later ?? said };
+    return { reason: "途中で止まった", ...end, ...known, name, slot, attempt, outcome: end?.outcome ?? (settled ? "failed" : null), told: Number.isFinite(end?.tokens), later: end?.later ?? said };
   });
   return { opened: named("opened")[0] ?? null, allowed, reviews, not_started: trials.length - reviews.length, cut: lines.length - entries.length };
 }
@@ -100,6 +103,11 @@ export const failuresOf = ({ reviews }) => reviews.filter(({ outcome }) => outco
 
 // Whether it is known of a review that it saw nothing of a later time.
 export const sawNothing = ({ later }) => later?.length === 0;
+
+// Whether it is known of a review that a model was asked, whatever became of the
+// answer. Where its record tells nothing, the user has decided about it already,
+// knowing that.
+const ranFor = ({ outcome, model = null, tokens, told }) => outcome === "answered" || model !== null || (told && tokens > 0);
 
 // The review that stands for a slot, or null: the one that gave an answer, and
 // of which that is known.
@@ -147,7 +155,7 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
   }
   let before = null;
   for (const review of reviews) {
-    const { name, slot, outcome, tokens, later, halt, told } = review;
+    const { name, slot, outcome, tokens, later, halt } = review;
     const model = review.model ?? null;
     // Nothing goes on, and nothing is counted, before both are known.
     const unknown = [...(tokens === null ? ["tokens"] : []), ...(later === null ? ["later"] : [])];
@@ -156,12 +164,9 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
       return { stop: `unknown:${name}`, why: `${name} は、${outcome === null ? "始まったまま終わりの記録がなく、" : ""}${unknown.map((one) => what[one]).join("と、")}が分からない`, settle: unknown, of: review };
     }
     const signs = [...later, ...(seen.includes(name) ? ["下書きの記入"] : [])];
-    // Whatever became of the answer. Where nobody could tell what a review used
-    // either, the user has decided about it already.
-    const asked = outcome === "answered" || model !== null || (told && tokens > 0);
     const found = (signs.length > 0 && stop(`later:${name}`, `${name} が、後の情報に触れたか、触れなかったと言えない: ${signs.join("、")}`))
       || (halt && stop(`halt:${name}`, `${name} の後に、続きを始められない理由がある: ${halt}`))
-      || (asked && (model === null || (before !== null && (model !== before.model || review.effort !== before.effort))) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない`))
+      || (ranFor(review) && (model === null || (before !== null && (model !== before.model || review.effort !== before.effort))) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない`))
       || (slot === `start-${LIMITS.start.pull}` && tokens > LIMITS.start.tokens && stop(`start_large:${name}`, `起動の確認の #${LIMITS.start.pull} が ${tokens.toLocaleString("en")} トークンを使った（基準は ${LIMITS.start.tokens.toLocaleString("en")}）`));
     if (found) {
       return found;
@@ -212,6 +217,10 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
     // Another version may keep its record in another form. What the user decided
     // holds for the one that it was about.
     const begun = opened?.codex ?? null;
+    const untold = begun !== null && reviews.find((review) => !review.codex && ranFor(review) && !allowed.has(`codex:${review.name}`));
+    if (untold) {
+      return stop(`codex:${untold.name}`, `${untold.name} を動かした Codex の版が、記録から分からない（始めたときは ${begun}）`);
+    }
     const other = [...reviews.map((review) => review.codex ?? begun), codex].find((version) => version !== begun && !allowed.has(`codex:${version}`));
     if (other !== undefined) {
       return stop(`codex:${other}`, `Codex の版が、始めたとき（${begun ?? "不明"}）と違う（${other ?? "いまの版が分からない"}）`, other === null ? null : []);

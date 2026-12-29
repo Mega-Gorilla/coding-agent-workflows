@@ -136,6 +136,7 @@ function lastTurn(entries) {
 // `least` is what is there in any case, whichever turn told it. The limits come
 // with a count, so the last word on them is not known then either. There is one
 // of each chat, and so there is of `models`, with what its last turn ran with.
+// `last` are the limits that were told last, whether or not more came after them.
 // Every file in the folder is taken for a chat, whatever its name. `chats` is
 // how many it wrote to, or null when that cannot be told, and `cut` how many
 // lines are not whole.
@@ -151,7 +152,7 @@ export async function usedIn(folder, before = new Map()) {
   const limits = [];
   const files = await filesUnder(folder);
   if (files === null || before === null) {
-    return { tokens: null, least: known, models: [], limits: null, chats: null, cut };
+    return { tokens: null, least: known, models: [], limits: null, last: [], chats: null, cut };
   }
   for (const file of files.filter((one) => before.get(one.path) !== one.changed)) {
     const chat = linesOf(await readFile(file.path, "utf8"));
@@ -168,7 +169,7 @@ export async function usedIn(folder, before = new Map()) {
     models.push({ model: context?.model ?? null, reasoning_effort: context?.effort ?? null });
   }
   const certain = whole > 0 && open === 0 && cut === 0;
-  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, chats: whole + open, cut };
+  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, last: limits.filter(Boolean), chats: whole + open, cut };
 }
 
 // What went into a tool, came back from it, or was written: a text, or parts

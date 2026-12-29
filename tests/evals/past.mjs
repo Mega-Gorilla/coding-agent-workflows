@@ -18,7 +18,7 @@ import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readModelChoice } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
 import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
-import { hold, usedIn } from "./lib/codex-cli.mjs";
+import { hold, nothingLeft, otherModel, usedIn } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { leftBehind, makeScratch, removeFolder, scratchFolders } from "./lib/scratch.mjs";
@@ -112,13 +112,24 @@ async function stateOf(places, drivers) {
 // What is left on record of a review of which something is not known: beside the
 // results or, when it broke off before that, in the temporary folder of its run.
 // `unread` says why it could not be searched, and `least` is what it used at least.
+// `told` is what its end would have told beside that: what it ran with, and why no
+// other review may follow by itself. What the record does not tell is null.
 async function recordOf({ slot, attempt, kept }, { places, repository }) {
-  const name = `${readLedger(places.ledger).opened.codes[slot]}-${attempt}`;
+  const { codes, model, effort } = readLedger(places.ledger).opened;
+  const name = `${codes[slot]}-${attempt}`;
   const folders = [join(places.keep, name, "codex-sessions"), ...(await scratchFolders()).map((folder) => join(folder, "apart", name, "codex-home", "sessions"))];
-  const used = await Promise.all(folders.map((folder) => usedIn(folder).catch(() => null)));
-  const found = await signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "")
+  const used = (await Promise.all(folders.map((folder) => usedIn(folder).catch(() => null)))).filter(Boolean);
+  const ran = used.flatMap(({ models }) => models).filter((one) => one.model !== null);
+  const limits = used.flatMap(({ last }) => last);
+  // The name that all of them tell, or each one, which is no name that fits.
+  const named = (field) => {
+    const names = [...new Set(ran.map((one) => one[field]))];
+    return names.length > 1 ? names.map((name) => name ?? "不明").join("、") : names[0] ?? null;
+  };
+  const halt = (ran.length > 0 ? otherModel({ model, effort }, ran, kept?.answer) : null) ?? (limits.length > 0 ? nothingLeft(limits) : null);
+  const { codex = null, ...found } = await signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "")
     .catch((error) => ({ files: [], signs: [], unread: String(error.code ?? error.message).split("\n")[0] }));
-  return { ...found, least: Math.max(...used.map((one) => one?.least.total ?? 0)) };
+  return { ...found, least: Math.max(0, ...used.map(({ least }) => least.total)), told: { model: named("model"), effort: named("reasoning_effort"), codex, halt } };
 }
 
 // Makes the reviews: the two versions of the request, the stand-ins, and the
@@ -179,9 +190,9 @@ async function tellNext(to, about) {
   } else if (to.stop) {
     say(`止まっています（${to.stop}）: ${to.why}。`);
     if (to.of) {
-      const { files, signs, unread, least } = await recordOf(to.of, about);
+      const { files, signs, unread, least, told } = await recordOf(to.of, about);
       const lacks = to.of.kept?.unsearched;
-      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。`);
+      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。\n動いたモデルは ${told.model ?? to.of.model ?? "分からない"}（推論の設定は ${told.effort ?? to.of.effort ?? "分からない"}）、Codex の版は ${told.codex ?? to.of.codex ?? "分からない"}。${told.halt ? `続きを始められない理由: ${told.halt}。` : ""}`);
     }
     if (to.settle?.includes("later")) {
       say(`記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、終わるのを待ちます。`);
@@ -310,7 +321,7 @@ async function allow({ stop, words, tokens, later = null }, about) {
       throw new UsageError(`this stop ${value === null ? "needs" : "takes no"} --${name}`);
     }
   }
-  const { files = [], signs = [], least = 0 } = to.of ? await recordOf(to.of, about) : {};
+  const { files = [], signs = [], least = 0, told: ran = {} } = to.of ? await recordOf(to.of, about) : {};
   if (tokens !== null && tokens < least) {
     say(`記録に、少なくとも ${number(least)} トークンを使ったとあります。それより少ない量は書けません。`);
     return 1;
@@ -319,7 +330,7 @@ async function allow({ stop, words, tokens, later = null }, about) {
     say("中身のある記録が残っていないか、調べられないので、見ていないとは言えません。--later unclear と書きます。");
     return 1;
   }
-  append(places.ledger, { event: "allowed", stop, words, ...(tokens === null ? {} : { tokens }), ...(later === null ? {} : { later, signs }) });
+  append(places.ledger, { event: "allowed", stop, words, ...(tokens === null ? {} : { tokens }), ...(later === null ? {} : { later, signs }), ...ran });
   say(`記録しました。${signs.length > 0 ? `記録に確かな跡があるので、後の情報に触れた回に数えます: ${signs.join("、")}。` : ""}`);
   return 0;
 }
@@ -396,7 +407,7 @@ ${row("結果が出た回", ({ answered, planned }) => `${answered}/${planned}`)
 | --- | --- | --- |
 ${[["ヘルパー（新旧とも同じ）", versions.helper], ["いまの依頼文", versions.current], ["前の依頼文", versions.old]].map(([title, { version, commit }]) => `| ${title} | ${version} | \`${commit}\` |`).join("\n")}
 
-答えを出したモデル: ${ran(({ model, effort }) => `${model}（${effort ?? "推論の設定は不明"}）`)}。Codex の版: ${ran(({ codex }) => codex ?? "不明")}
+答えを出した回のモデル: ${ran(({ model, effort }) => `${model}（${effort ?? "推論の設定は不明"}）`)}。答えを出した回の Codex の版: ${ran(({ codex }) => codex ?? "不明")}。失敗した回の分は、\`result.json\` の \`reviews\` にあります。
 
 ## 「仕組みは使える」と言う条件
 
