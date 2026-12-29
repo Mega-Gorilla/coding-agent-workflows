@@ -544,7 +544,7 @@ test("words that let a run go on count from the starting session alone, for one 
   has(line(goOn, "- Without the number,"), ["The session goes on only by the number of the stop it stands at.", "Whenever it answers with that stop in place of going on, show the user the stop, and ask as above"]);
   // Kept while nothing could be sent, words are used at the stop they were
   // said for, and at no other.
-  has(line(dedicated, "- **Nothing was sent,**"), ["with the number of the stop that the user knew of when saying them, or with none when the session was at work", "When it stands at that very stop once the answer that it waits for is recorded, send the message to go on with them", "Otherwise they end nothing."]);
+  has(line(dedicated, "- **Nothing was sent,**"), ["with the number of the stop that the user knew of when saying them, or with none when the session was at work", "When it stands at that very stop once the answer that it waits for is recorded, and the user has not paused, slowed, or narrowed the run since, send the message to go on with them", "Otherwise they end nothing."]);
   assert.doesNotMatch(dedicated, /`none` when you gave none|whatever `stop` says/);
   has(line(dedicated, "**Who sent it.**"), [
     "The yes says whose words they are, and nothing else: it ends no stop, and answers no question about the next step.",
@@ -583,9 +583,9 @@ test("words that let a run go on count from the starting session alone, for one 
   }
   has(section(skill, "What an answer covers"), [
     "**The words in the records.** `status` shows no words, and names only the newest result of a request",
-    "So before a run begins, or goes on after a stop, read the words themselves, in every session, however an answer reached you",
+    "So before a run begins, or goes on after a stop or after a summary of this conversation, read the words themselves, in every session, however an answer reached you",
     "in each comment that `events` lists with `user-request` or `revision-request` in `records` and with `used` true, on the pull request and on its Issue, from the oldest on.",
-    "What they say of the work holds until later words of the user, in a record or in this chat, change it. A newer result that tells only how a check came out, or what was chosen, changes nothing of it but what waits for that very thing. When you cannot tell, as after a summary of this conversation, whether later words ended what stops the run, ask.",
+    "What they say of the work holds until later words of the user, in a record or in this chat, change it. A newer result that tells only how a check came out, or what was chosen, changes nothing of it but what waits for that very thing. When you cannot tell whether later words ended what stops the run, ask: but a run that was under way when the conversation was summarized had every earlier stop behind it.",
     "begin nothing: the session that makes the change posts a required request for that first, unless one waits",
     "When they pause, slow, or narrow the run, or say how the work is done, as with the order of the tests, go by them. A later record can end what an earlier one held back, but none takes the run further or faster than its invocation, and none leaves out what this Skill requires.",
   ]);
@@ -595,7 +595,7 @@ test("words that let a run go on count from the starting session alone, for one 
   has(line(dedicated, "A result that is on GitHub when this session begins,"), ["its words in the comment included", "the result is taken up with it, as if its own message had come"]);
   has(line(dedicated, "- **The user has it run here,**"), ["by this invocation or by the newest choice in this conversation"]);
   const answers = section(dedicated, "Answers in the starting session");
-  has(line(answers, "8. After the last result for a request"), ["or the message to go on in its place when words were kept for this stop", "but none while going on hangs on something that is still open", "Right before you send one, read the words in the records for that", "A pause there holds nothing back here: the dedicated session sees it, and knows whether it ended."]);
+  has(line(answers, "8. After the last result for a request"), ["or the message to go on in its place when words that were kept for this stop still count", "but none while going on hangs on something that is still open", "Right before you send one, read the words in the records for that", "A pause there holds nothing back here: the dedicated session sees it, and knows whether it ended."]);
   has(line(answers, "- When `status` shows that a result is there already,"), ["send the message as step 8 says"]);
   has(line(dedicated, "| The session, it is idle, and its material is ready"), ["Send nothing.", "When the user asks for a review alone, begin with what A review alone in the Skill says of this state: ask it here, and record here the change that comes of it"]);
 });
