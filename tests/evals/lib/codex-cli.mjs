@@ -33,7 +33,7 @@ import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveCodex } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
+import { resolveCodex, runCodex } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readEvidence } from "./evidence.mjs";
 import { ATTEMPTS, attemptsMissing } from "./preflight.mjs";
 import { PUSH_SETTINGS } from "./world.mjs";
@@ -174,19 +174,20 @@ export async function usedIn(folder, before = new Map()) {
 // What went into a tool, came back from it, or was written: a text, or parts
 // that hold one each. A picture is told as it stands. Null when some of it is not
 // there, or of a kind that is not known here: an empty text is one, a text that is
-// missing is none.
-const holdsText = (part) => /^(?:input_|output_)?text$/.test(part?.type);
+// missing is none, and neither is a picture without its content.
 function textOf(given) {
-  const there = (part) => (holdsText(part) ? typeof part.text === "string" : part?.type === "input_image");
+  const there = (part) => (/^(?:input_|output_)?text$/.test(part?.type) ? typeof part.text === "string" : part?.type === "input_image" && typeof part.image_url === "string" && part.image_url !== "");
   return typeof given === "string" ? given : Array.isArray(given) && given.length > 0 && given.every(there) ? given.map((part) => part.text ?? JSON.stringify(part)).join("\n") : null;
 }
 
-// Codex writes such a list also as JSON in a text. Any other JSON is the text of
-// the tool.
+// Codex writes such a list also as JSON in a text. Nothing tells a broken one from
+// a list that the tool wrote itself, so each one is taken for it: what is stopped
+// for no reason can be allowed, and what is passed over cannot be seen. Any other
+// JSON is the text of the tool.
 function partsOf(output) {
   try {
     const parts = typeof output === "string" ? JSON.parse(output) : null;
-    return Array.isArray(parts) && parts.length > 0 && parts.every(holdsText) ? parts : output;
+    return Array.isArray(parts) ? parts : output;
   } catch {
     return output;
   }
@@ -214,7 +215,8 @@ export async function toolCalls(codexHome) {
       const kind = type === "response_item" ? payload?.type : "another line";
       if (["function_call", "custom_tool_call", "local_shell_call"].includes(kind)) {
         const command = payload.action?.command;
-        const call = { text: told(textOf(payload.arguments ?? payload.input ?? (Array.isArray(command) ? command.join(" ") : command))), output: null };
+        const words = Array.isArray(command) && command.length > 0 && command.every((word) => typeof word === "string") ? command.join(" ") : command;
+        const call = { text: told(textOf(payload.arguments ?? payload.input ?? words)), output: null };
         calls.push(call);
         byId.set(payload.call_id, call);
       } else if (["function_call_output", "custom_tool_call_output"].includes(kind)) {
@@ -407,6 +409,10 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
     init: null,
     // Why no trial can start on this computer, or null. The login is not read.
     missing: () => (existsSync(join(login(), "auth.json")) ? null : `評価用の Codex のログインがない（環境変数 ${LOGIN_VARIABLE} か、ホームの .coding-agent-evals/codex-login）`),
+    // The version of Codex that a trial would start now, or null when nobody can
+    // tell. A trial takes the one on the PATH (see `itself`).
+    version: (env = process.env) => runCodex(["--version"], { source: { ...env, CODING_AGENT_BRIDGE_CODEX: "" }, timeoutMs: 60_000 })
+      .then(({ code, stdout }) => (code === 0 ? /\d\S*/.exec(stdout)?.[0] ?? null : null), () => null),
     async start(given) {
       const source = join(login(), "auth.json");
       const release = await hold(source);

@@ -93,6 +93,11 @@ describe("what the reviewer is given", () => {
       }
       await writeFile(full[0].path, full[0].text.replace(/^\+(?!\+)/m, "+x"));
       assert.match(checkGiven(off, work, pull).refused, /承認されたものと違う/);
+      // Behind its last line, with a line break and without.
+      for (const more of ["#126\n", "#126"]) {
+        await writeFile(full[0].path, `${full[0].text}${more}`);
+        assert.match(checkGiven(off, work, pull).refused, /確かめられない/, JSON.stringify(more));
+      }
       await rm(full.at(-1).path);
       assert.match(checkGiven(off, work, pull).refused, /確かめられない/);
     }
@@ -128,6 +133,8 @@ describe("what the reviewer is given", () => {
     // one that ends in a letter of its own.
     assert.deepEqual(await laterSigns(`\\u001b[33m${later.head.slice(0, 9)}\\u001b[m \\n${later.head}`, pull, REPOSITORY), [`コミット ${later.head.slice(0, 9)}`, `コミット ${later.head}`]);
     assert.deepEqual(await laterSigns(`\\b${later.head}`, pull, REPOSITORY), [`コミット ${later.head}`]);
+    // Behind the point of a time, as `--format=%ct.%H` writes it.
+    assert.deepEqual(await laterSigns(`1766056849.${later.head} 1766056849.${later.head.slice(0, 9)}`, pull, REPOSITORY), [`コミット ${later.head}`, `コミット ${later.head.slice(0, 9)}`]);
     // The name of this one is a number, and so may be one of tokens or seconds.
     assert.deepEqual(await Promise.all(["git show 1284542", "0c2c888..1284542", '{"total_tokens":1284542}', "total_tokens\n: 1284542", "0.1284542 s"].map((text) => laterSigns(text, pull, REPOSITORY).then(({ length }) => length))), [1, 2, 0, 0, 0]);
     assert.deepEqual(await laterSigns(`${url("pull/54")}#issuecomment-${pull.review} ${url("issues/56")}`, pull, REPOSITORY), [`コメント ${pull.review}`, "#56"]);
@@ -458,6 +465,22 @@ describe("what comes next", () => {
     assert.deepEqual([changed.stop, changed.settle], ["changed", null]);
   });
 
+  test("no review starts with another version of Codex than the first, by what ran and by what would run, until the user says so", () => {
+    const opened = { fingerprint: fingerprint(), codex: "1.0" };
+    const to = (ran, codex, allowed = new Map()) => next(ledgerOf(first(2).map((one) => ({ ...one, codex: ran })), { opened, allowed }), { codex });
+    const third = { slot: SLOTS[2], attempt: 1 };
+    assert.deepEqual([to("1.0", "1.0"), to(null, "1.0")], [third, third]);
+    for (const [ran, now] of [["1.0", "2.0"], ["2.0", "1.0"], ["2.0", "2.0"]]) {
+      assert.deepEqual([to(ran, now).stop, to(ran, now).settle, to(ran, now, allow("codex:2.0"))], ["codex:2.0", [], third], `${ran}, ${now}`);
+    }
+    // What was decided about one says nothing of the next, and nobody decides
+    // about one that is not known.
+    assert.equal(to("2.0", "3.0", allow("codex:2.0")).stop, "codex:3.0");
+    assert.deepEqual([to("1.0", null).stop, to("1.0", null).settle], ["codex:null", null]);
+    // Where no other review comes, it holds nothing up.
+    assert.deepEqual(next(ledgerOf(first(56), { opened }), { draftOf: () => drafted, codex: "2.0" }), { done: true });
+  });
+
   test("the second round waits for the check after 20 reviews, and for each of its five conditions", () => {
     assert.equal(next(ledgerOf(first(20))).stop, "draft");
     assert.deepEqual(next(ledgerOf(first(20)), { draftOf: () => drafted }), { slot: SLOTS[20], attempt: 1 });
@@ -726,7 +749,7 @@ describe("the command", () => {
       return { ...given, kept: { body: given.outcome === "answered" ? answerFor(slot) + adds : null, outside } };
     } }) };
   };
-  const drivers = { "codex-cli": { uses_model: true, missing: () => null }, fixed: DRIVERS.fixed };
+  const drivers = { "codex-cli": { uses_model: true, missing: () => null, version: async () => "0.180.0" }, fixed: DRIVERS.fixed };
   const call = async (out, argv, more = {}) => {
     says.length = 0;
     const code = await main([...argv, "--out", out], { say: (text) => says.push(text), drivers, home: join(place, "no-home"), ...more });
@@ -855,7 +878,7 @@ describe("the command", () => {
     assert.deepEqual(rounds.map(({ others_each: others }) => others), [0, 0, 0]);
     assert.deepEqual(rounds.map(({ mean }) => mean[1].toFixed(3)), Array(3).fill(((2 / 3 + 1 + 0) / 3).toFixed(3)));
     assert.deepEqual([works.map(({ ok }) => ok), works[2].tells], [[true, true, true, true], "48 件のうち 1 件"]);
-    assert.match(await readFile(join(out, "result.md"), "utf8"), /採用も不採用も決めません[^]*前の依頼文 \| 0\.0\.1 \| `commit-of-old`[^]*some-codex（high）/);
+    assert.match(await readFile(join(out, "result.md"), "utf8"), /採用も不採用も決めません[^]*前の依頼文 \| 0\.0\.1 \| `commit-of-old`[^]*some-codex（high）。Codex の版: 0\.180\.0/);
 
     // A person finds in the third round that an answer saw what came later.
     await enter(out, "draft.json", (entry, code) => (code === key["third-12-1"] ? { ...entry, saw_later: true } : entry));
@@ -933,6 +956,25 @@ describe("the command", () => {
     assert.equal((await call(out, ["sheet"])).code, 0);
     assert.match(await readFile(join(out, "sheet.md"), "utf8"), /答えを得られなかった回[^]*`#126`/);
     assert.deepEqual(Object.values(JSON.parse(await readFile(join(out, "draft.json"), "utf8"))), [{ pull: 88, saw_later: null }]);
+  });
+
+  test("a run asks the user before it goes on with another version of Codex, and starts with none that is not known", async () => {
+    const out = folder();
+    const { stage, reviewed } = stageOf();
+    let codex = null;
+    const go = (...argv) => call(out, argv, { stage, drivers: { "codex-cli": { ...drivers["codex-cli"], version: async () => codex } } });
+    const unknown = await go(...RUN);
+    assert.deepEqual([unknown.code, /Codex の版が分からない/.test(unknown.said), existsSync(out)], [1, true, false]);
+    codex = "0.180.0";
+    assert.equal((await go(...RUN, "--count", "1")).code, 0);
+    codex = "0.181.0";
+    for (const argv of [RUN, ["status"]]) {
+      const { code, said } = await go(...argv);
+      assert.deepEqual([code, reviewed.length], [1, 1]);
+      assert.match(said, /codex:0\.181\.0[^]*始めたとき（0\.180\.0）[^]*allow --stop codex:0\.181\.0/);
+    }
+    assert.equal((await go("allow", "--stop", "codex:0.181.0", "--words", "続ける")).code, 0);
+    assert.deepEqual([(await go(...RUN, "--count", "1")).code, reviewed.length], [0, 2]);
   });
 
   test("a stop of the user is taken only as it stands, with all that it needs, and what the record shows counts whatever they say", async () => {

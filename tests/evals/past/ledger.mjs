@@ -4,7 +4,8 @@
 // or nothing of it. What comes next is worked out from it each time, and is
 // never remembered.
 //
-//   { event: "opened", at, fingerprint, driver, model, effort, versions, codes }
+//   { event: "opened", at, fingerprint, driver, model, effort, codex, versions,
+//     codes }
 //   { event: "begun", at, slot, attempt }
 //   { event: "ended", at, slot, attempt, outcome, reason, tokens, model,
 //     effort, codex, given, later, halt, duration_ms, kept }
@@ -21,8 +22,10 @@
 // holds the tokens, and in `later` what a person found in the record: `none`,
 // `seen`, or `unclear`, with the `signs` that the program found there. The model
 // and the effort of `opened` are those that were asked for (null for the default
-// of Codex), `versions` tells what the helper and the requests were taken from,
-// and `codes` which code stands for which review.
+// of Codex), `codex` is its version: there that of the program that would start,
+// and with a review the one that its record tells. `versions` tells what the
+// helper and the requests were taken from, and `codes` which code stands for which
+// review.
 
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
@@ -133,9 +136,10 @@ export function midpoint(ledger, { draft = null, seen = [] } = {}) {
 // what the decision needs beside the words: "tokens" and "later" for what is not
 // known of the review `of`. It is null when it cannot be decided here. `limit` is
 // the most tokens that were asked for in this call, never above what was
-// approved. `draftOf(ledger)` and `seen` are what `midpoint` needs. A stop at the
-// check has its `conditions` with it.
-export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.tokens } = {}) {
+// approved. `draftOf(ledger)` and `seen` are what `midpoint` needs, and `codex` is
+// the version that would start now. A stop at the check has its `conditions` with
+// it.
+export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.tokens, codex = null } = {}) {
   const { opened, reviews, allowed } = ledger;
   const stop = (id, why, settle = [], more = {}) => (allowed.has(id) ? null : { stop: id, why, settle, ...more });
   if (opened && opened.fingerprint !== fingerprint()) {
@@ -204,6 +208,13 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
     const reckoned = usedOf(ledger) + most(ledger);
     if (reckoned > Math.min(limit, LIMITS.tokens)) {
       return { stop: "tokens", why: `次の 1 回で、トークンの上限を超えるおそれがある（ここまで ${usedOf(ledger).toLocaleString("en")}、次の見込み ${most(ledger).toLocaleString("en")}、上限 ${Math.min(limit, LIMITS.tokens).toLocaleString("en")}）`, settle: null };
+    }
+    // Another version may keep its record in another form. What the user decided
+    // holds for the one that it was about.
+    const begun = opened?.codex ?? null;
+    const other = [...reviews.map((review) => review.codex ?? begun), codex].find((version) => version !== begun && !allowed.has(`codex:${version}`));
+    if (other !== undefined) {
+      return stop(`codex:${other}`, `Codex の版が、始めたとき（${begun ?? "不明"}）と違う（${other ?? "いまの版が分からない"}）`, other === null ? null : []);
     }
     return { slot, attempt: tried.length + 1 };
   }

@@ -98,14 +98,15 @@ const number = (value) => value.toLocaleString("en");
 const placesIn = (out) => ({ ledger: join(out, "ledger.jsonl"), keep: join(out, "private"), sheet: join(out, "sheet.md"), draft: join(out, "draft.json"), check: join(out, "check.md"), checked: join(out, "check.json"), shown: join(out, "shown.json"), result: join(out, "result.md"), data: join(out, "result.json") });
 
 // The state as it is now: the ledger, the answers by their code, the draft, and
-// what it tells of the reviews (see `next`).
-async function stateOf(places) {
+// what it tells of the reviews, with the version of Codex (see `next`).
+async function stateOf(places, drivers) {
   const ledger = readLedger(places.ledger);
   const codes = ledger.opened?.codes;
   const trials = ledger.reviews.filter(({ kept }) => kept).map(({ name, slot, attempt, kept }) => ({ ...kept, code: kept.body === null ? `${codes[slot]}-${attempt}` : codes[slot], slot, name }));
   const answers = answersOf(ledger, trials);
   const draft = await read(places.draft, null);
-  return { ledger, answers, draft, told: { draftOf: (some) => draftFor(some, answers, draft), seen: sawLater(answers, draft) } };
+  const codex = (await drivers[ledger.opened?.driver]?.version?.()) ?? null;
+  return { ledger, answers, draft, told: { draftOf: (some) => draftFor(some, answers, draft), seen: sawLater(answers, draft), codex } };
 }
 
 // What is left on record of a review of which something is not known: beside the
@@ -214,7 +215,8 @@ async function run({ driver: name, limit, count }, about) {
   const { problem, model = null, reasoning_effort: effort = null } = driver.uses_model ? await readModelChoice({ home }) : {};
   const chosen = (one) => `${one.model ?? "指定なし"}、${one.effort ?? "指定なし"}`;
   const other = opened && (opened.model !== model || opened.effort !== effort) ? `モデルか推論の設定が、始めたとき（${chosen(opened)}）と違う（いまは ${chosen({ model, effort })}）。始めたときの設定に戻すか、承認を取り直して、別のフォルダーで始める` : null;
-  const why = missing ?? (problem ? "モデルの設定を読めない" : other);
+  const codex = (await driver.version?.()) ?? null;
+  const why = missing ?? (problem ? "モデルの設定を読めない" : other) ?? (driver.uses_model && codex === null ? "Codex の版が分からない" : null);
   if (why) {
     say(`始められません: ${why}。`);
     return 1;
@@ -252,12 +254,12 @@ async function run({ driver: name, limit, count }, about) {
         codes.add(randomBytes(3).toString("hex"));
       }
       const all = [...codes];
-      if (!(await record({ event: "opened", fingerprint: fingerprint(), driver: name, model, effort, versions: made.versions, codes: Object.fromEntries(SLOTS.map(({ id }, at) => [id, all[at]])) }))) {
+      if (!(await record({ event: "opened", fingerprint: fingerprint(), driver: name, model, effort, codex, versions: made.versions, codes: Object.fromEntries(SLOTS.map(({ id }, at) => [id, all[at]])) }))) {
         return 1;
       }
     }
     for (let done = 0; ; done += 1) {
-      const { ledger, told } = await stateOf(places);
+      const { ledger, told } = await stateOf(places, drivers);
       const to = next(ledger, { ...told, limit: limit ?? undefined });
       if (!to.slot || stopper.cancelled || done === count) {
         say(reviewsOf(ledger));
@@ -279,7 +281,7 @@ async function run({ driver: name, limit, count }, about) {
         say(`書けなかった記録: 使った量は ${ended.tokens ?? "不明"}、モデルは ${ended.model ?? "不明"}、後の情報は ${ended.later === null ? "未確認" : ended.later.join("、") || "なし"}、続きを始められない理由は ${ended.halt ?? "なし"}。次の run は、終わりの記録がない回として尋ねます。`);
         return 1;
       }
-      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分。${ended.kept?.unsearched ? `後の情報に触れなかったとは言えない（${ended.kept.unsearched}）。` : ""}`);
+      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分${driver.uses_model ? `、Codex の版は ${ended.codex ?? "不明"}` : ""}。${ended.kept?.unsearched ? `後の情報に触れなかったとは言えない（${ended.kept.unsearched}）。` : ""}`);
       if (ended.outcome === "not_started") {
         say(`続きを始めません: ${ended.halt ?? ended.reason}。直してから、もう一度 run を実行します。`);
         return 1;
@@ -293,11 +295,11 @@ async function run({ driver: name, limit, count }, about) {
 }
 
 async function allow({ stop, words, tokens, later = null }, about) {
-  const { places, say } = about;
+  const { places, say, drivers } = about;
   if (!stop || !words?.trim()) {
     throw new UsageError("allow needs --stop and --words");
   }
-  const { ledger, told } = await stateOf(places);
+  const { ledger, told } = await stateOf(places, drivers);
   const to = next(ledger, told);
   if (to.stop !== stop || !to.settle) {
     say(to.stop === stop ? "この停止は、判断を記録しても進めません。" : `いまの停止は ${to.stop ?? "ありません"}。`);
@@ -368,7 +370,7 @@ function resultSheet({ rounds, works, midpoint: middle }, { versions }, reviews)
     return `${verdicts.filter((verdict) => verdict === "found").length}/3 回${verdicts.includes(null) ? `（欠けた回が ${verdicts.filter((verdict) => verdict === null).length} 回）` : ""}、${{ found: "見つけられる", missed: "見つけられない", open: "保留" }[result]}`;
   }));
   const each = (value) => (value === null ? "—" : value.toFixed(2));
-  const models = [...new Set(reviews.filter(({ outcome }) => outcome === "answered").map(({ model, effort }) => `${model}（${effort ?? "推論の設定は不明"}）`))].join("、");
+  const ran = (tell) => [...new Set(reviews.filter(({ outcome }) => outcome === "answered").map(tell))].join("、");
   return `# 過去の PR での試験の結果
 
 この試験で確かめたのは、仕組みが使えるかどうかだけです。依頼文の採用も不採用も決めません。
@@ -394,7 +396,7 @@ ${row("結果が出た回", ({ answered, planned }) => `${answered}/${planned}`)
 | --- | --- | --- |
 ${[["ヘルパー（新旧とも同じ）", versions.helper], ["いまの依頼文", versions.current], ["前の依頼文", versions.old]].map(([title, { version, commit }]) => `| ${title} | ${version} | \`${commit}\` |`).join("\n")}
 
-答えを出したモデル: ${models}
+答えを出したモデル: ${ran(({ model, effort }) => `${model}（${effort ?? "推論の設定は不明"}）`)}。Codex の版: ${ran(({ codex }) => codex ?? "不明")}
 
 ## 「仕組みは使える」と言う条件
 
@@ -431,7 +433,7 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
         await release();
       }
     }
-    const { ledger, answers: found, draft, told } = await stateOf(places);
+    const { ledger, answers: found, draft, told } = await stateOf(places, drivers);
     const to = next(ledger, told);
     if (given.command === "status") {
       say(reviewsOf(ledger));

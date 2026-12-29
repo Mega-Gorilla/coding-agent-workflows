@@ -557,6 +557,19 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.match(otherModel(asked, [used], { result: "failed", reason: "model_not_used", model: { used: { ...used, model: "another" } } }), /記録にあるのは m、ヘルパーの報告は another/);
   });
 
+  test("tells which version of Codex a trial would start, whatever stands in its place for the helper", async () => {
+    const bin = join(shared.root, "bin");
+    const entry = join(bin, "node_modules", "@openai", "codex", "bin", "codex.js");
+    await mkdir(join(entry, ".."), { recursive: true });
+    await writeFile(join(bin, "codex.cmd"), "");
+    const version = async (does) => {
+      await writeFile(entry, does);
+      return makeCodexDriver().version({ PATH: bin, CODING_AGENT_BRIDGE_CODEX: join(bin, "another.js") });
+    };
+    assert.deepEqual([await version('console.log("codex-cli 0.181.0-alpha.2");'), await version('console.log("0.181.0"); process.exitCode = 1;'), await version("")], ["0.181.0-alpha.2", null, null]);
+    assert.equal(await makeCodexDriver().version({ PATH: "" }), null);
+  });
+
   test("a review that ended before the model was started took nothing", () => {
     const early = { result: "failed", reason: "fetch_failed", detail: "x", web_search: {} };
     assert.equal(neverAsked(early, 0), true);
@@ -807,25 +820,39 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
       return (await toolCalls(home)).whole;
     };
     const text = { type: "input_text", text: "ok 1" };
-    for (const [there, given] of [[true, ["", [text], JSON.stringify([text]), [text, { type: "input_image", image_url: "x" }]]], [false, [undefined, null, 1, {}, [], [{ type: "input_text" }], [text, { ...text, text: null }], [text, { type: "a_kind_of_later" }], JSON.stringify([text, { type: "input_text" }])]]]) {
+    const picture = { type: "input_image", image_url: "x" };
+    // Codex writes a list as it is, and as JSON in a text.
+    const both = (...lists) => lists.flatMap((list) => [list, JSON.stringify(list)]);
+    const lacks = [{ type: "input_text" }, { ...text, text: null }, { type: "a_kind_of_later", text: "ok 2" }, { text: "ok 2" }, null, { type: "input_image" }, { ...picture, image_url: "" }, { ...picture, image_url: null }];
+    for (const [there, given] of [
+      [true, ["", "1", '{"type":"a"}', ...both([text], [text, picture])]],
+      [false, [undefined, null, 1, {}, ...both([], ...lacks.flatMap((lack) => [[lack], [text, lack]]))]],
+    ]) {
       for (const one of given) {
         assert.equal(await read(call, { ...output, output: one }, message), there, `output ${JSON.stringify(one)}`);
       }
     }
-    for (const [name, payloads] of Object.entries({ "no input": [{ ...call, input: null }, output], "no words": [call, output, { ...message, content: [{ type: "output_text" }] }], "a second output": [call, output, output], "a call of another kind": [call, output, { type: "web_search_call" }] })) {
+    const shell = (command) => [{ type: "local_shell_call", call_id: "a", action: { command } }, output];
+    assert.equal(await read(...shell(["git", "log"])), true);
+    for (const [name, payloads] of Object.entries({ "no input": [{ ...call, input: null }, output], "no words of a command": shell([]), "a word that is missing": shell(["git", null]), "no words": [call, output, { ...message, content: [{ type: "output_text" }] }], "a second output": [call, output, output], "a call of another kind": [call, output, { type: "web_search_call" }] })) {
       assert.equal(await read(...payloads), false, name);
     }
+    // A line that was cut stands for anything, also behind the end of the turn.
     // Beside a chat that is whole, a file in which nothing stands may be another
     // one, whatever its name.
     const event = (type, more) => JSON.stringify({ type: "event_msg", payload: { type, ...more } });
     const usage = { input_tokens: 90, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 100 };
     await writeFile(file(1), [event("task_started"), event("token_count", { info: { total_token_usage: usage } }), event("task_complete")].join("\n"));
     await writeFile(file(2), [event("task_started"), ...[call, output, message].map((payload) => JSON.stringify({ type: "response_item", payload })), event("token_count", { info: { total_token_usage: usage } }), event("task_complete")].join("\n"));
-    const both = async () => [(await toolCalls(home)).whole, (await usedTokens(home)).tokens?.total ?? null];
-    assert.deepEqual(await both(), [true, 200]);
+    const told = async () => [(await toolCalls(home)).whole, (await usedTokens(home)).tokens?.total ?? null];
+    assert.deepEqual(await told(), [true, 200]);
+    const whole = await readFile(file(2), "utf8");
+    await writeFile(file(2), `${whole}\n{"type":"resp`);
+    assert.deepEqual(await told(), [false, null]);
+    await writeFile(file(2), whole);
     for (const name of ["chat.jsonl", basename(file(3))]) {
       await writeFile(join(folder, name), "");
-      assert.deepEqual(await both(), [false, null], name);
+      assert.deepEqual(await told(), [false, null], name);
       await rm(join(folder, name));
     }
     await rm(home, { recursive: true });

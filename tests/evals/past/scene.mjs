@@ -63,11 +63,12 @@ export async function missingVersions(repository, versions) {
 // higher number. What only looks like a commit is none in the repository. Only
 // what could belong to its name ends a commit: in a record, a mark such as that
 // of a colour may stand right before it, and two of the marks of JSON end in a
-// letter that could. The tokens that Codex counts, and the digits of a fraction,
-// are no names: a review has hundreds of them, and one may be like a commit.
+// letter that could. Digits alone, as the tokens that Codex counts or behind the
+// point of a fraction, are no name: a review has hundreds of them, and one may be
+// like a commit.
 export async function laterSigns(text, pull, repository) {
   const signs = new Set();
-  const names = [...new Set([/(?<![0-9a-f]|\d\.|_tokens["\n]:\s*)[0-9a-f]{7,40}(?![0-9a-f])/g, /(?<=\\[bf])[0-9a-f]{7,40}(?![0-9a-f])/g].flatMap((name) => text.match(name) ?? []))];
+  const names = [...new Set([/(?<![0-9a-f])(?!(?<=\d\.|_tokens["\n]:\s*)\d+(?![0-9a-f]))[0-9a-f]{7,40}(?![0-9a-f])/g, /(?<=\\[bf])[0-9a-f]{7,40}(?![0-9a-f])/g].flatMap((name) => text.match(name) ?? []))];
   if (names.length > 0) {
     const kinds = (await look(repository, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], { input: `${names.join("\n")}\n` })).split("\n");
     const commits = names.map((name, at) => [name, /^commit ([0-9a-f]{40})$/.exec(kinds[at])?.[1]]).filter(([, sha]) => sha);

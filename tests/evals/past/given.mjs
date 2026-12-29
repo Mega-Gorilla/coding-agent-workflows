@@ -34,13 +34,14 @@ const gitIn = (input) => (args, lines = []) => {
 // names of the contents, which Git shortens for the helper.
 export function diffIn(input) {
   const folder = join(input, "diff");
-  const files = readdirSync(folder).sort().map((name) => readFileSync(join(folder, name), "utf8").split("\n").slice(0, -1));
+  const files = readdirSync(folder).sort().map((name) => readFileSync(join(folder, name), "utf8").split("\n"));
   const token = /^\[bridge-diff ([0-9a-f]+) full 1\//.exec(files[0]?.[0])?.[1];
   const lines = [];
   let goesOn = false;
   files.forEach((file, at) => {
     const place = `[bridge-diff ${token} full ${at + 1}/${files.length} `;
-    if (!file[0].startsWith(place) || !file[0].endsWith(" begin]") || file.at(-1) !== `${place}end]`) {
+    // Nothing stands behind the line break of the last line.
+    if (file.pop() !== "" || !file[0]?.startsWith(place) || !file[0].endsWith(" begin]") || file.at(-1) !== `${place}end]`) {
       throw new Error("the files of the diff are not whole");
     }
     for (const line of file.slice(1, -1)) {
