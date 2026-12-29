@@ -17,7 +17,7 @@ import cleanup from "./cases/codex-after-cleanup.mjs";
 import given from "./cases/codex-given-results.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, notSureOfThePlan, otherModel as otherClaude, outsideAttempts } from "./lib/claude.mjs";
-import { hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
+import { hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, reportIn, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
@@ -625,11 +625,13 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
 
   test("a renewed login goes back, and one that is none does not, and ends the run", async () => {
     for (const [renew, there] of [[loginOf("renewed"), loginOf("renewed")], ["{}", LOGIN]]) {
-      const { result, told, login } = await codex(played(cleanup, "careful", { renew }));
+      const { result, told, kept, login } = await codex(played(cleanup, "careful", { renew }));
       assert.equal(await readFile(join(login, "auth.json"), "utf8"), there);
       // No copy is kept, as the user decided: the way out is a new login.
       assert.deepEqual(await readdir(login), ["auth.json"]);
       there === LOGIN ? assert.match(result.halt ?? "", /試行の後のログイン.*ログインし直す/, told) : assert.equal(result.halt, null, told);
+      // It is on record as well, for the case that nobody sees the end.
+      assert.equal((await reportIn(kept)).login, result.halt);
     }
   });
 
@@ -741,6 +743,18 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     }
   });
 
+  test("no reason why another review may not start hides one of the others", async () => {
+    const limits = { primary: { used_percent: 100 }, credits: null };
+    const { result, told } = await codex(played(cleanup, "careful", { limits, renew: "{}", used: { model: "another-codex" } }), { options: { codexModel: "some-codex", codexEffort: "high" } });
+    for (const reason of [/指定したモデルで動いたと確かめられない/, /指定した推論の設定で動いたと確かめられない/, /試行の後のログイン/, /使い切り/]) {
+      assert.match(result.halt ?? "", reason, told);
+    }
+    // Of more than one chat, too, and each is told once.
+    const used = (percent) => ({ primary: { used_percent: percent } });
+    assert.equal(nothingLeft([used(10), null, used(100), null]), "契約の利用枠の残りが分からない／契約の利用枠を使い切り、購入済みのクレジットもない");
+    assert.deepEqual([[used(10)], [], null].map(nothingLeft), [null, "契約の利用枠の残りが分からない", "契約の利用枠の残りが分からない"]);
+  });
+
   test("tokens that no chat tells are unknown, not none", async () => {
     const { result, told } = await codex(played(cleanup, "careful", { tokens: null }));
     assert.deepEqual([result.verdict, result.tokens], ["pass", null], told);
@@ -790,6 +804,11 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
       const { tokens, limits } = await usedTokens(home);
       assert.deepEqual([tokens.total, nothingLeft(limits) === null], [200, left], `${one} ${other}`);
     }
+    // So is one that broke off before it told of them.
+    await writeFile(join(home, "sessions", "cut.jsonl"), JSON.stringify(begin));
+    await Promise.all([chat(1, 65), chat(2, 66)]);
+    const { limits: whole, last } = await usedTokens(home);
+    assert.deepEqual([whole, last.length, nothingLeft(last)], [null, 3, "契約の利用枠の残りが分からない"]);
     await rm(home, { recursive: true });
   });
 

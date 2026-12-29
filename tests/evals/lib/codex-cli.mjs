@@ -136,7 +136,8 @@ function lastTurn(entries) {
 // `least` is what is there in any case, whichever turn told it. The limits come
 // with a count, so the last word on them is not known then either. There is one
 // of each chat, and so there is of `models`, with what its last turn ran with.
-// `last` are the limits that were told last, whether or not more came after them.
+// `last` are the limits that each told last, whether or not more came after them,
+// and null where it told none.
 // Every file in the folder is taken for a chat, whatever its name. `chats` is
 // how many it wrote to, or null when that cannot be told, and `cut` how many
 // lines are not whole.
@@ -169,7 +170,7 @@ export async function usedIn(folder, before = new Map()) {
     models.push({ model: context?.model ?? null, reasoning_effort: context?.effort ?? null });
   }
   const certain = whole > 0 && open === 0 && cut === 0;
-  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, last: limits.filter(Boolean), chats: whole + open, cut };
+  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, last: limits, chats: whole + open, cut };
 }
 
 // What went into a tool, came back from it, or was written: a text, or parts
@@ -235,13 +236,17 @@ export async function toolCalls(codexHome) {
   return { calls, said, whole: files !== null && cut === 0 && calls.length > 0 && calls.every(({ output }) => output !== null) };
 }
 
+// Every reason why no other trial may start by itself, in one text, or null. None
+// may stand for another one: what the user decides holds for what they were told.
+// A reason may hold several already, and each is told once.
+const BESIDE = "／";
+export const everyReason = (...reasons) => [...new Set(reasons.filter(Boolean).flatMap((one) => one.split(BESIDE)))].join(BESIDE) || null;
+
 // Why no other review may start on the plan and the credits already bought,
 // or null, from the last that each chat told about the limits. Which of them came
 // last does not matter: one that says so is enough. What is not known stops
 // the run too. The balance goes into no result.
-export function nothingLeft(told) {
-  return (told ?? [null]).map(notLeft).find(Boolean) ?? null;
-}
+export const nothingLeft = (told) => everyReason(...(told?.length > 0 ? told : [null]).map(notLeft));
 
 function notLeft(limits) {
   const used = [limits?.primary, limits?.secondary].filter(Boolean).map((window) => window.used_percent);
@@ -290,7 +295,22 @@ export function otherModel(asked, used, answer = null) {
   };
   // The helper may have found it out without telling which one it was.
   const moved = answer?.reason === "model_not_used" ? `指定したモデルで動いたと確かめられない（記録にあるのは ${seen(used.map(({ model }) => model))}）` : null;
-  return wrong("model", asked.model, "モデル") ?? moved ?? wrong("reasoning_effort", asked.effort, "推論の設定");
+  return everyReason(wrong("model", asked.model, "モデル") ?? moved, wrong("reasoning_effort", asked.effort, "推論の設定"));
+}
+
+// What a trial keeps beside its chats, for the case that nobody sees its end: the
+// answer of the helper, and why the login could not be put back. It holds nothing
+// of the login itself.
+const REPORT = "report.json";
+const jsonIn = (path) => readFile(path, "utf8").then(JSON.parse).catch(() => null);
+export const keepReport = (record, report) => writeFile(join(record, REPORT), JSON.stringify(report));
+export const reportIn = async (record) => (await jsonIn(join(record, REPORT))) ?? { answer: null, login: null };
+
+// The answer that the helper wrote down for itself, right before it gave it, or
+// null. Only for a trial in which it made one review, and none before that.
+export async function answerIn(bridge) {
+  const logs = ((await filesUnder(join(bridge, "logs"))) ?? []).filter(({ name }) => name === "result.json");
+  return (await Promise.all(logs.map(({ path }) => jsonIn(path)))).find(Boolean) ?? null;
 }
 
 // Whether the helper ended before it started the model, for sure. Codex begins
@@ -410,6 +430,13 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
     init: null,
     // Why no trial can start on this computer, or null. The login is not read.
     missing: () => (existsSync(join(login(), "auth.json")) ? null : `評価用の Codex のログインがない（環境変数 ${LOGIN_VARIABLE} か、ホームの .coding-agent-evals/codex-login）`),
+    // Why the login may be used up after a trial that broke off, or null. Its copy
+    // goes away last, so one that is there, and is not like the one of the
+    // evaluation, may be a renewed one that was never put back.
+    async notPutBack(codexHome) {
+      const [left, now] = await Promise.all([codexHome, login()].map((folder) => readFile(join(folder, "auth.json")).catch(() => null)));
+      return left === null || now?.equals(left) ? null : `一時フォルダーに残った試行のログインが、評価用のものと違う。更新されたものなら、評価用のものは、もう使えない。${SIGN_IN}`;
+    },
     // The version of Codex that a trial would start now, or null when nobody can
     // tell. A trial takes the one on the PATH (see `itself`).
     version: (env = process.env) => runCodex(["--version"], { source: { ...env, CODING_AGENT_BRIDGE_CODEX: "" }, timeoutMs: 60_000 })
@@ -489,10 +516,16 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         broke = String(error.code ?? error.message).trim().split("\n")[0];
         troubles.push({ kind: "agent", detail: broke });
       } finally {
-        // A renewed login goes back, and the copy goes away.
+        // A renewed login goes back, and the copy goes away once it is on record
+        // what became of it.
         loginTrouble = await putBack(source, before, await readFile(there).catch(() => null));
         if (loginTrouble !== null) {
           troubles.push({ kind: "environment", detail: loginTrouble });
+        }
+        try {
+          await keepReport(world.folders.record, { answer, login: loginTrouble });
+        } catch (error) {
+          troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
         }
         await rm(there, { force: true });
       }
@@ -522,7 +555,7 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       // One name stands for all of them, or none does.
       const same = (field) => (models.every((one) => one[field] === models[0][field]) ? models[0]?.[field] ?? null : null);
       const told = { ...session, model: same("model"), reasoning_effort: same("reasoning_effort"), ...(models.length > 1 ? { models } : {}), ...(used === null ? { used_at_least: { tokens: least.total } } : {}) };
-      return { ended: broke === null ? "done" : "failed", message: "", answer, session: told, tokens: used, cost_usd: null, troubles, halt: wrongModel ?? loginTrouble ?? nothingLeft(limits) };
+      return { ended: broke === null ? "done" : "failed", message: "", answer, session: told, tokens: used, cost_usd: null, troubles, halt: everyReason(wrongModel, loginTrouble, nothingLeft(limits)) };
     },
   };
 }

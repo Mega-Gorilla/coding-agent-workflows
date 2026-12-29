@@ -10,27 +10,29 @@
 //   { event: "ended", at, slot, attempt, outcome, reason, tokens, model,
 //     effort, codex, given, later, halt, duration_ms, kept }
 //   { event: "allowed", at, stop, words, tokens?, later?, signs?, model?,
-//     effort?, codex?, halt? }
+//     effort?, codex?, halt?, report? }
 //
 // `outcome` is `answered`, `failed` (a review that gave no answer), or
 // `not_started` (the model was asked nothing: that is no review). `tokens` is
 // null when nobody can tell. `later` are the signs of a later time that were
 // found, and null when none was found and nobody can tell that there was none:
 // the search or the record did not come to its end. That is never the same as
-// none. `halt` is why no other review may follow by itself. `kept` is what the
-// scoring reads, with the answer as it was posted (`body`). `allowed` is what
-// the user decided about a stop. For a review of which something is not known it
-// holds the tokens, and in `later` what a person found in the record: `none`,
-// `seen`, or `unclear`, with the `signs` that the program found there, and what
-// else the record tells: it stands in for what the end of the review would have
-// told. The model and the effort of `opened` are those that were asked for (null
-// for the default of Codex), `codex` is its version: there that of the program
-// that would start, and with a review the one that its record tells. `versions`
-// tells what the helper and the requests were taken from, and `codes` which code
-// stands for which review.
+// none. `halt` is every reason why no other review may follow by itself. `kept`
+// is what the scoring reads, with the answer as it was posted (`body`). `allowed`
+// is what the user decided about a stop. For a review of which something is not
+// known it holds the tokens, and in `later` what a person found in the record:
+// `none`, `seen`, or `unclear`, with the `signs` that the program found there,
+// and what else the record tells: it stands in for what the end of the review
+// would have told, and `report` says whether the answer of the helper was there
+// for it. The model and the effort of `opened` are those that were asked for
+// (null for the default of Codex), `codex` is its version: there that of the
+// program that would start, and with a review the one that its record tells.
+// `versions` tells what the helper and the requests were taken from, and `codes`
+// which code stands for which review.
 
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
+import { everyReason } from "../lib/codex-cli.mjs";
 import { LIMITS, SLOTS, fingerprint, pullOf } from "./pulls.mjs";
 
 // Writes one line. When it returns, all of it is on the disk. When it throws,
@@ -89,9 +91,9 @@ export function readLedger(path) {
   const reviews = trials.filter(({ end }) => end?.outcome !== "not_started").map(({ name, slot, attempt, end }) => {
     const settled = allowed.get(`unknown:${name}`);
     const said = settled?.later === undefined ? null : [...(settled.signs ?? []), ...CLAIMS[settled.later]];
-    const known = Object.fromEntries(["tokens", "model", "effort", "codex", "halt"].map((field) => [field, end?.[field] ?? settled?.[field] ?? null]));
+    const known = Object.fromEntries(["tokens", "model", "effort", "codex"].map((field) => [field, end?.[field] ?? settled?.[field] ?? null]));
     // `told` says whether the tokens are those that the record of Codex tells.
-    return { reason: "途中で止まった", ...end, ...known, name, slot, attempt, outcome: end?.outcome ?? (settled ? "failed" : null), told: Number.isFinite(end?.tokens), later: end?.later ?? said };
+    return { reason: "途中で止まった", ...end, ...known, name, slot, attempt, outcome: end?.outcome ?? (settled ? "failed" : null), told: Number.isFinite(end?.tokens), later: end?.later ?? said, halt: everyReason(end?.halt, settled?.halt) };
   });
   return { opened: named("opened")[0] ?? null, allowed, reviews, not_started: trials.length - reviews.length, cut: lines.length - entries.length };
 }

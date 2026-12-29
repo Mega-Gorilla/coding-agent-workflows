@@ -18,11 +18,11 @@ import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readModelChoice } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
 import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
-import { hold, nothingLeft, otherModel, usedIn } from "./lib/codex-cli.mjs";
+import { answerIn, everyReason, hold, keepReport, neverAsked, nothingLeft, otherModel, reportIn, usedIn } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { leftBehind, makeScratch, removeFolder, scratchFolders } from "./lib/scratch.mjs";
-import { makeTools } from "./lib/world.mjs";
+import { foldersOf, makeTools } from "./lib/world.mjs";
 import { LATER, append, failuresOf, next, readLedger, usedOf } from "./past/ledger.mjs";
 import { LIMITS, PULLS, REQUESTS, SLOTS, SOURCE, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { missingVersions, pastScene, signsLeft } from "./past/scene.mjs";
@@ -112,24 +112,36 @@ async function stateOf(places, drivers) {
 // What is left on record of a review of which something is not known: beside the
 // results or, when it broke off before that, in the temporary folder of its run.
 // `unread` says why it could not be searched, and `least` is what it used at least.
-// `told` is what its end would have told beside that: what it ran with, and why no
-// other review may follow by itself. What the record does not tell is null.
-async function recordOf({ slot, attempt, kept }, { places, repository }) {
-  const { codes, model, effort } = readLedger(places.ledger).opened;
+// `told` is what its end would have told beside that: what it ran with, and every
+// reason why no other review may follow by itself. What the record does not tell is
+// null, and `report` says whether the answer of the helper is there: it alone tells
+// of a model that the review was moved to.
+async function recordOf({ slot, attempt, kept }, { places, repository, drivers }) {
+  const { codes, driver, model, effort } = readLedger(places.ledger).opened;
   const name = `${codes[slot]}-${attempt}`;
-  const folders = [join(places.keep, name, "codex-sessions"), ...(await scratchFolders()).map((folder) => join(folder, "apart", name, "codex-home", "sessions"))];
+  const beside = join(places.keep, name);
+  const trials = (await scratchFolders()).map((folder) => foldersOf(folder, name));
+  const folders = [join(beside, "codex-sessions"), ...trials.map(({ codexHome }) => join(codexHome, "sessions"))];
+  const reports = await Promise.all([beside, ...trials.map(({ record }) => record)].map(reportIn));
+  const answer = [kept, ...reports].find((one) => one?.answer)?.answer ?? (await Promise.all(trials.map(({ bridge }) => answerIn(bridge)))).find(Boolean) ?? null;
+  const logins = await Promise.all(trials.map(({ codexHome }) => drivers[driver].notPutBack?.(codexHome)));
   const used = (await Promise.all(folders.map((folder) => usedIn(folder).catch(() => null)))).filter(Boolean);
-  const ran = used.flatMap(({ models }) => models).filter((one) => one.model !== null);
-  const limits = used.flatMap(({ last }) => last);
+  // A chat that tells of no model did not run, as far as anybody can tell: so it is
+  // with the one that stands in for the project chat.
+  const ran = used.flatMap(({ models, last }) => models.map((one, at) => ({ ...one, limits: last[at] }))).filter((one) => one.model !== null);
   // The name that all of them tell, or each one, which is no name that fits.
   const named = (field) => {
     const names = [...new Set(ran.map((one) => one[field]))];
-    return names.length > 1 ? names.map((name) => name ?? "不明").join("、") : names[0] ?? null;
+    return names.length > 1 ? names.map((name) => name ?? "不明").join("、") : names[0] ?? answer?.model?.used?.[field] ?? null;
   };
-  const halt = (ran.length > 0 ? otherModel({ model, effort }, ran, kept?.answer) : null) ?? (limits.length > 0 ? nothingLeft(limits) : null);
+  // The helper tells as well that a model was asked, and which one, where no chat
+  // does. Where neither does, there is nothing that these two could be told by.
+  const asked = ran.length > 0 || (answer !== null && !neverAsked(answer, 0));
+  const ofRun = asked ? [otherModel({ model, effort }, ran, answer), nothingLeft(ran.map(({ limits }) => limits))] : [];
+  const halt = everyReason(...ofRun, ...reports.map(({ login }) => login), ...logins);
   const { codex = null, ...found } = await signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "")
     .catch((error) => ({ files: [], signs: [], unread: String(error.code ?? error.message).split("\n")[0] }));
-  return { ...found, least: Math.max(0, ...used.map(({ least }) => least.total)), told: { model: named("model"), effort: named("reasoning_effort"), codex, halt } };
+  return { ...found, least: Math.max(0, ...used.map(({ least }) => least.total)), told: { model: named("model"), effort: named("reasoning_effort"), codex, halt, report: answer !== null } };
 }
 
 // Makes the reviews: the two versions of the request, the stand-ins, and the
@@ -151,6 +163,12 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
         const { left } = scene;
         const side = slot.side === "current" ? "baseline" : "candidate";
         const result = await makeTrial({ scene, side, skills: arms[side].skills, name, root, tools, driver, response: "careful", options, keep, stopper });
+        const { bridge, record } = foldersOf(root, name);
+        const { login } = await reportIn(record);
+        // An answer that never came from the helper may still have been written
+        // down. It is kept too, for the time until the end is on record.
+        const answer = left.answer ?? (await answerIn(bridge));
+        await keepReport(join(keep, name), { answer, login }).catch(() => {});
         await Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name))));
         const tokens = !driver.uses_model || left.refused !== null ? 0 : result.tokens?.total ?? null;
         const answered = left.body !== null;
@@ -168,10 +186,11 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
           codex: left.codex,
           given: left.given,
           later: left.later,
-          halt: left.refused === null ? result.halt ?? null : null,
+          // Codex did not run then: what it ran with is not known, as it should be.
+          halt: left.refused === null ? result.halt ?? null : login,
           duration_ms: result.duration_ms,
         };
-        const { request, answer, body, outside, whole, unsearched } = left;
+        const { request, body, outside, whole, unsearched } = left;
         return { ...ended, kept: { request, answer, body, outside, whole, unsearched, preflight: result.preflight, troubles: result.troubles } };
       },
     };
@@ -192,7 +211,8 @@ async function tellNext(to, about) {
     if (to.of) {
       const { files, signs, unread, least, told } = await recordOf(to.of, about);
       const lacks = to.of.kept?.unsearched;
-      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。\n動いたモデルは ${told.model ?? to.of.model ?? "分からない"}（推論の設定は ${told.effort ?? to.of.effort ?? "分からない"}）、Codex の版は ${told.codex ?? to.of.codex ?? "分からない"}。${told.halt ? `続きを始められない理由: ${told.halt}。` : ""}`);
+      const halt = everyReason(to.of.halt, told.halt);
+      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。\n動いたモデルは ${told.model ?? to.of.model ?? "分からない"}（推論の設定は ${told.effort ?? to.of.effort ?? "分からない"}）、Codex の版は ${told.codex ?? to.of.codex ?? "分からない"}。${told.report ? "" : "ヘルパーの報告が残っていないので、別のモデルに振り替えられていなかったかは、確かめられない。"}${halt ? `続きを始められない理由: ${halt}。` : ""}`);
     }
     if (to.settle?.includes("later")) {
       say(`記録を人が読み、見ていなければ none、見ていれば seen、決められなければ unclear と書きます。seen と unclear は、後の情報に触れた回に数えます。ほかの画面で run が動いていれば、終わるのを待ちます。`);
@@ -294,7 +314,7 @@ async function run({ driver: name, limit, count }, about) {
       }
       say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分${driver.uses_model ? `、Codex の版は ${ended.codex ?? "不明"}` : ""}。${ended.kept?.unsearched ? `後の情報に触れなかったとは言えない（${ended.kept.unsearched}）。` : ""}`);
       if (ended.outcome === "not_started") {
-        say(`続きを始めません: ${ended.halt ?? ended.reason}。直してから、もう一度 run を実行します。`);
+        say(`続きを始めません: ${everyReason(ended.reason, ended.halt)}。直してから、もう一度 run を実行します。`);
         return 1;
       }
     }
@@ -454,7 +474,7 @@ export async function main(argv, { say = (text) => console.log(text), stopper = 
       if (to.conditions) {
         say(conditions(to.conditions));
       }
-      await tellNext(to, { places, say, repository });
+      await tellNext(to, { places, say, drivers, repository });
       return to.stop ? 1 : 0;
     }
     if (given.command === "sheet") {
