@@ -8,7 +8,8 @@ export type Identity = {
   agent?: string
   bootstrap?: 'sync' | 'claim'
   claim?: { pr: number, generation: number, claim_receipt: string }
-  role: 'viewer' | 'implementer' | 'plan_return' | 'review_launcher' | 'review_return'
+  role: 'viewer' | 'implementer' | 'plan_return' | 'review_launcher' | 'review_return' | 'resync'
+  resync_pr?: number
   grant?: { pr: number, review_request_id: string, assignment_ref: string, attempt_id?: string }
   repo_id: string
   write: boolean

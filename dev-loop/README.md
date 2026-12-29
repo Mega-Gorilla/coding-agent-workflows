@@ -88,6 +88,8 @@ node dist/src/cli/index.js --op file --repo 123 --issue 7 --run-id $run --receip
 
 `status` で確定済みの対象版と基準受付 `basis_receipt` を確認する。未同期なら `status` は 404。初回だけ専用資格で `target_epoch=0`、`generation=0`、変更参照なしの `sync` を行う。取得前の `owner` は `null`。`basis_revision` は同期済みの版、`observed_revision` は照合先で観測した版を示す。取得後は今回の取得受付に結び付いた資格と、実際の世代（以下の例では 7）を使う。変更を反映するときは、基準受付と信頼する照合先の `change_ref` を[組にして送る](../docs/dev-loop/design/api.md#条件変更を同期する)。通常の同期や照会だけで変更を確定しない。
 
+初回取得前や手動解放後に Git の版だけが進んだ場合は、[内部の再同期](../docs/dev-loop/design/api.md#無担当時の再同期)を独立に検証している。公開 CLI からは呼び出せない。
+
 | 変更 | 再試験の範囲 |
 | --- | --- |
 | B/V1 の条件だけを改訂 | 受諾した B/V1 だけ項目版を進める。改訂の受付後に開始した実測を本人が採用するまで未回答。元の測定が B/V1 でも、A/V1 での採用と B/V2 の回答は維持する |

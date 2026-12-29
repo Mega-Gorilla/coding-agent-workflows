@@ -161,11 +161,15 @@ function sameHead(p: Current, { head }: Snapshot) {
   return p.head_repo_id === head.repo_id && p.head_ref === head.ref
 }
 
-async function idle(db: PoolClient, p: Current, source: AssignmentSource, release: boolean) {
-  const { repo_id, pr, target_epoch } = p
+export async function checkIdle(db: PoolClient, { repo_id, pr }: Pull) {
   const { rowCount } = await db.query(`SELECT FROM ${unfinished}
     WHERE repo_id=$1 AND pr=$2 LIMIT 1`, [repo_id, pr])
   if (rowCount) throw new Fault(409, 'conflict')
+}
+
+async function idle(db: PoolClient, p: Current, source: AssignmentSource, release: boolean) {
+  const { repo_id, pr, target_epoch } = p
+  await checkIdle(db, p)
   if (!release) return
   const access = assignmentAccess(source)
   const { changed, pending } = await revision(db, { repo_id, pr, op: 'release' }, access)

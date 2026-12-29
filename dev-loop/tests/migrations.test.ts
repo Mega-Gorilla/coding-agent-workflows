@@ -9,7 +9,8 @@ import { ledger, structure } from '../src/adapters/schema.js'
 import { listen } from '../src/api/server.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { assignment } from '../src/operations/assignments.js'
-import { service } from '../src/operations/service.js'
+import { resync, service } from '../src/operations/service.js'
+import { proposal } from './resync.js'
 import { Fixtures, claimToken, current, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
 import { legacy, legacyDetails } from './legacy.js'
 import { assignment as task, completion, examplePlan } from './plan-fixtures.js'
@@ -349,6 +350,13 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
       other.state.snapshot.head.ref += '-independent'
       assert.equal((await send({ ...scope, ...sync, pr: pr + 2 })).status, 201)
       await other.claim(pool, pr + 2)
+      f.state.snapshot.head.sha = 'e'.repeat(40)
+      const attempt = proposal(f, pr, before)
+      const retry = resync(pool, f.resolve)
+      const denied = await retry(attempt)
+      assert.partialDeepStrictEqual(denied, { status: 409, data: { error: 'conflict', outcome: 'rejected' } })
+      assert.deepEqual(await retry(attempt), { status: 200, data: { ...denied.data, duplicate: true } })
+      assert.equal((await status()).target_epoch, before.target_epoch)
       return
     }
     assert.equal(claim.status, 201)
@@ -398,6 +406,18 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     assert.equal(ready.report.usable, false)
     const next = await call('reports', report(f, ready), 201, active)
     assert.partialDeepStrictEqual((await status()).report, { report_id: next.receipt_id, state: 'valid', usable: true })
+
+    const source = await f.resolve(active, repo, pr)
+    assert.equal((await assignment(pool, { repo_id: repo, pr, ...current, command_id: 'done', op: 'release' },
+      { ...source.access, agent: source.access.identity.agent!, stillCurrent: source.stillCurrent, clockTrusted: true,
+        open: true, blockers: [], handoffs: [], release: { shared: true, stopped: true, required_wait: false,
+          unshared: false, running: false, reviewing: false, posting: false } })).status, 201)
+    const free = await status()
+    f.state.snapshot.head.sha = 'e'.repeat(40)
+    assert.equal((await resync(pool, f.resolve)(proposal(f, pr, free))).status, 201)
+    assert.partialDeepStrictEqual(await status(), { target_epoch: 2, generation: 2, owner: null,
+      reviews: { code: { usable: false }, consistency: { usable: false } },
+      report: { report_id: next.receipt_id, state: 'stale', usable: false } })
   })
 
   const reject = (statement: string, code = '23505', constraint?: string) =>
