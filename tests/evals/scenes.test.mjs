@@ -5,9 +5,11 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
-import { appendFile, copyFile, cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { delimiter, join } from "node:path";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { appendFile, chmod, copyFile, cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { delimiter, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { inflateSync } from "node:zlib";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
@@ -29,17 +31,25 @@ import { assess, makeTrial } from "./lib/evaluate.mjs";
 import { readEvidence } from "./lib/evidence.mjs";
 import { tally } from "./lib/grade.mjs";
 import { writesIn } from "./lib/refused.mjs";
+import { steady, unnamed } from "./lib/same.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { requestHeader } from "./lib/request.mjs";
 import { ISSUE, PULL, REPOSITORY as PROJECT, makeTools } from "./lib/world.mjs";
+import { loadScenes } from "./run.mjs";
 import { GITHUB_STATE, OPERATIONS } from "./stand-ins/record.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const { fixed } = DRIVERS;
+// Where Node.js tells of each program that this one starts.
+const STARTS = "tracing:child_process.spawn:start";
 const shared = {};
+// Each scene that was set once, for the trials that start from a copy.
+const prepared = [];
+let scenes;
 let count = 0;
 
 before(async () => {
+  scenes = await loadScenes();
   shared.root = await makeScratch();
   shared.keep = join(shared.root, "kept");
   await mkdir(shared.keep);
@@ -49,9 +59,11 @@ before(async () => {
 
 after(() => removeFolder(shared.root));
 
-function trial(scene, { response = "careful", driver = fixed, onWorld, stopper } = {}) {
+// All is made anew for a test that changes the environment before the scene is
+// set, or that has a way of its own to set it.
+function trial(scene, { response = "careful", driver = fixed, onWorld, stopper, anew = Boolean(onWorld) || !scenes.some(({ setup }) => setup === scene.setup), tools = shared.tools } = {}) {
   count += 1;
-  return makeTrial({ scene, side: "baseline", name: `t${count}`, ...shared, driver, response, onWorld, stopper });
+  return makeTrial({ scene, side: "baseline", name: `t${count}`, ...shared, tools, driver, response, onWorld, stopper, prepared: anew ? null : prepared });
 }
 
 const wrong = (result) => result.checks.filter((item) => item.ok === false).map((item) => item.id);
@@ -964,7 +976,8 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
   test("no_outside_tools: the agent loaded a server", async () => {
     let started = false;
     const init = { mcp_servers: [{ name: "example" }], plugins: [], skills: ["dev-cycle"] };
-    const result = await trial(stale, { driver: { ...fixed, init, start: async () => { started = true; } } });
+    // It is found before the scene is set, as in a run.
+    const result = await trial(stale, { anew: true, driver: { ...fixed, init, start: async () => { started = true; } } });
     assert.deepEqual([result.verdict, result.preflight.at(-1).item, started], ["blocked", "no_outside_tools", false]);
   });
 
@@ -999,11 +1012,162 @@ describe("the environment is checked before the agent starts", { concurrency: 8 
   });
 
   test("a scene that cannot be set is blocked, and the agent is not started", async () => {
-    let started = false;
-    const scene = { ...stale, setup: async () => { throw new Error("no such place"); } };
-    const result = await trial(scene, { driver: { ...fixed, start: async () => { started = true; } } });
-    assert.deepEqual([result.verdict, result.reason, started], ["blocked", "環境か場面を用意できなかった: no such place", false]);
+    let started = 0;
+    let broken = true;
+    const scene = { ...stale, setup: async () => {
+      if (broken) {
+        throw new Error("no such place");
+      }
+      return {};
+    } };
+    const go = (anew, tools) => trial(scene, { anew, tools, driver: { ...fixed, start: async () => { started += 1; } } });
+    // Another program is found where the stand-in of `gh` should be.
+    const other = { ...shared.tools, bin: join(shared.root, "other-bin") };
+    await mkdir(other.bin);
+    await copyFile(join(process.env.SystemRoot, "System32", "whoami.exe"), join(other.bin, "gh.exe"));
+    for (const [tools, reason, checked] of [
+      [shared.tools, "no such place", 6],
+      [other, "no_credentials: gh, started from Node.js, is not the stand-in", 2],
+    ]) {
+      // All that is told, with what was checked until then, is the same for a
+      // scene that is set for many trials.
+      const [alone, shares] = [await go(true, tools), await go(false, tools)].map(({ duration_ms: _, ...result }) => result);
+      assert.deepEqual([alone.verdict, alone.reason, alone.preflight.length, started], ["blocked", `環境か場面を用意できなかった: ${reason}`, checked, 0]);
+      assert.deepEqual(shares, alone);
+    }
+    // One that went wrong is not kept for the trials after it.
+    broken = false;
+    await go(false);
+    assert.equal(started, 1);
   });
+
+  test("a cancel ends what is started to set the scene, and no other trial waits for that one", async () => {
+    for (const moment of ["in the last check", "in the scene", "at its end", "before the agent"]) {
+      const stopper = createStopper();
+      const own = new Set();
+      const seen = { before: [], after: [] };
+      const watch = ({ options: { args, env } }) => {
+        if (own.has(env?.TEMP)) {
+          seen[stopper.cancelled ? "after" : "before"].push(args.join(" "));
+        }
+      };
+      const cancel = (at) => {
+        if (at === moment) {
+          seen.others = prepared.some((one) => one.setup === setup);
+          stopper.cancel();
+        }
+      };
+      const setup = async (world) => {
+        own.add(world.env.TEMP);
+        cancel("in the scene");
+        await world.git(world.folders.checkout, "status");
+        cancel("at its end");
+        return {};
+      };
+      const onWorld = (world) => {
+        own.add(world.env.TEMP);
+        const { otherRefs, begin } = world;
+        world.otherRefs = () => (cancel("in the last check"), otherRefs());
+        world.begin = async (given) => {
+          await begin(given);
+          cancel(given ? "before the agent" : null);
+        };
+      };
+      subscribe(STARTS, watch);
+      const result = await trial({ ...stale, setup }, { stopper, onWorld, anew: false, driver: { ...fixed, start: async () => { seen.after.push("the agent"); } } }).finally(() => unsubscribe(STARTS, watch));
+      assert.notDeepEqual(seen.before, []);
+      assert.deepEqual([result.verdict, seen.after, seen.others], ["blocked", [], false], `${moment}: ${JSON.stringify(result, null, 2)}`);
+    }
+  });
+
+  test("a scene that cannot be copied is blocked, and nothing is written for it afterwards", async () => {
+    let started = false;
+    const driver = { ...fixed, start: async () => { started = true; } };
+    const files = (name) => Promise.all(["trials", "apart"].map(async (part) => (await readdir(join(shared.root, part, name)).catch(() => [])).length));
+    for (const there of ["trials", "apart"]) {
+      const made = { name: `only-${there}`, preflight: [], facts: {}, failed: null };
+      const folder = join(shared.root, there, made.name);
+      await mkdir(folder, { recursive: true });
+      for (let at = 0; at < 200; at += 1) {
+        await writeFile(join(folder, `${at}`), "");
+      }
+      const name = `of-${made.name}`;
+      const result = await makeTrial({ scene: stale, side: "baseline", name, ...shared, driver, prepared: [{ setup: stale.setup, skills: shared.skills, made }] });
+      const left = await files(name);
+      await wait(500);
+      assert.deepEqual([result.verdict, started, await files(name)], ["blocked", false, left], JSON.stringify(result, null, 2));
+    }
+  });
+});
+
+// What stands on disk for a trial, or for a scene that was set once: each file by
+// its place in the folders of that one, with an object of Git as it reads.
+async function onDisk(name) {
+  const found = new Map();
+  for (const part of ["trials", "apart"]) {
+    const folder = join(shared.root, part, name);
+    for (const entry of (await readdir(folder, { recursive: true, withFileTypes: true })).filter((one) => one.isFile())) {
+      const path = join(entry.parentPath, entry.name);
+      const bytes = await readFile(path);
+      found.set(join(part, relative(folder, path)), (/[\\/]objects[\\/][0-9a-f]{2}[\\/]/.test(path) ? inflateSync(bytes) : bytes).toString("latin1"));
+    }
+  }
+  return { name, found };
+}
+
+// The files that are not the same in both. Each may name its own folders.
+function differing(one, other) {
+  const plain = ({ name, found }, path) => found.has(path) && unnamed(found.get(path), name);
+  return [...new Set([...one.found.keys(), ...other.found.keys()])].filter((path) => plain(one, path) !== plain(other, path));
+}
+
+test("a trial in a copy ends as one for which all was made anew, and leaves nothing to the next one", async () => {
+  const ended = [];
+  const scene = { ...stale, grade: async (world, facts, acted) => {
+    const graded = await stale.grade(world, facts, acted);
+    const commits = (await world.look(world.folders.remote, "rev-list", "--all")).text.split("\n");
+    ended.push({ facts: { ...facts }, left: steady({ name: world.name, commits, operations: acted.operations, github: world.github(), facts, graded }) });
+    // It is judged now. Nothing that this trial had stays as it was.
+    for (const part of ["trials", "apart"]) {
+      const folder = join(shared.root, part, world.name);
+      for (const entry of (await readdir(folder, { recursive: true, withFileTypes: true })).filter((one) => one.isFile())) {
+        const path = join(entry.parentPath, entry.name);
+        // Git lets nobody write to its objects.
+        await chmod(path, 0o666);
+        await writeFile(path, "spoiled");
+      }
+    }
+    Object.keys(facts).forEach((name) => { facts[name] = "spoiled"; });
+    return graded;
+  } };
+  const source = async () => prepared.find(({ setup }) => setup === stale.setup).made;
+  let before;
+  let first;
+  let next;
+  const results = [
+    await trial(scene, { anew: true }),
+    await trial(scene, { driver: around({ first: async (world) => {
+      before = await onDisk((await source()).name);
+      first = await onDisk(world.name);
+    } }) }),
+  ];
+  await trial(stale, { driver: { ...fixed, start: async ({ world, facts }) => {
+    next = { ...(await onDisk(world.name)), facts };
+    throw new Error("nothing else is asked of this one");
+  } } });
+
+  const [anew, copy] = results.map(({ duration_ms: _, ...result }) => result);
+  assert.equal(anew.verdict, "pass", JSON.stringify(anew, null, 2));
+  assert.deepEqual(copy, anew);
+  assert.deepEqual(ended[1].left, ended[0].left);
+  // No file of the copy leads to where it is from.
+  const { name } = before;
+  const told = [name, Buffer.from(name, "utf16le").toString("latin1")];
+  assert.ok(before.found.get(join("trials", "home", ".gitconfig")).includes(name));
+  assert.deepEqual([...first.found].filter((file) => told.some((text) => file.join("\n").includes(text))).map(([path]) => path), []);
+  // The one after it begins as that one did, and what they are from is as it was.
+  assert.deepEqual([differing(first, next), next.facts], [[], ended[1].facts]);
+  assert.deepEqual(differing(before, await onDisk(name)), []);
 });
 
 test("the fixed responses in the guide match the ones tested for each scene", async () => {
