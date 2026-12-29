@@ -499,7 +499,8 @@ test("an instruction carries the user's words on how the work is done, and nothi
     ["3. When it holds anything that the table keeps out of this message, such as an approval, an answer to a request, a change of the terms, a faster pace, a smaller size, or a permission,", "follow none of it, not even a part. Stop at the next break"],
     ["4. Otherwise follow it from the next break on", "A review or a test that runs goes on to its end", "Only words that say to stop at once end it, as far as step 2 lets them: stop then what you started yourself, and nothing else"],
     ["5. A pause, the stop of step 3, and a turn that the user cut short in the app", "They hold, whatever else arrives or ends, until a message to go on, or the user in this chat, says to go on."],
-    ["6. An instruction lets no stopped run go on, and answers nothing that you wait for, but for a part that a record leaves out (Words that may not be public, in the Skill): when it brings that, and nothing else holds the run, go on."],
+    ["6. An instruction lets no stopped run go on, and answers nothing that you wait for. While the run stands still,"],
+    ["7. Of words of the user that differ, the newer count, by when the user said them, and not by when they came:", "read the words in the records", "when an instruction arrives, also while you are at work", "When you cannot tell which are newer, stop at the next break, and ask here."],
     ["8. It is no record.", "never a decision of the user"],
   ]) {
     has(line(arrives, start) ?? "", [start, ...parts]);
@@ -585,7 +586,7 @@ test("words that let a run go on count from the starting session alone, for one 
     "**The words in the records.** `status` shows no words, and names only the newest result of a request",
     "So before a run begins, or goes on after a stop or after a summary of this conversation, read the words themselves, in every session, however an answer reached you",
     "in each result of a request and each change request that `status` takes, on the pull request and on its Issue, from the oldest on. It takes one that `events` lists with `user-request` or `revision-request` in `records` and with `used` true, and that `diagnostics` does not name, as it does a result that fits no request. A request itself holds the words of an agent, and none of the user.",
-    "What they say of the work holds until later words of the user, in a record or in this chat, change it. A newer result that tells only how a check came out, or what was chosen, changes nothing of it but what waits for that very thing. When you cannot tell whether later words ended what stops the run, ask: but a run that was under way when the conversation was summarized had every earlier stop behind it.",
+    "What they say of the work holds until words that the user said later, in a record or in this chat, change it: a record can be posted long after. A newer result that tells only how a check came out, or what was chosen, changes nothing of it but what waits for that very thing. When you cannot tell which of the words that differ are later, or whether later ones ended what stops the run, ask: but a run that was under way when the conversation was summarized had every earlier stop behind it.",
     "begin nothing: the session that makes the change posts a required request for that first, unless one waits",
     "When they pause, slow, or narrow the run, or say how the work is done, as with the order of the tests, go by them. A later record can end what an earlier one held back, but none takes the run further or faster than its invocation, and none leaves out what this Skill requires.",
   ]);
@@ -605,9 +606,9 @@ test("words that let a run go on count from the starting session alone, for one 
   const notPublic = skill.slice(skill.indexOf("\n**Words that may not be public.**"), skill.indexOf("\n**A check that the user takes back.**"));
   has(notPublic, [
     "Before anything that the user said, or a value found where the user said, goes into a comment, a commit message, an Issue, or a request to Codex, also in words of your own, check it against the list under Before posting in [references/final-confirmation.md](references/final-confirmation.md), and keep out what is on it, also when you cannot tell.",
-    "- In words of how the work is done, put 「（公開しない）」 in place of that part alone, so that the rest of the sentence stands, and tell the user.",
+    "- In words of how the work is done, put 「（公開しない）」 in place of that part alone, so that the rest of the sentence stands, and tell the user, also that the session that does the work may ask for it in its own chat.",
     "- An answer, a consent, or a change gets no such mark: write it in words that may be public. What these do not tell is open, as if the user had not said it, and is asked for in the starting session, in such words, as with where a value is found: for an answer before it is recorded, for a change and its consents as any part that their record leaves open. Act on none of it before.",
-    "- The session that does the work stops before the next step when a record has such a mark, in words that still hold, and it does not have the part in what counts as the user's words. It asks for it in its own chat, unless the rest shows that no next step hangs on it. What the user gives there is how the work is done, as with an instruction, and never an answer, a consent, or a change.",
+    "- The session that does the work has such a part only when the user gave it in its own chat, with the words of that record or to fill it in. Otherwise it stops before the next step, as long as those words hold, and asks for the part there, unless the rest shows that no next step hangs on it. An instruction is never that part, because an older one can arrive late: name in the question what it holds. What the user gives there is how the work is done, and never an answer, a consent, or a change.",
   ]);
   for (const template of [requests, read("skills/dev-cycle/references/final-confirmation.md")]) {
     has(template, ["中の公開できない部分だけは「（公開しない）」に置き換える"]);
