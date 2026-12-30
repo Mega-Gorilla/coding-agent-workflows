@@ -4,7 +4,7 @@
 
 import { mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 
 // The name tells which program made the folder.
 const NAME = /^coding-agent-evals-(\d+)-[A-Za-z0-9]{6}$/;
@@ -28,17 +28,12 @@ function runs(pid) {
   }
 }
 
-// The folders of all runs that are there, of one that goes on too.
-export async function scratchFolders(parent = tmpdir()) {
-  const names = await readdir(parent).catch(() => []);
-  return names.filter((name) => NAME.test(name)).map((name) => join(parent, name));
-}
-
 // The folders that earlier runs seem to have left: one that was killed could
 // not remove its own. They are only told to the user. A name is no proof of
 // who made a folder, so nothing is removed but what this run made itself.
 export async function leftBehind(parent = tmpdir()) {
-  return (await scratchFolders(parent)).filter((path) => !runs(Number(NAME.exec(basename(path))[1])));
+  const names = await readdir(parent).catch(() => []);
+  return names.filter((name) => NAME.test(name) && !runs(Number(NAME.exec(name)[1]))).map((name) => join(parent, name));
 }
 
 export async function makeScratch(parent = tmpdir()) {

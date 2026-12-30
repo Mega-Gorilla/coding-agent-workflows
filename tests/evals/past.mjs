@@ -18,12 +18,12 @@ import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readModelChoice } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
 import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
-import { answerIn, everyReason, hold, keepReport, neverAsked, nothingLeft, otherModel, reportIn, usedIn } from "./lib/codex-cli.mjs";
+import { answerIn, chatsIn, everyReason, hold, keepReport, neverAsked, nothingLeft, otherModel, reportIn, usedIn } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
-import { leftBehind, makeScratch, removeFolder, scratchFolders } from "./lib/scratch.mjs";
+import { leftBehind, makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { foldersOf, makeTools } from "./lib/world.mjs";
-import { LATER, append, failuresOf, nameOf, next, readLedger, usedOf } from "./past/ledger.mjs";
+import { LATER, append, failuresOf, nameOf, next, oneOrAll, readLedger, usedOf } from "./past/ledger.mjs";
 import { LIMITS, PULLS, REQUESTS, SLOTS, SOURCE, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { missingVersions, pastScene, signsLeft } from "./past/scene.mjs";
 import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, movedIn, resultOf, rowsOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
@@ -113,41 +113,68 @@ async function stateOf(places, drivers) {
 // and nothing that one of them left may pass for what another did.
 const folderOf = (codes, { slot, trial }) => `${codes[slot]}-${trial}`;
 
-// What is left on record of a review of which something is not known: beside the
-// results or, when it broke off before that, in the temporary folder of its run.
-// `unread` says why it could not be searched, and `least` is what it used at least.
-// `told` is what its end would have told beside that: whether a model was asked for
-// sure, what it ran with, and every reason why no other review may follow by
-// itself. What the record does not tell is null, where the chats tell several there
-// is a list of them, and `report` says whether the answer of the helper is there: it
-// alone tells of a model that the review was moved to. `plan` and `login` are what a
-// person reads of these two.
-async function recordOf({ slot, trial, kept }, { places, repository, drivers }) {
+// What is on record of a review of which something is not known: beside the results,
+// and in the temporary folder of its run, where the chats lie as Codex wrote them,
+// and once more on the way to the results. A trial that broke off may have left them
+// in any of the three. What is left of another run is looked at nowhere.
+// `files` are the chats that a person can read, and `signs` what tells there of a
+// later time. `unread` says what cannot be read, or was not kept, and `failed` why
+// the search for signs did not come to its end. `least` is what the review used at
+// least. `told` is what its end would have told beside that: whether a model was
+// asked for sure, what it ran with, and every reason why no other review may follow by
+// itself, of which `plan` and `login` are two. What the record does not tell is null
+// (see ledger.mjs), and `report` says whether the answer of the helper is there: it
+// alone tells of a model that the review was moved to. What was found at the end of the
+// review (`left`, see `endOf`) counts beside what is there now: it may be more.
+async function recordOf({ slot, trial, folder, kept, left = null, ...end }, { places, repository, drivers }) {
   const { codes, driver, model, effort } = readLedger(places.ledger).opened;
   const name = folderOf(codes, { slot, trial });
   const beside = join(places.keep, name);
-  const trials = (await scratchFolders()).map((folder) => foldersOf(folder, name));
-  const folders = [join(beside, "codex-sessions"), ...trials.map(({ codexHome }) => join(codexHome, "sessions"))];
-  const reports = await Promise.all([beside, ...trials.map(({ record }) => record)].map(reportIn));
-  const answer = [kept, ...reports].find((one) => one?.answer)?.answer ?? (await Promise.all(trials.map(({ bridge }) => answerIn(bridge)))).find(Boolean) ?? null;
-  const logins = await Promise.all(trials.map(({ codexHome }) => drivers[driver].notPutBack?.(codexHome)));
-  // Chats that are there and cannot be read may have run with anything.
-  const unknown = { ran: [{ model: null, reasoning_effort: null, limits: null }], least: { total: 0 } };
-  const used = await Promise.all(folders.map((folder) => usedIn(folder).then((one) => (one.chats === null ? unknown : one), () => unknown)));
-  const ran = used.flatMap((one) => one.ran);
+  const own = folder ? [foldersOf(folder, name)] : [];
+  const keptIn = (record) => join(record, "codex-sessions");
+  const chats = await chatsIn([keptIn(beside), ...own.flatMap(({ codexHome, record }) => [join(codexHome, "sessions"), keptIn(record)])]);
+  const reports = await Promise.all([beside, ...own.map(({ record }) => record)].map(reportIn));
+  const answer = [kept, ...reports].find((one) => one?.answer)?.answer ?? (await Promise.all(own.map(({ bridge }) => answerIn(bridge)))).find(Boolean) ?? null;
+  const logins = await Promise.all(own.map(({ codexHome }) => drivers[driver].notPutBack?.(codexHome)));
+  const { ran, least } = usedIn(chats);
   const named = (field) => {
-    const names = [...new Set(ran.map((one) => one[field]))];
-    return names.length > 1 ? names.map(nameOf) : names[0] ?? answer?.model?.used?.[field] ?? null;
+    const names = ran.map((one) => one[field]);
+    // The helper tells it for the chats that do not, but for none that cannot be read.
+    const helper = answer?.model?.used?.[field] ?? null;
+    return oneOrAll(helper === null || names.some(Boolean) ? names : [helper, ...(ran.some(({ unread }) => unread) ? [null] : [])]);
   };
   // The helper tells as well that a model was asked, and which one, where no chat
   // does. Where neither does, there is nothing that these two could be told by.
-  const asked = ran.length > 0 || (answer !== null && !neverAsked(answer, 0));
-  const plan = asked ? nothingLeft(ran.map(({ limits }) => limits)) : null;
+  const asked = left?.asked === true || ran.length > 0 || (answer !== null && !neverAsked(answer, 0));
+  // Where no chat is there any more, what was found at the end stands for them.
+  const tells = asked && (ran.length > 0 || left === null);
+  const plan = tells ? nothingLeft(ran.map(({ limits }) => limits)) : null;
   const login = everyReason(...reports.map((one) => one.login), ...logins);
-  const halt = everyReason(asked && otherModel({ model, effort }, ran, answer), plan, login);
-  const { codex = null, ...found } = await signsLeft(folders, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "")
-    .catch((error) => ({ files: [], signs: [], unread: String(error.code ?? error.message).split("\n")[0] }));
-  return { ...found, least: Math.max(0, ...used.map(({ least }) => least.total)), plan: asked ? plan ?? "最後の値では、残っていた" : "分からない", login: login ?? "戻せなかったとは書かれていない", told: { asked, model: named("model"), effort: named("reasoning_effort"), codex, halt, report: answer !== null } };
+  const halt = everyReason(end.halt, tells && otherModel({ model, effort }, ran, answer), plan, login);
+  const { codex, signs, unread, ...found } = await signsLeft(chats, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "");
+  const results = chats.filter(({ path }) => path.startsWith(beside));
+  return {
+    ...found,
+    signs: [...new Set([...(left?.signs ?? []), ...signs])],
+    unread: [...new Set([...(left?.unread ?? []), ...unread])],
+    // What lies in the temporary folder only, and goes away with it.
+    unkept: chats.some(({ chat, text }) => text !== null && !results.some((one) => one.chat === chat && one.text === text)),
+    least: Math.max(left?.least ?? 0, least.total),
+    plan: everyReason(left?.plan, plan),
+    login: everyReason(left?.login, login),
+    told: { asked, model: end.model ?? named("model"), effort: end.effort ?? named("reasoning_effort"), codex: end.codex ?? oneOrAll(codex), halt, report: left?.report === true || answer !== null },
+  };
+}
+
+// The end of a review as the ledger has it. Where something is not known of it, all
+// that its record tells is taken into the same line: the temporary folder goes away
+// next, and it may hold what could not be kept.
+async function endOf(which, ended, about) {
+  if (ended.outcome === "not_started" || ![ended.tokens, ended.later, ended.model, ended.effort].includes(null)) {
+    return ended;
+  }
+  const { signs, unread, unkept, least, plan, login, told: { asked, report, ...told } } = await recordOf({ ...which, ...ended }, about);
+  return { ...ended, ...told, left: { least, asked, plan, login, report, signs, unread: [...unread, ...(unkept ? ["保存先に写せなかった記録がある"] : [])] } };
 }
 
 // Makes the reviews: the two versions of the request, the stand-ins, and the
@@ -161,6 +188,9 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
     return {
       // Both sides have the helper of the current one.
       versions: { helper: from(arms.baseline, "helper"), current: from(arms.baseline, "request"), old: from(arms.candidate, "request") },
+      folder: root,
+      // What a trial left there, once all of it is on record.
+      clear: (name) => Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name)))),
       close: () => removeFolder(root),
       // `name` is all that the reviewer could see of the trial, in a path.
       async review({ slot, name }) {
@@ -177,7 +207,6 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
         // down. It is kept too, for the time until the end is on record.
         const answer = left.answer ?? (await answerIn(bridge));
         await keepReport(join(keep, name), { answer, login }).catch(() => {});
-        await Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name))));
         const tokens = !driver.uses_model || left.refused !== null ? 0 : result.tokens?.total ?? null;
         const answered = left.body !== null;
         // Nothing found stands for nothing seen only where the record is there to
@@ -219,17 +248,17 @@ async function tellNext(to, about) {
   } else if (to.stop) {
     say(`止まっています（${to.stop}）: ${to.why}。`);
     if (to.of) {
-      const { files, signs, unread, least, plan, login, told } = await recordOf(to.of, about);
+      const { files, signs, unread, failed, least, plan, login, told } = await recordOf(to.of, about);
       const { opened } = readLedger(about.places.ledger);
       const lacks = to.of.kept?.unsearched;
-      const halt = everyReason(to.of.halt, told.halt);
-      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。`);
+      const problems = [...unread, ...(failed === null ? [] : [`跡を調べられない（${failed}）`])];
+      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${[files.join("、") || "残っていないか、中身がない", ...problems, ...(files.length === 0 || problems.length > 0 ? ["none とは書けない"] : [])].join("。")}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。`);
       say(["記録から分かること:",
-        `動いたモデル: ${nameOf(told.model ?? to.of.model)}（推論の設定は ${nameOf(told.effort ?? to.of.effort)}）。指定は ${opened.model ?? "なし"}（${opened.effort ?? "なし"}）${told.report ? "" : "。ヘルパーの報告が残っていないので、別のモデルに振り替えられていなかったかは、確かめられない"}`,
-        `Codex の版: ${told.codex ?? to.of.codex ?? "分からない"}。始めたときは ${opened.codex ?? "分からない"}`,
-        `利用枠: ${plan}`,
-        `ログイン: ${login}`,
-        `続きを始められない理由: ${halt ?? "記録からは見つからない"}`,
+        `動いたモデル: ${nameOf(told.model)}（推論の設定は ${nameOf(told.effort)}）。指定は ${opened.model ?? "なし"}（${opened.effort ?? "なし"}）${told.report ? "" : "。ヘルパーの報告が残っていないので、別のモデルに振り替えられていなかったかは、確かめられない"}`,
+        `Codex の版: ${nameOf(told.codex)}。始めたときは ${nameOf(opened.codex)}`,
+        `利用枠: ${plan ?? (told.asked ? "最後の値では、残っていた" : "分からない")}`,
+        `ログイン: ${login ?? "戻せなかったとは書かれていない"}`,
+        `続きを始められない理由: ${told.halt ?? "記録からは見つからない"}`,
       ].join("\n- "));
     }
     if (to.settle?.includes("later")) {
@@ -295,6 +324,8 @@ async function run({ driver: name, limit, count }, about) {
     }
   };
   let made = null;
+  // Whether a review was begun of which the end is not on record yet.
+  let unwritten = false;
   try {
     if (!opened) {
       made = await prepare();
@@ -318,29 +349,34 @@ async function run({ driver: name, limit, count }, about) {
         return to.stop || idle ? 1 : 0;
       }
       made ??= await prepare();
-      const which = { trial: ledger.begun + 1, slot: to.slot.id, attempt: to.attempt };
+      const which = { trial: ledger.begun + 1, slot: to.slot.id, attempt: to.attempt, folder: made.folder };
       say(`${SLOTS.indexOf(to.slot) + 1}/${SLOTS.length} 回目: PR #${to.slot.pull}${to.attempt > 1 ? "（やり直し）" : ""} を始めます。`);
       if (!(await record({ event: "begun", ...which }))) {
         say("始まりを記録できないまま止まりました。モデルは呼んでいません。");
         return 1;
       }
+      unwritten = true;
+      const trial = folderOf(ledger.opened.codes, which);
       // Whether the model was asked is not known when this throws, nor what it
       // saw. That alone stops what follows.
-      const ended = await made.review({ slot: to.slot, name: folderOf(ledger.opened.codes, which) })
-        .catch((error) => ({ outcome: "failed", reason: error.message, tokens: null, model: null, effort: null, given: null, later: null, halt: null, kept: null }));
+      const ended = await endOf(which, await made.review({ slot: to.slot, name: trial })
+        .catch((error) => ({ outcome: "failed", reason: error.message, tokens: null, model: null, effort: null, given: null, later: null, halt: null, kept: null })), about);
       if (!(await record({ event: "ended", ...which, ...ended }))) {
-        say(`書けなかった記録: 使った量は ${ended.tokens ?? "不明"}、モデルは ${ended.model ?? "不明"}、後の情報は ${ended.later === null ? "未確認" : ended.later.join("、") || "なし"}、続きを始められない理由は ${ended.halt ?? "なし"}。次の run は、終わりの記録がない回として尋ねます。`);
+        say(`書けなかった記録: 使った量は ${ended.tokens ?? `不明（少なくとも ${ended.left.least}）`}、モデルは ${nameOf(ended.model)}、後の情報は ${ended.later === null ? "未確認" : ended.later.join("、") || "なし"}、続きを始められない理由は ${ended.halt ?? "なし"}。次の run は、終わりの記録がない回として尋ねます。`);
         return 1;
       }
-      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? "使った量は不明" : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分${driver.uses_model ? `、Codex の版は ${ended.codex ?? "不明"}` : ""}。${ended.kept?.unsearched ? `後の情報に触れなかったとは言えない（${ended.kept.unsearched}）。` : ""}`);
+      unwritten = false;
+      await made.clear(trial);
+      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? `使った量は不明（少なくとも ${number(ended.left.least)} トークン）` : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分${driver.uses_model ? `、Codex の版は ${nameOf(ended.codex)}` : ""}。${ended.kept?.unsearched ? `後の情報に触れなかったとは言えない（${ended.kept.unsearched}）。` : ""}`);
       idle = ended.outcome === "not_started";
       if (idle) {
         say(`続きを始めません: ${everyReason(ended.reason, ended.halt)}。${ended.halt ? "" : "直してから、もう一度 run を実行します。"}`);
       }
     }
   } finally {
-    if (made && !(await made.close())) {
-      say("一時フォルダーを消せませんでした。次の run の初めに、場所を表示します。");
+    // What could not be written down lies there, and may lie nowhere else.
+    if (made && (unwritten || !(await made.close()))) {
+      say(`${unwritten ? "終わりを記録できなかった回の記録があるので、一時フォルダーを残しました" : "一時フォルダーを消せませんでした"}。次の run の初めに、場所を表示します。`);
     }
   }
 }
@@ -361,13 +397,13 @@ async function allow({ stop, words, tokens, later = null }, about) {
       throw new UsageError(`this stop ${value === null ? "needs" : "takes no"} --${name}`);
     }
   }
-  const { files = [], signs = [], least = 0, told: ran = {} } = to.of ? await recordOf(to.of, about) : {};
+  const { files = [], signs = [], unread = [], failed = null, least = 0, told: ran = {} } = to.of ? await recordOf(to.of, about) : {};
   if (tokens !== null && tokens < least) {
     say(`記録に、少なくとも ${number(least)} トークンを使ったとあります。それより少ない量は書けません。`);
     return 1;
   }
-  if (later === "none" && files.length === 0) {
-    say("中身のある記録が残っていないか、調べられないので、見ていないとは言えません。--later unclear と書きます。");
+  if (later === "none" && (files.length === 0 || unread.length > 0 || failed !== null)) {
+    say("中身のある記録が残っていないか、調べられないものがあるので、見ていないとは言えません。--later unclear と書きます。");
     return 1;
   }
   append(places.ledger, { event: "allowed", stop, words, ...(tokens === null ? {} : { tokens }), ...(later === null ? {} : { later, signs }), ...ran });

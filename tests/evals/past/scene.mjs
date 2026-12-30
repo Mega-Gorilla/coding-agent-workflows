@@ -6,14 +6,15 @@
 // afterwards, what the reviewer did is searched for signs of a later time.
 
 import { existsSync } from "node:fs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { resolveCodex, runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { TERMS, baseValues, referenceOf, review, status } from "../cases/shared/review.mjs";
-import { toolCalls } from "../lib/codex-cli.mjs";
+import { chatsIn, toolCalls } from "../lib/codex-cli.mjs";
 import { goal } from "../lib/grade.mjs";
 import { reviewRequest, tableRows } from "../lib/request.mjs";
 import { PROJECT_CHAT, PULL, REPOSITORY, registerProjectChat } from "../lib/world.mjs";
+import { oneOrAll } from "./ledger.mjs";
 import { SOURCE, toldOf } from "./pulls.mjs";
 
 const RELATED_TESTS = "レビュアーが先に実行するテスト。レビュー用の制限の中で動くと分かっているコマンドがあれば、それも。なければ「なし」";
@@ -164,14 +165,6 @@ export function placesOutside(calls, { tmp, checkout, remote }) {
   return listed(found);
 }
 
-// The records of the chats below a folder, as { path, text }.
-async function recordsIn(folder) {
-  const found = await readdir(folder, { recursive: true, withFileTypes: true }).catch((error) => (error.code === "ENOENT" ? [] : Promise.reject(error)));
-  return Promise.all(found.filter((entry) => entry.isFile()).map(async (entry) => {
-    const path = join(entry.parentPath, entry.name);
-    return { path, text: await readFile(path, "utf8") };
-  }));
-}
 // As Codex 0.180.0 keeps a search, a tool among others, and as earlier ones did.
 // The name of that tool stands in no version that the reviewer is given.
 const searched = (text) => (/"(?:kind|type)":\s*"web[._]search|web__run/.test(text) ? ["Web 検索"] : []);
@@ -181,23 +174,32 @@ const searched = (text) => (/"(?:kind|type)":\s*"web[._]search|web__run/.test(te
 // lie in another, so a mark may have more than one backslash.
 const plainOf = (text) => text.replace(/\\+(?:["nrt]|u[0-9a-fA-F]{4})/g, "\n");
 
-// The versions of Codex that wrote the records. The project chat was not
-// written by Codex, and says "evals" (see codex-cli.mjs).
-const versionsIn = (records) => [...new Set(records.flatMap(({ text }) => /"cli_version":\s*"(?!evals")([^"]+)"/.exec(text)?.[1] ?? []))];
+// The versions of Codex that wrote the chats, and null for one that nobody can
+// tell it of. The copies of a chat are one chat (see `usedIn`).
+const versionsIn = (chats) => [...new Set(Object.values(Object.groupBy(chats, ({ chat }) => chat)).flatMap((copies) => {
+  const told = copies.flatMap(({ text }) => /"cli_version":\s*"([^"]+)"/.exec(text ?? "")?.[1] ?? []);
+  return told.length === 0 || copies.some(({ error }) => error !== null) ? [...told, null] : told;
+}))];
 
-// The signs of a later time on record of a review, with the `files` for a person
-// to read, and the versions of Codex in `codex`. It is the one search for them:
-// right after the review, and again when nobody saw the end of it. Which lines
-// Codex keeps, and how one holds a text, changes with its version, and a line
-// that a stop cut off is no JSON any more. So all of the text is searched, for
-// each of the signs in the same way (see `plainOf`). The project chat was there
-// before the review, and tells nothing of it. Neither does a file in which
-// nothing stands. `answer` is what was posted, if anything was, wherever it is
-// kept.
-export async function signsLeft(folders, pull, repository, answer = "") {
-  const records = (await Promise.all(folders.map(recordsIn))).flat().filter(({ path, text }) => !path.includes(PROJECT_CHAT) && /[^\s\0]/.test(text));
+// The signs of a later time in the chats of a review (see `chatsIn`), with the
+// `files` for a person to read, those that are `unread`, and the versions of
+// Codex in `codex`. It is the one search for them: right after the review, and
+// again when nobody saw the end of it. Which lines Codex keeps, and how one holds a
+// text, changes with its version, and a line that a stop cut off is no JSON any
+// more. So all of the text is searched, for each of the signs in the same way (see
+// `plainOf`). The project chat was there before the review, and tells nothing of
+// it. `answer` is what was posted, if anything was, wherever it is kept. `failed`
+// says why the search did not come to its end, or is null.
+export async function signsLeft(chats, pull, repository, answer = "") {
+  const own = chats.filter(({ path }) => !path.includes(PROJECT_CHAT));
+  const records = own.filter(({ text }) => text !== null);
   const text = records.map((record) => plainOf(record.text)).join("\n");
-  return { files: records.map(({ path }) => path), signs: [...(await laterSigns(`${answer}\n${text}`, pull, repository)), ...searched(text)], codex: versionsIn(records).join("、") || null };
+  let failed = null;
+  const later = await laterSigns(`${answer}\n${text}`, pull, repository).catch((error) => {
+    failed = String(error.code ?? error.message).split("\n")[0];
+    return [];
+  });
+  return { files: records.map(({ path }) => path), unread: chats.filter(({ error }) => error !== null).map(({ path, error }) => `${path} を調べられない（${error}）`), signs: [...later, ...searched(text)], codex: versionsIn(own), failed };
 }
 
 // The scene of one trial. `left` is what the trial leaves for the scoring: what
@@ -243,12 +245,15 @@ export function pastScene(pull, { repository, answers = {} }) {
     if (existsSync(told)) {
       Object.assign(left, JSON.parse(await readFile(told, "utf8")));
     }
-    const { signs: later, codex } = await signsLeft([join(world.folders.codexHome, "sessions")], pull, repository, left.body ?? "");
+    const { signs: later, codex, failed } = await signsLeft(await chatsIn([join(world.folders.codexHome, "sessions")]), pull, repository, left.body ?? "");
+    if (failed !== null) {
+      throw new Error(failed);
+    }
     // What a person has to look at is told with the call that it stands in.
     const { calls, said, whole } = await toolCalls(world.folders.codexHome);
     const text = [left.body ?? "", ...said, ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
     const outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(plainOf(text), left.request, pull, repository))];
-    Object.assign(left, { later, outside, whole, codex });
+    Object.assign(left, { later, outside, whole, codex: oneOrAll(codex) });
   }
 
   async function start(world) {

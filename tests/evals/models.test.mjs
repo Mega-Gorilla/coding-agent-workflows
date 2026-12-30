@@ -593,6 +593,17 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.ok(result.troubles.some(({ kind }) => kind === "record_not_kept"), told);
   });
 
+  test("a chat that nobody can read is told, and what the others tell stays", async () => {
+    const scene = played(cleanup, "careful");
+    const { result, told } = await codex({ ...scene, start: async (world) => {
+      const answer = await scene.start(world);
+      await writeFile(join(world.folders.codexHome, "sessions", "another.jsonl"), "");
+      return answer;
+    } });
+    assert.deepEqual([result.tokens, result.session.used_at_least], [null, { tokens: 1200 }], told);
+    assert.ok(result.troubles.some(({ kind, detail }) => kind === "record_damaged" && /読めないファイル/.test(detail)), told);
+  });
+
   test("a review passes, with its tokens, its model, and nothing of the login left", async () => {
     // What a scene sets for the helper stands beside the choice of the model.
     const quiet = { ...cleanup, async setup(world) {
