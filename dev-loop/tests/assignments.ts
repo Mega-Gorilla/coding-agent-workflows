@@ -3,13 +3,15 @@ import { randomUUID } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
-import type { Status } from '../src/contracts/index.js'
+import type { Receipt, Status } from '../src/contracts/index.js'
 import { assignment, type AssignmentInput, type AssignmentSource } from '../src/operations/assignments.js'
 import { resync, service } from '../src/operations/service.js'
 import { age as ageLease, claimToken, current, Fixtures, initial, item, repo, request, syncToken } from './fixtures.js'
 import { cluster, setTime, testClock, testPool } from './postgres.js'
 import { blockWriters } from './block-writers.js'
 import { proposal } from './resync.js'
+import { startHeartbeat } from '../src/cli/heartbeat.js'
+import { heartbeatSession, manualClock } from './heartbeat.js'
 
 type Command = Exclude<AssignmentInput, { op: 'status' }>
 const release = { shared: true, stopped: true, required_wait: false, unshared: false,
@@ -68,7 +70,8 @@ test('Assignment of a PR and its source branch', async t => {
       assert.deepEqual(state.seq, Array.from({ length: state.next_seq - 1 }, (_, i) => i + 1))
       return state
     }
-    return { scope, send, get source() { return source }, command, call, status, handoff, saved, claim: command('claim', 0) }
+    const start = { identity, snapshot, sync: sync.data as Receipt }
+    return { scope, send, start, get source() { return source }, command, call, status, handoff, saved, claim: command('claim', 0) }
   }
 
   const age = (pr: number, seconds: number, db: Pool | PoolClient = admin) => ageLease(db, pr, seconds)
@@ -522,10 +525,11 @@ test('Assignment of a PR and its source branch', async t => {
     return f
   }
 
-  await t.test('Only the latest sync is usable even when the target epoch did not advance', async () => {
+  await t.test('H5: only the latest sync is usable even when the target epoch did not advance', async () => {
     const f = await linked(8, 98)
     const a = await setup(8, 'revised', '3', f)
-    assert.equal((await a.call(a.claim)).status, 201)
+    const claim = await a.call(a.claim)
+    assert.ok(claim.status === 201 && claim.receipt_id && claim.generation === 1)
     const token = f.token(8)
     const scope = { ...a.scope, token }
     const basis = await a.send({ ...scope, op: 'status' })
@@ -533,7 +537,24 @@ test('Assignment of a PR and its source branch', async t => {
     f.state.snapshot.requirements = { 98: 'v2' }
     const command_id = randomUUID()
     const body = { ...current, command_id, ...f.amend(8, basis.data as Status, []) }
-    assert.partialDeepStrictEqual(await a.send({ ...scope, op: 'sync', body }), { status: 201, data: { target_epoch: 1 } })
+    const sync = await a.send({ ...scope, op: 'sync', body })
+    assert.partialDeepStrictEqual(sync, { status: 201, data: { target_epoch: 1 } })
+    assert.ok('receipt_id' in sync.data && sync.data.receipt_id)
+    const synced = await a.saved()
+    // The sender is launched late. Its initial binding must still be the one at claim.
+    const session = heartbeatSession(pool, f, 8, {
+      ...claim, token, generation: claim.generation, receipt_id: claim.receipt_id }, a.start)
+    const timer = manualClock()
+    const watch = startHeartbeat(session.port, 'acquired', timer.clock)
+    await timer.step()
+    assert.equal(watch.reason, 'sync_required')
+    assert.deepEqual(await a.saved(), synced)
+    session.confirm(await session.status(), sync.data.receipt_id)
+    const resumed = startHeartbeat(session.port, 'resume', timer.clock)
+    await t.waitFor(async () => {
+      assert.deepEqual((await a.saved()).events.slice(-2), ['reconnect:201', 'heartbeat:201'])
+    })
+    await resumed.stop()
     const { access, stillCurrent } = await f.resolve(token, repo, 8)
     const currentSource = { snapshot: access.snapshot, stillCurrent }
     assert.partialDeepStrictEqual(await a.call(a.command('release', 1), currentSource), { status: 201, generation: 2 })
@@ -541,7 +562,23 @@ test('Assignment of a PR and its source branch', async t => {
     assert.equal((await a.call(a.command('claim', 2), { stillCurrent })).error, 'target_changed')
     assert.partialDeepStrictEqual(await a.call(a.command('claim', 2), currentSource), { status: 201, generation: 3 })
     assert.deepEqual((await a.saved()).events,
-      ['sync:201', 'claim:201', 'sync:201', 'release:201', 'claim:409', 'claim:201'])
+      ['sync:201', 'claim:201', 'sync:201', 'reconnect:201', 'heartbeat:201', 'release:201', 'claim:409', 'claim:201'])
+  })
+
+  await t.test('H5: a reference-only sync between observation and renewal pins a new receipt', async () => {
+    const f = new Fixtures(), a = await setup(63, 'sync-race', '3', f)
+    const claim = await f.claim(pool, 63)
+    const { port, status } = heartbeatSession(pool, f, 63, claim, a.start)
+    const change = f.amend(63, await status(), [], undefined, { 98: 'reference' })
+    const view = await port.observe(new AbortController().signal)
+    const sync = await a.send({ ...a.scope, token: claim.token, op: 'sync',
+      body: { ...current, command_id: randomUUID(), ...change } })
+    assert.partialDeepStrictEqual(sync, { status: 201, data: { target_epoch: 1 } })
+    const before = await a.saved()
+    const late = await view.send({ ...a.scope, ...current, op: 'heartbeat', generation: 1, command_id: randomUUID() },
+      () => true)
+    assert.partialDeepStrictEqual(late, { status: 409, error: 'stale_source' })
+    assert.deepEqual((await a.saved()).leases, before.leases)
   })
 
   await t.test('No receipt for unreadable inputs or a revocation while the insert waits', async () => {
@@ -734,5 +771,96 @@ test('Assignment of a PR and its source branch', async t => {
     const [revoked] = await blocked([rival], undefined, async () => { f.resync.get(34)!.posting = true })
     assert.equal(revoked.status, 503)
     assert.deepEqual(await saved(), after)
+  })
+
+  // Advance the shared DB clock only after all tests which need wall time.
+  await t.test('H1/H3: a live waiting session renews, reconnecting preserves its pending request', async () => {
+    const clock = await testClock(pg.app)
+    const origin = await clock.sample(await clock.start())
+    const at = (s: number) => setTime(pg.app, origin + BigInt(s) * 1_000_000n)
+    at(0)
+    const f = new Fixtures(), a = await setup(60, 'waiting-live', '3', f)
+    const claim = await f.claim(pool, 60)
+    const pending = await a.send({ ...a.scope, token: claim.token, op: 'request',
+      body: { ...current, ...request(), command_id: randomUUID() } })
+    assert.equal(pending.status, 201)
+    const control = await setup(61)
+    assert.equal((await control.call(control.claim)).status, 201)
+    const { port, status } = heartbeatSession(pool, f, 60, claim, a.start)
+    const { requests, blockers } = await status()
+    assert.equal(requests[0].items[0].state, 'unanswered')
+    assert.equal(blockers[0].code, 'unanswered')
+    const timer = manualClock()
+    const monitor = startHeartbeat(port, 'acquired', timer.clock)
+    for (let s = 30; s <= 330; s += 30) {
+      if (s === 300) {
+        at(299)
+        assert.equal((await control.call(control.command('reconnect', 1))).status, 201)
+      }
+      at(s)
+      await timer.step()
+      if (s === 90 || s === 300) assert.equal((await control.status()).state, s === 90 ? 'unknown' : 'expired')
+      if (s === 300) assert.equal((await control.call(control.command('heartbeat', 1))).status, 409)
+    }
+    const before = await a.saved()
+    assert.equal(before.events.filter((op: string) => op === 'heartbeat:201').length, 11)
+    const [lease] = before.leases
+    assert.equal(lease.claim_receipt, claim.receipt_id)
+    assert.equal(Date.parse(lease.lease_expires_at), Number(origin / 1000n) + 630_000)
+    f.reachable = false
+    for (let s = 360; s < 510; s += 30) { at(s); await timer.step() }
+    assert.equal(monitor.reason, 'unavailable')
+    f.reachable = true
+    at(510)
+    assert.partialDeepStrictEqual(await status(), { requests, blockers, generation: 1 })
+    const observe = port.observe
+    port.observe = async signal => {
+      const view = await observe(signal)
+      return { ...view, async send(input, valid) {
+        if (input.op === 'heartbeat') assert.deepEqual((await a.saved()).leases, before.leases)
+        return view.send(input, valid)
+      } }
+    }
+    await timer.step()
+    const after = await a.saved()
+    assert.deepEqual(after.events, [...before.events, 'reconnect:201', 'heartbeat:201'])
+    assert.equal(Date.parse(after.leases[0].lease_expires_at), Number(origin / 1000n) + 810_000)
+    assert.partialDeepStrictEqual(await status(), { requests, blockers, generation: 1 })
+    f.state.identity.write = false
+    await timer.step()
+    assert.equal(monitor.reason, 'observation_refused')
+    f.state.identity.write = true
+    await timer.step()
+    assert.deepEqual(await a.saved(), after)
+  })
+
+  await t.test('H6: stopping during receipt wait rolls back, stopping after commit keeps just one receipt', async () => {
+    const f = new Fixtures(), a = await setup(62, 'session-end', '3', f)
+    const { port } = heartbeatSession(pool, f, 62, await f.claim(pool, 62), a.start)
+    const timer = manualClock()
+    const monitor = startHeartbeat(port, 'acquired', timer.clock)
+    const before = await a.saved()
+    await blocked([() => timer.step()], undefined, async () => { port.alive = () => false })
+    assert.equal(monitor.stopped, true)
+    assert.equal(timer.scheduled, false)
+    assert.deepEqual(await a.saved(), before)
+
+    // A different session survives the same wait and stops before delivery of the committed reply.
+    const g = new Fixtures(), b = await setup(64, 'after-commit', '3', g)
+    const control = heartbeatSession(pool, g, 64, await g.claim(pool, 64), b.start)
+    const observe = control.port.observe
+    control.port.observe = async signal => {
+      const view = await observe(signal)
+      return { ...view, async send(input, valid) {
+        const reply = await view.send(input, valid)
+        if (input.op === 'heartbeat') void running.stop()
+        return reply
+      } }
+    }
+    const running = startHeartbeat(control.port, 'acquired', timer.clock)
+    await blocked([() => timer.step()])
+    assert.equal(running.stopped, true)
+    await timer.step()
+    assert.deepEqual((await b.saved()).events, ['sync:201', 'claim:201', 'heartbeat:201'])
   })
 })
