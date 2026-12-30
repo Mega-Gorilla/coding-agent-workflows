@@ -807,8 +807,8 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     // So is one that broke off before it told of them.
     await writeFile(join(home, "sessions", "cut.jsonl"), JSON.stringify(begin));
     await Promise.all([chat(1, 65), chat(2, 66)]);
-    const { limits: whole, last } = await usedTokens(home);
-    assert.deepEqual([whole, last.length, nothingLeft(last)], [null, 3, "契約の利用枠の残りが分からない"]);
+    const { limits: whole, ran: all } = await usedTokens(home);
+    assert.deepEqual([whole, all.length, nothingLeft(all.map((one) => one.limits))], [null, 3, "契約の利用枠の残りが分からない"]);
     await rm(home, { recursive: true });
   });
 
@@ -819,7 +819,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const file = (n) => join(folder, `rollout-2026-01-01T00-00-0${n}-00000000-0000-4000-8000-00000000000${n}.jsonl`);
     await writeFile(file(1), '{"type":"session_meta","payload":{}}\n');
     const all = await usedTokens(home);
-    assert.deepEqual([all.tokens, all.least.total], [null, 0]);
+    assert.deepEqual([all.tokens, all.least.total, all.models.length, all.ran], [null, 0, 1, []]);
     await writeFile(file(2), '{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"a","input":"node --test"}}\n{"type":"resp');
     assert.deepEqual(await toolCalls(home), { calls: [{ text: "node --test", output: null }], said: [], whole: false });
     // Lines that are whole, of which one is lost: the output of a call, or the call.

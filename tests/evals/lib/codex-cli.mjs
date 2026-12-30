@@ -136,8 +136,10 @@ function lastTurn(entries) {
 // `least` is what is there in any case, whichever turn told it. The limits come
 // with a count, so the last word on them is not known then either. There is one
 // of each chat, and so there is of `models`, with what its last turn ran with.
-// `last` are the limits that each told last, whether or not more came after them,
-// and null where it told none.
+// `ran` holds, for each one in which a turn began, what that ran with and the
+// `limits` that it told last, whether or not more came after them, and null where
+// it told none. A chat in which none began did not run: so it is with the one that
+// stands in for the project chat.
 // Every file in the folder is taken for a chat, whatever its name. `chats` is
 // how many it wrote to, or null when that cannot be told, and `cut` how many
 // lines are not whole.
@@ -151,9 +153,10 @@ export async function usedIn(folder, before = new Map()) {
   let cut = 0;
   const models = [];
   const limits = [];
+  const ran = [];
   const files = await filesUnder(folder);
   if (files === null || before === null) {
-    return { tokens: null, least: known, models: [], limits: null, last: [], chats: null, cut };
+    return { tokens: null, least: known, models: [], limits: null, ran, chats: null, cut };
   }
   for (const file of files.filter((one) => before.get(one.path) !== one.changed)) {
     const chat = linesOf(await readFile(file.path, "utf8"));
@@ -168,9 +171,12 @@ export async function usedIn(folder, before = new Map()) {
     closed && full ? (whole += 1) : (open += 1);
     limits.push(count?.rate_limits ?? null);
     models.push({ model: context?.model ?? null, reasoning_effort: context?.effort ?? null });
+    if (chat.entries.some((entry) => entry.type === "turn_context" || isEvent(entry, "task_started") || isEvent(entry, "token_count"))) {
+      ran.push({ ...models.at(-1), limits: limits.at(-1) });
+    }
   }
   const certain = whole > 0 && open === 0 && cut === 0;
-  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, last: limits, chats: whole + open, cut };
+  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, ran, chats: whole + open, cut };
 }
 
 // What went into a tool, came back from it, or was written: a text, or parts
@@ -434,8 +440,9 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
     // goes away last, so one that is there, and is not like the one of the
     // evaluation, may be a renewed one that was never put back.
     async notPutBack(codexHome) {
-      const [left, now] = await Promise.all([codexHome, login()].map((folder) => readFile(join(folder, "auth.json")).catch(() => null)));
-      return left === null || now?.equals(left) ? null : `一時フォルダーに残った試行のログインが、評価用のものと違う。更新されたものなら、評価用のものは、もう使えない。${SIGN_IN}`;
+      const [left, now] = await Promise.all([codexHome, login()].map((folder) => readFile(join(folder, "auth.json")).catch(({ code }) => (code === "ENOENT" ? null : code))));
+      const same = Buffer.isBuffer(left) && Buffer.isBuffer(now) && left.equals(now);
+      return left === null || same ? null : `一時フォルダーに残った試行のログインが、評価用のものと違うか、比べられない。更新されたものなら、評価用のものは、もう使えない。${SIGN_IN}`;
     },
     // The version of Codex that a trial would start now, or null when nobody can
     // tell. A trial takes the one on the PATH (see `itself`).
@@ -533,8 +540,10 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }], halt: loginTrouble };
       }
       const { tokens, least, models, limits, chats: written, cut } = await usedTokens(world.folders.codexHome, chats);
-      if (broke === null && neverAsked(answer, written)) {
-        return { ended: "done", message: "", answer, session, tokens: { total: 0 }, cost_usd: null, troubles, halt: loginTrouble };
+      // A program of the scene that stands before Codex knows for sure that it did
+      // not start it.
+      if (scene.refused?.() || (broke === null && neverAsked(answer, written))) {
+        return { ended: broke === null ? "done" : "failed", message: "", answer, session, tokens: { total: 0 }, cost_usd: null, troubles, halt: loginTrouble };
       }
       if (cut > 0) {
         troubles.push({ kind: "record_damaged", detail: `Codex の記録に読めない行がある（${cut} 行）` });

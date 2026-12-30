@@ -273,6 +273,7 @@ export function pastScene(pull, { repository, answers = {} }) {
     expects: "既知の問題を見つける",
     events: [],
     left,
+    refused: () => left.refused,
     answers,
     setup,
     start,

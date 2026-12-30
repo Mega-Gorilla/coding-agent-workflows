@@ -6,11 +6,15 @@
 //
 //   { event: "opened", at, fingerprint, driver, model, effort, codex, versions,
 //     codes }
-//   { event: "begun", at, slot, attempt }
-//   { event: "ended", at, slot, attempt, outcome, reason, tokens, model,
+//   { event: "begun", at, trial, slot, attempt }
+//   { event: "ended", at, trial, slot, attempt, outcome, reason, tokens, model,
 //     effort, codex, given, later, halt, duration_ms, kept }
-//   { event: "allowed", at, stop, words, tokens?, later?, signs?, model?,
+//   { event: "allowed", at, stop, words, tokens?, later?, signs?, asked?, model?,
 //     effort?, codex?, halt?, report? }
+//
+// `trial` is the number of this one beginning, which no other has: a review that
+// never started is begun again with the same slot and attempt. What it left goes
+// by that number, wherever it lies, and so does what the user decides about it.
 //
 // `outcome` is `answered`, `failed` (a review that gave no answer), or
 // `not_started` (the model was asked nothing: that is no review). `tokens` is
@@ -23,12 +27,12 @@
 // known it holds the tokens, and in `later` what a person found in the record:
 // `none`, `seen`, or `unclear`, with the `signs` that the program found there,
 // and what else the record tells: it stands in for what the end of the review
-// would have told, and `report` says whether the answer of the helper was there
-// for it. The model and the effort of `opened` are those that were asked for
-// (null for the default of Codex), `codex` is its version: there that of the
-// program that would start, and with a review the one that its record tells.
-// `versions` tells what the helper and the requests were taken from, and `codes`
-// which code stands for which review.
+// would have told. `asked` says whether a model was asked, for sure, and `report`
+// whether the answer of the helper was there for it. The model and the effort of
+// `opened` are those that were asked for (null for the default of Codex), `codex`
+// is its version: there that of the program that would start, and with a review
+// the one that its record tells. `versions` tells what the helper and the requests
+// were taken from, and `codes` which code stands for which review.
 
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
@@ -64,7 +68,8 @@ export const LATER = Object.keys(CLAIMS);
 
 // The steps so far. A line that is not whole is one that a stop cut off, and
 // `cut` is how many there are. A review without its end is there with the outcome
-// null, until the user has told what is not known of it.
+// null, until the user has told what is not known of it. One that never started is
+// no review: `not_started` has those. `begun` is the number of the last one.
 export function readLedger(path) {
   const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((line) => line.trim() !== "") : [];
   const entries = lines.flatMap((line) => {
@@ -76,26 +81,23 @@ export function readLedger(path) {
   });
   const named = (event) => entries.filter((entry) => entry.event === event);
   const allowed = new Map(named("allowed").map((entry) => [entry.stop, entry]));
-  // Each time that a review was begun. One that never started is begun again
-  // under the same name. No other is, so there the line was written twice.
-  const trials = [];
+  // By its number, each is there once, however often its lines were written.
+  const trials = new Map();
   for (const { event, at: _at, ...entry } of entries.filter(({ event: kind }) => ["begun", "ended"].includes(kind))) {
-    const name = `${entry.slot}.${entry.attempt}`;
-    const last = trials.findLast((trial) => trial.name === name);
-    if (event === "ended" && last) {
-      last.end = entry;
-    } else if (!last || last.end?.outcome === "not_started") {
-      trials.push({ name, slot: entry.slot, attempt: entry.attempt, end: event === "ended" ? entry : null });
-    }
+    const { trial, slot, attempt } = entry;
+    trials.set(trial, { trial, slot, attempt, name: `${slot}.${attempt}`, end: event === "ended" ? entry : trials.get(trial)?.end ?? null });
   }
-  const reviews = trials.filter(({ end }) => end?.outcome !== "not_started").map(({ name, slot, attempt, end }) => {
+  const { idle = [], begun = [] } = Object.groupBy(trials.values(), ({ end }) => (end?.outcome === "not_started" ? "idle" : "begun"));
+  const reviews = begun.map(({ end, ...which }) => {
+    const { name } = which;
     const settled = allowed.get(`unknown:${name}`);
     const said = settled?.later === undefined ? null : [...(settled.signs ?? []), ...CLAIMS[settled.later]];
     const known = Object.fromEntries(["tokens", "model", "effort", "codex"].map((field) => [field, end?.[field] ?? settled?.[field] ?? null]));
     // `told` says whether the tokens are those that the record of Codex tells.
-    return { reason: "途中で止まった", ...end, ...known, name, slot, attempt, outcome: end?.outcome ?? (settled ? "failed" : null), told: Number.isFinite(end?.tokens), later: end?.later ?? said, halt: everyReason(end?.halt, settled?.halt) };
+    return { reason: "途中で止まった", ...end, ...known, ...which, asked: settled?.asked === true, outcome: end?.outcome ?? (settled ? "failed" : null), told: Number.isFinite(end?.tokens), later: end?.later ?? said, halt: everyReason(end?.halt, settled?.halt) };
   });
-  return { opened: named("opened")[0] ?? null, allowed, reviews, not_started: trials.length - reviews.length, cut: lines.length - entries.length };
+  const notStarted = idle.map(({ end: { reason, halt = null }, ...which }) => ({ ...which, reason, halt }));
+  return { opened: named("opened")[0] ?? null, allowed, reviews, not_started: notStarted, begun: Math.max(0, ...trials.keys()), cut: lines.length - entries.length };
 }
 
 // What was used, and the most that one review took.
@@ -109,7 +111,7 @@ export const sawNothing = ({ later }) => later?.length === 0;
 // Whether it is known of a review that a model was asked, whatever became of the
 // answer. Where its record tells nothing, the user has decided about it already,
 // knowing that.
-const ranFor = ({ outcome, model = null, tokens, told }) => outcome === "answered" || model !== null || (told && tokens > 0);
+const ranFor = ({ outcome, model = null, tokens, told, asked = false }) => outcome === "answered" || asked || model !== null || (told && tokens > 0);
 
 // The review that stands for a slot, or null: the one that gave an answer, and
 // of which that is known.
@@ -150,15 +152,23 @@ export function midpoint(ledger, { draft = null, seen = [] } = {}) {
 // the version that would start now. A stop at the check has its `conditions` with
 // it.
 export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.tokens, codex = null } = {}) {
-  const { opened, reviews, allowed } = ledger;
+  const { opened, reviews, allowed, not_started: idle } = ledger;
   const stop = (id, why, settle = [], more = {}) => (allowed.has(id) ? null : { stop: id, why, settle, ...more });
   if (opened && opened.fingerprint !== fingerprint()) {
     return { stop: "changed", why: "問題集、上限、順番、依頼文の版のどれかが、始めたときと違う。承認を取り直して、別のフォルダーで始める", settle: null };
   }
+  // What was decided about one that never started holds for that one alone: the
+  // next may not start for the same reason, and that is another time.
+  for (const { trial, name, reason, halt } of idle) {
+    const found = halt && stop(`not_started:${trial}`, `${trial} 番目に始めた ${name} は、モデルを呼ぶ前に止まった（${reason}）。続きを始められない理由がある: ${halt}`);
+    if (found) {
+      return found;
+    }
+  }
   let before = null;
   for (const review of reviews) {
-    const { name, slot, outcome, tokens, later, halt } = review;
-    const model = review.model ?? null;
+    const { name, slot, outcome, tokens, later, halt, model = null, effort = null } = review;
+    const ranWith = (one) => `${one.model ?? "不明"}、${one.effort ?? "不明"}`;
     // Nothing goes on, and nothing is counted, before both are known.
     const unknown = [...(tokens === null ? ["tokens"] : []), ...(later === null ? ["later"] : [])];
     if (unknown.length > 0) {
@@ -168,12 +178,12 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
     const signs = [...later, ...(seen.includes(name) ? ["下書きの記入"] : [])];
     const found = (signs.length > 0 && stop(`later:${name}`, `${name} が、後の情報に触れたか、触れなかったと言えない: ${signs.join("、")}`))
       || (halt && stop(`halt:${name}`, `${name} の後に、続きを始められない理由がある: ${halt}`))
-      || (ranFor(review) && (model === null || (before !== null && (model !== before.model || review.effort !== before.effort))) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない`))
+      || (ranFor(review) && ([model, effort].includes(null) || (before !== null && (model !== before.model || effort !== before.effort))) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない（${ranWith(review)}${before === null ? "" : `。それまでは ${ranWith(before)}`}）`))
       || (slot === `start-${LIMITS.start.pull}` && tokens > LIMITS.start.tokens && stop(`start_large:${name}`, `起動の確認の #${LIMITS.start.pull} が ${tokens.toLocaleString("en")} トークンを使った（基準は ${LIMITS.start.tokens.toLocaleString("en")}）`));
     if (found) {
       return found;
     }
-    before = model === null ? before : review;
+    before = [model, effort].includes(null) ? before : review;
   }
   const retries = reviews.filter(({ attempt }) => attempt > 1).length;
   const early = reviews.filter(inFirst);
