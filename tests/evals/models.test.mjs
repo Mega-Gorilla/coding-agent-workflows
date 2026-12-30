@@ -17,7 +17,7 @@ import cleanup from "./cases/codex-after-cleanup.mjs";
 import given from "./cases/codex-given-results.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, notSureOfThePlan, otherModel as otherClaude, outsideAttempts } from "./lib/claude.mjs";
-import { hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, reportIn, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
+import { hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, reportIn, toolCalls, usedIn, usedTokens } from "./lib/codex-cli.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
@@ -818,8 +818,9 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     // So is one that broke off before it told of them.
     await writeFile(join(home, "sessions", "cut.jsonl"), JSON.stringify(begin));
     await Promise.all([chat(1, 65), chat(2, 66)]);
-    const { limits: whole, ran: all } = await usedTokens(home);
-    assert.deepEqual([whole, all.length, nothingLeft(all.map((one) => one.limits))], [null, 3, "契約の利用枠の残りが分からない"]);
+    const { limits: whole, found } = await usedTokens(home);
+    const { each } = usedIn(found);
+    assert.deepEqual([whole, each.length, nothingLeft(each.flatMap((one) => one.limits))], [null, 3, "契約の利用枠の残りが分からない"]);
     await rm(home, { recursive: true });
   });
 
@@ -830,7 +831,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const file = (n) => join(folder, `rollout-2026-01-01T00-00-0${n}-00000000-0000-4000-8000-00000000000${n}.jsonl`);
     await writeFile(file(1), '{"type":"session_meta","payload":{}}\n');
     const all = await usedTokens(home);
-    assert.deepEqual([all.tokens, all.least.total, all.models.length, all.ran], [null, 0, 1, []]);
+    assert.deepEqual([all.tokens, all.least.total, all.models.length, all.chats, usedIn(all.found).each[0].ran], [null, 0, 1, 1, []]);
     await writeFile(file(2), '{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"a","input":"node --test"}}\n{"type":"resp');
     assert.deepEqual(await toolCalls(home), { calls: [{ text: "node --test", output: null }], said: [], whole: false });
     // Lines that are whole, of which one is lost: the output of a call, or the call.

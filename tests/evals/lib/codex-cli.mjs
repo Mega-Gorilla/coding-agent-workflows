@@ -31,7 +31,7 @@ import { existsSync } from "node:fs";
 import { cp, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveCodex, runCodex } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readEvidence } from "./evidence.mjs";
@@ -77,18 +77,32 @@ export async function chatsIn(folders) {
   }));
 }
 
-// The entries of a record, one JSON object a line, and how many lines are not
-// whole.
-function linesOf(text) {
-  const all = text.split(/\r?\n/).filter(Boolean);
+// The entries of a record, one JSON object a line, and how many lines are none:
+// one that is not whole, or that holds something else.
+export function linesOf(text) {
+  const all = text.split(/\r?\n/).filter((line) => line.trim() !== "");
   const entries = all.flatMap((line) => {
     try {
-      return [JSON.parse(line)];
+      const entry = JSON.parse(line);
+      return entry !== null && typeof entry === "object" ? [entry] : [];
     } catch {
       return [];
     }
   });
   return { entries, cut: all.length - entries.length };
+}
+
+// Each chat of these files once, with its `copies` from several folders, and
+// whether one of them is `unread`. A copy that a stop cut off holds no more than the
+// one that goes on, and is left out: up to its end, or up to the zeros that stand for
+// the rest, both are the same. Of others, nobody can tell which one is right, so
+// each of them counts.
+function chatsOf(files) {
+  return Object.entries(Object.groupBy(files, ({ chat }) => chat)).map(([chat, all]) => {
+    const texts = all.map(({ text }) => (text ?? "").replace(/[\s\0]+$/, ""));
+    const more = (text, at) => texts.some((other, one) => one !== at && other.startsWith(text) && (other !== text || one < at));
+    return { chat, copies: all.filter((_, at) => !more(texts[at], at)), unread: all.some(({ error }) => error !== null) };
+  });
 }
 
 const idOf = (name) => /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(name)?.[1].toLowerCase() ?? null;
@@ -153,11 +167,12 @@ function lastTurn(entries) {
 }
 
 // What the real Codex used, from the chats that it wrote to since `before`.
-// `chats` is how many these are, or null when that cannot be told.
+// `chats` is how many these are, or null when that cannot be told, and `found` are
+// all that are there, as they were read (see `chatsIn`).
 export async function usedTokens(codexHome, before = new Map()) {
   const found = await chatsIn([join(codexHome, "sessions")]);
-  const { chats, ...used } = usedIn(before === null ? [] : found.filter(({ path, changed }) => before.get(path) !== changed));
-  return { ...used, chats: before === null || found.some(({ changed }) => changed === null) ? null : chats };
+  const { each, ...used } = usedIn(before === null ? [] : found.filter(({ path, changed }) => before.get(path) !== changed));
+  return { ...used, chats: before === null || found.some(({ changed }) => changed === null) ? null : each.length, found };
 }
 
 // What these chats tell (see `chatsIn`): the last count of each, added up.
@@ -165,55 +180,46 @@ export async function usedTokens(codexHome, before = new Map()) {
 // turn has no count, one that lacks a part, or is not told to be complete after
 // it, or a line that was cut may stand for more. `least` is what is there in any
 // case, whichever turn told it. The limits come with a count, so the last word on
-// them is not known then either. There is one of each chat. `models` holds what
-// the last turn of each chat ran with, and behind it whatever else an earlier one
-// did. `ran` holds the same of each one in which a turn began, with the `limits`
-// that it told last, whether or not more came after them, and null where it told
-// none. A chat in which none began did not run: so it is with the one that stands
-// in for the project chat. One that cannot be read may have run with anything: it
-// is `unread` there, with nothing known, and what the others tell stands beside it.
-// The copies of a chat in several folders are one chat. Each holds what the
-// others do, as far as it was written, so the longest one tells for all of them,
-// and the highest count is counted once. `chats` is how many there are, `lost` how
-// many of them cannot be read, and `cut` how many lines are not whole.
-export function usedIn(found) {
-  const known = Object.fromEntries(Object.keys(COUNTS).map((name) => [name, 0]));
+// them is not known then either. `models` holds what the last turn of each chat ran
+// with, and behind it whatever else an earlier one did, with null for what is not
+// known: one that cannot be read may have run with anything. `lost` is how many
+// chats there are of which a copy cannot be read, and `cut` how many lines are not
+// whole.
+// `each` holds every chat for itself, once: what it used at least (`tokens`), what it
+// `ran` with, the `limits` that it told last, with null where it told none, and its
+// `copies`. Where no turn began, a chat did not run, and `ran` is empty: so it is with
+// the one that stands in for the project chat. The counts of a chat go on from turn
+// to turn, and its copies tell of the same ones, so the highest is counted once.
+export function usedIn(files) {
+  const least = Object.fromEntries(Object.keys(COUNTS).map((name) => [name, 0]));
   let whole = 0;
-  let open = 0;
-  let lost = 0;
   let cut = 0;
   const models = [];
   const limits = [];
-  const ran = [];
-  for (const copies of Object.values(Object.groupBy(found, ({ chat }) => chat))) {
-    const there = copies.map(({ lines }) => lines).sort((one, other) => other.entries.length - one.entries.length);
-    const unread = copies.some(({ error }) => error !== null);
-    const { entries } = there[0];
-    cut += there[0].cut;
-    const { context, count, closed } = lastTurn(entries);
-    // The counts of a chat go on from turn to turn.
-    const told = there.flatMap((copy) => copy.entries).filter((entry) => isEvent(entry, "token_count")).map((entry) => entry.payload.info?.total_token_usage);
-    for (const [name, field] of Object.entries(COUNTS)) {
-      known[name] += Math.max(0, ...told.map((usage) => usage?.[field]).filter(Number.isFinite));
-    }
-    const full = Object.values(COUNTS).every((field) => Number.isFinite(count?.info?.total_token_usage?.[field]));
-    closed && full ? (whole += 1) : (open += 1);
-    limits.push(count?.rate_limits ?? null);
-    const last = { model: context?.model ?? null, reasoning_effort: context?.effort ?? null };
-    const others = entries.filter(({ type }) => type === "turn_context").map(({ payload }) => ({ model: payload?.model ?? null, reasoning_effort: payload?.effort ?? null }));
-    const each = [last, ...others].filter((one, at, all) => at === all.findIndex((other) => other.model === one.model && other.reasoning_effort === one.reasoning_effort));
-    models.push(...each);
-    if (unread) {
-      lost += 1;
-      ran.push({ model: null, reasoning_effort: null, limits: null, unread });
-    }
-    if (entries.some((entry) => entry.type === "turn_context" || isEvent(entry, "task_started") || isEvent(entry, "token_count"))) {
-      ran.push(...each.map((one) => ({ ...one, limits: limits.at(-1) })));
-    }
-  }
-  const certain = whole > 0 && open === 0 && cut === 0;
-  return { tokens: certain ? known : null, least: known, models, limits: certain ? limits : null, ran, chats: whole + open, lost, cut };
+  const found = chatsOf(files);
+  const each = found.map(({ chat, copies, unread }) => {
+    const entries = copies.flatMap(({ lines }) => lines.entries);
+    const turns = copies.map(({ lines }) => lastTurn(lines.entries));
+    cut += copies.reduce((all, { lines }) => all + lines.cut, 0);
+    const told = entries.filter((entry) => isEvent(entry, "token_count")).map((entry) => entry.payload.info?.total_token_usage);
+    const most = Object.fromEntries(Object.entries(COUNTS).map(([name, field]) => [name, Math.max(0, ...told.map((usage) => usage?.[field]).filter(Number.isFinite))]));
+    Object.keys(COUNTS).forEach((name) => { least[name] += most[name]; });
+    const [{ closed, count }] = turns;
+    whole += copies.length === 1 && closed && Object.values(COUNTS).every((field) => Number.isFinite(count?.info?.total_token_usage?.[field])) ? 1 : 0;
+    const last = turns.map((turn) => turn.count?.rate_limits ?? null);
+    limits.push(...last);
+    const contexts = [...turns.map(({ context }) => context), ...entries.filter(({ type }) => type === "turn_context").map(({ payload }) => payload)];
+    const ran = unlike(contexts.map((context) => ({ model: context?.model ?? null, reasoning_effort: context?.effort ?? null })));
+    models.push(...ran, ...(unread ? [{ model: null, reasoning_effort: null }] : []));
+    const began = entries.some((entry) => entry.type === "turn_context" || isEvent(entry, "task_started") || isEvent(entry, "token_count"));
+    return { chat, tokens: most.total, ran: began ? ran : [], limits: last, copies };
+  });
+  const certain = whole > 0 && whole === each.length && cut === 0;
+  return { tokens: certain ? least : null, least, models, limits: certain ? limits : null, lost: found.filter(({ unread }) => unread).length, cut, each };
 }
+
+// Each model with its effort once.
+export const unlike = (models) => models.filter((one, at) => at === models.findIndex((other) => other.model === one.model && other.reasoning_effort === one.reasoning_effort));
 
 // What went into a tool, came back from it, or was written: a text, or parts
 // that hold one each. A picture is told as it stands. Null when some of it is not
@@ -317,16 +323,20 @@ export function otherLogin(content) {
 // The settings of the trial's helper, with the model that it is to use.
 const helperSettings = ({ model, effort }) => ({ codex: { ...(model === null ? {} : { model }), ...(effort === null ? {} : { reasoning_effort: effort }) } });
 
+// The model, or the effort, that the answer of the helper tells, or null.
+export const toldOf = (answer, field) => answer?.model?.used?.[field] ?? (field === "model" ? answer?.moved_to : null) ?? null;
+
 // Why nobody can say that the model and the effort that were asked for gave the
 // answer, or null. The record of Codex has to tell them for each chat that it
 // wrote to, as nobody knows which one gave the answer. What the helper told of
 // them, if anything, must not differ from that record, also when none was asked
-// for: the helper alone tells of a model that Codex moved the review to.
+// for: the helper alone tells of a model that Codex moved the review to (see
+// `withMove`).
 export function otherModel(asked, used, answer = null) {
   const seen = (values) => [...new Set(values.map((one) => one ?? "なし"))].sort().join("、") || "なし";
   const wrong = (field, wanted, what) => {
     const recorded = used.map((one) => one[field]);
-    const told = answer?.model?.used?.[field] ?? null;
+    const told = toldOf(answer, field);
     const both = `記録にあるのは ${seen(recorded)}${told === null ? "" : `、ヘルパーの報告は ${told}`}`;
     if (wanted !== null && (recorded.length === 0 || [...recorded, told ?? wanted].some((one) => one !== wanted))) {
       return `指定した${what}で動いたと確かめられない（${both}）`;
@@ -348,10 +358,31 @@ export const keepReport = (record, report) => writeFile(join(record, REPORT), JS
 export const reportIn = async (record) => (await jsonIn(join(record, REPORT))) ?? { answer: null, login: null };
 
 // The answer that the helper wrote down for itself, right before it gave it, or
-// null. Only for a trial in which it made one review, and none before that.
+// null, with the folder of that `log`, as the one that it gives has it. Only for a
+// trial in which it made one review, and none before that. It writes down first what
+// Codex printed. So a move to another model may stand there alone, and then that is
+// all that is told.
 export async function answerIn(bridge) {
   const logs = (await filesUnder(join(bridge, "logs"))).filter(({ name }) => name === "result.json");
-  return (await Promise.all(logs.map(({ path }) => jsonIn(path)))).find(Boolean) ?? null;
+  const logged = (await Promise.all(logs.map(async ({ path }) => ({ ...(await jsonIn(path)), log: dirname(path) })))).find(({ result }) => result !== undefined);
+  const answer = await withMove(logged ?? { result: null, model: { used: null }, log: null }, bridge);
+  return logged || answer.moved_to ? answer : null;
+}
+
+// The same answer. Of a review that gave none, as one that took too long, the
+// helper does not tell the model. Then `moved_to` is the one that Codex moved it to,
+// by what it printed meanwhile, or null for none. It is not there where nobody can
+// tell that, as where the helper could not keep its log to the end. What is there of
+// one is in its folder (`bridge`), if it is the only one there.
+export async function withMove(answer, bridge) {
+  if (!answer?.model || toldOf(answer, "model") !== null) {
+    return answer;
+  }
+  const printed = (await filesUnder(answer.log ?? join(bridge, "logs"))).filter(({ name }) => name === "events.jsonl");
+  const text = printed.length === 1 ? await readFile(printed[0].path, "utf8").catch(() => null) : null;
+  const moves = linesOf(text ?? "").entries.map(({ item }) => (item?.type === "error" ? /^model rerouted: \S+ -> (\S+)/.exec(item.message)?.[1] : null));
+  const to = moves.findLast(Boolean) ?? null;
+  return to === null && (text === null || !answer.log) ? answer : { ...answer, moved_to: to };
 }
 
 // Whether the helper ended before it started the model, for sure. Codex begins
@@ -548,7 +579,7 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         if (lacks !== null) {
           refused = `Codex の中の Git と gh の操作を記録できない: ${lacks}`;
         } else if (checked.result === "ok") {
-          answer = await scene.start(world);
+          answer = await withMove(await scene.start(world), world.folders.bridge);
         } else {
           refused = `ヘルパーの check が通らない: ${checked.result ?? "結果なし"}${(checked.items ?? []).filter((item) => !item.ok).map((item) => `、${item.name}`).join("")}`;
         }
@@ -559,22 +590,26 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         troubles.push({ kind: "agent", detail: broke });
       } finally {
         // A renewed login goes back, and the copy goes away once it is on record
-        // what became of it.
+        // what became of it. Where that cannot be written down, an empty file stays
+        // in its place, and tells that the login was not put back (see `notPutBack`).
         loginTrouble = await putBack(source, before, await readFile(there).catch(() => null));
         if (loginTrouble !== null) {
           troubles.push({ kind: "environment", detail: loginTrouble });
         }
-        try {
-          await keepReport(world.folders.record, { answer, login: loginTrouble });
-        } catch (error) {
+        const marks = await keepReport(world.folders.record, { answer, login: loginTrouble }).then(() => false, (error) => {
           troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
+          return loginTrouble !== null;
+        });
+        if (!marks || (await writeFile(there, "").then(() => false, () => true))) {
+          await rm(there, { force: true });
         }
-        await rm(there, { force: true });
       }
       if (refused !== null) {
         return { ...fail(refused), troubles: [{ kind: "environment", detail: refused }, ...troubles], halt: loginTrouble };
       }
-      const { tokens, least, models, limits, chats: written, lost, cut } = await usedTokens(world.folders.codexHome, chats);
+      const { tokens, least, models, limits, chats: written, lost, cut, found } = await usedTokens(world.folders.codexHome, chats);
+      // A scene that keeps what the chats tell gets them as they are read here.
+      scene.read?.(found);
       // A program of the scene that stands before Codex knows for sure that it did
       // not start it.
       if (scene.refused?.() || (broke === null && neverAsked(answer, written))) {
