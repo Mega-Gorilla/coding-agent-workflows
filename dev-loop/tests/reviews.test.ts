@@ -7,7 +7,7 @@ import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
 import type { Proof } from '../src/rules/reviews.js'
-import { age, Fixtures, current, initial, item, repo, request, syncToken, token } from './fixtures.js'
+import { age, Fixtures, current, initial, item, repo, request, syncToken, token, transfer } from './fixtures.js'
 import { assignment, completion, examplePlan } from './plan-fixtures.js'
 import { round } from './review-fixtures.js'
 import { cluster, testPool } from './postgres.js'
@@ -43,7 +43,7 @@ test('Formal reviews on PostgreSQL', async t => {
       const approval = await call('plans', done.body, done.credential)
       return { plan, approval, planToken: done.credential }
     }
-    async function reclaim() {
+    async function restoredHandoff() {
       const { head } = f.targets.get(pr)!
       const restored = { repo_id: repo, pr, target_epoch: 1, restore_id: current.restore_id,
         previous_restore_id: 'prior', head_repo_id: head.repo_id, head_ref: head.ref, claim_receipt: old.receipt_id }
@@ -52,11 +52,27 @@ test('Formal reviews on PostgreSQL', async t => {
         'UPDATE assignments SET restore_id=$1 WHERE repo_id=$2 AND pr=$3 AND claim_receipt=$4',
         [restored.previous_restore_id, repo, pr, old.receipt_id])
       assert.equal(rowCount, 1)
+      return { repo_id: repo, pr, generation: old.generation, sha: head.sha, confirmed: true, restored } as const
+    }
+    async function reclaim(mode: 'restored' | 'expired', successor?: { actor: string, session: string }) {
+      const restored = mode === 'restored' ? await restoredHandoff() : undefined
       await age(admin, pr, 300)
-      await f.claim(pool, pr, old.generation + 1, 1, [
-        { repo_id: repo, pr, generation: old.generation, sha: head.sha, confirmed: true, restored },
-      ])
-      return state()
+      if (!restored) {
+        const free = await state()
+        assert.partialDeepStrictEqual(free, { owner: null, generation: old.generation + 1 })
+        assert.deepEqual(free.allowed, ['inspect'])
+        assert.deepEqual(await call('requests', { ...current, ...request() }, old.token, [409]), { error: 'stale_owner' })
+      }
+      const proof = restored ?? await transfer(admin, pr)
+      if (successor && !proof.restored) {
+        f.state.identity = { ...f.state.identity, ...successor }
+        Object.assign(proof.binding.target, successor)
+      }
+      await f.claim(pool, pr, old.generation + 1, 1, [proof])
+      const after = await state()
+      assert.partialDeepStrictEqual(after, { owner: f.state.identity.actor, generation: old.generation + 2,
+        plan: { state: 'held', reason: 'assignment_changed' } })
+      return after
     }
     async function begin(kind: 'code'|'consistency' = 'code') {
       const run = round(f, await state(), kind)
@@ -75,52 +91,63 @@ test('Formal reviews on PostgreSQL', async t => {
     return { call, state, begin, reclaim, approve, old, ...await approve() }
   }
 
-  await t.test('R2: a restored claim retains open findings and invalidates a verified approval', async () => {
-    const { begin, reclaim, state, old, call } = await setup(20)
-    const code = await begin()
-    await code.launch()
-    await code.finish()
-    const check = await begin('consistency')
-    await check.launch()
-    check.proof.verdict = 'changes_requested'
-    check.proof.findings = [{ finding_id: 'F1', reason: 'scope' }]
-    await check.finish()
-    const findings = [{ origin_id: check.id, finding_id: 'F1' }]
-    const before = await state()
-    assert.equal(before.reviews!.code.usable, true)
-    assert.deepEqual(before.reviews!.consistency.findings, findings)
-    const after = await reclaim()
-    assert.deepEqual(after.reviews!.consistency.findings, findings)
-    assert.partialDeepStrictEqual(after.reviews!.code,
-      { review_id: code.id, verdict: 'approved', usable: false, reason: 'assignment_changed' })
-    assert.ok(after.blocked.includes('merge') && !after.allowed.includes('merge'))
-    const body = { ...current, generation: after.generation, ...request() }
-    assert.deepEqual(await call('requests', body, old.token, [409]), { error: 'stale_owner' })
-    await call('requests', body)
-  })
+  for (const [mode, first] of [['restored', 20], ['expired', 23]] as const) {
+    const label = mode === 'restored' ? 'R2: restored' : 'T1: expired'
+    await t.test(label + ' claim retains open findings and invalidates a verified approval', async () => {
+      const { begin, reclaim, state, old, call } = await setup(first)
+      const code = await begin()
+      await code.launch()
+      await code.finish()
+      const check = await begin('consistency')
+      await check.launch()
+      check.proof.verdict = 'changes_requested'
+      check.proof.findings = [{ finding_id: 'F1', reason: 'scope' }]
+      await check.finish()
+      const findings = [{ origin_id: check.id, finding_id: 'F1' }]
+      const before = await state()
+      assert.equal(before.reviews!.code.usable, true)
+      assert.deepEqual(before.reviews!.consistency.findings, findings)
+      const after = await reclaim(mode)
+      assert.deepEqual(after.reviews!.consistency.findings, findings)
+      assert.partialDeepStrictEqual(after.reviews!.code,
+        { review_id: code.id, verdict: 'approved', usable: false, reason: 'assignment_changed' })
+      assert.ok(after.blocked.includes('merge') && !after.allowed.includes('merge'))
+      const body = { ...current, generation: after.generation, ...request() }
+      assert.deepEqual(await call('requests', body, old.token, [409]), { error: 'stale_owner' })
+      await call('requests', body)
+    })
 
-  for (const code of ['unanswered', 'declined']) await t.test('R2: restored mandatory item remains ' + code, async () => {
-    const pr = code === 'unanswered' ? 21 : 22
-    const { call, state, reclaim, approve } = await setup(pr)
-    const request_id = (await call('requests', { ...current, ...request() })).request_id!
-    if (code === 'declined') {
-      const refusal = { ...item, request_id, kind: 'test', answer: 'decline', reason_code: 'user_declined' } as const
-      const decision_ref = f.register({ repo_id: repo, pr, target_epoch: 1, ...refusal })
-      await call('answers', { ...current, ...refusal, decision_ref })
-    }
-    const before = await state()
-    assert.partialDeepStrictEqual(before.blockers, [{ code, source: request_id + '/' + item.item_id }])
-    const after = await reclaim()
-    assert.deepEqual(after.blockers, before.blockers)
-    assert.deepEqual(after.declines, before.declines)
-    // Clear the separate plan hold so that only the mandatory item prevents a new review.
-    await approve(after.plan)
-    const reapproved = await state()
-    assert.equal(reapproved.plan?.state, 'approved')
-    assert.deepEqual(reapproved.blockers, before.blockers)
-    assert.ok(reapproved.blocked.includes('review_start'))
-    assert.equal((await call('reviews/start', round(f, reapproved).start, undefined, [409])).error, 'stale_review_basis')
-  })
+    for (const code of ['unanswered', 'declined']) await t.test(label + ' mandatory item remains ' + code, async t => {
+      const pr = first + (code === 'unanswered' ? 1 : 2)
+      const { call, state, reclaim, approve } = await setup(pr)
+      const request_id = (await call('requests', { ...current, ...request() })).request_id!
+      if (code === 'declined') {
+        const refusal = { ...item, request_id, kind: 'test', answer: 'decline', reason_code: 'user_declined' } as const
+        const decision_ref = f.register({ repo_id: repo, pr, target_epoch: 1, ...refusal })
+        await call('answers', { ...current, ...refusal, decision_ref })
+      }
+      const before = await state()
+      assert.partialDeepStrictEqual(before.requests, [{ request_id, items: [{ ...item, required: true, state: code }] }])
+      assert.equal(before.declines.length, code === 'declined' ? 1 : 0)
+      assert.deepEqual(before.blockers, [{ code, source: request_id + '/' + item.item_id,
+        until: code === 'declined' ? 'explicit_answer_or_withdraw' : 'explicit_answer' }])
+      const original = f.state.identity
+      t.after(() => { f.state.identity = original })
+      const successor = mode === 'expired' ? { actor: 'next', session: 'other-session' } : undefined
+      const after = await reclaim(mode, successor)
+      assert.equal(after.owner, successor?.actor ?? original.actor)
+      assert.deepEqual(after.requests, before.requests)
+      assert.deepEqual(after.blockers, before.blockers)
+      assert.deepEqual(after.declines, before.declines)
+      // Clear the separate plan hold so that only the mandatory item prevents a new review.
+      await approve(after.plan)
+      const reapproved = await state()
+      assert.equal(reapproved.plan?.state, 'approved')
+      assert.deepEqual(reapproved.blockers, before.blockers)
+      assert.ok(reapproved.blocked.includes('review_start'))
+      assert.equal((await call('reviews/start', round(f, reapproved).start, undefined, [409])).error, 'stale_review_basis')
+    })
+  }
 
   for (const kind of ['code', 'consistency'] as const) {
     await t.test(kind + ': A–G, proof coverage, grant isolation, late result and both receipt selectors', async () => {

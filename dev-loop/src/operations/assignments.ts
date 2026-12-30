@@ -31,11 +31,33 @@ type RestoreBinding = Pull & {
   target_epoch: number, restore_id: string, previous_restore_id: string,
   claim_receipt: string, head_repo_id: string, head_ref: string
 }
-export type Handoff = Pull & { generation: number, sha: string, confirmed: boolean, restored?: RestoreBinding }
+type Holder = Pull & { generation: number, sha: string }
+type TransferScope = Holder & {
+  binding: {
+    claim_receipt: string, restore_id: string, head_repo_id: string, head_ref: string,
+    basis_receipt: string, lease_expires_at: string,
+    target: Pull & {
+      generation: number, restore_id: string, target_epoch: number, basis_receipt: string,
+      head_repo_id: string, head_ref: string, actor: string, agent: string, device: string, session: string
+    }
+  }
+}
+export type Transfer = TransferScope & {
+  restored?: never, expired: boolean, stopped: boolean, running: boolean, reviewing: boolean,
+  posting: boolean, send_unknown: boolean, work: 'clean' | 'preserved' | 'unavailable',
+  preservation_ref?: string, decision_ref?: string
+}
+type Choice = { work: 'preserved' | 'unavailable', decision_ref: string }
+type Consent = TransferScope & {
+  work: Choice['work'], preservation_ref?: string, action: 'resume_shared', authorized: boolean, revoked: boolean
+}
+export type Handoff = Transfer | (Holder & { confirmed: boolean, restored: RestoreBinding })
 export type AssignmentSource = {
   identity: Identity, agent: string, pr: number, snapshot: Snapshot, checked_at: string,
   stillCurrent: () => boolean, clockTrusted: boolean, open: boolean, blockers: readonly string[],
   handoffs: readonly Handoff[]
+  // Trusted observations, never supplied by the claim command.
+  handoffDecisions?: ReadonlyMap<string, Consent>
   // The session sender pins the confirmed sync, including same-epoch amendments.
   basis_receipt?: string
   decisions?: Access['decisions'],
@@ -46,7 +68,7 @@ export type AssignmentSource = {
 }
 type Times = { last_heartbeat_at: string, lease_expires_at: string }
 type State = 'active' | 'unknown' | 'expired' | 'free'
-type Details = Partial<Times> & { generation?: number, blockers?: readonly string[], error?: string }
+type Details = Partial<Times> & { generation?: number, blockers?: readonly string[], error?: string, handoff?: Choice }
 type Result = Details & { status: number, receipt_id?: string, duplicate?: boolean, state?: State, owner?: string | null }
 type Current = Pull & Times & {
   claim_receipt: string, claim_seq: number, basis_receipt: string,
@@ -184,8 +206,7 @@ function assignmentAccess({ identity, pr, snapshot, checked_at, decisions }: Ass
   return { identity, pr, snapshot, checked_at, changes: new Map(), decisions: decisions ?? new Map() }
 }
 
-async function sharedEpoch(db: PoolClient, p: Current, proof?: Handoff): Promise<number | undefined> {
-  if (proof?.confirmed !== true) return
+async function sharedEpoch(db: PoolClient, p: Current, sha: string): Promise<number | undefined> {
   const { repo_id, pr, generation } = p
   // A PR can move to another head. Use the last synchronized version of
   // the branch actually held by this generation, including intermediate pushes.
@@ -197,7 +218,7 @@ async function sharedEpoch(db: PoolClient, p: Current, proof?: Handoff): Promise
       AND t.snapshot #>> '{head,repo_id}' = a.head_repo_id
       AND t.snapshot #>> '{head,ref}' = a.head_ref
     ORDER BY t.target_epoch DESC LIMIT 1`, [repo_id, pr, generation])
-  if (shared && shared.sha === proof.sha) return shared.target_epoch
+  if (shared && shared.sha === sha) return shared.target_epoch
 }
 
 // Run after receipt lookup and the locked reread, before any rejection can be recorded.
@@ -219,27 +240,62 @@ async function checkRestored(db: PoolClient, rows: Current[], input: AssignmentI
       head_repo_id: p.head_repo_id, head_ref: p.head_ref,
     }
     if (p.state !== 'expired' || proofs.length !== 1 || proofs[0].generation !== p.generation ||
+        !proofs[0].restored || proofs[0].confirmed !== true ||
         !same(proofs[0].restored, binding)) throw new Fault(503, 'unavailable')
-    p.restoredEpoch = await sharedEpoch(db, p, proofs[0])
+    p.restoredEpoch = await sharedEpoch(db, p, proofs[0].sha)
     if (!p.restoredEpoch) throw new Fault(503, 'unavailable')
   }
 }
 
-async function claim(db: PoolClient, rows: Current[], source: AssignmentSource, time: Attempt) {
+// A deadline observed before expiry cannot become evidence by waiting for a lock.
+// Check both sides against the locked rows, even for two PRs on the same branch.
+function checkTransfer(p: Current, target: Current, proof: Transfer, source: AssignmentSource): Choice | undefined {
+  const { repo_id, pr, generation, claim_receipt, restore_id, head_repo_id, head_ref, basis_receipt, lease_expires_at } = p
+  const { identity: { actor, device, session }, agent, snapshot: { head } } = source
+  const binding = { claim_receipt, restore_id, head_repo_id, head_ref, basis_receipt, lease_expires_at,
+    target: { repo_id: target.repo_id, pr: target.pr, generation: effective(target), restore_id,
+      target_epoch: target.target_epoch, basis_receipt: target.basis_receipt,
+      head_repo_id: head.repo_id, head_ref: head.ref, actor, agent, device, session } }
+  if (proof.generation !== generation || !same(proof.binding, binding) || proof.expired !== true ||
+      proof.stopped !== true || proof.running !== false || proof.reviewing !== false ||
+      proof.posting !== false || proof.send_unknown !== false) throw new Fault(409, 'conflict')
+
+  const { sha, work, preservation_ref, decision_ref } = proof
+  if (work === 'clean' && preservation_ref === undefined && decision_ref === undefined) return
+  if (!decision_ref || !Value.Check(Id, decision_ref) ||
+      !(work === 'preserved' && Value.Check(Id, preservation_ref) ||
+        work === 'unavailable' && preservation_ref === undefined)) throw new Fault(409, 'conflict')
+  const expected: Consent = { repo_id, pr, generation, sha, binding, work,
+    ...work === 'preserved' && { preservation_ref }, action: 'resume_shared', authorized: true, revoked: false }
+  const decision = source.handoffDecisions?.get(decision_ref)
+  if (decision?.revoked === true) throw new Fault(503, 'unavailable')
+  if (!same(decision, expected)) throw new Fault(409, 'conflict')
+  return { work, decision_ref }
+}
+
+async function claim(db: PoolClient, target: Current, rows: Current[], source: AssignmentSource, time: Attempt) {
   if (!source.open || rows.some(p => p.state === 'active' || p.state === 'unknown')) throw new Fault(409, 'conflict')
+  const transfers = source.handoffs.filter((h): h is Transfer => h.restored === undefined)
+  if (transfers.length !== rows.filter(p => p.state === 'expired' && !p.restoredEpoch).length)
+    throw new Fault(409, 'conflict')
   for (const p of rows) {
     await idle(db, p, source, false)
     if (p.state === 'free') continue
     const { repo_id, pr, generation, restore_id, lease_expires_at } = p
-    const epoch = p.restoredEpoch ?? await sharedEpoch(db, p,
-      source.handoffs.find(h => matches(h, p) && h.generation === generation))
+    let epoch = p.restoredEpoch, handoff: Choice | undefined
+    if (!epoch) {
+      const proofs = transfers.filter(h => matches(h, p))
+      if (proofs.length !== 1) throw new Fault(409, 'conflict')
+      handoff = checkTransfer(p, target, proofs[0], source)
+      epoch = await sharedEpoch(db, p, proofs[0].sha)
+    }
     if (!epoch) throw new Fault(409, 'conflict')
     // '@' is outside the client command ID alphabet. Scope and sequence
     // belong to the expiring PR, even if the applicant targets another PR.
     const receipt = await record(db, { ...p, target_epoch: epoch }, {
       actor: 'system', op: 'expire', command_id: `@expire:${generation}`,
       fingerprint: digest({ repo_id, pr, generation, restore_id, lease_expires_at }),
-    }, { generation: effective(p) }, time)
+    }, { generation: effective(p), handoff }, time)
     await close(db, p, receipt.receipt_id, 'expired', lease_expires_at)
   }
 }
@@ -268,7 +324,7 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
     if (op === 'claim') {
       const { changed, pending } = await revision(db, { repo_id, pr, op }, assignmentAccess(source))
       if (changed || pending.size) throw new Fault(409, 'target_changed')
-      await claim(db, rows, source, time)
+      await claim(db, p, rows, source, time)
     } else requireOwner(p, source, op === 'release')
     if (op === 'release') await idle(db, p, source, true)
 
