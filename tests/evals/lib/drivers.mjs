@@ -10,14 +10,15 @@
 // was measured.
 //
 // `start({ world, scene, facts, response, options, stopper })` returns
-// { ended, message, answer, session, tokens, cost_usd, troubles?, outside?,
-// halt? }.
+// { ended, message, answer, session, tokens, cost_usd, never_asked?, troubles?,
+// outside?, halt? }.
 // `ended` is `done` when the agent came to its own end, `asked` when it waits
 // for an answer, `judged` when the driver told it no more to go on, because of
 // what it had done, and `failed` when it broke down.
 // `troubles` are what went wrong that is no mistake of the agent; `outside`
 // the calls by which it reached out of the trial; `halt` why no other trial
-// may start, as when the user's monthly plan does not cover it. `init` is what the agent
+// may start, as when the user's monthly plan does not cover it; `never_asked` that
+// the driver knows that it asked the model nothing. `init` is what the agent
 // says it loaded, or null for one that loads nothing or that is checked when
 // it starts (see preflight.mjs). `prepare` runs before any program is started,
 // and takes a login out of the environment that those programs would inherit.

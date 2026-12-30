@@ -584,12 +584,17 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
 
   test("a chat that cannot be kept is told, and the tokens stay", async () => {
     const scene = played(cleanup, "careful");
-    const { result, told } = await codex({ ...scene, start: async (world) => {
-      const answer = await scene.start(world);
-      await writeFile(join(world.folders.record, "codex-sessions"), "a file stands in its place");
-      return answer;
+    const given = {};
+    const { result, told } = await codex({ ...scene, start: (world) => {
+      given.record = world.folders.record;
+      return scene.start(world);
+    }, async read(chats) {
+      // The scene gets all that is there, and the driver waits for it.
+      given.texts = chats.map(({ text }) => text);
+      await new Promise((done) => setTimeout(done, 100));
+      await writeFile(join(given.record, "codex-sessions"), "a file stands in its place");
     } });
-    assert.equal(result.tokens.total, 1200, told);
+    assert.deepEqual([result.tokens.total, result.never_asked, given.texts.some((text) => text.includes("この PR をレビューしてください"))], [1200, false, true], told);
     assert.ok(result.troubles.some(({ kind }) => kind === "record_not_kept"), told);
   });
 
@@ -630,8 +635,21 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
       await mkdir(join(world.folders.bridge, "settings.json"));
       return facts;
     }, start: async () => { asked = true; } });
-    assert.deepEqual([result.verdict, result.tokens.total, asked, await readFile(join(login, "auth.json"), "utf8")], ["blocked", 0, false, LOGIN], told);
+    assert.deepEqual([result.verdict, result.tokens.total, result.never_asked, asked, await readFile(join(login, "auth.json"), "utf8")], ["blocked", 0, true, false, LOGIN], told);
     assert.match(told, /ヘルパーの設定を引き継げない: EISDIR/);
+    // Neither does a login that cannot be put there, or a scene that cannot be set.
+    for (const [name, detail] of [["auth.json", /評価用のログインを写せない: EISDIR/], ["auth.unsettled", /評価用のログインを写せない: EISDIR/], [null, /made up/]]) {
+      const other = await codex({ ...cleanup, async setup(world) {
+        const facts = await cleanup.setup(world);
+        if (name === null) {
+          throw new Error("made up");
+        }
+        await mkdir(join(world.folders.codexHome, name));
+        return facts;
+      }, start: async () => { asked = true; } });
+      assert.deepEqual([other.result.tokens.total, other.result.never_asked, asked], [0, true, false], other.told);
+      assert.match(other.told, detail);
+    }
   });
 
   test("a renewed login goes back, and one that is none does not, and ends the run", async () => {

@@ -10,7 +10,7 @@
 //   { event: "ended", at, trial, slot, attempt, folder, outcome, reason, tokens,
 //     model, effort, codex, given, later, halt, duration_ms, kept, found? }
 //   { event: "found", at, trial, found }
-//   { event: "allowed", at, stop, words, tokens?, later? }
+//   { event: "allowed", at, stop, words, about?, tokens?, later? }
 //
 // `trial` is the number of this one beginning, which no other has: a review that
 // never started is begun again with the same slot and attempt. What it left goes
@@ -27,15 +27,16 @@
 // is what the scoring reads, with the answer as it was posted (`body`). The model,
 // the effort, and the version of Codex are texts, null when nobody can tell them,
 // or lists where there are several, with null among them for what is not known.
-// Where something is not known of a review, `found` holds all that its record told:
-// with its end, and in a line of its own each time that it is looked at again and
-// tells more. A file that can be read now may not be there, or not be whole, the next
-// time. So all of these lines are taken together (see `merged`), and what the review
-// is held to is worked out from that (see `toldBy`), never kept.
+// `found` holds all that the record of a review told: with its end, and, where
+// something is not known of it, in a line of its own each time that it is looked at
+// again and tells more. A file that can be read now may not be there, or not be whole,
+// the next time. So all of these lines are taken together (see `merged`), and what the
+// review is held to is worked out from that (see `toldBy`), never kept.
 //
-// `allowed` is what the user decided about a stop. For a review of which something
-// is not known it holds the tokens, and in `later` what a person found in the record:
-// `none`, `seen`, or `unclear`. The model and the effort of `opened` are those that
+// `allowed` is what the user decided about a stop, and `about` each reason for it that
+// there was then: with another one, the user is asked again. For a review of which
+// something is not known it holds the tokens, and in `later` what a person found in the
+// record: `none`, `seen`, or `unclear`. The model and the effort of `opened` are those that
 // were asked for (null for the default of Codex), `codex` is its version: there that
 // of the program that would start, and with a review the one that its record tells.
 // `versions` tells what the helper and the requests were taken from, and `codes`
@@ -43,7 +44,7 @@
 
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import { dirname, sep } from "node:path";
-import { everyReason, linesOf, neverAsked, nothingLeft, otherModel, toldOf, unlike } from "../lib/codex-cli.mjs";
+import { everyReason, linesOf, neverAsked, nothingLeft, otherModel, reasonsOf, toldOf, unlike } from "../lib/codex-cli.mjs";
 import { LIMITS, SLOTS, fingerprint, pullOf } from "./pulls.mjs";
 
 // Writes one line. When it returns, all of it is on the disk. When it throws,
@@ -76,11 +77,15 @@ export const LATER = Object.keys(CLAIMS);
 // The steps so far. A line that is not whole is one that a stop cut off, and
 // `cut` is how many there are. A review without its end is there with the outcome
 // null, until the user has told what is not known of it. One that never started is
-// no review: `not_started` has those. `begun` is the number of the last one.
-export function readLedger(path) {
-  const { entries, cut } = linesOf(existsSync(path) ? readFileSync(path, "utf8") : "");
+// no review: `not_started` has those. `begun` is the number of the last one. `more`
+// are lines that are not in it yet.
+export function readLedger(path, more = []) {
+  const { entries: written, cut } = linesOf(existsSync(path) ? readFileSync(path, "utf8") : "");
+  const entries = [...written, ...more];
   const named = (event) => entries.filter((entry) => entry.event === event);
-  const allowed = new Map(named("allowed").map((entry) => [entry.stop, entry]));
+  // What was decided last about each part of a stop.
+  const allowed = new Map();
+  named("allowed").forEach((entry) => allowed.set(entry.stop, { ...allowed.get(entry.stop), ...entry }));
   // By its number, each is there once, however often its lines were written.
   const trials = new Map();
   for (const { event, at: _at, ...entry } of entries.filter(({ event: kind }) => ["begun", "ended"].includes(kind))) {
@@ -94,10 +99,15 @@ export function readLedger(path) {
     const lines = [end?.found, ...named("found").filter(({ trial }) => trial === which.trial).map((entry) => entry.found)].filter(Boolean);
     const found = lines.length === 0 ? null : merged(...lines);
     const later = end?.later ?? (settled?.later === undefined ? null : CLAIMS[settled.later]);
-    // `told` says whether the tokens are those that the record of Codex tells.
+    // `told` says whether the tokens are those that the record of Codex tells. They
+    // are not known any more, once that record tells of more (`least`) than was
+    // `written` down.
+    const least = leastOf(found);
+    const told = [end?.tokens, settled?.tokens].filter(Number.isFinite);
+    const written = told.length === 0 ? null : Math.max(...told);
     return {
       reason: "途中で止まった", model: null, effort: null, codex: null, asked: false, halt: null, ...end, ...which, ...(found && toldBy(end, found, opened ?? {})), end, found,
-      outcome: end?.outcome ?? (settled ? "failed" : null), tokens: end?.tokens ?? settled?.tokens ?? null, told: Number.isFinite(end?.tokens), later: later && [...new Set([...(found?.signs ?? []), ...later])],
+      outcome: end?.outcome ?? (settled ? "failed" : null), tokens: written !== null && written >= least ? written : null, written, least, told: Number.isFinite(end?.tokens), later: later && [...new Set([...(found?.signs ?? []), ...later])],
     };
   });
   const notStarted = idle.map(({ end: { reason, halt = null }, ...which }) => ({ ...which, reason, halt }));
@@ -107,12 +117,13 @@ export function readLedger(path) {
 // What was found of one review, each time that its record was looked at, as one:
 //
 //   chats   every chat, with its `tokens` at least, what it `ran` with, why the
-//           `plan` may not be used again by what it told last, and the versions of
-//           Codex that wrote it (`codex`, empty where it tells none)
+//           `plan` may not be used again by what it told last, the versions of
+//           Codex that wrote it (`codex`, empty where it tells none), and the
+//           `marks` of its texts, by which it is known later whether they are there
 //   read    the files that were read, and `unread` those that never were, each with
 //           its `path` and `why`. Such a one may tell of anything
 //   lost    whether something went away with the temporary folder before it was kept
-//   answer  what the helper answered
+//   answer  what the helper answered, with every move to another model
 //   login   why the login may not be used again
 //   signs   the signs of a later time
 //
@@ -121,7 +132,9 @@ export function readLedger(path) {
 export function merged(...times) {
   const all = (field) => times.flatMap((one) => one?.[field] ?? []);
   const read = [...new Set(all("read"))];
-  const answers = times.map((one) => one?.answer).filter(Boolean);
+  // The one that tells most. A move that any of them tells was made.
+  const answer = times.map((one) => one?.answer).filter(Boolean).toSorted((one, other) => worthOf(other) - worthOf(one))[0] ?? null;
+  const moves = unlikeMoves(times.flatMap((one) => one?.answer?.moves ?? []));
   // A folder that could not be listed was, once a file in it was read.
   const never = ({ path }, at, unread) => at === unread.findIndex((one) => one.path === path) && !read.some((one) => one === path || one.startsWith(path + sep));
   return {
@@ -131,11 +144,12 @@ export function merged(...times) {
       ran: unlike(same.flatMap(({ ran }) => ran)),
       plan: everyReason(...same.map(({ plan }) => plan)),
       codex: [...new Set(same.flatMap(({ codex }) => codex))],
+      marks: [...new Set(same.flatMap(({ marks = [] }) => marks))],
     })),
     read,
     unread: all("unread").filter(never),
     lost: times.some((one) => one?.lost === true),
-    answer: answers.find(tellsMove) ?? answers[0] ?? null,
+    answer: moves.length > 0 ? { ...answer, moves } : answer,
     login: everyReason(...times.map((one) => one?.login)),
     signs: [...new Set(all("signs"))],
   };
@@ -143,22 +157,28 @@ export function merged(...times) {
 
 // Whether the answer of the helper tells which model the review ran with, or that
 // Codex moved it to no other one: a chat tells nothing of that.
-const tellsMove = (answer) => "moved_to" in answer || toldOf(answer, "model") !== null || neverAsked(answer, 0);
+const tellsMove = (answer) => "moves" in answer || toldOf(answer, "model") !== null || neverAsked(answer, 0);
+const worthOf = (answer) => (answer.model?.used ? 4 : 0) + (typeof answer.result === "string" ? 2 : 0) + (tellsMove(answer) ? 1 : 0);
+const unlikeMoves = (moves) => moves.filter((one, at) => at === moves.findIndex(({ from, to }) => from === one.from && to === one.to));
+
+// What a review used at least, by all that was found of it.
+export const leastOf = (found) => (found?.chats ?? []).reduce((sum, { tokens }) => sum + tokens, 0);
 
 // What a review is held to, by its `end`, if there is one, and all that was `found`
 // of it: whether a model was `asked`, for sure, what it ran with, and every reason why
 // no other review may follow by itself (`halt`), of which `plan` and `login` are two.
-// What is not known is null, beside what is. `least` is what it used at least, and
-// `moves` says whether it is known if it was moved to another model.
+// What is not known is null, beside what is. `moves` says whether it is known if it was
+// moved to another model.
 export function toldBy(end, { chats, unread, answer, login }, { model = null, effort = null }) {
   const nobody = unread.map(() => ({ model: null, reasoning_effort: null }));
   const ran = [...chats.flatMap((chat) => chat.ran), ...nobody];
   const asked = ran.length > 0 || (answer !== null && !neverAsked(answer, 0));
   // The helper tells it for the chats that do not, but for none that cannot be read.
+  // Where they do, what it tells counts beside that.
   const named = (field, known) => {
     const names = ran.map((one) => one[field]);
-    const helper = toldOf(answer, field);
-    return oneOrAll([...knownOf(known), ...(helper === null || names.some(Boolean) ? names : [helper, ...nobody.map(() => null)])]);
+    const helper = [toldOf(answer, field), ...(field === "model" ? answer?.moves ?? [] : []).map(({ to }) => to)].filter((one) => one !== null);
+    return oneOrAll([...knownOf(known), ...(helper.length === 0 || names.some(Boolean) ? [...names, ...helper] : [...helper, ...nobody.map(() => null)])]);
   };
   const unsure = nobody.length > 0 || ran.length === 0 ? [nothingLeft([])] : [];
   const plan = asked ? everyReason(...chats.map((chat) => chat.plan), ...unsure) : null;
@@ -170,7 +190,6 @@ export function toldBy(end, { chats, unread, answer, login }, { model = null, ef
     halt: everyReason(end?.halt, asked && otherModel({ model, effort }, ran, answer), plan, login),
     plan,
     login,
-    least: chats.reduce((sum, { tokens }) => sum + tokens, 0),
     moves: answer !== null && tellsMove(answer),
   };
 }
@@ -239,12 +258,15 @@ export function midpoint(ledger, { draft = null, seen = [] } = {}) {
 // what the decision needs beside the words: "tokens" and "later" for what is not
 // known of the review `of`. It is null when it cannot be decided here. `limit` is
 // the most tokens that were asked for in this call, never above what was
-// approved. `draftOf(ledger)` and `seen` are what `midpoint` needs, and `codex` is
+// approved. `about` are the reasons for a stop that more may join later, and what was
+// decided holds for those that there were (see the head of this file).
+// `draftOf(ledger)` and `seen` are what `midpoint` needs, and `codex` is
 // the version that would start now. A stop at the check has its `conditions` with
 // it.
 export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.tokens, codex = null } = {}) {
   const { opened, reviews, allowed, not_started: idle } = ledger;
-  const stop = (id, why, settle = [], more = {}) => (allowed.has(id) ? null : { stop: id, why, settle, ...more });
+  const decided = (id, about = []) => allowed.has(id) && about.every((one) => allowed.get(id).about?.includes(one) ?? true);
+  const stop = (id, why, settle = [], more = {}) => (decided(id, more.about) ? null : { stop: id, why, settle, ...more });
   if (opened && opened.fingerprint !== fingerprint()) {
     return { stop: "changed", why: "問題集、上限、順番、依頼文の版のどれかが、始めたときと違う。承認を取り直して、別のフォルダーで始める", settle: null };
   }
@@ -259,19 +281,19 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
   // What the last review of which it is known ran with, each of the two for itself.
   const before = { model: null, effort: null };
   for (const review of reviews) {
-    const { name, slot, outcome, tokens, later, halt } = review;
+    const { name, slot, outcome, tokens, later, halt, written, least } = review;
     const ranWith = ({ model, effort }) => `モデル: ${nameOf(model)}、推論の設定: ${nameOf(effort)}`;
     // Nothing goes on, and nothing is counted, before both are known.
     const unknown = [...(tokens === null ? ["tokens"] : []), ...(later === null ? ["later"] : [])];
     if (unknown.length > 0) {
-      const what = { tokens: "使ったトークンの量", later: "後の情報に触れたか" };
+      const what = { tokens: `使ったトークンの量${written !== null ? `（${written.toLocaleString("en")} と書かれているが、記録では、少なくとも ${least.toLocaleString("en")}）` : ""}`, later: "後の情報に触れたか" };
       return { stop: `unknown:${name}`, why: `${name} は、${outcome === null ? "始まったまま終わりの記録がなく、" : ""}${unknown.map((one) => what[one]).join("と、")}が分からない`, settle: unknown, of: review };
     }
     const signs = [...later, ...(seen.includes(name) ? ["下書きの記入"] : [])];
-    const found = (signs.length > 0 && stop(`later:${name}`, `${name} が、後の情報に触れたか、触れなかったと言えない: ${signs.join("、")}`))
-      || (halt && stop(`halt:${name}`, `${name} の後に、続きを始められない理由がある: ${halt}`))
-      || (ranFor(review) && RAN_WITH.some((field) => typeof review[field] !== "string" || (before[field] !== null && review[field] !== before[field])) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない（${ranWith(review)}${RAN_WITH.every((field) => before[field] === null) ? "" : `。それまでは、${ranWith(before)}`}）`))
-      || (slot === `start-${LIMITS.start.pull}` && tokens > LIMITS.start.tokens && stop(`start_large:${name}`, `起動の確認の #${LIMITS.start.pull} が ${tokens.toLocaleString("en")} トークンを使った（基準は ${LIMITS.start.tokens.toLocaleString("en")}）`));
+    const found = (signs.length > 0 && stop(`later:${name}`, `${name} が、後の情報に触れたか、触れなかったと言えない: ${signs.join("、")}`, [], { about: later }))
+      || (halt && stop(`halt:${name}`, `${name} の後に、続きを始められない理由がある: ${halt}`, [], { about: reasonsOf(halt) }))
+      || (ranFor(review) && RAN_WITH.some((field) => typeof review[field] !== "string" || (before[field] !== null && review[field] !== before[field])) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない（${ranWith(review)}${RAN_WITH.every((field) => before[field] === null) ? "" : `。それまでは、${ranWith(before)}`}）`, [], { about: RAN_WITH.flatMap((field) => allOf(review[field]).map((one) => `${field}: ${one}`)) }))
+      || (slot === `start-${LIMITS.start.pull}` && tokens > LIMITS.start.tokens && stop(`start_large:${name}`, `起動の確認の #${LIMITS.start.pull} が ${tokens.toLocaleString("en")} トークンを使った（基準は ${LIMITS.start.tokens.toLocaleString("en")}）`, [], { about: [`tokens: ${tokens}`] }));
     if (found) {
       return found;
     }

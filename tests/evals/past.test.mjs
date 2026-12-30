@@ -16,13 +16,13 @@ import { deflateSync } from "node:zlib";
 import { createStopper, runProcess } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
-import { answerIn, chatsIn, hold, makeCodexDriver, reportIn, usedIn, withMove } from "./lib/codex-cli.mjs";
+import { answerIn, chatsIn, hold, makeCodexDriver, markOf, otherModel, reportIn, usedIn, withMoves } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { PROJECT_CHAT, foldersOf } from "./lib/world.mjs";
 import { main, makeStage } from "./past.mjs";
 import { checkGiven } from "./past/given.mjs";
-import { append, merged, midpoint, next, readLedger, toldBy } from "./past/ledger.mjs";
+import { append, leastOf, merged, midpoint, next, readLedger, toldBy } from "./past/ledger.mjs";
 import { DIFF_OPTIONS, LIMITS, PULLS, REQUESTS, SLOTS, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { factsIn, laterNumbers, laterSigns, missingVersions, pastScene, placesOutside, requestOf, signsLeft } from "./past/scene.mjs";
 import { answersOf, decided, emptyCheck, emptyDraft, faultsOf, readAnswer, resultOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
@@ -348,11 +348,18 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     // So it is where that could not be written down, and by the copy that is left.
     const unkept = await make("second-12-3", "a1b2c3-4", { leaves: "left.txt", signsIn: true, unkept: true });
     assert.deepEqual([unkept.outcome, unkept.halt?.replace(/。.*/, "")], ["not_started", "試行の間に、評価用のフォルダーのログインが変わった"]);
-    // An empty file stands for it then, and nothing of the login. It goes away where
-    // the rest tells of it.
-    const [told, marked] = ["a1b2c3-3", "a1b2c3-4"].map((name) => foldersOf(stage.folder, name).codexHome);
-    assert.deepEqual([existsSync(join(told, "auth.json")), await readFile(join(marked, "auth.json"), "utf8")], [false, ""]);
-    assert.match(await makeCodexDriver({ login: () => join(place, "login") }).notPutBack(marked), /評価用のものと違う/);
+    // A mark stands for it then, and nothing of the login. It goes away where the rest
+    // tells of it, or where there is nothing to tell.
+    const [told, marked, fine] = ["a1b2c3-3", "a1b2c3-4", "a1b2c3-1"].map((name) => foldersOf(stage.folder, name).codexHome);
+    await make("second-12-3", "a1b2c3-1", { leaves: "left.txt", unkept: true });
+    assert.deepEqual([told, marked, fine].map((home) => ["auth.json", "auth.unsettled"].map((name) => existsSync(join(home, name)))), [[false, false], [false, true], [false, false]]);
+    const { notPutBack } = makeCodexDriver({ login: () => join(place, "login") });
+    assert.deepEqual([await notPutBack(told), /戻せたかが、記録に残っていない/.test(await notPutBack(marked))], [null, true]);
+    // Two that are empty are no login that is there still.
+    const empty = folder();
+    await mkdir(empty);
+    await writeFile(join(empty, "auth.json"), "");
+    assert.match(await makeCodexDriver({ login: () => empty }).notPutBack(empty), /評価用のものと違うか、比べられない/);
     const copied = await make("second-12-3", "a1b2c3-5", { leaves: "left.txt", copy: "renewed" });
     assert.deepEqual([copied.outcome, /^一時フォルダーに残った試行のログインが、評価用のものと違う[^／]*$/.test(copied.halt)], ["not_started", true], copied.halt);
     // That does not hide why it did not start, whoever found that out.
@@ -423,7 +430,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     await cp(join(keep(), name), join(out, "private", name), { recursive: true });
     const said = [];
     assert.equal(await main(["status", "--out", out], { say: (text) => said.push(text), drivers: { "codex-cli": { uses_model: true } } }), 1);
-    assert.match(said.join("\n"), /unknown:third-44-2\.1[^]*続きを始められない理由: 動いたモデルが、[^。／]*（記録にあるのは model-by-default、ヘルパーの報告は another-model）\n/);
+    assert.match(said.join("\n"), /unknown:third-44-2\.1[^]*続きを始められない理由: 別のモデルに振り替えられた（\S+ から another-model）／動いたモデルが、[^。／]*（記録にあるのは model-by-default、ヘルパーの報告は another-model）\n/);
     // So is an answer that did not come through any more.
     const cut = await make("third-12-1", "c9d0e1-2", { moved: "another-model", breaks: true });
     assert.deepEqual([cut.outcome, cut.reason, cut.tokens, cut.kept.answer], ["failed", "the helper was stopped", null, looked.logged]);
@@ -433,22 +440,36 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     // Of a review that gave no answer, the helper does not tell the model, and only
     // what Codex printed does.
     const ends = await make("third-12-1", "c9d0e1-3", { moved: "another-model", exec: "no_end" });
-    assert.deepEqual([ends.outcome, ends.reason, ends.kept.answer.model.used, ends.kept.answer.moved_to], ["failed", "no_turn_end", null, "another-model"]);
-    assert.match(ends.halt, /記録にあるのは model-by-default、ヘルパーの報告は another-model/);
-    const { log, moved_to: _moved, ...without } = ends.kept.answer;
+    const to = ends.kept.answer.moves.map((one) => one.to);
+    assert.deepEqual([ends.outcome, ends.reason, ends.kept.answer.model.used, to], ["failed", "no_turn_end", null, ["another-model"]]);
+    assert.match(ends.halt, /^別のモデルに振り替えられた（\S+ から another-model）／[^／]*記録にあるのは model-by-default、ヘルパーの報告は another-model/);
+    const { log, moves, ...without } = ends.kept.answer;
     const bridge = dirname(dirname(log));
     const nowhere = { ...without, log: join(log, "none") };
-    assert.deepEqual([looked.logged.moved_to, await withMove(nowhere, bridge), await withMove(null, bridge)], ["another-model", nowhere, null]);
+    assert.deepEqual([looked.logged.moves, await withMoves(nowhere, bridge), await withMoves(null, bridge)], [moves, nowhere, null]);
     // The helper writes it first, and what it answers last. It says that there was no
     // move only where it came to that, and only of the one review.
     await rm(join(log, "result.json"));
     const unlogged = { ...without, log: null };
-    assert.deepEqual([(await answerIn(bridge)).moved_to, (await withMove(unlogged, bridge)).moved_to], ["another-model", "another-model"]);
+    assert.deepEqual([(await answerIn(bridge)).moves, (await withMoves(unlogged, bridge)).moves], [moves, moves]);
     await cp(log, join(bridge, "logs", "another"), { recursive: true });
-    assert.deepEqual([await answerIn(bridge), await withMove(unlogged, bridge)], [null, unlogged]);
+    assert.deepEqual([await answerIn(bridge), await withMoves(unlogged, bridge)], [null, unlogged]);
     await rm(join(bridge, "logs", "another"), { recursive: true });
-    await writeFile(join(log, "events.jsonl"), `null\n${JSON.stringify({ type: "item.completed", item: { type: "error", message: "something else" } })}\n`);
-    assert.deepEqual([(await withMove({ ...without, log }, bridge)).moved_to, await answerIn(bridge), await withMove(unlogged, bridge)], [null, null, unlogged]);
+    const says = (message) => JSON.stringify({ type: "item.completed", item: { type: "error", message } });
+    await writeFile(join(log, "events.jsonl"), `${says("something else")}\n`);
+    assert.deepEqual([(await withMoves({ ...without, log }, bridge)).moves, await answerIn(bridge), await withMoves(unlogged, bridge)], [[], null, unlogged]);
+    // Where a part of it is lost, nobody can say that there was none. Each that is told
+    // counts, also one back to the first model, and where the helper tells the last.
+    for (const holds of ["", "\0\0\0", `${says("something else")}\n{"type":"item.comp`]) {
+      await writeFile(join(log, "events.jsonl"), holds);
+      assert.deepEqual(await withMoves({ ...without, log }, bridge), { ...without, log }, JSON.stringify(holds));
+    }
+    await writeFile(join(log, "events.jsonl"), `${says("model rerouted: a -> b (made up)")}\n${says("model rerouted: b -> a (made up)")}\n{"type":"item.comp`);
+    for (const used of [null, { model: "a", reasoning_effort: "high" }]) {
+      const back = await withMoves({ ...without, log, model: { used } }, bridge);
+      assert.deepEqual(back.moves, [{ from: "a", to: "b" }, { from: "b", to: "a" }]);
+      assert.equal(otherModel({ model: null, effort: null }, [{ model: "a", reasoning_effort: "high" }], back), "別のモデルに振り替えられた（a から b、b から a）");
+    }
   });
 
   test("a search that breaks says that nobody looked, and what the chats tell stays", async () => {
@@ -457,11 +478,37 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     await mkdir(codex);
     const lines = [{ type: "session_meta", payload: { cli_version: "0.180.0" } }, { type: "event_msg", payload: { type: "task_started" } }, { type: "turn_context", payload: { model: "a", effort: "high" } }, { type: "response_item", payload: { text: PULLS[0].head } }];
     await writeFile(join(codexHome, "sessions", "one.jsonl"), lines.map((one) => JSON.stringify(one)).join("\n"));
-    const world = { env: { ...process.env, CODING_AGENT_BRIDGE_CODEX: join(codex, "codex.mjs") }, files: {}, folders: { codexHome, codex }, helper: async () => ({ result: "failed", reason: "made_up" }) };
+    const world = { env: { ...process.env, CODING_AGENT_BRIDGE_CODEX: join(codex, "codex.mjs") }, files: {}, folders: { codexHome, codex, tmp: folder(), checkout: folder(), remote: folder() }, helper: async () => ({ result: "failed", reason: "made_up" }) };
     await writeFile(join(codex, "codex.mjs"), "");
     const { start, left } = pastScene(pullOf(12), { repository: join(place, "no-repository") });
     await start(world);
     assert.deepEqual([left.answer.reason, left.later, left.unsearched !== null, left.codex, left.found.chats.map(({ ran }) => ran)], ["made_up", null, true, "0.180.0", [[{ model: "a", reasoning_effort: "high" }]]]);
+    // What one reader gets, and another did not, is searched as well, and a search
+    // that breaks there says the same.
+    const [seen, broken] = [REPOSITORY, join(place, "no-repository")].map((repository) => pastScene(pullOf(12), { repository }));
+    await writeFile(join(codexHome, "sessions", "one.jsonl"), lines.slice(0, 3).map((one) => JSON.stringify(one)).join("\n"));
+    await seen.start(world);
+    assert.deepEqual([seen.left.later, seen.left.unsearched], [[], null]);
+    await writeFile(join(codexHome, "sessions", "one.jsonl"), [...lines, { type: "response_item", payload: { text: "https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126" } }].map((one) => JSON.stringify(one)).join("\n"));
+    const more = await chatsIn([join(codexHome, "sessions")]);
+    await seen.read(more);
+    assert.deepEqual([seen.left.later, seen.left.found.signs], Array(2).fill([`コミット ${PULLS[0].head}`, "#126"]));
+    broken.left.later = [];
+    await broken.read(more);
+    assert.deepEqual([broken.left.later, broken.left.unsearched !== null, broken.left.found.signs], [null, true, ["#126"]]);
+  });
+
+  test("a review counts as none only where whoever starts the model says so, whatever it used", async () => {
+    for (const [never_asked, tokens, outcome] of [[undefined, 0, "failed"], [undefined, null, "failed"], [true, 0, "not_started"]]) {
+      const start = async () => ({ ended: "done", message: "", answer: null, session: { model: "a", reasoning_effort: "high" }, tokens: tokens === null ? null : { total: tokens }, never_asked, cost_usd: null });
+      const other = await makeStage({ repository: REPOSITORY, driver: { ...makeCodexDriver(), start }, options: {}, stopper: createStopper(), keep: folder(), answers });
+      try {
+        const ended = await other.review({ slot: SLOTS[1], name: "b2c3d4-1" });
+        assert.deepEqual([ended.outcome, ended.tokens], [outcome, tokens]);
+      } finally {
+        await other.close();
+      }
+    }
   });
 
   test("nothing seen of a later time is said only of a record that is there to its end, and what it shows is found in any form", async () => {
@@ -491,7 +538,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
 const model = { model: "some-codex", effort: "high" };
 const ledgerOf = (reviews, more = {}) => ({
   opened: { fingerprint: fingerprint() }, allowed: new Map(), cut: 0, not_started: [],
-  reviews: reviews.map(({ slot, attempt = 1, ...one }) => ({ name: `${slot}.${attempt}`, slot, attempt, outcome: "answered", tokens: 1_000_000, told: true, halt: null, later: [], given: pullOf(SLOTS.find(({ id }) => id === slot).pull).diff, ...model, ...one })),
+  reviews: reviews.map(({ slot, attempt = 1, ...one }) => ({ name: `${slot}.${attempt}`, slot, attempt, outcome: "answered", tokens: 1_000_000, written: null, told: true, halt: null, later: [], given: pullOf(SLOTS.find(({ id }) => id === slot).pull).diff, ...model, ...one })),
   ...more,
 });
 const first = (count) => SLOTS.slice(0, count).map(({ id }) => ({ slot: id }));
@@ -590,6 +637,21 @@ describe("what comes next", () => {
     // A model that ran only where the effort is not known, and the one before it again.
     const back = ledgerOf([{ slot: start }, { slot: other, model: "another", effort: null }, { slot: third }], allowed(`model:${other}.1`));
     assert.match(next(back).why, /（モデル: some-codex、推論の設定: high。それまでは、モデル: another、推論の設定: high）/);
+    // What was decided holds for the reasons that there were, and for fewer of them. With
+    // another one, the user is asked again.
+    for (const [kind, less, more, one, both] of [
+      ["later", { later: ["#120"] }, { later: ["#120", "#121"] }, ["#120"], ["#120", "#121"]],
+      ["halt", { halt: "a" }, { halt: "a／b" }, ["a"], ["a", "b"]],
+      ["model", { model: ["a", null] }, { model: ["a", null, "b"] }, ["model: a", "model: null", "effort: high"], ["model: a", "model: null", "model: b", "effort: high"]],
+      ["model", { effort: null }, { effort: ["low", null] }, ["model: some-codex", "effort: null"], ["model: some-codex", "effort: low", "effort: null"]],
+      ["start_large", { tokens: 10_000_001 }, { tokens: 10_000_002 }, ["tokens: 10000001"], ["tokens: 10000002"]],
+    ]) {
+      const id = `${kind}:${start}.1`;
+      const stops = (ran, about) => next(ledgerOf([{ slot: start, ...ran }], about ? { allowed: allow(id, { about }) } : {}));
+      assert.deepEqual([stops(less).about, stops(more).about], [one, both], kind);
+      assert.deepEqual([stops(less, one).slot?.id, stops(more, both).slot?.id, stops(more, one).stop], [other, other, id], kind);
+      kind !== "start_large" && assert.equal(stops(less, both).slot?.id, other, kind);
+    }
     // What a person found stops at any time, as what the program found does.
     const all = ledgerOf(first(56));
     const seen = { draftOf: () => drafted, seen: ["third-12-1.1"] };
@@ -1178,6 +1240,9 @@ describe("the command", () => {
     // It tells what ran, and not what is left of the plan.
     assert.match((await call(out, ["status"])).said, /（halt:start-88\.1）[^]*残りが分からない/);
     assert.equal(await allowed("--stop", "halt:start-88.1", "--words", "進める"), 0);
+    // Nor does it tell what stood in the line that is cut off.
+    assert.match((await call(out, ["status"])).said, /（model:start-88\.1）[^]*モデル: some-codex、分からない/);
+    assert.equal(await allowed("--stop", "model:start-88.1", "--words", "進める"), 0);
     assert.match((await call(out, ["status"])).said, /PR #88（やり直し）/);
 
     // So does what the answer shows, where its chat does not.
@@ -1199,7 +1264,7 @@ describe("the command", () => {
         }
         // It can be looked at, and nothing of that is the last word.
         await leave(busy, "start-88", chat());
-        meanwhile.push(/少なくとも 5 トークン/.test((await call(busy, ["status"])).said));
+        meanwhile.push(/少なくとも 5 トークン[^]*いま分かったことを、記録に書いていません。/.test((await call(busy, ["status"])).said));
         return made.review(one);
       } };
     };
@@ -1250,6 +1315,7 @@ describe("the command", () => {
     const told = (used, more = {}) => ({ result: "posted", model: { used: { model: model.model, reasoning_effort: model.effort, ...used } }, ...more });
     const moved = told({ model: "another" });
     const apart = /動いたモデルが、Codex の記録とヘルパーの報告で違う（記録にあるのは some-codex、ヘルパーの報告は another）/;
+    const two = /（モデル: some-codex、another、推論の設定: high。それまでは、モデル: some-codex、/;
     const other = [chat({ codex: "0.181.0" })];
     const bare = [line("session_meta", { cli_version: "0.180.0" })];
     const lost = "更新されたログインを戻せない";
@@ -1259,7 +1325,7 @@ describe("the command", () => {
       { chats: [chat({ ran: { ...model, effort: "low" } })], stops: { model: /（モデル: some-codex、推論の設定: low。それまでは、/ } },
       { chats: [chat({ ran: { ...model, model: "another" } })], home: asked, stops: { halt: /指定したモデル[^]*another/, model: /another/ } },
       { chats: [chat({ ran: { ...model, effort: "low" } })], home: both, stops: { halt: /指定した推論の設定[^]*low/, model: /low/ } },
-      { chats: [chat()], report: { answer: told({ reasoning_effort: "low" }), login: null }, stops: { halt: /動いた推論の設定が[^]*違う（記録にあるのは high、ヘルパーの報告は low）/ } },
+      { chats: [chat()], report: { answer: told({ reasoning_effort: "low" }), login: null }, stops: { halt: /動いた推論の設定が[^]*違う（記録にあるのは high、ヘルパーの報告は low）/, model: /（モデル: some-codex、推論の設定: high、low。/ } },
       { chats: [chat({ ran: null })], stops: { model: /（モデル: 分からない、推論の設定: 分からない。/ } },
       { chats: [chat({ ran: { model: model.model } })], stops: { model: /（モデル: some-codex、推論の設定: 分からない。/ } },
       { chats: [chat(), chat({ ran: { ...model, model: "another" } })], stops: { model: /（モデル: some-codex、another、推論の設定: high。/ } },
@@ -1269,17 +1335,19 @@ describe("the command", () => {
       { chats: [chat({ ran: null })], first: true, stops: { model: /（モデル: 分からない、推論の設定: 分からない）/ } },
       { chats: [chat()], first: true, stops: {} },
       // The answer of the helper, in each place where it may be left.
-      { chats: [chat()], ending: "broken", kept: moved, stops: { halt: apart } },
-      { chats: [chat()], report: { answer: moved, login: null }, stops: { halt: apart } },
-      { chats: [chat()], record: { answer: moved, login: null }, stops: { halt: apart } },
-      { chats: [chat()], log: moved, stops: { halt: apart } },
+      { chats: [chat()], ending: "broken", kept: moved, stops: { halt: apart, model: two } },
+      { chats: [chat()], report: { answer: moved, login: null }, stops: { halt: apart, model: two } },
+      { chats: [chat()], record: { answer: moved, login: null }, stops: { halt: apart, model: two } },
+      { chats: [chat()], log: moved, stops: { halt: apart, model: two } },
       // Of a review that took too long, only what Codex printed tells it.
-      { chats: [chat()], log: { result: "timeout", model: { used: null } }, printed: "model rerouted: some-codex -> another (made up)", stops: { halt: apart } },
+      { chats: [chat()], log: { result: "timeout", model: { used: null } }, printed: "model rerouted: some-codex -> another (made up)", stops: { halt: apart, model: two } },
+      // A move is told also where the names are the same in the end.
+      { chats: [chat()], log: told({}), printed: "model rerouted: another -> some-codex (made up)", stops: { halt: /: 別のモデルに振り替えられた（another から some-codex）[。\n]/ } },
       { chats: [chat()], log: { result: "timeout", model: { used: null } }, printed: "something else", stops: {} },
       { chats: [chat()], log: { result: "timeout", model: { used: null } }, stops: {} },
       // The helper writes that first, and what it answers last.
-      { chats: [chat()], printed: "model rerouted: some-codex -> another (made up)", stops: { halt: apart } },
-      { chats: [chat()], ending: "broken", kept: { result: "timeout", model: { used: null }, log: null }, printed: "model rerouted: some-codex -> another (made up)", stops: { halt: apart } },
+      { chats: [chat()], printed: "model rerouted: some-codex -> another (made up)", stops: { halt: apart, model: two } },
+      { chats: [chat()], ending: "broken", kept: { result: "timeout", model: { used: null }, log: null }, printed: "model rerouted: some-codex -> another (made up)", stops: { halt: apart, model: two } },
       { chats: [chat()], printed: "something else", stops: {} },
       { chats: [chat()], ending: "cut", home: asked, log: { result: "failed", reason: "model_not_used", model: { used: { model: null } } }, stops: { halt: /指定したモデル/ } },
       // Where no chat tells of a model, the helper may.
@@ -1294,6 +1362,12 @@ describe("the command", () => {
       // Nothing left, or nobody can tell, by what each chat told last.
       { chats: [chat({ used: 100 })], stops: { halt: /使い切り/ } },
       { chats: [chat({ used: null })], stops: { halt: /残りが分からない/ } },
+      // The last word on it is cut off, or what a model did is all that is left.
+      ...["\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_co", "\0\0\0"].map((rest) => ({ chats: [`${chat()}${rest}`], stops: { halt: /残りが分からない/, model: /（モデル: some-codex、分からない、推論の設定: high、分からない。それまでは、モデル: some-codex、/ } })),
+      // So may anything be behind the first line of a chat, or between two of them.
+      { chats: [`${bare[0]}\n{"type":"event_ms`], stops: { halt: /残りが分からない/, model: /（モデル: 分からない、推論の設定: 分からない。/ } },
+      { chats: [chat().replace("\n", "\n{\n")], stops: { model: /（モデル: some-codex、分からない、/ } },
+      { chats: [`${line("session_meta", { cli_version: "0.180.0" })}\n{"type":"event_ms\n${line("response_item", { type: "message", role: "assistant" })}\n${line("event_msg", { type: "task_complete" })}`], stops: { halt: /残りが分からない/, model: /（モデル: 分からない、推論の設定: 分からない。/ } },
       { chats: [chat({ used: 100 }), chat()], stops: { halt: /使い切り/ } },
       { chats: [chat({ ran: null, used: 100 })], report: { answer: told({}), login: null }, stops: { halt: /使い切り/ } },
       // The login was not put back, by each of the places that may tell it.
@@ -1305,7 +1379,7 @@ describe("the command", () => {
       { chats: [chat()], copy: "before", stops: {} },
       // More than one of them.
       { chats: [chat({ codex: "0.181.0", ran: { model: "another", effort: "low" }, used: 100 })], home: both, report: { answer: null, login: lost }, stops: { halt: /指定したモデル[^]*／指定した推論の設定[^]*／[^]*使い切り[^]*／更新されたログインを戻せない/, model: /モデル: another、推論の設定: low/, "codex:0.181.0": /違う/ } },
-      { chats: [chat({ used: 100 })], ending: "half", halt: "残りが分からない", report: { answer: moved, login: null }, stops: { halt: /: 残りが分からない／[^]*違う（[^]*／[^]*使い切り/ } },
+      { chats: [chat({ used: 100 })], ending: "half", halt: "残りが分からない", report: { answer: moved, login: null }, stops: { halt: /: 残りが分からない／[^]*違う（[^]*／[^]*使い切り/, model: two } },
       { chats: [chat()], stops: {} },
     ];
     for (const again of [false, true]) {
@@ -1390,12 +1464,18 @@ describe("the command", () => {
     await Promise.all([write(join(codex, one), whole), write(join(way, one), whole.slice(0, 150)), write(join(results, one), `${chat({ tokens: 3 })}\0\0\0`)]);
     const first = [model.model, model.effort, 100];
     assert.deepEqual(await told(), { least: 7, tokens: null, chats: 1, lost: 0, ran: [first] });
+    // Where the zeros hide nothing, the one without them counts, whichever is read first.
+    await write(join(results, one), `${whole}\0\0\0`);
+    assert.deepEqual(await told(), { least: 7, tokens: null, chats: 1, lost: 0, ran: [first] });
+    // Alone, it tells as much, and that there may be more.
+    const zeros = usedIn(await chatsIn([results]));
+    assert.deepEqual([zeros.least.total, zeros.cut, zeros.each[0].limits], [7, 1, [{ primary: { used_percent: 100 } }, null]]);
     // One that is broken in another way holds what the others do not, whichever of them
     // is the longest: a model, what is left of the plan, or the highest count.
     await write(join(results, one), `\0\0\0${chat({ ran: { model: "another", effort: "low" }, used: 20, tokens: 8 })}`);
-    const both = [["another", "low", 20, 100], [...first.slice(0, 2), 20, 100]];
+    const both = [[null, null, 100, 20], ["another", "low", 100, 20], [...first, 20]];
     assert.deepEqual(await told(), { least: 8, tokens: null, chats: 1, lost: 0, ran: both });
-    assert.deepEqual(factsIn(await chatsIn([results, codex, way])).chats, [{ chat: one, tokens: 8, ran: [{ model: "another", reasoning_effort: "low" }, { model: model.model, reasoning_effort: model.effort }], plan: "契約の利用枠を使い切り、購入済みのクレジットもない", codex: ["0.180.0"] }]);
+    assert.deepEqual(factsIn(await chatsIn([results, codex, way])).chats, [{ chat: one, tokens: 8, ran: [{ model: model.model, reasoning_effort: model.effort }, { model: "another", reasoning_effort: "low" }, { model: null, reasoning_effort: null }], plan: "契約の利用枠を使い切り、購入済みのクレジットもない", codex: ["0.180.0"], marks: (await Promise.all([codex, results].map((at) => readFile(join(at, one), "utf8")))).map(markOf) }]);
     // Another chat adds up, wherever it lies, and one with two models tells both.
     await write(join(results, "two.jsonl"), `${chat()}\n${chat({ ran: { model: "third", effort: "low" }, used: 30, tokens: 11 })}`);
     const all = [...both, [model.model, model.effort, 30], ["third", "low", 30]].sort();
@@ -1409,8 +1489,8 @@ describe("the command", () => {
     await write(join(codex, "four.jsonl"), "\0\0\n");
     // What is left of its only line is searched all the same. One that holds something
     // else than an entry is none either.
-    await write(join(codex, "five.jsonl"), `null\n7\n${line("response_item", { text: "https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126" }).slice(0, -1)}`);
-    assert.deepEqual(await told(), { least: 19, tokens: null, chats: 5, lost: 4, ran: all });
+    await write(join(codex, "five.jsonl"), `null\n7\n[]\n[{}]\n${line("response_item", { text: "https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126" }).slice(0, -1)}`);
+    assert.deepEqual(await told(), { least: 19, tokens: null, chats: 5, lost: 4, ran: [[null, null, null, null], ...all] });
     const none = join(place, "no-folder");
     await writeFile(none, "");
     const chats = await chatsIn([none, codex]);
@@ -1420,8 +1500,31 @@ describe("the command", () => {
     const signs = await signsLeft(chats, pullOf(12), REPOSITORY);
     assert.deepEqual([signs.files.sort(), signs.signs, signs.failed], [[join(codex, "five.jsonl"), join(codex, one)].sort(), ["#126"], null]);
     // A search that did not come to its end is not one that found nothing.
-    const { failed, files } = await signsLeft(chats, pullOf(12), join(place, "no-repository"), pullOf(88).head);
-    assert.deepEqual([failed !== null, files.length], [true, 2]);
+    // What needs no search in the repository is found all the same.
+    const { failed, files, signs: some } = await signsLeft(chats, pullOf(12), join(place, "no-repository"), pullOf(88).head);
+    assert.deepEqual([failed !== null, files.length, some], [true, 2, ["#126"]]);
+  });
+
+  test("each turn of a chat is held to what it tells, also where its beginning is lost", async () => {
+    const at = folder();
+    const event = (type, more) => line("event_msg", { type, ...more });
+    const ran = async (...lines) => {
+      await write(join(at, "one.jsonl"), lines.join("\n"));
+      return usedIn(await chatsIn([at])).each[0].ran.map((one) => one.model);
+    };
+    const [begin, count, answer] = [event("task_started"), event("token_count", { info: null }), line("response_item", { type: "message", role: "assistant" })];
+    const meta = (version) => line("session_meta", { cli_version: version });
+    assert.deepEqual(await ran(meta("0.180.0"), begin, count, begin, line("turn_context", model)), [model.model, null]);
+    // A model did something, or was only asked, or not even that.
+    for (const [lines, models] of [[[answer], [null]], [[line("response_item", { type: "function_call" })], [null]], [[event("task_complete")], [null]], [[count], [null]], [[line("turn_context", model)], [null, model.model]], [[line("response_item", { type: "message", role: "user" }), line("response_item", { type: "message", role: "developer" }), event("user_message")], []], [[], []]]) {
+      assert.deepEqual(await ran(meta("0.180.0"), ...lines), models, lines.join());
+    }
+    // An answer that was made up for the trial is none of a model. A turn behind it is.
+    assert.deepEqual([await ran(meta("evals"), answer), await ran(meta("evals"), answer, begin, line("turn_context", model)), await ran(meta("evals"), answer, count)], [[], [model.model], [null]]);
+    // No model answers for nothing.
+    const usage = (total) => event("token_count", { info: { total_token_usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: total } } });
+    const tokens = async (total) => { await ran(meta("0.180.0"), begin, line("turn_context", model), usage(total), event("task_complete")); return usedIn(await chatsIn([at])).tokens?.total ?? null; };
+    assert.deepEqual([await tokens(0), await tokens(1)], [null, 1]);
   });
 
   test("what was found of a review once stands, whatever can be read of it the next time", () => {
@@ -1431,8 +1534,8 @@ describe("the command", () => {
     // Copies of one chat are the same one at any time, and another one adds up.
     const two = [{ chats: [entry(), entry({ tokens: 7, ran: [{ model: "b", reasoning_effort: null }], plan: "使い切り", codex: [] })] }, { chats: [entry({ chat: "two", tokens: 6, codex: ["2.0"] })] }];
     for (const times of [two, two.toReversed()]) {
-      const { least, model: name, effort, codex, plan } = by(...times);
-      assert.deepEqual([least, name.toSorted(), effort.length, codex.toSorted(), plan], [13, ["a", "b"], 2, ["1.0", "2.0"], "使い切り"]);
+      const { model: name, effort, codex, plan } = by(...times);
+      assert.deepEqual([leastOf(merged(...times)), name.toSorted(), effort.length, codex.toSorted(), plan], [13, ["a", "b"], 2, ["1.0", "2.0"], "使い切り"]);
     }
     // One that was never read may tell of anything, and one that was read at any time
     // is known, a folder by what lies in it.
@@ -1445,7 +1548,19 @@ describe("the command", () => {
     assert.deepEqual([told.model, told.effort, told.codex, told.halt], [["a", "b"], ["high", "low"], ["1.0", "2.0"], "止まる／戻せない"]);
     // The answer that says more stands in for the others, and nothing for none.
     const answer = { result: "timeout", model: { used: null } };
-    assert.deepEqual([by({ answer }).moves, by({ answer }, { answer: { ...answer, moved_to: null } }).moves, by({ answer: { ...answer, moved_to: "b" } }, { answer }).model, by({}).moves, by({ signs: ["#1"] }, {}, { signs: ["#1", "#2"] }).least], [false, true, "b", false, 0]);
+    const none = { ...answer, moves: [] };
+    const moved = { ...answer, moves: [{ from: "a", to: "b" }] };
+    assert.deepEqual([by({ answer }).moves, by({ answer }, { answer: none }).moves, by({ answer: moved }, { answer }).model, by({}).moves, merged({ signs: ["#1"] }, {}, { signs: ["#1", "#2"] }).signs], [false, true, "b", false, ["#1", "#2"]]);
+    // A move that was told once was made, whatever else is told, and what the helper
+    // answered is not lost behind it.
+    const whole = { result: "posted", model: { used: { model: "c", reasoning_effort: "low" } }, moves: [] };
+    for (const times of [[{ answer: none }, { answer: moved }], [{ answer: moved }, { answer: none }], [{ answer: moved }, { answer: { ...moved, moves: [...moved.moves, { from: "b", to: "c" }] } }, { answer: whole }]]) {
+      const { answer: found } = merged(...times);
+      assert.deepEqual([found.moves[0], found.moves.length, found.result, merged({ answer: found }).answer], [moved.moves[0], times.length - 1, times.length === 3 ? "posted" : "timeout", found]);
+      assert.match(by(...times).halt, /^別のモデルに振り替えられた（a から b/);
+    }
+    // What the chats and the helper tell counts side by side, a model on the way too.
+    assert.deepEqual([by({ chats: [entry()], answer: moved }).model, by({ chats: [entry()], answer: { ...whole, moves: moved.moves } }).model, by({ chats: [entry()], answer: whole }).effort], [["a", "b"], ["a", "c", "b"], ["high", "low"]]);
     // Of several chats, one may not tell what wrote it.
     assert.deepEqual(by({ chats: [entry(), entry({ chat: "two", codex: [] })] }).codex, ["1.0", null]);
     assert.deepEqual([by({ answer }).asked, by({ answer: { result: "failed", reason: "diff_failed" } }).asked, by({ chats: [entry({ ran: [] })] }).asked, by().asked], [true, false, false, false]);
@@ -1566,7 +1681,7 @@ describe("the command", () => {
     for (const lines of [begun, begun.map((one) => one.replace(/,"folder":"[^"]*"/, ""))]) {
       await writeFile(path, lines.join("\n"));
       const { said } = await go("status");
-      assert.match(said, /記録の場所: 残っていないか、中身がない。none とは書けない\n記録に残っている使った量は、少なくとも 0 トークン[^]*動いたモデル: 分からない（[^]*振り替えられていなかったかは[^]*戻せなかったとは書かれていない\n- 続きを始められない理由: 記録からは見つからない/);
+      assert.match(said, /記録の場所: 操作の記録が、残っていないか、中身がない。none とは書けない\n記録に残っている使った量は、少なくとも 0 トークン[^]*動いたモデル: 分からない（[^]*振り替えられていなかったかは[^]*戻せなかったとは書かれていない\n- 続きを始められない理由: 記録からは見つからない/);
       assert.equal((await go("allow", "--stop", `unknown:${start}`, "--words", "続ける", "--tokens", "0", "--later", "none")).code, 1);
     }
     // Where it ran, it does.
@@ -1602,12 +1717,18 @@ describe("the command", () => {
     };
 
     // What the driver read, and nobody can read any more when the end is written down.
-    const read = { chats: [{ chat: "one.jsonl", tokens: 11_000_000, ran: [{ model: model.model, reasoning_effort: model.effort }], plan: null, codex: ["0.180.0"] }], read: ["one.jsonl"], unread: [], answer: { result: "timeout", model: { used: null }, moved_to: null }, login: null, signs: ["#126"] };
+    const read = { chats: [{ chat: "one.jsonl", tokens: 11_000_000, ran: [{ model: model.model, reasoning_effort: model.effort }], plan: null, codex: ["0.180.0"], marks: [markOf("one")] }], read: ["one.jsonl"], unread: [], answer: { result: "timeout", model: { used: null }, moves: [] }, login: null, signs: ["#126"] };
     const driver = await broken({ ends: { ...model, codex: "0.180.0", found: read } });
     assert.match(driver.said, /少なくとも 11,000,000 トークン/);
     assert.match((await driver.go("status")).said, /確かな跡: #126。[^]*前に読めた記録が、もう残っていない。none とは書けない\n[^]*少なくとも 11,000,000 トークン/);
     assert.deepEqual([await driver.decide(`unknown:${start}`, "--tokens", "0", "--later", "unclear"), await driver.decide(`unknown:${start}`, "--tokens", "11000000", "--later", "none"), await driver.decide(`unknown:${start}`, "--tokens", "11000000", "--later", "unclear")], [1, 1, 0]);
     assert.deepEqual([await driver.decide(`later:${start}`), await driver.decide(`start_large:${start}`), (await driver.go(...RUN, "--count", "1")).code, driver.reviewed.length], [0, 0, 0, 2]);
+
+    // So it does where the end tells of less, whatever else it knows: the tokens are not
+    // known then.
+    const less = await broken({ ends: { tokens: 6_000_000, later: [], ...model, codex: "0.180.0", found: { ...read, signs: [] } } });
+    assert.match(less.said, /使った量は不明（少なくとも 11,000,000 トークン）[^]*（unknown:start-88\.1）: [^]*使ったトークンの量（6,000,000 と書かれているが、記録では、少なくとも 11,000,000）が分からない/);
+    assert.deepEqual([await less.decide(`unknown:${start}`, "--later", "unclear"), await less.decide(`unknown:${start}`, "--tokens", "6000000"), await less.decide(`unknown:${start}`, "--tokens", "11000000"), await less.decide(`start_large:${start}`), (await less.go(...RUN, "--count", "1")).code], [2, 1, 0, 0, 0]);
 
     // One chat could be read at the end, and went away. Another one can be read since:
     // both of them add up.
@@ -1645,6 +1766,58 @@ describe("the command", () => {
     assert.match((await off.go("status")).said, /one\.jsonl を調べられない（[^]*少なくとも 11,000,001 トークン[^]*利用枠: 契約の利用枠を使い切り、購入済みのクレジットもない\n/);
     assert.deepEqual([await off.decide(`unknown:${start}`, "--tokens", "1", "--later", "unclear"), await off.decide(`unknown:${start}`, "--tokens", "11000001", "--later", "none"), await off.decide(`unknown:${start}`, "--tokens", "11000001", "--later", "unclear")], [1, 1, 0]);
     assert.deepEqual([await off.decide(`later:${start}`), (await off.go("status")).said.includes("理由がある: 契約の利用枠を使い切り、購入済みのクレジットもない。"), await off.decide(`halt:${start}`), await off.decide(`start_large:${start}`), (await off.go(...RUN, "--count", "1")).code, off.reviewed.length], [0, true, 0, 0, 0, 2]);
+
+    // What can be read only after the user has decided is told, and asked about, until
+    // the next review begins: the tokens again where there are more than was written
+    // down, and each stop again for a reason that was not there.
+    const shut = async (tokens) => {
+      const one = await broken({ off: true, leaves: async ({ codexHome }) => {
+        await write(join(codexHome, "sessions", "one.jsonl"), chat({ used: 100 }));
+        await write(join(codexHome, "sessions", "two.jsonl"), chat());
+        await spoil(join(codexHome, "sessions", "two.jsonl"));
+      } });
+      assert.deepEqual([await one.decide(`unknown:${start}`, "--tokens", tokens, "--later", "unclear"), await one.decide(`later:${start}`)], [0, 0]);
+      return { ...one, opens: () => mended(join(one.own.codexHome, "sessions", "two.jsonl"), `${chat({ tokens: 11_000_000, ran: { model: "another", effort: "low" } })}\n${line("response_item", { text: "https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126" })}`) };
+    };
+    const small = await shut("10");
+    await small.opens();
+    assert.match((await small.go("status")).said, /（unknown:start-88\.1）: [^]*使ったトークンの量（10 と書かれているが、記録では、少なくとも 11,000,005）[^]*動いたモデル: some-codex、another（/);
+    const again = [];
+    for (const [stop, ...more] of [["halt"], ["unknown", "--tokens", "11000005"], ["halt"], ["later"], ["halt"], ["model"], ["start_large"]]) {
+      again.push(await small.decide(`${stop}:${start}`, ...more));
+    }
+    assert.deepEqual([again, (await small.go(...RUN, "--count", "1")).code, small.reviewed.length], [[1, 0, 1, 0, 0, 0, 0], 0, 2]);
+    // Where enough was written down, the decision in between is about what the user
+    // did not see yet, and does not count.
+    const large2 = await shut("20000000");
+    assert.match((await large2.go("status")).said, /（halt:start-88\.1）[^]*残りが分からない/);
+    await large2.opens();
+    const unseen = await large2.go("allow", "--stop", `later:${start}`, "--words", "続ける");
+    assert.deepEqual([unseen.code, /新しく分かったことがあります[^]*（later:start-88\.1）[^]*#126/.test(unseen.said), await large2.decide(`later:${start}`), await large2.decide(`halt:${start}`), await large2.decide(`model:${start}`), await large2.decide(`start_large:${start}`), (await large2.go(...RUN, "--count", "1")).code], [1, true, 0, 0, 0, 0, 0], unseen.said);
+    // Once the next one has begun, nobody looks there again.
+    await write(join(large2.own.codexHome, "sessions", "three.jsonl"), chat({ tokens: 30_000_000 }));
+    assert.equal((await large2.go("status")).said.includes("unknown"), false);
+
+    // A copy that holds less than what was read before does not stand in for it.
+    const short = await broken({ off: true, leaves: async ({ codexHome }, kept) => {
+      await write(join(codexHome, "sessions", "one.jsonl"), `${chat()}\n${line("response_item", { text: "見た" })}`);
+      await write(join(kept, "one.jsonl"), line("session_meta", { cli_version: "0.180.0" }));
+    } });
+    assert.doesNotMatch((await short.go("status")).said, /none とは書けない/);
+    await rm(join(short.own.codexHome, "sessions", "one.jsonl"));
+    assert.match((await short.go("status")).said, /前に読めた記録が、もう残っていない。none とは書けない/);
+    assert.equal(await short.decide(`unknown:${start}`, "--tokens", "5", "--later", "none"), 1);
+
+    // What the helper wrote down of the review is searched as well, and has to be there.
+    for (const [name, holds, tells] of [["last-message.md", "https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126 を見た", /確かな跡: #126。/], ["events.jsonl", JSON.stringify({ type: "item.completed", item: { type: "web_search" } }), /確かな跡: Web 検索。/], ["last-message.md", "\0\0", /確かな跡: なし。[^\n]*last-message\.md を調べられない（中身がない）。none とは書けない/], ["last-message.md", "", /確かな跡: なし。(?![^\n]*none とは書けない)/], ["result.json", '{"comment":"https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126"}', /確かな跡: なし。/]]) {
+      const logged = await broken({ off: true, leaves: async ({ codexHome, bridge }) => {
+        await write(join(codexHome, "sessions", "one.jsonl"), chat());
+        await write(join(bridge, "logs", "one", name), holds);
+      } });
+      assert.match((await logged.go("status")).said, tells);
+      assert.equal(await logged.decide(`unknown:${start}`, "--tokens", "5", "--later", "none"), holds.startsWith("\0") ? 1 : 0);
+      assert.equal(await logged.decide(`later:${start}`), /126|web/.test(holds) && name !== "result.json" ? 0 : 1);
+    }
 
     // The end tells one model, one effort, and one version, and what is read since
     // tells others. The next review is held to those before them.

@@ -10,7 +10,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { resolveCodex, runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { TERMS, baseValues, referenceOf, review, status } from "../cases/shared/review.mjs";
-import { chatsIn, nothingLeft, toolCalls, usedIn } from "../lib/codex-cli.mjs";
+import { chatsIn, markOf, nothingLeft, toolCalls, usedIn } from "../lib/codex-cli.mjs";
 import { goal } from "../lib/grade.mjs";
 import { reviewRequest, tableRows } from "../lib/request.mjs";
 import { PROJECT_CHAT, PULL, REPOSITORY, registerProjectChat } from "../lib/world.mjs";
@@ -68,6 +68,10 @@ export async function missingVersions(repository, versions) {
 // point of a fraction, are no name: a review has hundreds of them, and one may be
 // like a commit.
 export async function laterSigns(text, pull, repository) {
+  return [...(await laterCommits(text, pull, repository)), ...laterPosts(text, pull)];
+}
+
+async function laterCommits(text, pull, repository) {
   const signs = new Set();
   const names = [...new Set([/(?<![0-9a-f])(?!(?<=\d\.|_tokens["\n]:\s*)\d+(?![0-9a-f]))[0-9a-f]{7,40}(?![0-9a-f])/g, /(?<=\\[bf])[0-9a-f]{7,40}(?![0-9a-f])/g].flatMap((name) => text.match(name) ?? []))];
   if (names.length > 0) {
@@ -78,6 +82,11 @@ export async function laterSigns(text, pull, repository) {
       commits.filter(([, sha]) => Number(times.get(sha)) * 1000 >= Date.parse(pull.until)).forEach(([name]) => signs.add(`コミット ${name}`));
     }
   }
+  return [...signs];
+}
+
+function laterPosts(text, pull) {
+  const signs = new Set();
   // As in an address, in the records of the reviews, and in the API.
   for (const [, id] of text.matchAll(/(?:issuecomment-|issue_comment:|issues\/comments\/)(\d+)/g)) {
     if (Number(id) >= pull.review) {
@@ -183,6 +192,7 @@ export const factsIn = (chats) => ({
   chats: usedIn(chats.filter(ofReview)).each.filter(({ copies }) => copies.some(({ text }) => text !== null)).map(({ chat, tokens, ran, limits, copies }) => ({
     chat, tokens, ran, plan: ran.length > 0 ? nothingLeft(limits) : null,
     codex: [...new Set(copies.flatMap(({ text }) => /"cli_version":\s*"([^"]+)"/.exec(text ?? "")?.[1] ?? []))],
+    marks: copies.flatMap(({ text }) => (text === null ? [] : [markOf(text)])),
   })),
   read: chats.filter(({ error }) => error === null).map(({ path }) => path),
   unread: chats.filter(({ error }) => error !== null).map(({ path, error }) => ({ path, why: error })),
@@ -194,14 +204,15 @@ export const factsIn = (chats) => ({
 // one holds a text, changes with its version, and a line that a stop cut off is no
 // JSON any more. So all of the text is searched, for each of the signs in the same
 // way (see `plainOf`). `answer` is what was posted, if anything was, wherever it is
-// kept. `failed` says why the search did not come to its end, or is null.
+// kept. `failed` says why the search did not come to its end, or is null: what does not
+// take the repository is found all the same.
 export async function signsLeft(chats, pull, repository, answer = "") {
   const records = chats.filter((one) => ofReview(one) && one.text !== null);
   const text = records.map((record) => plainOf(record.text)).join("\n");
   let failed = null;
   const later = await laterSigns(`${answer}\n${text}`, pull, repository).catch((error) => {
     failed = String(error.code ?? error.message).split("\n")[0];
-    return [];
+    return laterPosts(`${answer}\n${text}`, pull);
   });
   return { files: records.map(({ path }) => path), signs: [...later, ...searched(text)], failed };
 }
@@ -213,12 +224,17 @@ export async function signsLeft(chats, pull, repository, answer = "") {
 // found. `later` stays null, and `unsearched` says why, when that search did not
 // come to its end. `whole` says whether the calls on record are whole: only then
 // does nothing found stand for nothing seen (see `makeStage` in past.mjs). `found` is
-// all that its chats told, each time that they were read (see `merged`).
+// all that its chats told, each time that they were read (see `merged`). One reader may
+// get what another did not, so all of it is searched each time.
 export function pastScene(pull, { repository, answers = {} }) {
   const left = { request: null, given: null, refused: null, answer: null, body: null, later: null, unsearched: null, outside: [], whole: null, codex: null, found: null };
-  const read = (chats, more = {}) => {
-    left.found = merged(left.found, { ...factsIn(chats), ...more });
+  const read = async (chats) => {
+    left.found = merged(left.found, factsIn(chats));
     left.codex = oneOrAll(versionsIn(left.found));
+    const { signs, failed } = await signsLeft(chats, pull, repository, left.body ?? "");
+    left.found = merged(left.found, { signs });
+    Object.assign(left, failed === null ? { later: left.later && left.found.signs } : { later: null, unsearched: failed });
+    return failed;
   };
 
   async function setup(world) {
@@ -251,13 +267,10 @@ export function pastScene(pull, { repository, answers = {} }) {
 
   // What the reviewer did and wrote, whether or not the helper took its answer.
   async function lookBack(world, told) {
-    const chats = await chatsIn([join(world.folders.codexHome, "sessions")]);
-    read(chats);
+    const failed = await read(await chatsIn([join(world.folders.codexHome, "sessions")]));
     if (existsSync(told)) {
       Object.assign(left, JSON.parse(await readFile(told, "utf8")));
     }
-    const { signs: later, failed } = await signsLeft(chats, pull, repository, left.body ?? "");
-    read(chats, { signs: later });
     if (failed !== null) {
       throw new Error(failed);
     }
@@ -265,7 +278,7 @@ export function pastScene(pull, { repository, answers = {} }) {
     const { calls, said, whole } = await toolCalls(world.folders.codexHome);
     const text = [left.body ?? "", ...said, ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
     const outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(plainOf(text), left.request, pull, repository))];
-    Object.assign(left, { later, outside, whole });
+    Object.assign(left, { later: left.found.signs, outside, whole });
   }
 
   async function start(world) {

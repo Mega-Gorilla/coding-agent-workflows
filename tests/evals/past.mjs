@@ -18,12 +18,12 @@ import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readModelChoice } from "../../skills/dev-cycle/scripts/lib/settings.mjs";
 import { fixedAnswer } from "./cases/shared/review.mjs";
 import { makeArms } from "./lib/arms.mjs";
-import { answerIn, chatsIn, everyReason, hold, keepReport, reportIn, withMove } from "./lib/codex-cli.mjs";
+import { answerIn, chatsIn, everyReason, hold, keepReport, logsIn, reportIn, stillHolds, withMoves } from "./lib/codex-cli.mjs";
 import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { leftBehind, makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { foldersOf, makeTools } from "./lib/world.mjs";
-import { LATER, append, failuresOf, merged, nameOf, next, readLedger, toldBy, usedOf } from "./past/ledger.mjs";
+import { LATER, append, failuresOf, leastOf, merged, nameOf, next, readLedger, toldBy, usedOf } from "./past/ledger.mjs";
 import { LIMITS, PULLS, REQUESTS, SLOTS, SOURCE, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { factsIn, missingVersions, pastScene, signsLeft } from "./past/scene.mjs";
 import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, movedIn, resultOf, rowsOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
@@ -98,9 +98,10 @@ const number = (value) => value.toLocaleString("en");
 const placesIn = (out) => ({ ledger: join(out, "ledger.jsonl"), keep: join(out, "private"), sheet: join(out, "sheet.md"), draft: join(out, "draft.json"), check: join(out, "check.md"), checked: join(out, "check.json"), shown: join(out, "shown.json"), result: join(out, "result.md"), data: join(out, "result.json") });
 
 // The state as it is now: the ledger, the answers by their code, the draft, and
-// what it tells of the reviews, with the version of Codex (see `next`).
-async function stateOf(places, drivers) {
-  const ledger = readLedger(places.ledger);
+// what it tells of the reviews, with the version of Codex (see `next`). `more` are
+// lines that the ledger does not have yet.
+async function stateOf(places, drivers, more = []) {
+  const ledger = readLedger(places.ledger, more);
   const codes = ledger.opened?.codes;
   const trials = ledger.reviews.filter(({ kept }) => kept).map(({ name, slot, attempt, kept }) => ({ ...kept, code: kept.body === null ? `${codes[slot]}-${attempt}` : codes[slot], slot, name }));
   const answers = answersOf(ledger, trials);
@@ -120,8 +121,9 @@ const folderOf = (codes, { slot, trial }) => `${codes[slot]}-${trial}`;
 // `found` is all that this and every time before told of it (see `merged` in
 // ledger.mjs). `files` are the chats that a person can read, and `lacks` says what
 // they cannot, or not any more, and why the search for signs of a later time did not
-// come to its end: with any of it, nobody can say that nothing was seen. `leaves` is
-// whether some of it lies in the temporary folder only.
+// come to its end: with any of it, nobody can say that nothing was seen. That search
+// takes what the helper wrote down of the review too, in the temporary folder.
+// `leaves` is whether some of it lies there only, and is not found yet.
 async function recordOf({ slot, trial, folder, kept, found: before = null }, { places, repository, drivers }) {
   const { codes, driver } = readLedger(places.ledger).opened;
   const name = folderOf(codes, { slot, trial });
@@ -129,44 +131,71 @@ async function recordOf({ slot, trial, folder, kept, found: before = null }, { p
   const own = folder ? [foldersOf(folder, name)] : [];
   const keptIn = (record) => join(record, "codex-sessions");
   const chats = await chatsIn([keptIn(beside), ...own.flatMap(({ codexHome, record }) => [join(codexHome, "sessions"), keptIn(record)])]);
-  const { files, signs, failed } = await signsLeft(chats, pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "");
+  const logs = (await Promise.all(own.map(({ bridge }) => logsIn(bridge)))).flat();
+  const { files, signs, failed } = await signsLeft([...chats, ...logs], pullOf(SLOTS.find(({ id }) => id === slot).pull), repository, kept?.body ?? "");
   const reports = await Promise.all([beside, ...own.map(({ record }) => record)].map(reportIn));
   const answers = [kept?.answer, ...(await Promise.all(own.map(({ bridge }) => answerIn(bridge))))];
   const logins = await Promise.all(own.map(({ codexHome }) => drivers[driver].notPutBack?.(codexHome)));
   const now = factsIn(chats);
   const found = merged(before, ...reports, ...answers.map((answer) => ({ answer })), { ...now, signs, login: everyReason(...logins) });
   const results = chats.filter(({ path }) => path.startsWith(beside));
-  const gone = found.chats.some(({ chat }) => !chats.some((one) => one.chat === chat && one.text !== null));
-  const unread = [...new Map([...found.unread, ...now.unread].map((one) => [one.path, one])).values()];
+  const gone = found.chats.some(({ chat, marks }) => !marks.every((mark) => chats.some((one) => one.chat === chat && one.text !== null && stillHolds(one.text, mark))));
+  const without = logs.filter(({ error }) => error !== null);
+  const unread = [...new Map([...found.unread, ...now.unread, ...without.map(({ path, error }) => ({ path, why: error }))].map((one) => [one.path, one])).values()];
   return {
     found,
     files,
     lacks: [
+      ...(now.chats.length === 0 ? ["操作の記録が、残っていないか、中身がない"] : []),
       ...unread.map(({ path, why }) => `${path} を調べられない（${why}）`),
       ...(found.lost ? ["保存先に写せなかった記録がある"] : []),
       ...(gone ? ["前に読めた記録が、もう残っていない"] : []),
       ...(failed === null ? [] : [`跡を調べられない（${failed}）`]),
     ],
-    leaves: chats.some(({ path, chat, text }) => !path.startsWith(beside) && (text === null || !results.some((one) => one.chat === chat && one.text === text))),
+    leaves: without.length > 0 || (failed !== null && logs.length > 0) || chats.some(({ path, chat, text }) => !path.startsWith(beside) && (text === null || !results.some((one) => one.chat === chat && one.text === text))),
   };
 }
 
-// The end of a review as the ledger has it. Where something is not known of it, all
-// that its record tells is taken into the same line: the temporary folder goes away
-// next, and it may hold what could not be kept.
+// The end of a review as the ledger has it, with all that its record told. Where
+// something is not known of it, that is looked at once more: the temporary folder goes
+// away next, and it may hold what could not be kept.
 async function endOf(which, { found: before = null, ...ended }, about) {
-  if (ended.outcome === "not_started" || ![ended.tokens, ended.later, ended.model, ended.effort].includes(null)) {
+  if (ended.outcome === "not_started") {
     return ended;
+  }
+  if (!openEnd(ended) && leastOf(before) <= ended.tokens) {
+    return { ...ended, found: before };
   }
   const { found, leaves } = await recordOf({ ...which, kept: ended.kept, found: before }, about);
   return { ...ended, found: { ...found, lost: found.lost || leaves } };
 }
 
-// Writes down what is `found` of a review now, where that is more than the ledger has.
-function keepFound({ trial, found: before }, found, { places }) {
-  if (JSON.stringify(found) !== JSON.stringify(merged(before))) {
-    append(places.ledger, { event: "found", trial, found });
+// Whether something is not known by the end of a review, or it has none.
+const openEnd = (end) => end === null || [end.tokens, end.later, end.model, end.effort].includes(null);
+
+// Looks again at the record of the review of which something is not known: each time
+// before it is told what comes next, also once the user has decided about it, until
+// another one begins. What cannot be read now may be there the next time, and tell of
+// more than what was decided. `record` is what is there (see `recordOf`), or null for
+// no such review, and `more` what it adds to the ledger, as lines of it. They are
+// written down, as what was told once holds, or `unsaved` says why not: while another
+// window goes on, there is no last word on it.
+async function lookAgain(about) {
+  const { places, holds } = about;
+  const { reviews, begun } = readLedger(places.ledger);
+  const review = reviews.find(({ tokens, later }) => tokens === null || later === null) ?? reviews.find(({ trial, end }) => trial === begun && openEnd(end));
+  if (!review) {
+    return { record: null, more: [], unsaved: null };
   }
+  const record = await recordOf(review, about);
+  const more = JSON.stringify(record.found) === JSON.stringify(merged(review.found)) ? [] : [{ event: "found", trial: review.trial, found: record.found }];
+  let unsaved = holds || more.length === 0 ? null : "いま分かったことを、記録に書いていません。ほかの画面で run、allow、status のどれかが動いているからです。それが終わってから、もう一度 status を実行してください。";
+  try {
+    more.filter(() => holds).forEach((line) => append(places.ledger, line));
+  } catch (error) {
+    unsaved = `いま分かったことを、記録に書けません（${error.code ?? error.message}）。ディスクの空きと、ledger.jsonl を開いているプログラムを確かめて、もう一度 status を実行してください。`;
+  }
+  return { record, more, unsaved };
 }
 
 // Makes the reviews: the two versions of the request, the stand-ins, and the
@@ -198,18 +227,21 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
         // An answer that never came from the helper may still have been written
         // down. It is kept too, with all that the chats told, for the time until the
         // end is on record.
-        const answer = left.answer ? await withMove(left.answer, bridge) : await answerIn(bridge);
+        const answer = left.answer ? await withMoves(left.answer, bridge) : await answerIn(bridge);
         const found = merged(left.found, { answer, login });
         await keepReport(join(keep, name), found).catch(() => {});
-        const tokens = !driver.uses_model || left.refused !== null ? 0 : result.tokens?.total ?? null;
+        // Only who starts the model knows that it was asked nothing. What was used
+        // does not tell it.
+        const idle = left.refused !== null || (driver.uses_model && result.never_asked === true);
+        const tokens = !driver.uses_model || idle ? 0 : result.tokens?.total ?? null;
         const answered = left.body !== null;
         // Nothing found stands for nothing seen only where the record is there to
         // its end. That is also what the tokens are known by.
-        if (left.later?.length === 0 && (answered || tokens !== 0) && !(left.whole && tokens !== null)) {
+        if (left.later?.length === 0 && (answered || !idle) && !(left.whole && tokens !== null)) {
           Object.assign(left, { later: null, unsearched: "操作の記録が、最後までそろっていない" });
         }
         const ended = {
-          outcome: answered ? "answered" : left.refused !== null || (driver.uses_model && tokens === 0) ? "not_started" : "failed",
+          outcome: answered ? "answered" : idle ? "not_started" : "failed",
           reason: answered ? null : left.refused ?? left.answer?.reason ?? left.answer?.result ?? result.troubles[0]?.detail ?? "不明",
           tokens,
           model: driver.uses_model ? result.session?.model ?? null : "fixed",
@@ -219,7 +251,7 @@ export async function makeStage({ repository = REPOSITORY, driver, options, stop
           later: left.later,
           halt: everyReason(result.halt, login),
           duration_ms: result.duration_ms,
-          found,
+          found: driver.uses_model ? found : null,
         };
         const { request, body, outside, whole, unsearched } = left;
         return { ...ended, kept: { request, answer, body, outside, whole, unsearched, preflight: result.preflight, troubles: result.troubles } };
@@ -236,27 +268,18 @@ const LOOK = "記録から分からない理由が、ほかにあるかもしれ
 
 const reviewsOf = (ledger) => `レビューは ${ledger.reviews.length} 回（予定は ${SLOTS.length} 回、やり直しを入れて ${SLOTS.length + LIMITS.retries} 回まで）。失敗は ${failuresOf(ledger)} 回。使った量は ${number(usedOf(ledger))} トークン（上限 ${number(LIMITS.tokens)}）。`;
 
-async function tellNext(to, about) {
+async function tellNext(to, about, { record, unsaved }) {
   const { say, places } = about;
   if (to.done) {
     say("予定のレビューは、すべて終わりました。sheet、check、score の順に進めます。");
   } else if (to.stop) {
     say(`止まっています（${to.stop}）: ${to.why}。`);
     if (to.of) {
-      const { files, lacks, found } = await recordOf(to.of, about);
+      const { files, lacks, found } = record;
       const { opened } = readLedger(places.ledger);
       const told = toldBy(to.of.end, found, opened);
       const unsearched = to.of.kept?.unsearched;
-      // What was told once holds, also where it cannot be read any more the next time.
-      // While a run goes on in another window, there is no last word on it.
-      if (about.holds) {
-        try {
-          keepFound(to.of, found, about);
-        } catch (error) {
-          say(`いま分かったことを、記録に書けません（${error.code ?? error.message}）。ディスクの空きと、ledger.jsonl を開いているプログラムを確かめて、もう一度 status を実行してください。`);
-        }
-      }
-      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${found.signs.join("、") || "なし"}。記録の場所: ${[files.join("、") || "残っていないか、中身がない", ...lacks, ...(files.length === 0 || lacks.length > 0 ? ["none とは書けない"] : [])].join("。")}\n${unsearched ? `見ていないと言えなかった理由: ${unsearched}。` : ""}記録に残っている使った量は、少なくとも ${number(told.least)} トークンです。`);
+      say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${found.signs.join("、") || "なし"}。記録の場所: ${[...(files.length > 0 ? [files.join("、")] : []), ...lacks, ...(lacks.length > 0 ? ["none とは書けない"] : [])].join("。")}\n${unsearched ? `見ていないと言えなかった理由: ${unsearched}。` : ""}記録に残っている使った量は、少なくとも ${number(leastOf(found))} トークンです。`);
       say(["記録から分かること:",
         `動いたモデル: ${nameOf(told.model)}（推論の設定は ${nameOf(told.effort)}）。指定は ${opened.model ?? "なし"}（${opened.effort ?? "なし"}）${told.moves ? "" : "。別のモデルに振り替えられていなかったかは、残っている記録では確かめられない"}`,
         `Codex の版: ${nameOf(told.codex)}。始めたときは ${nameOf(opened.codex)}`,
@@ -278,11 +301,15 @@ async function tellNext(to, about) {
   } else {
     say(`次は ${SLOTS.indexOf(to.slot) + 1} 回目の PR #${to.slot.pull}${to.attempt > 1 ? "（やり直し）" : ""} です。`);
   }
+  if (unsaved) {
+    say(unsaved);
+  }
 }
 
 async function status(about) {
   const { places, say, drivers } = about;
-  const { ledger, told } = await stateOf(places, drivers);
+  const looked = await lookAgain(about);
+  const { ledger, told } = await stateOf(places, drivers, looked.more);
   const to = next(ledger, told);
   say(reviewsOf(ledger));
   if (ledger.not_started.length > 0 || ledger.cut > 0) {
@@ -291,7 +318,7 @@ async function status(about) {
   if (to.conditions) {
     say(conditions(to.conditions));
   }
-  await tellNext(to, about);
+  await tellNext(to, about, looked);
   return to.stop ? 1 : 0;
 }
 
@@ -360,11 +387,16 @@ async function run({ driver: name, limit, count }, about) {
     }
     let idle = false;
     for (let done = 0; ; done += 1) {
+      const looked = await lookAgain(about);
+      if (looked.unsaved) {
+        say(looked.unsaved);
+        return 1;
+      }
       const { ledger, told } = await stateOf(places, drivers);
       const to = next(ledger, { ...told, limit: limit ?? undefined });
       if (!to.slot || stopper.cancelled || idle || done === count) {
         say(reviewsOf(ledger));
-        await tellNext(to, about);
+        await tellNext(to, about, looked);
         return to.stop || idle ? 1 : 0;
       }
       made ??= await prepare();
@@ -380,14 +412,16 @@ async function run({ driver: name, limit, count }, about) {
       // saw. That alone stops what follows.
       const ended = await endOf(which, await made.review({ slot: to.slot, name: trial })
         .catch((error) => ({ outcome: "failed", reason: error.message, tokens: null, model: null, effort: null, given: null, later: null, halt: null, kept: null })), about);
-      const { model: ran, codex: by, halt, least } = ended.found ? toldBy(ended, ended.found, ledger.opened) : ended;
+      const { model: ran, codex: by, halt } = ended.found ? toldBy(ended, ended.found, ledger.opened) : ended;
+      const least = leastOf(ended.found);
+      const used = ended.tokens !== null && ended.tokens >= least ? ended.tokens : null;
       if (!(await record({ event: "ended", ...which, ...ended }))) {
-        say(`書けなかった記録: 使った量は ${ended.tokens ?? `不明（少なくとも ${least}）`}、モデルは ${nameOf(ran)}、後の情報は ${ended.later === null ? "未確認" : ended.later.join("、") || "なし"}、続きを始められない理由は ${halt ?? "なし"}。次の run は、終わりの記録がない回として尋ねます。`);
+        say(`書けなかった記録: 使った量は ${used ?? `不明（少なくとも ${least}）`}、モデルは ${nameOf(ran)}、後の情報は ${ended.later === null ? "未確認" : ended.later.join("、") || "なし"}、続きを始められない理由は ${halt ?? "なし"}。次の run は、終わりの記録がない回として尋ねます。`);
         return 1;
       }
       unwritten = false;
       await made.clear(trial);
-      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${ended.tokens === null ? `使った量は不明（少なくとも ${number(least)} トークン）` : `${number(ended.tokens)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分${driver.uses_model ? `、Codex の版は ${nameOf(by)}` : ""}。${ended.kept?.unsearched ? `後の情報に触れなかったとは言えない（${ended.kept.unsearched}）。` : ""}`);
+      say(`  ${{ answered: "答えを得た", failed: `答えを得られなかった（${ended.reason}）`, not_started: `モデルを呼ぶ前に止まった（${ended.reason}）` }[ended.outcome]}。${used === null ? `使った量は不明（少なくとも ${number(least)} トークン）` : `${number(used)} トークン`}、${Math.round((ended.duration_ms ?? 0) / 60_000)} 分${driver.uses_model ? `、Codex の版は ${nameOf(by)}` : ""}。${ended.kept?.unsearched ? `後の情報に触れなかったとは言えない（${ended.kept.unsearched}）。` : ""}`);
       idle = ended.outcome === "not_started";
       if (idle) {
         say(`続きを始めません: ${everyReason(ended.reason, ended.halt)}。${ended.halt ? "" : "直してから、もう一度 run を実行します。"}`);
@@ -406,6 +440,11 @@ async function allow({ stop, words, tokens, later = null }, about) {
   if (!stop || !words?.trim()) {
     throw new UsageError("allow needs --stop and --words");
   }
+  const looked = await lookAgain(about);
+  if (looked.unsaved) {
+    say(looked.unsaved);
+    return 1;
+  }
   const { ledger, told } = await stateOf(places, drivers);
   const to = next(ledger, told);
   if (to.stop !== stop || !to.settle) {
@@ -417,22 +456,26 @@ async function allow({ stop, words, tokens, later = null }, about) {
       throw new UsageError(`this stop ${value === null ? "needs" : "takes no"} --${name}`);
     }
   }
+  // What the user did not see yet, nobody has decided about.
+  if (looked.more.length > 0 && !to.of) {
+    say("残っている記録から、新しく分かったことがあります。いまの理由を確かめて、判断を得てから、もう一度 allow を実行してください。");
+    await tellNext(to, about, looked);
+    return 1;
+  }
   let signs = [];
   if (to.of) {
-    const { files, lacks, found } = await recordOf(to.of, about);
-    keepFound(to.of, found, about);
-    const { least } = toldBy(to.of.end, found, ledger.opened);
-    if (tokens !== null && tokens < least) {
-      say(`記録に、少なくとも ${number(least)} トークンを使ったとあります。それより少ない量は書けません。`);
+    const { lacks, found } = looked.record;
+    if (tokens !== null && tokens < leastOf(found)) {
+      say(`記録に、少なくとも ${number(leastOf(found))} トークンを使ったとあります。それより少ない量は書けません。`);
       return 1;
     }
-    if (later === "none" && (files.length === 0 || lacks.length > 0)) {
+    if (later === "none" && lacks.length > 0) {
       say("中身のある記録が残っていないか、調べられないものがあるので、見ていないとは言えません。--later unclear と書きます。");
       return 1;
     }
     ({ signs } = found);
   }
-  append(places.ledger, { event: "allowed", stop, words, ...(tokens === null ? {} : { tokens }), ...(later === null ? {} : { later }) });
+  append(places.ledger, { event: "allowed", stop, words, ...(to.about && { about: to.about }), ...(tokens === null ? {} : { tokens }), ...(later === null ? {} : { later }) });
   say(`記録しました。${signs.length > 0 ? `記録に確かな跡があるので、後の情報に触れた回に数えます: ${signs.join("、")}。` : ""}`);
   return 0;
 }
