@@ -220,7 +220,7 @@ note: <送る側の補足や言い換え。「はい」だけの答えなら、�
 この合図は、依頼への答えでも、条件の変更でも、権限の許可でも、マージの承認でもありません。
 ````
 
-- `number` tells the same message sent twice from the same words said twice, and which of two instructions is the newer, also when another session sent the other one.
+- `number` tells the same message sent twice from the same words said twice, and which of two instructions that one session sent is the newer. It is the time of sending: the user said the words before it, perhaps well before.
 - It names no Issue, because it begins nothing.
 
 ## Begin in a dedicated session
@@ -278,7 +278,7 @@ A result that is on GitHub when this session begins, when a message to go on arr
 4. Otherwise follow it from the next break on, and say so in one line, with its `number`. A break comes before the next row of the Loop, and within a row before the next edit, test, push, or post. A review or a test that runs goes on to its end, and its result counts. When the instruction narrows the run to a review alone, A review alone in the Skill says which review that is. Only words that say to stop at once end it, as far as step 2 lets them: stop then what you started yourself, and nothing else, and pause.
 5. A pause, the stop of step 3, and a turn that the user cut short in the app are stops as the second row of the Loop has them. They hold, whatever else arrives or ends, until a message to go on, or the user in this chat, says to go on. One that comes while you stand still begins a new stop, with a new number.
 6. An instruction lets no stopped run go on, and answers nothing that you wait for. While the run stands still, only look into what it asks you to look into, keep the rest for later, and end your turn with what you wait for, as before. A request that the user wants you to post is posted as Decisions in the Skill says, after steps 2 and 3 of Start, and changes nothing by itself.
-7. Of words of the user that differ, the newer count, by when the user said them, and not by when they came: for an instruction its `number` gives that time, and a record can be posted long after. So read the words in the records (in What an answer covers, in the Skill) when an instruction arrives, also while you are at work. When you cannot tell which are newer, stop at the next break, and ask here.
+7. Of words of the user that differ, the newer count, by when the user said them, and not by when they came, were sent, or were posted. But for the order of two instructions of one session, a `number` shows only that what the user said after that time is newer than the instruction. It never shows that the instruction is newer than what the user wrote in this chat, or than a record, from before that time: the user may have said it first, and changed it here before it was sent. So read the words in the records (in What an answer covers, in the Skill) when an instruction arrives, also while you are at work. When nothing else shows which are newer, stop at the next break, show both, and ask here. Words to stop at once are followed first, as steps 2 and 4 say.
 8. It is no record. On GitHub, call what you did for it a wish that the starting session passed on, and never a decision of the user.
 
 From then on:

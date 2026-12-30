@@ -500,7 +500,8 @@ test("an instruction carries the user's words on how the work is done, and nothi
     ["4. Otherwise follow it from the next break on", "A review or a test that runs goes on to its end", "Only words that say to stop at once end it, as far as step 2 lets them: stop then what you started yourself, and nothing else"],
     ["5. A pause, the stop of step 3, and a turn that the user cut short in the app", "They hold, whatever else arrives or ends, until a message to go on, or the user in this chat, says to go on."],
     ["6. An instruction lets no stopped run go on, and answers nothing that you wait for. While the run stands still,"],
-    ["7. Of words of the user that differ, the newer count, by when the user said them, and not by when they came:", "read the words in the records", "when an instruction arrives, also while you are at work", "When you cannot tell which are newer, stop at the next break, and ask here."],
+    // The user can say it here, take it back in that chat, and only then is it sent.
+    ["7. Of words of the user that differ, the newer count, by when the user said them,", "But for the order of two instructions of one session, a `number` shows only that what the user said after that time is newer than the instruction. It never shows that the instruction is newer than what the user wrote in this chat, or than a record, from before that time", "read the words in the records", "when an instruction arrives, also while you are at work", "When nothing else shows which are newer, stop at the next break, show both, and ask here. Words to stop at once are followed first, as steps 2 and 4 say."],
     ["8. It is no record.", "never a decision of the user"],
   ]) {
     has(line(arrives, start) ?? "", [start, ...parts]);
