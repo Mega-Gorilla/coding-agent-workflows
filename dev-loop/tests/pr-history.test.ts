@@ -3,15 +3,15 @@ import { randomUUID as uuid } from 'node:crypto'
 import { test } from 'node:test'
 import { Pool } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
-import { validPage, type HistoryQuery } from '../src/contracts/browse.js'
+import { historyQuery, validPage, type HistoryQuery } from '../src/contracts/browse.js'
 import type { Body, Input, Op, Receipt, Status } from '../src/contracts/index.js'
 import { reader } from '../src/operations/browse.js'
 import { atomic } from '../src/operations/common.js'
 import { prHistory } from '../src/operations/pr-history.js'
 import { service } from '../src/operations/service.js'
 import { guarded, type ReadOptions } from '../src/rules/read.js'
-import { age, answer, current, decision, Fixtures, initial, item, one, two, repo, request, syncToken, token } from './fixtures.js'
-import { apply, assignment, examplePlan } from './plan-fixtures.js'
+import { age, answer, current, decision, Fixtures, initial, item, one, two, repo, request, syncToken, token, transfer } from './fixtures.js'
+import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster, testClock, testPool } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
@@ -354,6 +354,91 @@ test('H2–H4 PR history retains accepted evidence separately from present appli
     const visible = await search({ kind: 'plan' })
     assert.ok(visible.items.some(r => r.receipt_id === next.receipt_id))
     assert.ok(!JSON.stringify(visible).includes(approval_receipt!))
+  })
+
+  await t.test('U5: interruptions cite the exact measurement and plan round without changing later verdicts', async () => {
+    const { write, status, call, f, scope, full, search, read } = await setup(75)
+    const registration = await write('request', request([{ ...one, issue: 7 }]))
+    const start = await write('start', { ...item, request_id: registration.request_id })
+    const plan = (await write('plan', examplePlan(f, scope.pr, (await status()).basis_receipt))).receipt_id
+    const initialReview = assignment(f, scope.pr, plan)
+    const first = await write('plan', initialReview)
+    const retry = assignment(f, scope.pr, plan, first.receipt_id)
+    const second = await write('plan', retry)
+    const result = completion(f, retry.assignment_ref, second.receipt_id)
+    const verdict = await call('plan', { ...result.body, command_id: uuid() } as Body, undefined, result.credential)
+    const execution = uuid()
+    await age(admin, scope.pr, 300)
+    const q = f.plans.records.get(initialReview.assignment_ref)
+    assert.ok(q?.kind === 'request' && registration.request_id && start.measurement_id)
+    await f.claim(pool, scope.pr, 2, 1, [{ ...await transfer(admin, scope.pr), interrupts: [
+      { kind: 'plan', start_receipt: first.receipt_id, plan_id: plan, assignment_ref: initialReview.assignment_ref,
+        launcher: q.launcher, reviewer: q.reviewer, target_epoch: 1, evidence_ref: 'private-plan',
+        mode: 'ended', execution_id: execution },
+      { kind: 'measurement', ...item, request_id: registration.request_id, measurement_id: start.measurement_id,
+        start_receipt: start.receipt_id, target_epoch: 1, evidence_ref: 'private-run', mode: 'not_started' },
+    ] }])
+    for (const kind of ['measurement', 'plan'] as const) {
+      const query = historyQuery({ kind, state: 'interrupted', limit: '1' })
+      assert.ok(query)
+      const page = await search(query)
+      assert.equal(page.total, 2)
+      assert.ok(page.next)
+      const rest = await search({ ...query, after: page.next })
+      assert.equal(rest.next, null)
+      assert.deepEqual(new Set([page.items[0].action, rest.items[0].action]),
+        new Set(['interrupt', kind === 'measurement' ? 'start' : 'request']))
+    }
+    assert.equal((await search({ kind: 'measurement', state: 'running' })).total, 0)
+    const stops = await search({ actor: 'system', q: '中断' })
+    assert.equal(stops.total, 2)
+    assert.partialDeepStrictEqual(stops.items.find(r => r.kind === 'measurement'), { ...item, issues: [7],
+      request_id: registration.request_id, start_receipt: start.receipt_id, run_id: start.measurement_id })
+    assert.doesNotMatch(JSON.stringify(stops), /private|@interrupt|verdict|result/)
+    const run = await search({ run_kind: 'plan', run_id: execution })
+    assert.equal(run.total, 1)
+    assert.partialDeepStrictEqual(run.items[0], { plan_id: plan, review_request_id: first.receipt_id, action: 'interrupt' })
+    const plans = await search({ kind: 'plan' })
+    assert.partialDeepStrictEqual(plans.items.find(r => r.receipt_id === verdict.receipt_id),
+      { review_request_id: second.receipt_id, verdict: 'approved', state: 'held' })
+    const view = await full.resolve(token, repo)
+    const grants = new Set((await read(true)).rows.flatMap(r => [r.receipt_id, ...r.sources]))
+    const partial = { ...full, resolve: async () => ({ ...view, pr: () => grants }) }
+    assert.equal((await search({ q: '中断' }, partial)).total, 2)
+    grants.delete(registration.receipt_id)
+    grants.delete(first.receipt_id)
+    assert.equal((await search({ q: '中断' }, partial)).total, 0)
+    assert.equal((await search({ run_kind: 'plan', run_id: execution }, partial)).total, 0)
+  })
+
+  await t.test('U5: losing only the terminal proof hides interruption before counting, filtering and paging', async () => {
+    const { call, status, f, search, read, full } = await setup(76)
+    await approved(f, call, status)
+    const review = round(f, await status())
+    const id = (await call('review_start', review.start)).receipt_id
+    const run = review.bind(id)
+    await call('review_launch', run.launch, id, run.launcher)
+    const end = await call('review_interrupt', run.ended, id, run.launcher)
+    const query = { kind: 'review', state: 'interrupted', limit: 1 } as const
+    const first = await search(query)
+    assert.equal(first.total, 3)
+    assert.ok(first.next)
+    const view = await full.resolve(token, repo)
+    const grants = new Set((await read(true)).rows.flatMap(r => [r.receipt_id, ...r.sources]))
+    grants.delete(end.receipt_id)
+    async function hidden(options: ReadOptions) {
+      const all = await search({ kind: 'review' }, options)
+      const rows = all.items.filter(r => r.review_id === id)
+      assert.deepEqual(new Set(rows.map(r => r.action)), new Set(['start', 'launch']))
+      assert.ok(rows.every(r => r.state === 'unknown'))
+      assert.ok(!JSON.stringify(all).includes(end.receipt_id))
+      assert.equal((await search(query, options)).total, 0)
+      assert.equal((await search({ q: '中断' }, options)).total, 0)
+    }
+    await hidden({ ...full, resolve: async () => ({ ...view, pr: () => grants }) })
+    assert.ok(f.reviews.records.delete(end.termination_ref!))
+    await hidden(full)
+    await assert.rejects(search({ ...query, after: first.next }), { code: 'restart_search' })
   })
 
   await t.test('A hidden successor is inaccessible through history, status, receipt, command and replay', async t => {

@@ -27,6 +27,13 @@ const environment = { context, reviewer: strict(principal), model: Id, agent: Ty
   permissions: Type.Literal('read_only_isolated_tests'), independent: Type.Literal(true) }
 const attempt = { ...scope, assignment_ref: Id, review_id: Id, attempt_id: Id, execution_id: Id,
   launcher: strict(principal), boot_id: Id }
+const ended = strict({ ...attempt, type: Type.Literal('ended'), evidence: Id, reason: Type.Union([
+  Type.Literal('launch_failed'), Type.Literal('terminated'), Type.Literal('boot_ended')]) })
+export const ReviewEnd = Type.Union([
+  strict({ mode: Type.Literal('cancel') }),
+  strict({ mode: Type.Literal('ended'), launch_receipt: Id, termination_ref: Id, proof: ended }),
+])
+export type ReviewEnd = Static<typeof ReviewEnd>
 const records = Type.Union([
   strict({ ...scope, ...environment, type: Type.Literal('assignment'), target_epoch: PositiveInt,
     owner: strict({ ...principal, generation: Type.Integer({ minimum: 1 }), restore_id: Id }),
@@ -35,8 +42,7 @@ const records = Type.Union([
     responses: Type.Array(reply) }),
   strict({ ...attempt, ...environment, type: Type.Literal('launch'), inputs_verified: Type.Literal(true),
     local: Type.Boolean() }),
-  strict({ ...attempt, type: Type.Literal('ended'), evidence: Id, reason: Type.Union([
-    Type.Literal('launch_failed'), Type.Literal('terminated'), Type.Literal('boot_ended')]) }),
+  ended,
   strict({ ...attempt, type: Type.Literal('result'), reviewer: strict(principal), content_id: Id,
     complete: Type.Literal(true), coverage: context, checked: list(note, 1),
     tests: list(strict({ name: note, outcome: note })), unchecked: list(strict({ item: note, reason: note })),

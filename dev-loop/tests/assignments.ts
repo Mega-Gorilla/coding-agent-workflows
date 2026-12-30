@@ -57,6 +57,19 @@ test('Assignment of a PR and its source branch', async t => {
       return result
     }
     const status = () => call({ ...scope, op: 'status' })
+    async function measure() {
+      const owner = { ...scope, token: f.token(pr) }
+      const req = await send({ ...owner, op: 'request', body: { ...current, ...request(), command_id: randomUUID() } })
+      assert.ok(req.status === 201 && 'request_id' in req.data && req.data.request_id)
+      const target = { ...item, request_id: req.data.request_id, target_epoch: current.target_epoch }
+      const start = await send({ ...owner, op: 'start', body: { ...current, ...target, command_id: randomUUID() } })
+      assert.ok(start.status === 201 && 'measurement_id' in start.data && start.data.measurement_id)
+      const evidence = { ...target, kind: 'measurement' as const, start_receipt: start.data.receipt_id,
+        measurement_id: start.data.measurement_id, mode: 'ended' as const, execution_id: randomUUID(), evidence_ref: randomUUID() }
+      const finish = () => send({ ...owner, op: 'result', id: evidence.measurement_id,
+        body: { ...current, result: 'pass', command_id: randomUUID() } })
+      return { evidence, finish }
+    }
     const saved = async () => {
       const { rows: [state] } = await admin.query(`
         SELECT generation::int, next_seq,
@@ -70,7 +83,7 @@ test('Assignment of a PR and its source branch', async t => {
       return state
     }
     const start = { identity, snapshot, sync: sync.data as Receipt }
-    return { scope, send, start, get source() { return source }, command, call, status, saved, claim: command('claim', 0) }
+    return { scope, send, start, get source() { return source }, command, call, status, saved, measure, claim: command('claim', 0) }
   }
 
   const age = (pr: number, seconds: number, db: Pool | PoolClient = admin) => ageLease(db, pr, seconds)
@@ -289,13 +302,9 @@ test('Assignment of a PR and its source branch', async t => {
   })
 
   await t.test('R3/T2: an unfinished measurement on the old PR blocks the shared head', async () => {
-    const f = new Fixtures(), old = await setup(22, 'running', '3', f), next = await setup(23, 'running')
+    const old = await setup(22, 'running'), next = await setup(23, 'running')
     assert.equal((await old.call(old.claim)).status, 201)
-    const scope = { ...old.scope, token: f.token(22) }
-    const req = await old.send({ ...scope, op: 'request', body: { ...current, ...request(), command_id: randomUUID() } })
-    assert.ok(req.status === 201 && 'request_id' in req.data && req.data.request_id)
-    const body = { ...current, ...item, request_id: req.data.request_id, command_id: randomUUID() }
-    assert.equal((await old.send({ ...scope, op: 'start', body })).status, 201)
+    await old.measure()
     await age(22, 300)
     const running = await old.saved()
     const transferAttempt = await next.call(next.command('claim', 0), { handoffs: [await transfer(admin, 22, 23)] })
@@ -396,6 +405,67 @@ test('Assignment of a PR and its source branch', async t => {
     assert.equal((await a.call({ ...claim, generation: after.generation })).status, 409)
     assert.deepEqual(await a.saved(), after)
     assert.deepEqual(await old.saved(), expired)
+  })
+
+  await t.test('U4a: results and competing claims serialize, only the winning claim interrupts', async t => {
+    const pr = 84, a = await setup(pr)
+    assert.equal((await a.call(a.claim)).status, 201)
+    const done = await a.measure(), pending = await a.measure()
+    const both = [done.evidence, pending.evidence]
+    const early = { ...await transfer(admin, pr), interrupts: both }
+    const first = await blocked<{ status: number }>([done.finish,
+      () => a.call(a.command('claim', 1), { handoffs: [early] })], pr)
+    assert.deepEqual(first.map(r => r.status), [201, 409])
+    await age(pr, 300)
+    const proof = { ...await transfer(admin, pr), interrupts: [pending.evidence] }
+    const claim = () => a.command('claim', 2)
+    assert.equal((await a.call(claim(), { handoffs: [{ ...proof, interrupts: both }] })).status, 409)
+    const before = await a.saved()
+    assert.deepEqual(before.events.slice(-3), ['result:201', 'claim:409', 'claim:409'])
+
+    // Both faults occur after the tentative interruption, expiry and new assignment.
+    const isolated = testPool({ ...pg.app, max: 1 })
+    t.after(() => isolated.end())
+    const db = await isolated.connect(), query = db.query.bind(db)
+    const revoked = structuredClone(proof)
+    let inserted = 0
+    t.mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
+      const result = await query(sql, values)
+      if (sql.includes('INSERT INTO assignments')) {
+        if (++inserted === 1) {
+          const duplicate = values!.slice()
+          duplicate[2] = 4 // Distinct primary key, conflicting open PR and head.
+          await query(sql, duplicate)
+        } else revoked.interrupts.length = 0
+      }
+      return result
+    })
+    db.release()
+    const conflict = await a.call(claim(), { handoffs: [proof] }, isolated)
+    assert.partialDeepStrictEqual(conflict, { status: 409, error: 'conflict' })
+    const refused = await a.saved()
+    assert.deepEqual(refused.events, [...before.events, 'claim:409'])
+    assert.deepEqual(refused.leases, before.leases)
+    assert.equal(refused.generation, 1)
+    assert.equal((await a.call(claim(), { handoffs: [revoked] }, isolated)).status, 503)
+    assert.equal(inserted, 2)
+    assert.deepEqual(await a.saved(), refused)
+
+    const winner = claim(), rival = structuredClone(proof)
+    rival.binding.target.agent = 'other'
+    const [won, lost, late] = await blocked<Awaited<ReturnType<typeof a.call>>>([
+      () => a.call(winner, { handoffs: [proof] }),
+      () => a.call(claim(), { handoffs: [rival], agent: 'other' }), pending.finish,
+    ], pr)
+    assert.ok(won.status === 201 && won.receipt_id)
+    assert.equal(lost.status, 409)
+    assert.deepEqual(late, { status: 409, data: { error: 'stale_owner' } })
+    assert.partialDeepStrictEqual(await a.call(winner), { status: 200, duplicate: true, receipt_id: won.receipt_id })
+    const after = await a.saved()
+    assert.deepEqual(after.events, [...refused.events, 'attempt_interrupt:201', 'expire:201', 'claim:201', 'claim:409'])
+    assert.equal(after.generation, 3)
+    assert.deepEqual((await admin.query('SELECT measurement_id FROM results WHERE repo_id=$1 AND pr=$2', [repo, pr])).rows,
+      [{ measurement_id: done.evidence.measurement_id }])
   })
 
   await t.test('PostgreSQL precision at 90 and 300 seconds, reconnect and one fresh heartbeat', async () => {
@@ -776,15 +846,21 @@ test('Assignment of a PR and its source branch', async t => {
     db.release()
   }
 
-  for (const [mode, pr] of [['fresh', 10], ['restored', 30], ['expired', 74]] as const) await t.test(
-    'R5/T4: lost COMMIT permits only receipt lookup (' + mode + ')', async t => {
+  for (const [mode, pr] of [['fresh', 10], ['restored', 30], ['expired', 74], ['interrupted', 85]] as const) await t.test(
+    'R5/T4/U4a: lost COMMIT permits only receipt lookup (' + mode + ')', async t => {
     const a = await setup(pr)
     const claim = mode === 'fresh' ? a.claim : a.command('claim', 2)
     const change: Partial<AssignmentSource> = {}
     if (mode !== 'fresh') {
       assert.equal((await a.call(a.claim)).status, 201)
-      if (mode === 'expired') await age(pr, 300)
-      change.handoffs = [mode === 'restored' ? (await restored(a))(claim) : await transfer(admin, pr)]
+      if (mode === 'restored') change.handoffs = [(await restored(a))(claim)]
+      else {
+        const run = mode === 'interrupted' ? await a.measure() : undefined
+        await age(pr, 300)
+        const proof = await transfer(admin, pr)
+        if (run) proof.interrupts = [run.evidence]
+        change.handoffs = [proof]
+      }
     }
     const before = await a.saved()
     const isolated = testPool({ ...pg.app, max: 1 })
@@ -795,7 +871,8 @@ test('Assignment of a PR and its source branch', async t => {
       const state = await a.saved()
       if (committed) {
         assert.partialDeepStrictEqual(result, { status: 200, duplicate: true, receipt_id: state.leases.at(-1).claim_receipt })
-        assert.deepEqual(state.events, [...before.events, ...mode === 'fresh' ? [] : ['expire:201'], 'claim:201'])
+        assert.deepEqual(state.events, [...before.events, ...mode === 'interrupted' ? ['attempt_interrupt:201'] : [],
+          ...mode === 'fresh' ? [] : ['expire:201'], 'claim:201'])
         assert.equal(state.generation, claim.generation + 1)
         assert.equal(state.leases.length, mode === 'fresh' ? 1 : 2)
       } else {

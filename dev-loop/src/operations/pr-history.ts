@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg'
 import type { HistoryRow } from '../contracts/browse.js'
 import type { Answer, Status } from '../contracts/index.js'
+import { interruptionJoin } from './interruptions.js'
 
 type Event = Pick<HistoryRow, 'receipt_id' | 'recorded_at' | 'event_seq' | 'actor' | 'target_epoch' | 'sha'>
 type Fact = Omit<HistoryRow, keyof Event | 'pr'>
@@ -16,6 +17,7 @@ type Item = ItemKey & {
 }
 type Measurement = ItemKey & {
   measurement_id: string, start_receipt: string, measurement_receipt: string | null, result: 'pass' | 'fail' | null,
+  interruption: string | null,
 }
 type Reply = ItemKey & {
   receipt_id: string, answer: Answer['answer'], corrects_receipt: string | null, measurement_receipt: string | null,
@@ -40,8 +42,10 @@ async function itemFacts(db: PoolClient, scope: [string, number], status: Status
     LEFT JOIN requests old ON (old.repo_id,old.pr,old.request_id)=(p.repo_id,p.pr,p.request_id)
     WHERE i.repo_id=$1 AND i.pr=$2`, scope)
   const { rows: measurements } = await db.query<Measurement>(`
-    SELECT m.request_id,m.item_id,m.item_epoch,m.measurement_id,m.start_receipt,r.measurement_receipt,r.result
+    SELECT m.request_id,m.item_id,m.item_epoch,m.measurement_id,m.start_receipt,r.measurement_receipt,r.result,
+      stop.receipt_id AS interruption
     FROM measurements m LEFT JOIN results r USING(repo_id,pr,measurement_id)
+    ${interruptionJoin('m', 'start_receipt', 'measurement')}
     WHERE m.repo_id=$1 AND m.pr=$2`, scope)
   const { rows: replies } = await db.query<Reply>(`
     SELECT request_id,item_id,item_epoch,receipt_id,answer,corrects_receipt,measurement_receipt
@@ -94,11 +98,12 @@ async function itemFacts(db: PoolClient, scope: [string, number], status: Status
 
   const results = new Map<string, Measurement>()
   for (const m of measurements) {
-    const { start_receipt, measurement_receipt, result, measurement_id } = m
+    const { start_receipt, measurement_receipt, result, measurement_id, interruption } = m
     const i = items.get(key(m))!
     const entry = { ...identity(i), kind: 'measurement' as const, run_kind: 'measurement' as const,
-      run_id: measurement_id, start_receipt, state: status ? result ?? 'running' : 'unknown' }
+      run_id: measurement_id, start_receipt, state: !status ? 'unknown' : interruption ? 'interrupted' : result ?? 'running' }
     emit(start_receipt, { ...entry, action: 'start', summary: '実測を開始' }, [i])
+    if (interruption) emit(interruption, { ...entry, action: 'interrupt', summary: '実測を中断' }, [i, start_receipt])
     if (!measurement_receipt || !result) continue
     results.set(measurement_receipt, m)
     emit(measurement_receipt, { ...entry, action: 'result', measurement_receipt, result,
@@ -129,6 +134,7 @@ type Verdict = 'approved' | 'changes_requested' | 'needs_user'
 const verdictText = { approved: '承認', changes_requested: '修正を依頼', needs_user: '本人に確認' }
 type PlanEvent = {
   receipt_id: string, action: 'register' | 'request' | 'result' | 'apply',
+  interruption: string | null, stopped_execution: string | null,
   expected_plan: string | null,
   plan_id: string, plan_version: number, previous_plan_id: string | null, successor: string | null,
   review_request_id: string | null, execution_id: string | null, verdict: Verdict | null,
@@ -143,6 +149,7 @@ async function planFacts(db: PoolClient, scope: [string, number], current: Statu
            WHEN q.receipt_id IS NOT NULL THEN 'request' ELSE 'register' END AS action,
       coalesce(q.receipt_id,r.review_request_id,a.review_request_id) AS review_request_id,
       coalesce(r.execution_id,a.execution_id) AS execution_id,r.verdict,
+      stop.receipt_id AS interruption,stop.details->>'execution_id' AS stopped_execution,
       coalesce(x.basis_receipt,p.basis_receipt) AS basis_receipt,x.approval_receipt,x.from_receipt
     FROM receipts e
     LEFT JOIN plan_requests q USING(repo_id,pr,receipt_id)
@@ -151,6 +158,7 @@ async function planFacts(db: PoolClient, scope: [string, number], current: Statu
     JOIN plans p ON (p.repo_id,p.pr,p.receipt_id)=(e.repo_id,e.pr,coalesce(q.plan_id,r.plan_id,x.plan_id,e.receipt_id))
     LEFT JOIN plans n ON (n.repo_id,n.pr,n.previous_plan_id)=(p.repo_id,p.pr,p.receipt_id)
     LEFT JOIN plan_results a ON (a.repo_id,a.pr,a.receipt_id)=(x.repo_id,x.pr,x.approval_receipt)
+    ${interruptionJoin('q', 'receipt_id', 'plan')}
     WHERE e.repo_id=$1 AND e.pr=$2 AND e.status=201 AND e.operation='plan'`, scope)
   // A held status can omit the request and application, but retains its exact
   // cursor. Follow that receipt so an older round never inherits today's state.
@@ -165,11 +173,11 @@ async function planFacts(db: PoolClient, scope: [string, number], current: Statu
   }
   for (const row of rows) {
     const { receipt_id, plan_id, plan_version, previous_plan_id, successor, action, execution_id,
-      review_request_id, verdict, approval_receipt, from_receipt, basis_receipt } = row
+      review_request_id, verdict, approval_receipt, from_receipt, basis_receipt, interruption, stopped_execution } = row
     const replaced = cursor && (cursor.plan_id !== plan_id ||
       review_request_id && review_request_id !== cursor.review_request_id ||
       action === 'apply' && receipt_id !== cursor.receipt_id)
-    const state = !current || !cursor ? 'unknown' : replaced ? 'superseded' : current.state
+    const state = !current || !cursor ? 'unknown' : interruption ? 'interrupted' : replaced ? 'superseded' : current.state
     const summary = action === 'register' ? '計画を登録' : action === 'request' ? '計画の審査を依頼'
       : action === 'apply' ? '計画の承認を適用' : '計画審査で' + verdictText[verdict!]
     const previous = action === 'register' ? previous_plan_id : null
@@ -181,6 +189,9 @@ async function planFacts(db: PoolClient, scope: [string, number], current: Statu
       ...(execution_id && { run_kind: 'plan', run_id: execution_id }),
       ...(approval_receipt && { result_receipt: approval_receipt }) },
     [basis_receipt, plan_id, previous, review_request_id, approval_receipt, from_receipt])
+    if (interruption) emit(interruption, { kind: 'plan', action: 'interrupt', state, summary: '計画の審査を中断',
+      plan_id, plan_version, review_request_id: receipt_id,
+      ...(stopped_execution && { run_kind: 'plan', run_id: stopped_execution }) }, [basis_receipt, plan_id, receipt_id])
   }
 }
 

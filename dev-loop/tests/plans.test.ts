@@ -6,7 +6,8 @@ import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Plan, Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, current, initial, one, repo, request, syncToken, token } from './fixtures.js'
+import { blockWriters } from './block-writers.js'
+import { Fixtures, age, current, initial, one, repo, request, syncToken, token, transfer } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster, testClock, testPool } from './postgres.js'
 
@@ -129,6 +130,77 @@ test('Private plans on PostgreSQL', async t => {
     await call(undefined, 503, token, 'receipts/' + accepted.receipt_id)
     f.plans.records.delete(other.body.result_ref)
     assert.equal((await status()).plan?.state, 'held')
+  })
+
+  await t.test('An interrupted request rejects a fresh execution even if the owner still matches', async () => {
+    const { first, round, finish } = await start(26)
+    // Isolate the receipt check from the normal handoff's generation change.
+    await admin.query(`
+      WITH issued AS (UPDATE pulls SET next_seq=next_seq+1 WHERE repo_id=$1 AND pr=$2 RETURNING next_seq-1 AS seq)
+      INSERT INTO receipts (repo_id,pr,receipt_id,command_id,event_seq,actor,operation,fingerprint,target_epoch,status,details)
+      SELECT $1,$2,$3,$4,seq,'system','attempt_interrupt','fixture',1,201,$5 FROM issued`,
+    [repo, 26, randomUUID(), '@interrupt:' + round, { kind: 'plan', start_receipt: round }])
+    const denied = await finish(completion(f, first.assignment_ref, round), 409)
+    assert.equal(denied.error, 'stale_plan')
+  })
+
+  await t.test('U4b: only one result or interruption can use an execution ID across PRs', async t => {
+    async function expired(pr: number, retry = false) {
+      const { call, plan, first, round } = await start(pr)
+      function attempt(start_receipt: string, { assignment_ref }: typeof first) {
+        const q = f.plans.records.get(assignment_ref)
+        assert.ok(q?.kind === 'request')
+        return { kind: 'plan', start_receipt, assignment_ref, target_epoch: q.target_epoch, plan_id: plan,
+          launcher: q.launcher, reviewer: q.reviewer, evidence_ref: randomUUID() } as const
+      }
+      const attempts = [attempt(round, first)]
+      if (retry) {
+        const next = assignment(f, pr, plan, round)
+        attempts.push(attempt((await call(next)).receipt_id, next))
+      }
+      await age(admin, pr, 300)
+      const handoff = await transfer(admin, pr)
+      return async (...ids: (string | null)[]) => {
+        const interrupts = attempts.map((q, i) => ids[i] === null
+          ? { ...q, mode: 'not_started' as const }
+          : { ...q, mode: 'ended' as const, execution_id: ids[i] })
+        const result = await f.tryClaim(pool, pr, 2, [{ ...handoff, interrupts }])
+        return result.status
+      }
+    }
+    const events = async (pr: number) => (await admin.query(`
+      SELECT operation FROM receipts WHERE repo_id=$1 AND pr=$2 AND status=201
+        AND operation IN ('claim','expire','attempt_interrupt') ORDER BY event_seq`, [repo, pr])).rows.map(r => r.operation)
+    // Hold the first writer at its receipt. The others already hold different
+    // parent rows and must wait for that execution before reading its history.
+    const race = (writers: (() => Promise<number>)[]) => blockWriters(t, admin)(writers, undefined, async db => {
+      const waiting = await db.query("SELECT FROM pg_locks WHERE locktype='advisory' AND NOT granted")
+      assert.equal(waiting.rowCount, writers.length - 1)
+    })
+    const a = await expired(22), b = await expired(23), review = await start(24)
+    const x = randomUUID(), y = randomUUID()
+    const result = (execution_id: string) => completion(f, review.first.assignment_ref, review.round, { execution_id })
+    const send = ({ body, credential }: ReturnType<typeof result>) => async () =>
+      (await review.send(body, credential)).statusCode
+    const reused = result(x)
+    assert.deepEqual(await race([() => a(x), send(reused), () => b(x)]), [201, 409, 409])
+    assert.deepEqual(await events(22), ['claim', 'attempt_interrupt', 'expire', 'claim'])
+    assert.equal((await review.finish(reused, 409)).error, 'conflict')
+    assert.equal(await b(x), 409)
+    assert.deepEqual(await race([send(result(y)), () => b(y)]), [201, 409])
+    assert.equal(await b(y), 409)
+    assert.deepEqual(await events(23), ['claim'])
+    assert.equal(await b(randomUUID()), 201)
+
+    const both = await expired(25, true)
+    const repeated = randomUUID()
+    assert.equal(await both(repeated, repeated), 409)
+    assert.deepEqual(await events(25), ['claim'])
+    assert.equal(await both(repeated, randomUUID()), 201)
+    assert.deepEqual(await events(25), ['claim', 'attempt_interrupt', 'attempt_interrupt', 'expire', 'claim'])
+    const unstarted = await expired(27)
+    assert.equal(await unstarted(null), 201)
+    assert.deepEqual(await events(27), ['claim', 'attempt_interrupt', 'expire', 'claim'])
   })
 
   await t.test('A denied plan never falls back. Preserve F1 across a missing reference, new version and unfinished round', async () => {
