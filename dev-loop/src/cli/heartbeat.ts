@@ -45,6 +45,8 @@ function accepted(reply: Reply, generation: number) {
       !reply.receipt_id || reply.error !== undefined) throw new Stop('invalid_receipt')
 }
 
+// Use 'acquired' only immediately after a fresh claim. For a delayed start
+// or restart on the same claim, use 'resume' to recheck it immediately.
 // Call stop() on session loss, and await it before release. A pending call
 // keeps the slot until it actually settles, even if abort was ignored.
 export function startHeartbeat(port: HeartbeatPort, mode: 'acquired' | 'resume' = 'acquired', clock = local) {
