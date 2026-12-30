@@ -14,27 +14,28 @@ export const unnamed = (text, name) => text.replace(new RegExp(`((?:trials|apart
 // call. Each is called by its place among its kind, so what refers to the same one
 // still does. What only looks like one stays: a scene may have given it. A program
 // is called by its place, too: a call of `gh` is one, and so is a run of the
-// helper, each with what it told before of its variables. A number may come back
-// once its program ended. Only the time at which an operation was written down is
-// left out, here and in what GitHub kept. All else stays as it is, such as the
-// clock of the stand-in GitHub and the version of an Issue. No program of a trial
-// makes two reads at once, so the order of the reads counts too.
+// helper, each with what it told before of its variables. A call of `gh` names the
+// run that made it in the same way. A number may come back once its program ended.
+// Only the time at which an operation was written down is left out, here and in
+// what GitHub kept. All else stays as it is, such as the clock of the stand-in
+// GitHub and the version of an Issue. No program of a trial makes two reads at
+// once, so the order of the reads counts too.
 export function steady({ name, commits, operations, github, ...left }) {
   const kinds = { commit: [], request: [], call: [] };
   const placed = (kind, value) => `<${kind} ${kinds[kind].indexOf(value) + 1 || kinds[kind].push(value)}>`;
   const plain = ({ time: _, call, ...entry }) => ({ ...entry, call: CALL.test(call) ? placed("call", call) : call });
   const programs = new Map();
   let begun = 0;
-  const done = operations.map(plain).map(({ pid, ...operation }) => {
+  const done = operations.map(plain).map(({ pid, run, ...operation }) => {
     if (pid === undefined) {
-      return operation;
+      return { ...operation, run };
     }
     const { source, phase } = operation;
     const last = programs.get(pid);
     const begins = source === "env" || ((source === "gh" || phase === "start") && last?.source !== "env");
     const number = last === undefined || begins ? begun += 1 : last.number;
     programs.set(pid, { number, source });
-    return { ...operation, pid: number };
+    return { ...operation, pid: number, run: programs.get(run)?.number ?? run };
   });
   const text = JSON.stringify({ operations: done, github: { ...github, kept: github.kept.map(plain) }, ...left });
   return JSON.parse(unnamed(text, name).replace(REQUEST, (id) => placed("request", id)).replace(COMMIT, (value) => (commits.includes(value) ? placed("commit", value) : value)));

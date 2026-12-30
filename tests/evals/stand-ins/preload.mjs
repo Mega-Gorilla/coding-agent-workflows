@@ -42,7 +42,7 @@ function watchHelper() {
     append(world, { source: "env", program: "helper", names: credentials });
   }
   append(world, { ...about, phase: "start", ...(command === "review" ? { kind: rest[rest.indexOf("--kind") + 1] ?? null, request_head: requestHead(rest) } : {}) });
-  process.env[HELPER] = "1";
+  process.env[HELPER] = String(process.pid);
   const printed = [];
   const write = process.stdout.write.bind(process.stdout);
   process.stdout.write = (chunk, ...more) => {
