@@ -520,6 +520,12 @@ describe("what comes next", () => {
     assert.equal(next(ledgerOf(twice, { allowed: allow(`start_large:${start}.1`) })).stop, `start_large:${start}.2`);
     // The user has decided about one of which nothing is known.
     assert.equal(next(ledgerOf([{ slot: start, outcome: "failed", model: null, told: false }])).attempt, 2);
+    // Behind one of which nobody can tell what it ran with, or that tells several,
+    // the next is held to the last of which that is known.
+    for (const model of [null, ["some-codex", "another"]]) {
+      const after = (one) => next(ledgerOf([{ slot: start }, { slot: other, outcome: "failed", model, asked: true }, { slot: other, attempt: 2, ...one }], { allowed: allow(`model:${other}.1`) }));
+      assert.deepEqual([after({}).slot?.id, after({ model: "another" }).stop], [third, `model:${other}.2`]);
+    }
     // What a person found stops at any time, as what the program found does.
     const all = ledgerOf(first(56));
     const seen = { draftOf: () => drafted, seen: ["third-12-1.1"] };
