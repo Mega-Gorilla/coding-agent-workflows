@@ -447,7 +447,7 @@ ${row("結果が出た回", ({ answered, planned }) => `${answered}/${planned}`)
 | --- | --- | --- |
 ${[["ヘルパー（新旧とも同じ）", versions.helper], ["いまの依頼文", versions.current], ["前の依頼文", versions.old]].map(([title, { version, commit }]) => `| ${title} | ${version} | \`${commit}\` |`).join("\n")}
 
-答えを出した回のモデル: ${ran(({ model, effort }) => `${nameOf(model)}（推論の設定は ${nameOf(effort)}）`)}。答えを出した回の Codex の版: ${ran(({ codex }) => codex ?? "不明")}。失敗した回の分は、\`result.json\` の \`reviews\` にあります。
+答えを出した回のモデル: ${ran(({ model, effort }) => `${nameOf(model)}（${effort === null ? "推論の設定は不明" : nameOf(effort)}）`)}。答えを出した回の Codex の版: ${ran(({ codex }) => codex ?? "不明")}。失敗した回の分は、\`result.json\` の \`reviews\` にあります。
 
 ## 「仕組みは使える」と言う条件
 
