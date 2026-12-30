@@ -97,6 +97,10 @@ async function permitted(db: PoolClient, facts: Facts, view: Visibility, access:
       : visible(id) && !lost.has(id) && !hidden.has(id)))
   const shown = new Set(kept.map(r => r.request_id && r.item_id
     ? itemKey(r.receipt_id, r.request_id, r.item_id) : r.receipt_id))
+  // Starts and launches can be readable even when the termination proof is lost.
+  const startOf = (r: HistoryRow) => r.start_receipt ?? r.review_request_id ?? r.review_id
+  const interrupted = new Set(kept.filter(r =>
+    r.action === 'interrupt' || r.action === 'ended' || r.action === 'cancel').map(startOf))
   // A correction after reissue can belong to a different request. Follow
   // its explicit link to the answer, not the original request's item key.
   const corrections = new Set(kept.filter(r => r.corrects_receipt).map(r => r.receipt_id + '/' + r.corrects_receipt))
@@ -105,6 +109,7 @@ async function permitted(db: PoolClient, facts: Facts, view: Visibility, access:
     return shown.has(row.request_id && row.item_id ? itemKey(next, row.successor_id ?? row.request_id, row.item_id) : next)
   }
   return kept.map(({ sources, ...row }) => {
+    if (row.state === 'interrupted' && !interrupted.has(startOf(row))) row.state = 'unknown'
     if (row.successor_receipt && !showsSuccessor(row, row.successor_receipt)) {
       delete row.successor_receipt
       delete row.successor_id

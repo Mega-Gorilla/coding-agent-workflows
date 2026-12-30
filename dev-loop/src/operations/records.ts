@@ -4,6 +4,7 @@ import type { Answer, Finish, Input, Receipt, RequestBody, Start } from '../cont
 import { requireSource, type Access, type Closure, type Source } from '../rules/sources.js'
 import { Fault } from './common.js'
 import { decisions, type Request } from './decisions.js'
+import { interrupted } from './interruptions.js'
 
 type Details = Omit<Partial<Receipt>, 'error'>
 type Change = { epoch?: number, details: Details, save: () => Promise<void> }
@@ -91,7 +92,8 @@ export async function prepare(db: PoolClient, input: Input, access: Access,
     if (target?.kind !== 'test' || !item || item.item_epoch !== start.item_epoch) throw new Fault(409, 'stale_source')
     requireCurrent(item)
     state.checkWrite(target, item)
-    if (start.result) throw new Fault(409, 'conflict')
+    if (start.result || await interrupted(db, input.repo_id, input.pr, start.start_receipt, 'measurement'))
+      throw new Fault(409, 'conflict')
     if (start.target_epoch !== epoch || start.sha !== snapshot.head.sha) throw new Fault(409, 'stale_source')
     return { details: { ...start, measurement_id: input.id, measurement_receipt: receipt, result }, async save() {
       await db.query('INSERT INTO results VALUES ($1,$2,$3,$4,$5)', [...scope, input.id, receipt, result])

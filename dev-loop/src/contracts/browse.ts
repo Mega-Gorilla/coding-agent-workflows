@@ -15,8 +15,8 @@ const itemStates = ['declined', 'answered', 'unanswered', 'superseded', 'withdra
 const states = {
   research: ['found', 'absent', 'running', 'unknown'],
   request: itemStates, revision: itemStates, answer: itemStates,
-  measurement: ['running', 'pass', 'fail', 'unknown'],
-  plan: ['registered', 'pending', 'approved', 'changes_requested', 'needs_user', 'held', 'superseded', 'unknown'],
+  measurement: ['running', 'pass', 'fail', 'interrupted', 'unknown'],
+  plan: ['registered', 'pending', 'approved', 'changes_requested', 'needs_user', 'held', 'interrupted', 'superseded', 'unknown'],
   review: ['ready', 'running', 'approved', 'changes_requested', 'held', 'interrupted', 'superseded', 'unknown'],
   report: ['valid', 'held', 'stale', 'superseded', 'unknown'],
 }

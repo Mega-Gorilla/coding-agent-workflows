@@ -6,9 +6,10 @@ import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
 import { service } from '../src/operations/service.js'
-import type { Proof } from '../src/rules/reviews.js'
+import type { Proof, ReviewEnd } from '../src/rules/reviews.js'
 import { age, Fixtures, current, initial, item, repo, request, syncToken, token, transfer } from './fixtures.js'
 import { assignment, completion, examplePlan } from './plan-fixtures.js'
+import { report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 import { cluster, testPool } from './postgres.js'
 
@@ -150,6 +151,95 @@ test('Formal reviews on PostgreSQL', async t => {
   }
 
   for (const kind of ['code', 'consistency'] as const) {
+    for (const permitted of [false, true]) await t.test(
+      'U2/U3: expired ' + kind + (permitted ? ' with permit' : ' before permit'), async () => {
+      const pr = (kind === 'code' ? 26 : 28) + Number(permitted)
+      const { call, state, begin, approve } = await setup(pr)
+      const first = await begin()
+      await first.launch()
+      if (kind === 'code') {
+        first.proof.verdict = 'changes_requested'
+        first.proof.findings = [{ finding_id: 'F1', reason: 'scope' }]
+      }
+      await first.finish()
+      if (kind === 'consistency') {
+        const prior = await begin(kind)
+        await prior.launch()
+        await prior.finish()
+        await call('reports', report(f, await state()))
+        assert.equal((await state()).report.usable, true)
+      }
+      const { id, r, launch, path } = await begin(kind)
+      const permit = f.reviews.records.get(r.launch.launch_ref) as Proof<'launch'>
+      permit.local = kind === 'code'
+      const launch_receipt = permitted ? (await launch()).receipt_id : uuid()
+      const { termination_ref } = r.ended
+      const proof = f.reviews.records.get(termination_ref) as Proof<'ended'>
+      if (permit.local) proof.reason = 'boot_ended'
+      const ended = { mode: 'ended', launch_receipt, termination_ref, proof } as const
+      const cancel = { mode: 'cancel' } as const
+      const before = await state()
+      await age(admin, pr, 300)
+      await call(path + 'result', r.result, r.reviewer, [403])
+      const handoff = await transfer(admin, pr)
+      const attempt = { kind, start_receipt: id, target_epoch: 1, evidence_ref: uuid() }
+      async function reject(end: ReviewEnd) {
+        const result = await f.tryClaim(pool, pr, 2, [{ ...handoff, interrupts: [{ ...attempt, end }] }])
+        assert.equal(result.status, 409)
+      }
+      await reject(permitted ? cancel : ended)
+      if (permitted) {
+        const wrong = { ...attempt, end: { ...ended, termination_ref: r.launch.launch_ref } }
+        assert.equal((await f.tryClaim(pool, pr, 2, [{ ...handoff, interrupts: [wrong] }])).status, 503)
+        await reject({ ...ended, launch_receipt: uuid() })
+        for (const change of [{ boot_id: uuid() }, { attempt_id: uuid() }, { execution_id: uuid() },
+          { assignment_ref: uuid() }, { review_id: uuid() }, { pr: pr + 1 }, { reason: 'stop_requested' },
+          { launcher: { ...proof.launcher, device: 'other' } }, { extra: true }])
+          await reject({ ...ended, proof: Object.assign({ ...proof }, change) })
+        if (!permit.local) await reject({ ...ended, proof: { ...proof, reason: 'boot_ended' } })
+      } else await reject(Object.assign({ ...cancel }, { termination_ref }))
+      assert.equal((await admin.query(`SELECT FROM receipts WHERE repo_id=$1 AND pr=$2 AND status=201
+        AND event_seq>$3`, [repo, pr, before.accepted_seq])).rowCount, 0)
+
+      const end = permitted ? ended : cancel
+      await f.claim(pool, pr, 2, 1, [{ ...handoff, interrupts: [{ ...attempt, end }] }])
+      const after = await state()
+      const review = after.reviews![kind]
+      assert.partialDeepStrictEqual(review, { review_id: id, state: 'interrupted', reason: end.mode, usable: false,
+        next: 'register', findings: before.reviews![kind].findings })
+      assert.ok(review.terminal_receipt)
+      assert.equal(after.plan?.expected_plan, before.plan!.expected_plan)
+      assert.equal(after.report.usable, false)
+      assert.ok(after.blocked.includes('review_start') && after.blocked.includes('merge'))
+      const { rows } = await admin.query(`
+        SELECT actor,operation,event_seq,command_id,mode,attempt_id,verdict,source_ref,proof
+        FROM review_terminals JOIN receipts USING(repo_id,pr,receipt_id)
+        WHERE repo_id=$1 AND pr=$2 AND review_id=$3 AND receipt_id=$4`, [repo, pr, id, review.terminal_receipt])
+      assert.deepEqual(rows, [{ actor: 'system', operation: 'review_interrupt', event_seq: after.accepted_seq,
+        command_id: '@interrupt:' + id, mode: end.mode, attempt_id: permitted ? proof.attempt_id : null,
+        verdict: null, source_ref: permitted ? termination_ref : null, proof: permitted ? proof : {} }])
+      await call('receipts/' + review.terminal_receipt, undefined, undefined, [404])
+      for (const who of [r.reviewer, f.token(pr)]) await call(path + 'result', r.result, who, [403])
+      await call(path + 'launch', r.launch, r.launcher, [403])
+
+      await approve(after.plan)
+      const ready = await state()
+      assert.ok(ready.allowed.includes('review_start'))
+      assert.equal(ready.reviews![kind].next, kind === 'code' ? 'review_start' : 'check_code')
+      if (kind === 'consistency') {
+        assert.equal(ready.reviews!.code.usable, false)
+        const code = await begin()
+        await code.launch()
+        await code.finish()
+        assert.equal((await state()).reviews!.consistency.next, 'review_start')
+      }
+      const fresh = await begin(kind)
+      assert.notEqual(fresh.id, id)
+      await fresh.launch()
+      await fresh.finish()
+      assert.equal((await state()).reviews![kind].usable, true)
+    })
+
     await t.test(kind + ': A–G, proof coverage, grant isolation, late result and both receipt selectors', async () => {
       const { call, state, begin, planToken } = await setup(kind === 'code' ? 11 : 12)
       if (kind === 'consistency') {

@@ -10,7 +10,7 @@ import { reader } from '../src/operations/browse.js'
 import { digest } from '../src/operations/common.js'
 import { History } from '../src/operations/history.js'
 import { resync, service } from '../src/operations/service.js'
-import { age, claimToken, current, Fixtures, initial, item, one, repo, request, syncToken, token } from './fixtures.js'
+import { age, claimToken, current, Fixtures, initial, item, one, repo, request, syncToken, token, transfer } from './fixtures.js'
 import { assignment as planRequest, examplePlan } from './plan-fixtures.js'
 import { cluster, testPool } from './postgres.js'
 import { proposal } from './resync.js'
@@ -402,6 +402,47 @@ test('Business operations use the current PostgreSQL assignment', async t => {
       assert.deepEqual(events.rows.map(r => r.operation), ['sync', 'claim', first])
     })
   }
+
+  await t.test('U1–3: match every unfinished measurement, keep the question open and fence late results', async () => {
+    const pr = 560
+    const { f, call, start, submit, status } = setup(pr)
+    const old = await start()
+    const { request_id } = (await submit()).data as Receipt
+    assert.ok(request_id)
+    const question = { ...item, request_id }
+    async function begin(generation: number) {
+      const r = await call({ op: 'start', body: { ...current, ...question, generation, command_id: uuid() } })
+      assert.equal(r.status, 201)
+      const { receipt_id, measurement_id } = r.data as Receipt
+      assert.ok(measurement_id)
+      return { kind: 'measurement', ...question, start_receipt: receipt_id, measurement_id,
+        evidence_ref: uuid(), target_epoch: 1 } as const
+    }
+    const a = { ...await begin(1), mode: 'ended' as const, execution_id: uuid() }
+    const b = { ...await begin(1), mode: 'not_started' as const }
+    const finish = (id: string, generation: number, who?: string) => call({ op: 'result', id,
+      body: { ...current, generation, command_id: uuid(), result: 'pass' } }, who)
+    await age(admin, pr, 300)
+    const proof = await transfer(admin, pr)
+    const claim = (interrupts: (typeof a | typeof b)[], id?: string) =>
+      f.tryClaim(pool, pr, 2, [{ ...proof, interrupts }], id)
+    for (const invalid of [[], [a], [a, a], [a, b, b], [a, { ...b, measurement_id: a.measurement_id }]])
+      assert.equal((await claim(invalid)).status, 409)
+    assert.equal((await finish(a.measurement_id, 1)).status, 409)
+    const cmd = uuid(), accepted = await claim([b, a], cmd)
+    assert.equal(accepted.status, 201)
+    assert.ok(accepted.receipt_id)
+    assert.partialDeepStrictEqual(await claim([b, a], cmd), { status: 200, receipt_id: accepted.receipt_id })
+    f.bind(pr, 3, accepted.receipt_id)
+    const { rows } = await pool.query(`SELECT receipt_id,details->>'start_receipt' AS start FROM receipts
+      WHERE pr=$1 AND operation='attempt_interrupt' ORDER BY event_seq`, [pr])
+    assert.deepEqual(rows.map(r => r.start), [a.start_receipt, b.start_receipt])
+    assert.equal((await call({ op: 'receipt', id: rows[0].receipt_id })).status, 404)
+    assert.equal((await finish(a.measurement_id, 1, old.token)).status, 409)
+    assert.equal((await finish(b.measurement_id, 3)).status, 409)
+    assert.equal((await status()).requests[0].items[0].state, 'unanswered')
+    assert.equal((await finish((await begin(3)).measurement_id, 3)).status, 201)
+  })
 
   await t.test('B3: replacing a plan cannot confirm that its reviewer finished', async () => {
     const { start, f, status, register, lease } = setup(8)

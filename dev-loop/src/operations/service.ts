@@ -68,7 +68,8 @@ async function previous(db: PoolClient, input: Input, access: Access): Promise<R
       AND (command_id=$3 OR receipt_id=$4)`,
     [repo_id, pr, body?.command_id ?? input.command, body ? null : input.id])
   if (!row) return
-  if (['claim', 'reconnect', 'heartbeat', 'release', 'expire'].includes(row.operation)) {
+  if (row.command_id.startsWith('@interrupt:') ||
+      ['claim', 'reconnect', 'heartbeat', 'release', 'expire'].includes(row.operation)) {
     if (body) throw new Fault(409, 'conflict')
     return
   }
@@ -142,7 +143,8 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   const { identity } = access
   const scope = [repo_id, pr]
   const read = !body || lookupOnly
-  if (read) await db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+  await db.query(read ? 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY'
+                      : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
   await time.enter(db)
   let seq: number | undefined
   if (!read) {

@@ -7,6 +7,7 @@ import { decisionChanged, decisionCurrent, matches, maxIssues, ownerKey, point, 
   type Point, type Proof, type ProofOf } from '../rules/plans.js'
 import { Fault } from './common.js'
 import { decisions } from './decisions.js'
+import { interrupted } from './interruptions.js'
 import type { revision } from './revisions.js'
 
 type Revision = Awaited<ReturnType<typeof revision>>
@@ -18,6 +19,26 @@ const key = (f: Pick<Finding, 'request' | 'id'>) => f.request + '/' + f.id
 function invalid(): never { throw new Fault(422, 'invalid_plan_source') }
 function conflict(): never { throw new Fault(409, 'stale_plan') }
 function unavailable(): never { throw new Fault(503, 'unavailable') }
+
+// Results and interruptions share execution IDs across PRs. Take the distinct
+// integer locks in the same order even when two different IDs hash alike.
+export async function reservePlanExecutions(db: PoolClient, ids: string[]): Promise<void> {
+  if (!ids.length) return
+  if (new Set(ids).size !== ids.length) throw new Fault(409, 'conflict')
+  await db.query(`
+    SELECT pg_advisory_xact_lock(k, -1) FROM (
+      SELECT DISTINCT hashtext(id) AS k FROM unnest($1::text[]) AS input(id) ORDER BY k
+    ) AS locks`, [ids])
+  // A separate READ COMMITTED statement sees the winner after a lock wait.
+  const used = await db.query(`
+    SELECT FROM plan_results WHERE execution_id=ANY($1::text[])
+    UNION ALL
+    SELECT FROM receipts WHERE operation='attempt_interrupt' AND actor='system' AND status=201
+      AND details->>'kind'='plan' AND command_id='@interrupt:' || (details->>'start_receipt')
+      AND details->>'execution_id'=ANY($1::text[])
+    LIMIT 1`, [ids])
+  if (used.rowCount) throw new Fault(409, 'conflict')
+}
 
 async function records(db: PoolClient, a: Access, id?: string) {
   const { rows } = await db.query<Row>(`
@@ -318,6 +339,8 @@ export async function preparePlan(db: PoolClient, a: Access, current: Revision, 
   if (p.kind === 'result' && body.action === 'result') {
     if (body.review_request_id !== p.review_request_id) invalid()
     checkResult(p, a, h)
+    if (await interrupted(db, p.repo_id, p.pr, p.review_request_id, 'plan')) conflict()
+    await reservePlanExecutions(db, [p.execution_id])
     Object.assign(details, { review_request_id: p.review_request_id, reviewer: p.reviewer, verdict: p.verdict })
     return change('INSERT INTO plan_results VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
       plan.id, p.review_request_id, p.execution_id, ref, p.verdict)

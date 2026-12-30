@@ -10,6 +10,9 @@ import { revision } from './revisions.js'
 import { checkTarget, type Access, type Snapshot } from '../rules/sources.js'
 import { Attempt, checkDisplay, type Stamp } from './time.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
+import { unfinished, matchInterruptions, type Interruption } from './interruptions.js'
+import { reservePlanExecutions } from './plans.js'
+import { recoverReview } from './reviews.js'
 
 // Internal exercise against migration 008. No fallback to the stage 2 owner.
 const scope = { repo_id: RepoId, pr: PositiveInt }
@@ -46,6 +49,7 @@ export type Transfer = TransferScope & {
   restored?: never, expired: boolean, stopped: boolean, running: boolean, reviewing: boolean,
   posting: boolean, send_unknown: boolean, work: 'clean' | 'preserved' | 'unavailable',
   preservation_ref?: string, decision_ref?: string
+  interrupts?: readonly Interruption[]
 }
 type Choice = { work: 'preserved' | 'unavailable', decision_ref: string }
 type Consent = TransferScope & {
@@ -61,6 +65,7 @@ export type AssignmentSource = {
   // The session sender pins the confirmed sync, including same-epoch amendments.
   basis_receipt?: string
   decisions?: Access['decisions'],
+  reviews?: Access['reviews']
   release?: {
     shared: boolean, stopped: boolean, required_wait: boolean, unshared: boolean,
     running: boolean, reviewing: boolean, posting: boolean
@@ -92,20 +97,6 @@ function verify(input: AssignmentInput, source: AssignmentSource) {
 
 function matches(a: Pull, b: Pull) { return a.repo_id === b.repo_id && a.pr === b.pr }
 class LocksChanged extends Error {}
-
-// A migrated PR can still have an unfinished operation without an assignment.
-// Attribute it to the target at start, even if its PR now uses another head.
-const unfinished = `(
-  SELECT r.repo_id,r.pr,r.target_epoch FROM reviews r
-  LEFT JOIN review_terminals t USING(repo_id,pr,review_id) WHERE t.review_id IS NULL
-  UNION ALL
-  SELECT m.repo_id,m.pr,m.target_epoch FROM measurements m
-  LEFT JOIN results t USING(repo_id,pr,measurement_id) WHERE t.measurement_id IS NULL
-  UNION ALL
-  SELECT q.repo_id,q.pr,q.target_epoch FROM plan_requests q
-  WHERE NOT EXISTS (SELECT FROM plan_results n
-    WHERE (n.repo_id,n.pr,n.review_request_id)=(q.repo_id,q.pr,q.receipt_id))
-) AS running`
 
 const related = `(p.repo_id,p.pr)=($1,$2) OR ($3::text IS NOT NULL AND (p.repo_id,p.pr) IN (
   SELECT repo_id,pr FROM assignments WHERE released_at IS NULL AND head_repo_id=$3 AND head_ref=$4
@@ -143,7 +134,8 @@ async function current(db: PoolClient, keys: unknown[], stamp: Stamp, locked?: P
   return rows
 }
 
-type Event = { actor: string, op: Command['op'] | 'expire', command_id: string, fingerprint: string }
+type Event = { actor: string, op: Command['op'] | 'expire' | 'attempt_interrupt' | 'review_interrupt',
+  command_id: string, fingerprint: string }
 async function record(db: PoolClient, p: Current, event: Event, details: Details, time: Attempt) {
   const { actor, op, command_id, fingerprint } = event
   const advance = !details.error && (op === 'claim' || op === 'release' || op === 'expire')
@@ -191,10 +183,9 @@ export async function checkIdle(db: PoolClient, { repo_id, pr }: Pull) {
   if (rowCount) throw new Fault(409, 'conflict')
 }
 
-async function idle(db: PoolClient, p: Current, source: AssignmentSource, release: boolean) {
+async function checkRelease(db: PoolClient, p: Current, source: AssignmentSource) {
   const { repo_id, pr, target_epoch } = p
   await checkIdle(db, p)
-  if (!release) return
   const access = assignmentAccess(source)
   const { changed, pending } = await revision(db, { repo_id, pr, op: 'release' }, access)
   const state = describe(await decisions(db, access, target_epoch), changed, pending)
@@ -202,8 +193,8 @@ async function idle(db: PoolClient, p: Current, source: AssignmentSource, releas
     throw new Fault(409, 'conflict')
 }
 
-function assignmentAccess({ identity, pr, snapshot, checked_at, decisions }: AssignmentSource): Access {
-  return { identity, pr, snapshot, checked_at, changes: new Map(), decisions: decisions ?? new Map() }
+function assignmentAccess({ identity, pr, snapshot, checked_at, decisions, reviews }: AssignmentSource): Access {
+  return { identity, pr, snapshot, checked_at, reviews, changes: new Map(), decisions: decisions ?? new Map() }
 }
 
 async function sharedEpoch(db: PoolClient, p: Current, sha: string): Promise<number | undefined> {
@@ -240,7 +231,7 @@ async function checkRestored(db: PoolClient, rows: Current[], input: AssignmentI
       head_repo_id: p.head_repo_id, head_ref: p.head_ref,
     }
     if (p.state !== 'expired' || proofs.length !== 1 || proofs[0].generation !== p.generation ||
-        !proofs[0].restored || proofs[0].confirmed !== true ||
+        !proofs[0].restored || 'interrupts' in proofs[0] || proofs[0].confirmed !== true ||
         !same(proofs[0].restored, binding)) throw new Fault(503, 'unavailable')
     p.restoredEpoch = await sharedEpoch(db, p, proofs[0].sha)
     if (!p.restoredEpoch) throw new Fault(503, 'unavailable')
@@ -273,14 +264,39 @@ function checkTransfer(p: Current, target: Current, proof: Transfer, source: Ass
   return { work, decision_ref }
 }
 
+// The savepoint in update covers all terminals, both lease events and the new owner.
+async function interrupt(db: PoolClient, p: Current, source: AssignmentSource,
+                         evidence: readonly Interruption[], time: Attempt) {
+  const access = assignmentAccess(source)
+  const { ordered, owner } = await matchInterruptions(db, p, access, evidence)
+  await reservePlanExecutions(db, ordered.flatMap(e =>
+    e.kind === 'plan' && e.mode === 'ended' ? [e.execution_id] : []))
+  const { repo_id, pr, generation, target_epoch, basis_receipt, claim_receipt } = p
+  for (const e of ordered) {
+    const { kind, start_receipt, evidence_ref } = e
+    const end = 'end' in e ? e.end : e
+    const execution_id = end.mode === 'ended' ? ('proof' in end ? end.proof.execution_id : end.execution_id) : undefined
+    const details = { generation, kind, start_receipt, evidence_ref, claim_receipt, mode: end.mode, execution_id }
+    const receipt = await record(db, p, {
+      actor: 'system', op: 'end' in e ? 'review_interrupt' : 'attempt_interrupt',
+      command_id: `@interrupt:${start_receipt}`, fingerprint: digest({ claim_receipt, ...e }),
+    }, details, time)
+    if ('end' in e) await recoverReview(db, access, {
+      repo_id, pr, review_id: start_receipt, kind: e.kind, target_epoch, basis_receipt, owner,
+    }, e.end, receipt.receipt_id)
+  }
+}
+
 async function claim(db: PoolClient, target: Current, rows: Current[], source: AssignmentSource, time: Attempt) {
   if (!source.open || rows.some(p => p.state === 'active' || p.state === 'unknown')) throw new Fault(409, 'conflict')
   const transfers = source.handoffs.filter((h): h is Transfer => h.restored === undefined)
   if (transfers.length !== rows.filter(p => p.state === 'expired' && !p.restoredEpoch).length)
     throw new Fault(409, 'conflict')
   for (const p of rows) {
-    await idle(db, p, source, false)
-    if (p.state === 'free') continue
+    if (p.state === 'free') {
+      await checkIdle(db, p)
+      continue
+    }
     const { repo_id, pr, generation, restore_id, lease_expires_at } = p
     let epoch = p.restoredEpoch, handoff: Choice | undefined
     if (!epoch) {
@@ -288,8 +304,15 @@ async function claim(db: PoolClient, target: Current, rows: Current[], source: A
       if (proofs.length !== 1) throw new Fault(409, 'conflict')
       handoff = checkTransfer(p, target, proofs[0], source)
       epoch = await sharedEpoch(db, p, proofs[0].sha)
+      const { interrupts } = proofs[0]
+      if (interrupts !== undefined) {
+        if (!matches(p, target) || !sameHead(p, source.snapshot) || epoch !== p.target_epoch)
+          throw new Fault(409, 'conflict')
+        await interrupt(db, p, source, interrupts, time)
+      }
     }
     if (!epoch) throw new Fault(409, 'conflict')
+    await checkIdle(db, p)
     // '@' is outside the client command ID alphabet. Scope and sequence
     // belong to the expiring PR, even if the applicant targets another PR.
     const receipt = await record(db, { ...p, target_epoch: epoch }, {
@@ -326,7 +349,7 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
       if (changed || pending.size) throw new Fault(409, 'target_changed')
       await claim(db, p, rows, source, time)
     } else requireOwner(p, source, op === 'release')
-    if (op === 'release') await idle(db, p, source, true)
+    if (op === 'release') await checkRelease(db, p, source)
 
     const generation = input.generation + (op === 'claim' || op === 'release' ? 1 : 0)
     const { receipt_id, details, at } = await record(db, p, event, { generation, blockers }, time)
@@ -349,7 +372,7 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
     await checkRestore(db, source.identity)
     // The original lease must still hold after any wait. Roll back the
     // provisional event and generation before recording a refusal.
-    if (op === 'release') await idle(db, p, source, true)
+    if (op === 'release') await checkRelease(db, p, source)
     const limit = op === 'claim' ? details.lease_expires_at : p.lease_expires_at
     time.confirm(await time.finalSample(), limit!, true)
     return { status: 201, receipt_id, duplicate: false, ...details }
