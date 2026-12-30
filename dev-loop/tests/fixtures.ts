@@ -7,7 +7,7 @@ import type { PlanSources } from '../src/rules/plans.js'
 import { replyChange, type Post, type Proof, type ReviewSources } from '../src/rules/reviews.js'
 import { sameChecks, type Checks, type ReportSources } from '../src/rules/reports.js'
 import { Fault } from '../src/operations/common.js'
-import { assignment, type Handoff } from '../src/operations/assignments.js'
+import { assignment, type Handoff, type Transfer } from '../src/operations/assignments.js'
 import type { ReadOptions } from '../src/rules/read.js'
 import type { Access, Amendment, ChangeSet, Decision, Resolve, Snapshot, UserDecision } from '../src/rules/sources.js'
 import type { Registration, Status } from '../src/contracts/index.js'
@@ -26,6 +26,37 @@ export async function age(db: Pool | PoolClient, pr: number, seconds: number) {
     UPDATE assignments SET last_heartbeat_at=at, lease_expires_at=at+interval '300 seconds'
     FROM beat WHERE repo_id=$1 AND pr=$2 AND released_at IS NULL`, [repo, pr, seconds])
   assert.equal(result.rowCount, 1)
+}
+
+// Synthetic observer, separate from the claimant. Read both PRs in one snapshot.
+export async function transfer(db: Pool, pr: number, target = pr): Promise<Transfer> {
+  const { rows: [r] } = await db.query(`
+    WITH basis AS (
+      SELECT DISTINCT ON (r.pr) r.pr,r.receipt_id,r.target_epoch,t.snapshot
+      FROM receipts r JOIN targets t USING(repo_id,pr,target_epoch)
+      LEFT JOIN sync_changes c USING(repo_id,pr,receipt_id)
+      WHERE r.repo_id=$1 AND r.pr IN ($2,$3) AND (r.receipt_id=t.sync_receipt OR c.receipt_id IS NOT NULL)
+      ORDER BY r.pr,r.event_seq DESC
+    )
+    SELECT a.generation::int,a.claim_receipt,a.head_repo_id,a.head_ref,a.restore_id,
+      to_json(a.lease_expires_at) AS deadline,now()>=a.lease_expires_at AS expired,
+      s.snapshot #>> '{head,sha}' AS sha,b.receipt_id AS basis,d.receipt_id AS destination,
+      d.target_epoch,d.snapshot->'head' AS head,
+      p.generation::int + CASE WHEN now()>=n.lease_expires_at THEN 1 ELSE 0 END AS observed
+    FROM assignments a JOIN targets s USING(repo_id,pr) JOIN basis b ON b.pr=a.pr
+    JOIN pulls p ON p.repo_id=a.repo_id AND p.pr=$3 JOIN basis d ON d.pr=p.pr
+    LEFT JOIN assignments n ON n.repo_id=p.repo_id AND n.pr=p.pr AND n.released_at IS NULL
+    WHERE a.repo_id=$1 AND a.pr=$2 AND a.released_at IS NULL AND s.target_epoch>=a.target_epoch
+      AND s.snapshot #>> '{head,repo_id}'=a.head_repo_id AND s.snapshot #>> '{head,ref}'=a.head_ref
+    ORDER BY s.target_epoch DESC LIMIT 1`, [repo, pr, target])
+  assert.ok(r)
+  const { actor, agent, device, session, restore_id } = new Fixtures().state.identity
+  return { repo_id: repo, pr, generation: r.generation, sha: r.sha, expired: r.expired,
+    binding: { claim_receipt: r.claim_receipt, restore_id: r.restore_id, basis_receipt: r.basis,
+      head_repo_id: r.head_repo_id, head_ref: r.head_ref, lease_expires_at: r.deadline,
+      target: { repo_id: repo, pr: target, generation: r.observed, restore_id, actor, agent: agent!, device, session,
+        target_epoch: r.target_epoch, basis_receipt: r.destination, head_repo_id: r.head.repo_id, head_ref: r.head.ref } },
+    stopped: true, running: false, reviewing: false, posting: false, send_unknown: false, work: 'clean' }
 }
 
 export const item = { item_id: 'V1', item_epoch: 1 }

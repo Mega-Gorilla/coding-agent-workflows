@@ -326,11 +326,10 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     assert.equal(before.reviews!.consistency.usable, false)
     await replay(call, records, 7)
 
-    // Even without any 008 assignment, the old review occupies its original
-    // branch until termination. A handoff alone cannot establish termination.
+    // With no 008 assignment to hand off, only the unfinished review
+    // can keep the original branch occupied.
     const other = new Fixtures()
-    const head = before.head
-    other.state.snapshot.head = { ...head, sha: 'd'.repeat(40) }
+    other.state.snapshot.head = { ...before.head, sha: 'd'.repeat(40) }
     const send = service(pool, other.resolve)
     const scope = { repo_id: repo, pr: pr + 1 }
     const sync = { op: 'sync', token: syncToken, body: { ...initial, command_id: 'sync' } } as const
@@ -339,7 +338,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     const { identity, checked_at, snapshot } = access
     const claim = await assignment(pool, { ...scope, ...current, generation: 0, command_id: 'claim', op: 'claim' },
       { pr: scope.pr, identity, agent: identity.agent!, checked_at, snapshot, stillCurrent, clockTrusted: true,
-        open: true, blockers: [], handoffs: [{ repo_id: repo, pr, generation: 1, sha: head.sha, confirmed: true }] })
+        open: true, blockers: [], handoffs: [] })
     if (pending) {
       assert.partialDeepStrictEqual(before.reviews!.consistency, { state: 'held', reason: 'review_end_unknown' })
       assert.partialDeepStrictEqual(claim, { status: 409, error: 'conflict' })

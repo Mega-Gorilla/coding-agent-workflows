@@ -9,7 +9,7 @@ import { makeApi } from '../src/api/index.js'
 import { updates, type Receipt, type Status } from '../src/contracts/index.js'
 import { History } from '../src/operations/history.js'
 import { service } from '../src/operations/service.js'
-import { Fixtures, age, answer, current, decision, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
+import { Fixtures, age, answer, current, decision, initial, item, one, repo, request, syncToken, token, transfer, two } from './fixtures.js'
 import { cluster, testClock, testPool } from './postgres.js'
 
 test('PR-scoped records', async t => {
@@ -689,11 +689,10 @@ test('PR-scoped records', async t => {
       assert.deepEqual(denied, { error: dedicated ? 'forbidden' : 'stale_owner' })
     }
     assert.equal((await admin.query('SELECT FROM receipts WHERE pr=43')).rowCount, 2)
-    const { generation, head } = await c.status()
+    const { generation } = await c.status()
     await age(admin, pr, 300)
     const free = await c.status()
-    const next = await fixture.claim(pool, pr, free.generation, free.target_epoch,
-      [{ repo_id: repo, pr, generation, sha: head.sha, confirmed: true }])
+    const next = await fixture.claim(pool, pr, free.generation, free.target_epoch, [await transfer(admin, pr)])
     const { access: { identity } } = await fixture.resolve(next.token, repo, pr)
     const body = { ...request(), generation: next.generation, command_id: randomUUID() }
     for (const mismatch of [{ session: 'other' }, { agent: 'other' }, { claim: { ...identity.claim!, pr: 44 } },
