@@ -16,12 +16,12 @@ const measurement = { ...basis, kind: Type.Literal('measurement'), measurement_i
 const plan = { ...basis, kind: Type.Literal('plan'), assignment_ref: Id, plan_id: Id, launcher: Id, reviewer: Id }
 const ended = { mode: Type.Literal('ended'), execution_id: Id }
 const unstarted = { mode: Type.Literal('not_started') }
-const proof = Type.Union([
+export const Interruption = Type.Union([
   strict({ ...plan, ...ended }), strict({ ...plan, ...unstarted }),
   strict({ ...measurement, ...ended }), strict({ ...measurement, ...unstarted }),
   strict({ ...basis, kind: Type.Union([Type.Literal('code'), Type.Literal('consistency')]), end: ReviewEnd }),
 ])
-export type Interruption = Static<typeof proof>
+export type Interruption = Static<typeof Interruption>
 type Kind = 'measurement' | 'plan'
 
 // The key is reserved outside the command alphabet. No caller-supplied SQL.
@@ -71,7 +71,7 @@ export async function matchInterruptions(db: PoolClient, p: Former, access: Acce
                                          evidence: readonly Interruption[]) {
   const { repo_id, pr, target_epoch, actor, session, device, generation, restore_id } = p
   const owner = { actor, session, device, generation, restore_id }
-  if (!Array.isArray(evidence) || !evidence.every(e => Value.Check(proof, e))) conflict()
+  if (!Array.isArray(evidence) || !evidence.every(e => Value.Check(Interruption, e))) conflict()
   const byStart = new Map(evidence.map((e: Interruption) => [e.start_receipt, e]))
   if (!p.claim_seq || byStart.size !== evidence.length) conflict()
   const { rows } = await db.query(`

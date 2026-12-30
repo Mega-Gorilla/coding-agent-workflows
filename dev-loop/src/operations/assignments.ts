@@ -264,10 +264,9 @@ function checkTransfer(p: Current, target: Current, proof: Transfer, source: Ass
   return { work, decision_ref }
 }
 
-// The savepoint in update covers all terminals, both lease events and the new owner.
-async function interrupt(db: PoolClient, p: Current, source: AssignmentSource,
+// The caller's savepoint covers all terminals and the subsequent lease events.
+async function interrupt(db: PoolClient, p: Current, access: Access,
                          evidence: readonly Interruption[], time: Attempt) {
-  const access = assignmentAccess(source)
   const { ordered, owner } = await matchInterruptions(db, p, access, evidence)
   await reservePlanExecutions(db, ordered.flatMap(e =>
     e.kind === 'plan' && e.mode === 'ended' ? [e.execution_id] : []))
@@ -297,7 +296,6 @@ async function claim(db: PoolClient, target: Current, rows: Current[], source: A
       await checkIdle(db, p)
       continue
     }
-    const { repo_id, pr, generation, restore_id, lease_expires_at } = p
     let epoch = p.restoredEpoch, handoff: Choice | undefined
     if (!epoch) {
       const proofs = transfers.filter(h => matches(h, p))
@@ -308,19 +306,39 @@ async function claim(db: PoolClient, target: Current, rows: Current[], source: A
       if (interrupts !== undefined) {
         if (!matches(p, target) || !sameHead(p, source.snapshot) || epoch !== p.target_epoch)
           throw new Fault(409, 'conflict')
-        await interrupt(db, p, source, interrupts, time)
+        await interrupt(db, p, assignmentAccess(source), interrupts, time)
       }
     }
     if (!epoch) throw new Fault(409, 'conflict')
-    await checkIdle(db, p)
-    // '@' is outside the client command ID alphabet. Scope and sequence
-    // belong to the expiring PR, even if the applicant targets another PR.
-    const receipt = await record(db, { ...p, target_epoch: epoch }, {
-      actor: 'system', op: 'expire', command_id: `@expire:${generation}`,
-      fingerprint: digest({ repo_id, pr, generation, restore_id, lease_expires_at }),
-    }, { generation: effective(p), handoff }, time)
-    await close(db, p, receipt.receipt_id, 'expired', lease_expires_at)
+    await expire(db, p, epoch, time, handoff)
   }
+}
+
+async function expire(db: PoolClient, p: Current, epoch: number, time: Attempt, handoff?: Choice) {
+  await checkIdle(db, p)
+  const { repo_id, pr, generation, restore_id, lease_expires_at } = p
+  // Scope and sequence belong to the expiring PR, even for a cross-PR claim.
+  const receipt = await record(db, { ...p, target_epoch: epoch }, {
+    actor: 'system', op: 'expire', command_id: `@expire:${generation}`,
+    fingerprint: digest({ repo_id, pr, generation, restore_id, lease_expires_at }),
+  }, { generation: effective(p), handoff }, time)
+  await close(db, p, receipt.receipt_id, 'expired', lease_expires_at)
+}
+
+// Only after validating the proposed Git transitions under this PR's lock.
+// Match unfinished work against the last synchronized snapshot, never the incoming SHA.
+export async function expireForSync(db: PoolClient, access: Access, time: Attempt) {
+  const proof = access.recovery!
+  const [p] = await current(db, [access.identity.repo_id, access.pr, null, null], await time.sample())
+  if (p.invalid || p.state !== 'expired' || p.claim_receipt !== proof.claim_receipt ||
+      p.generation !== proof.generation || p.restore_id !== proof.restore_id ||
+      p.lease_expires_at !== proof.lease_expires_at) throw new Fault(409, 'stale_owner')
+  if (!proof.expired || !proof.stopped || proof.work !== 'clean' ||
+      p.head_repo_id !== proof.head_repo_id || p.head_ref !== proof.head_ref ||
+      p.basis_receipt !== proof.basis_receipt || p.snapshot.head.sha !== proof.sha ||
+      await sharedEpoch(db, p, proof.sha) !== p.target_epoch) throw new Fault(409, 'conflict')
+  await interrupt(db, p, { ...access, snapshot: p.snapshot }, proof.interrupts, time)
+  await expire(db, p, p.target_epoch, time)
 }
 
 function requireOwner(p: Current, source: AssignmentSource, release: boolean) {
@@ -394,8 +412,11 @@ export async function readGate(db: PoolClient, repo: string, pr: number) {
   if (!gate.ready) throw new Fault(503, 'unavailable')
 }
 
-export async function readLease(db: PoolClient, { identity, pr }: Access, stamp: Stamp): Promise<NonNullable<Access['lease']>> {
+export async function readLease(db: PoolClient, { identity, pr }: Access, stamp: Stamp,
+                                synced?: Pick<Current, 'basis_receipt' | 'target_epoch'>): Promise<NonNullable<Access['lease']>> {
   const [p] = await current(db, [identity.repo_id, pr, null, null], stamp)
+  if (synced && (p?.basis_receipt !== synced.basis_receipt || p.target_epoch !== synced.target_epoch))
+    throw new Fault(503, 'unavailable')
   if (p?.invalid || (p?.claim_receipt && p.restore_id !== identity.restore_id))
     throw new Fault(503, 'unavailable')
   return {

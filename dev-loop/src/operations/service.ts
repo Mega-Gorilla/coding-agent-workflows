@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { Value } from 'typebox/value'
-import { Resync, authorizeResync, checkResyncGrant } from '../rules/resync.js'
+import { Resync, authorizeRecovery, authorizeResync, checkResyncGrant } from '../rules/resync.js'
 import type { Input, Plan, Receipt, Report, Result, Service, Status } from '../contracts/index.js'
 import { authorizeOperation, returnScope } from '../rules/plans.js'
 import { Attempt, checkDisplay } from './time.js'
-import { checkIdle, readGate, readLease } from './assignments.js'
+import { checkIdle, expireForSync, readGate, readLease } from './assignments.js'
 import { checkPlanGrant, checkPlanReceipt, preparePlan } from './plans.js'
 import { checkTarget, currentOwner, liveOwner, sameBranch, type Access, type Observation, type Resolve } from '../rules/sources.js'
 import { atomic, checkRestore, CommitUnknown, digest, Fault } from './common.js'
@@ -40,7 +40,11 @@ function fingerprint(input: Input, access: Access, version?: 2) {
   const { repo_id, pr, op, id, body } = input
   const { actor, session, device, agent, claim, bootstrap, role, grant } = access.identity
   const prior = { repo_id, pr, op, id, body, actor, session, device }
-  return digest(version === undefined ? prior : { ...prior, agent, claim, bootstrap, role, grant })
+  // A pre-recovery build must not replay this receipt under an ordinary resync grant.
+  const purpose = role === 'resync' && access.identity.resync_purpose
+  return digest(version === undefined ? prior : {
+    ...prior, agent, claim, bootstrap, role, grant, ...purpose && { purpose },
+  })
 }
 
 // Never let a rejected submission depend on a reference outside the caller's grant.
@@ -147,10 +151,10 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
                       : 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
   await time.enter(db)
   let seq: number | undefined
+  const lock = async () => (await db.query(
+    'SELECT next_seq FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', scope)).rows[0]?.next_seq
   if (!read) {
     // A prior rejection can already have created a PR row before the first sync.
-    const lock = async () => (await db.query(
-      'SELECT next_seq FROM pulls WHERE repo_id=$1 AND pr=$2 FOR UPDATE', scope)).rows[0]?.next_seq
     seq = await lock()
     if (seq === undefined && identity.role !== 'resync') {
       await db.query('INSERT INTO repositories VALUES ($1) ON CONFLICT DO NOTHING', [repo_id])
@@ -189,21 +193,29 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   let code = 201
   let details: Details
   let save: (() => Promise<void>) | undefined
+  const recovering = authorize === authorizeRecovery
+  if (recovering) await db.query('SAVEPOINT expired_sync')
   try {
     const update = op === 'sync' && 'change_ref' in body
     if (current?.changed && !update) throw new Fault(409, 'target_changed')
     if (body.target_epoch !== epoch || (!epoch && op !== 'sync')) throw new Fault(409, 'stale_source')
-    if (identity.role === 'resync') await checkIdle(db, input)
+    if (identity.role === 'resync' && !recovering) await checkIdle(db, input)
     const change = op.startsWith('review_') ? await prepareReview(db, input, access, current, id)
       : update ? await applyChange(db, access, current!, body, id)
       : op === 'plan' ? await preparePlan(db, access, current!, body as Plan, id)
       : op === 'report' ? await prepareReport(db, access, current!, body as Report, id)
       : await prepare(db, input, access, epoch, id, current!.pending)
+    if (recovering) {
+      // applyChange checked expected_seq before the terminal and expiry receipts.
+      await expireForSync(db, access, time)
+      seq = await lock()
+    }
     if ('epoch' in change && change.epoch) acceptedEpoch = change.epoch
     details = change.details
     save = change.save
   } catch (error) {
     if (!(error instanceof Fault) || ![409, 422].includes(error.status)) throw error
+    if (recovering) await db.query('ROLLBACK TO SAVEPOINT expired_sync')
     code = error.status
     details = { error: error.code }
   }
@@ -270,7 +282,14 @@ export function service(pool: Pool, resolve: Resolve): Service {
 
 // No route or command flag can opt into the unassigned path.
 export function resync(pool: Pool, resolve: Resolve): Service {
-  const submit = run(pool, resolve, authorizeResync)
+  return internalSync(run(pool, resolve, authorizeResync))
+}
+
+export function recoverExpiredGit(pool: Pool, resolve: Resolve): Service {
+  return internalSync(run(pool, resolve, authorizeRecovery))
+}
+
+function internalSync(submit: Service): Service {
   return async input => {
     if (!Value.Check(Resync, input)) return { status: 400, data: { error: 'invalid_input' } }
     return submit(structuredClone(input))
@@ -289,12 +308,15 @@ function run(pool: Pool, resolve: Resolve, authorize: typeof authorizeOperation)
       checkTarget(access)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
       try {
-        let write = false
+        let write = false, recovered = false
         const result = await atomic(pool, async db => {
           const result = await execute(db, input, observed, lookupOnly, time, authorize)
           if (result.status !== 200) {
             await checkRestore(db, access.identity)
-            const latest = await readLease(db, access, await time.sample())
+            const synced = authorize === authorizeRecovery && result.status === 201 && 'receipt_id' in result.data
+              ? { basis_receipt: result.data.receipt_id, target_epoch: result.data.target_epoch } : undefined
+            recovered = !!synced
+            const latest = await readLease(db, access, await time.sample(), synced)
             // A successful head transition invalidates this holder for future writes.
             // Check its original claim through commit, not ownership of the new branch.
             if (input.op === 'sync' && result.status === 201 && access.lease?.aligned &&
@@ -307,7 +329,8 @@ function run(pool: Pool, resolve: Resolve, authorize: typeof authorizeOperation)
           return result
         }, () => {
           if (!observed.stillCurrent()) throw new ObservationChanged()
-          authorize(access, input, write)
+          if (recovered) authorizeRecovery(access, input, true, true)
+          else authorize(access, input, write)
           time.check()
         })
         if (result.status === 200) {
@@ -323,7 +346,7 @@ function run(pool: Pool, resolve: Resolve, authorize: typeof authorizeOperation)
           if (access.identity.role === 'resync') {
             // Diagnose revocation only. A new observation needs a fresh proposal.
             const latest = await resolve(token, repo_id, pr)
-            checkResyncGrant(latest.access, input, !lookupOnly && access.identity.write)
+            checkResyncGrant(latest.access, input, !lookupOnly && access.identity.write, authorize === authorizeRecovery)
             throw new Fault(503, 'unavailable')
           }
           if (refresh) return attempt(lookupOnly, false)
