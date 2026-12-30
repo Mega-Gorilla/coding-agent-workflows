@@ -4,6 +4,7 @@
 // repository; the answers are made up here.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, writeFileSync, writeSync } from "node:fs";
 import { appendFile, chmod, cp, link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -257,6 +258,14 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
       const { remote, bridge, codex } = world.folders;
       const has = async (sha) => (await runProcess("git", ["-C", remote, "cat-file", "-e", `${sha}^{commit}`], { env: world.env })).code === 0;
       Object.assign(looked, { name: world.name, found: join(place, `found-${world.name}.json`), later: await has(REQUESTS.current), commits: Number((await runProcess("git", ["-C", remote, "rev-list", "--all", "--count"], { env: world.env })).stdout) });
+      const { helper: first } = world;
+      world.helper = async (args, more) => {
+        if (args[0] !== "check" || looked.check === null) {
+          return first(args, more);
+        }
+        looked.signsIn && (await signIn(`by-the-user-during-${world.name}`));
+        return looked.check;
+      };
       const review = scene.start;
       scene.start = async (one) => {
         looked.settings = JSON.parse(await readFile(join(bridge, "settings.json"), "utf8"));
@@ -291,7 +300,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
   after(async () => assert.equal(await stage.close(), true));
 
   const make = async (id, name, how = {}) => {
-    Object.assign(looked, { spoils: false, moved: null, leaves: null, signsIn: false, unkept: false, copy: null, breaks: false, lines: [], ends: true, ...how });
+    Object.assign(looked, { spoils: false, moved: null, leaves: null, signsIn: false, unkept: false, copy: null, check: null, breaks: false, lines: [], ends: true, ...how });
     const slot = SLOTS.find((one) => one.id === id);
     return { pull: pullOf(slot.pull), ...(await stage.review({ slot, name })) };
   };
@@ -338,6 +347,9 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     assert.deepEqual([unkept.outcome, unkept.halt?.replace(/。.*/, "")], ["not_started", "試行の間に、評価用のフォルダーのログインが変わった"]);
     const copied = await make("second-12-3", "a1b2c3-5", { leaves: "left.txt", copy: "renewed" });
     assert.deepEqual([copied.outcome, /^一時フォルダーに残った試行のログインが、評価用のものと違う[^／]*$/.test(copied.halt)], ["not_started", true], copied.halt);
+    // That does not hide why it did not start, whoever found that out.
+    const failed = await make("second-12-3", "a1b2c3-6", { check: { result: "failed", items: [{ name: "sandbox", ok: false }] }, signsIn: true });
+    assert.deepEqual([failed.outcome, failed.reason, failed.halt?.replace(/。.*/, "")], ["not_started", "ヘルパーの check が通らない: failed、sandbox", "試行の間に、評価用のフォルダーのログインが変わった"]);
   });
 
   test("a login that is taken, that cannot be read, or that is of another kind starts no model, and is told as a reason", async () => {
@@ -1149,14 +1161,19 @@ describe("the command", () => {
     const lost = "更新されたログインを戻せない";
     const cases = [
       // Another model or effort than was asked for or ran before, or an unknown one.
-      { chats: [chat({ ran: { ...model, model: "another" } })], stops: { model: /（another、high。それまでは some-codex、high）/ } },
-      { chats: [chat({ ran: { ...model, effort: "low" } })], stops: { model: /（some-codex、low。それまでは some-codex、high）/ } },
+      { chats: [chat({ ran: { ...model, model: "another" } })], stops: { model: /（モデル: another、推論の設定: high。それまでは、モデル: some-codex、推論の設定: high）/ } },
+      { chats: [chat({ ran: { ...model, effort: "low" } })], stops: { model: /（モデル: some-codex、推論の設定: low。それまでは、/ } },
       { chats: [chat({ ran: { ...model, model: "another" } })], home: asked, stops: { halt: /指定したモデル[^]*another/, model: /another/ } },
       { chats: [chat({ ran: { ...model, effort: "low" } })], home: both, stops: { halt: /指定した推論の設定[^]*low/, model: /low/ } },
       { chats: [chat()], report: { answer: told({ reasoning_effort: "low" }), login: null }, stops: { halt: /動いた推論の設定が[^]*違う（記録にあるのは high、ヘルパーの報告は low）/ } },
-      { chats: [chat({ ran: null })], stops: { model: /（不明、不明。/ } },
-      { chats: [chat({ ran: { model: model.model } })], stops: { model: /（some-codex、不明。/ } },
-      { chats: [chat(), chat({ ran: { ...model, model: "another" } })], stops: { model: /（some-codex、another、high。/ } },
+      { chats: [chat({ ran: null })], stops: { model: /（モデル: 分からない、推論の設定: 分からない。/ } },
+      { chats: [chat({ ran: { model: model.model } })], stops: { model: /（モデル: some-codex、推論の設定: 分からない。/ } },
+      { chats: [chat(), chat({ ran: { ...model, model: "another" } })], stops: { model: /（モデル: some-codex、another、推論の設定: high。/ } },
+      // There may be no other review yet, from which it could differ.
+      { chats: [chat(), chat({ ran: { model: "another", effort: "low" } })], first: true, stops: { model: /（モデル: some-codex、another、推論の設定: high、low）/ } },
+      { chats: [chat(), chat({ ran: null })], first: true, stops: { model: /（モデル: some-codex、分からない、推論の設定: high、分からない）/ } },
+      { chats: [chat({ ran: null })], first: true, stops: { model: /（モデル: 分からない、推論の設定: 分からない）/ } },
+      { chats: [chat()], first: true, stops: {} },
       // The answer of the helper, in each place where it may be left.
       { chats: [chat()], ending: "broken", kept: moved, stops: { halt: apart } },
       { chats: [chat()], report: { answer: moved, login: null }, stops: { halt: apart } },
@@ -1167,6 +1184,8 @@ describe("the command", () => {
       { chats: bare, home: asked, report: { answer: moved, login: null }, stops: { halt: /記録にあるのは なし、ヘルパーの報告は another[^]*／[^]*残りが分からない/, model: /another/ } },
       { chats: [], home: asked, report: { answer: moved, login: null }, stops: { later: /記録では確かめられない/, halt: /ヘルパーの報告は another[^]*／[^]*残りが分からない/, model: /another/, codex: /記録から分からない/ } },
       { chats: bare, report: { answer: { result: "failed", reason: "diff_failed" }, login: null }, stops: {} },
+      // Chats that are there, and that nobody can read, may tell of anything.
+      ...[["folder", /（モデル: 分からない、some-codex、/], ["chat", /（モデル: 分からない、推論の設定: 分からない。/]].map(([unread, why]) => ({ chats: [chat()], unread, stops: { later: /記録では確かめられない/, halt: /残りが分からない/, model: why, codex: /記録から分からない/ } })),
       // Another version of Codex, or one that nobody can tell.
       ...["none", "cut", "broken"].map((ending) => ({ chats: other, ending, stops: { "codex:0.181.0": /始めたとき（0\.180\.0）と違う（0\.181\.0）/ } })),
       { chats: [chat().replace(/"cli_version":"[^"]*"/, "")], stops: { codex: /記録から分からない/ } },
@@ -1183,38 +1202,39 @@ describe("the command", () => {
       { chats: [chat()], copy: null, stops: { halt: /評価用のものと違うか、比べられない/ } },
       { chats: [chat()], copy: "before", stops: {} },
       // More than one of them.
-      { chats: [chat({ codex: "0.181.0", ran: { model: "another", effort: "low" }, used: 100 })], home: both, report: { answer: null, login: lost }, stops: { halt: /指定したモデル[^]*／指定した推論の設定[^]*／[^]*使い切り[^]*／更新されたログインを戻せない/, model: /another、low/, "codex:0.181.0": /違う/ } },
+      { chats: [chat({ codex: "0.181.0", ran: { model: "another", effort: "low" }, used: 100 })], home: both, report: { answer: null, login: lost }, stops: { halt: /指定したモデル[^]*／指定した推論の設定[^]*／[^]*使い切り[^]*／更新されたログインを戻せない/, model: /モデル: another、推論の設定: low/, "codex:0.181.0": /違う/ } },
       { chats: [chat({ used: 100 })], ending: "half", halt: "残りが分からない", report: { answer: moved, login: null }, stops: { halt: /: 残りが分からない／[^]*違う（[^]*／[^]*使い切り/ } },
       { chats: [chat()], stops: {} },
     ];
     for (const again of [false, true]) {
-      for (const { chats, stops, ending = "none", home, kept, halt, report, record, log, copy } of cases) {
-        const about = JSON.stringify({ again, ending, stops: Object.keys(stops), kept, halt, report, record, log, copy, chats });
+      for (const { chats, stops, ending = "none", first = false, unread = null, home, kept, halt, report, record, log, copy } of cases) {
+        const about = JSON.stringify({ again, first, ending, unread, stops: Object.keys(stops), kept, halt, report, record, log, copy, chats });
+        const [slot, before] = first ? ["start-88", 0] : ["start-12", 1];
         const out = folder();
         const path = join(out, "ledger.jsonl");
         const write = async (file, holds) => { await mkdir(dirname(file), { recursive: true }); await writeFile(file, holds); };
         let idle = again;
-        const { stage, reviewed, names } = stageOf({ more: ({ id }) => (id === "start-12" && idle ? { outcome: "not_started", reason: "fetch_failed", tokens: 0, model: null, effort: null, halt: lost } : {}) });
+        const { stage, reviewed, names } = stageOf({ more: ({ id }) => (id === slot && idle ? { outcome: "not_started", reason: "fetch_failed", tokens: 0, model: null, effort: null, halt: lost } : {}) });
         const go = (...argv) => call(out, argv, { stage, drivers: real, ...(home ? { home } : {}) });
-        assert.equal((await go(...RUN, "--count", "2")).code, again ? 1 : 0, about);
+        assert.equal((await go(...RUN, "--count", String(before + 1))).code, again ? 1 : 0, about);
         if (again) {
           // Neither what that one left, wherever it lies, nor what the user decided
           // about it stands for the next one.
           idle = false;
-          const first = `${(await codesOf(out))["start-12"]}-2`;
-          const left = foldersOf(root, first);
-          for (const folderOfIt of [join(out, "private", first), left.record]) {
+          const former = `${(await codesOf(out))[slot]}-${before + 1}`;
+          const left = foldersOf(root, former);
+          for (const folderOfIt of [join(out, "private", former), left.record]) {
             await write(join(folderOfIt, "report.json"), JSON.stringify({ answer: told({}, { result: "failed", reason: "fetch_failed" }), login: lost }));
           }
           await write(join(left.codexHome, "auth.json"), "renewed");
-          assert.equal((await go("allow", "--stop", "not_started:2", "--words", "続ける")).code, 0, about);
+          assert.equal((await go("allow", "--stop", `not_started:${before + 1}`, "--words", "続ける")).code, 0, about);
           assert.equal((await go(...RUN, "--count", "1")).code, 0, about);
         }
         const made = reviewed.length;
         const lines = (await readFile(path, "utf8")).trimEnd().split("\n");
         await writeFile(path, [...lines.slice(0, -1), endings[ending](lines.at(-1), { kept, halt })].join("\n"));
-        const name = await keptAs(out, "start-12");
-        assert.deepEqual([name, names.at(-1)], Array(2).fill(`${(await codesOf(out))["start-12"]}-${again ? 3 : 2}`));
+        const name = await keptAs(out, slot);
+        assert.deepEqual([name, names.at(-1)], Array(2).fill(`${(await codesOf(out))[slot]}-${before + (again ? 2 : 1)}`));
         // The project chat is there in any case, and tells nothing of the review.
         // The chats are kept beside the results at the end only: before that, they
         // lie where Codex wrote them.
@@ -1227,24 +1247,28 @@ describe("the command", () => {
         log && (await write(join(bridge, "logs", "one", "result.json"), JSON.stringify(log)));
         copy && (await write(join(codexHome, "auth.json"), copy));
         copy === null && (await mkdir(join(codexHome, "auth.json"), { recursive: true }));
+        unread === "folder" && (await write(join(out, "private", name, "codex-sessions"), "no folder"));
+        unread === "chat" && execFileSync("icacls", [join(at, "chat-0.jsonl"), "/deny", "*S-1-1-0:(RD)"], { stdio: "ignore" });
 
-        const { said: first } = await go(...RUN);
+        const { said: shown } = await go(...RUN);
         const answered = Boolean(kept ?? report?.answer ?? record?.answer ?? log);
-        assert.equal(first.includes("ヘルパーの報告が残っていない"), !answered, about);
-        assert.match(first, /unknown:start-12\.1[^]*動いたモデル: [^]*Codex の版: [^]*利用枠: [^]*ログイン: [^]*続きを始められない理由: [^]*ほかにあるかもしれません/, about);
-        assert.equal(/理由: 記録からは見つからない/.test(first), !stops.halt, about);
-        stops.halt && assert.match(first, stops.halt, about);
-        assert.equal((await go("allow", "--stop", "unknown:start-12.1", "--words", "続ける", "--tokens", String(5 * Math.max(1, chats.length)), "--later", chats.length > 0 ? "none" : "unclear")).code, 0, about);
+        const stopped = `${slot}.1`;
+        assert.equal(shown.includes("ヘルパーの報告が残っていない"), !answered, about);
+        assert.ok(shown.includes(`（unknown:${stopped}）`), about);
+        assert.match(shown, /動いたモデル: [^]*Codex の版: [^]*利用枠: [^]*ログイン: [^]*続きを始められない理由: [^]*ほかにあるかもしれません/, about);
+        assert.equal(/理由: 記録からは見つからない/.test(shown), !stops.halt, about);
+        stops.halt && assert.match(shown, stops.halt, about);
+        assert.equal((await go("allow", "--stop", `unknown:${stopped}`, "--words", "続ける", "--tokens", String(5 * Math.max(1, chats.length)), "--later", stops.later ? "unclear" : "none")).code, 0, about);
         for (const [kind, why] of Object.entries(stops)) {
-          const stop = kind.includes(":") ? kind : `${kind}:start-12.1`;
+          const stop = kind.includes(":") ? kind : `${kind}:${stopped}`;
           const { code, said } = await go(...RUN);
           assert.deepEqual([code, reviewed.length, said.includes(`（${stop}）`), why.test(said), said.includes("ほかにあるかもしれません")], [1, made, true, true, true], `${about}: ${said}`);
           assert.equal((await go("allow", "--stop", stop, "--words", "続ける")).code, 0, about);
         }
         await go(...RUN, "--count", "1");
         const { reviews, not_started: idles, allowed } = readLedger(path);
-        assert.deepEqual([reviewed.slice(made), reviews.map(({ slot, attempt }) => `${slot}.${attempt}`), idles.length], [["start-12"], ["start-88.1", "start-12.1", "start-12.2"], again ? 1 : 0], about);
-        assert.equal(allowed.get("unknown:start-12.1").report, answered, about);
+        assert.deepEqual([reviewed.slice(made), reviews.map((one) => one.name), idles.length], [[slot], [...(first ? [] : ["start-88.1"]), stopped, `${slot}.2`], again ? 1 : 0], about);
+        assert.equal(allowed.get(`unknown:${stopped}`).report, answered, about);
       }
     }
   });

@@ -306,10 +306,11 @@ export function otherModel(asked, used, answer = null) {
 
 // What a trial keeps beside its chats, for the case that nobody sees its end: the
 // answer of the helper, and why the login could not be put back. It holds nothing
-// of the login itself.
+// of the login itself. It is on the disk when this returns: what it was taken from
+// goes away next.
 const REPORT = "report.json";
 const jsonIn = (path) => readFile(path, "utf8").then(JSON.parse).catch(() => null);
-export const keepReport = (record, report) => writeFile(join(record, REPORT), JSON.stringify(report));
+export const keepReport = (record, report) => writeFile(join(record, REPORT), JSON.stringify(report), { flush: true });
 export const reportIn = async (record) => (await jsonIn(join(record, REPORT))) ?? { answer: null, login: null };
 
 // The answer that the helper wrote down for itself, right before it gave it, or
@@ -537,7 +538,7 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         await rm(there, { force: true });
       }
       if (refused !== null) {
-        return { ...fail(refused), troubles: [...troubles, { kind: "environment", detail: refused }], halt: loginTrouble };
+        return { ...fail(refused), troubles: [{ kind: "environment", detail: refused }, ...troubles], halt: loginTrouble };
       }
       const { tokens, least, models, limits, chats: written, cut } = await usedTokens(world.folders.codexHome, chats);
       // A program of the scene that stands before Codex knows for sure that it did

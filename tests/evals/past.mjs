@@ -23,7 +23,7 @@ import { DRIVERS } from "./lib/drivers.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { leftBehind, makeScratch, removeFolder, scratchFolders } from "./lib/scratch.mjs";
 import { foldersOf, makeTools } from "./lib/world.mjs";
-import { LATER, append, failuresOf, next, readLedger, usedOf } from "./past/ledger.mjs";
+import { LATER, append, failuresOf, nameOf, next, readLedger, usedOf } from "./past/ledger.mjs";
 import { LIMITS, PULLS, REQUESTS, SLOTS, SOURCE, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { missingVersions, pastScene, signsLeft } from "./past/scene.mjs";
 import { answersOf, draftFor, emptyCheck, emptyDraft, faultsOf, movedIn, resultOf, rowsOf, sawLater, together, uncheckedOf } from "./past/score.mjs";
@@ -118,9 +118,10 @@ const folderOf = (codes, { slot, trial }) => `${codes[slot]}-${trial}`;
 // `unread` says why it could not be searched, and `least` is what it used at least.
 // `told` is what its end would have told beside that: whether a model was asked for
 // sure, what it ran with, and every reason why no other review may follow by
-// itself. What the record does not tell is null, and `report` says whether the
-// answer of the helper is there: it alone tells of a model that the review was moved
-// to. `plan` and `login` are what a person reads of these two.
+// itself. What the record does not tell is null, where the chats tell several there
+// is a list of them, and `report` says whether the answer of the helper is there: it
+// alone tells of a model that the review was moved to. `plan` and `login` are what a
+// person reads of these two.
 async function recordOf({ slot, trial, kept }, { places, repository, drivers }) {
   const { codes, driver, model, effort } = readLedger(places.ledger).opened;
   const name = folderOf(codes, { slot, trial });
@@ -130,12 +131,13 @@ async function recordOf({ slot, trial, kept }, { places, repository, drivers }) 
   const reports = await Promise.all([beside, ...trials.map(({ record }) => record)].map(reportIn));
   const answer = [kept, ...reports].find((one) => one?.answer)?.answer ?? (await Promise.all(trials.map(({ bridge }) => answerIn(bridge)))).find(Boolean) ?? null;
   const logins = await Promise.all(trials.map(({ codexHome }) => drivers[driver].notPutBack?.(codexHome)));
-  const used = (await Promise.all(folders.map((folder) => usedIn(folder).catch(() => null)))).filter(Boolean);
+  // Chats that are there and cannot be read may have run with anything.
+  const unknown = { ran: [{ model: null, reasoning_effort: null, limits: null }], least: { total: 0 } };
+  const used = await Promise.all(folders.map((folder) => usedIn(folder).then((one) => (one.chats === null ? unknown : one), () => unknown)));
   const ran = used.flatMap((one) => one.ran);
-  // The name that all of them tell, or each one, which is no name that fits.
   const named = (field) => {
     const names = [...new Set(ran.map((one) => one[field]))];
-    return names.length > 1 ? names.map((name) => name ?? "不明").join("、") : names[0] ?? answer?.model?.used?.[field] ?? null;
+    return names.length > 1 ? names.map(nameOf) : names[0] ?? answer?.model?.used?.[field] ?? null;
   };
   // The helper tells as well that a model was asked, and which one, where no chat
   // does. Where neither does, there is nothing that these two could be told by.
@@ -223,7 +225,7 @@ async function tellNext(to, about) {
       const halt = everyReason(to.of.halt, told.halt);
       say(`残っている記録を、もう一度調べました。後の情報の確かな跡: ${signs.join("、") || "なし"}。記録の場所: ${files.join("、") || `${unread ? `調べられない（${unread}）` : "残っていないか、中身がない"}。none とは書けない`}\n${lacks ? `見ていないと言えなかった理由: ${lacks}。` : ""}記録に残っている使った量は、少なくとも ${number(least)} トークンです。`);
       say(["記録から分かること:",
-        `動いたモデル: ${told.model ?? to.of.model ?? "分からない"}（推論の設定は ${told.effort ?? to.of.effort ?? "分からない"}）。指定は ${opened.model ?? "なし"}（${opened.effort ?? "なし"}）${told.report ? "" : "。ヘルパーの報告が残っていないので、別のモデルに振り替えられていなかったかは、確かめられない"}`,
+        `動いたモデル: ${nameOf(told.model ?? to.of.model)}（推論の設定は ${nameOf(told.effort ?? to.of.effort)}）。指定は ${opened.model ?? "なし"}（${opened.effort ?? "なし"}）${told.report ? "" : "。ヘルパーの報告が残っていないので、別のモデルに振り替えられていなかったかは、確かめられない"}`,
         `Codex の版: ${told.codex ?? to.of.codex ?? "分からない"}。始めたときは ${opened.codex ?? "分からない"}`,
         `利用枠: ${plan}`,
         `ログイン: ${login}`,
@@ -445,7 +447,7 @@ ${row("結果が出た回", ({ answered, planned }) => `${answered}/${planned}`)
 | --- | --- | --- |
 ${[["ヘルパー（新旧とも同じ）", versions.helper], ["いまの依頼文", versions.current], ["前の依頼文", versions.old]].map(([title, { version, commit }]) => `| ${title} | ${version} | \`${commit}\` |`).join("\n")}
 
-答えを出した回のモデル: ${ran(({ model, effort }) => `${model}（${effort ?? "推論の設定は不明"}）`)}。答えを出した回の Codex の版: ${ran(({ codex }) => codex ?? "不明")}。失敗した回の分は、\`result.json\` の \`reviews\` にあります。
+答えを出した回のモデル: ${ran(({ model, effort }) => `${nameOf(model)}（推論の設定は ${nameOf(effort)}）`)}。答えを出した回の Codex の版: ${ran(({ codex }) => codex ?? "不明")}。失敗した回の分は、\`result.json\` の \`reviews\` にあります。
 
 ## 「仕組みは使える」と言う条件
 

@@ -113,6 +113,11 @@ export const sawNothing = ({ later }) => later?.length === 0;
 // knowing that.
 const ranFor = ({ outcome, model = null, tokens, told, asked = false }) => outcome === "answered" || asked || model !== null || (told && tokens > 0);
 
+// A model or an effort, as a person reads it. Several of them, one for each chat,
+// are no name that fits.
+export const nameOf = (value) => [value ?? "分からない"].flat().join("、");
+const oneOfEach = ({ model, effort }) => [model, effort].every((value) => typeof value === "string");
+
 // The review that stands for a slot, or null: the one that gave an answer, and
 // of which that is known.
 export const usable = ({ reviews }, slot) => reviews.find((review) => review.slot === slot && review.outcome === "answered" && sawNothing(review)) ?? null;
@@ -167,8 +172,8 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
   }
   let before = null;
   for (const review of reviews) {
-    const { name, slot, outcome, tokens, later, halt, model = null, effort = null } = review;
-    const ranWith = (one) => `${one.model ?? "不明"}、${one.effort ?? "不明"}`;
+    const { name, slot, outcome, tokens, later, halt } = review;
+    const ranWith = ({ model, effort }) => `モデル: ${nameOf(model)}、推論の設定: ${nameOf(effort)}`;
     // Nothing goes on, and nothing is counted, before both are known.
     const unknown = [...(tokens === null ? ["tokens"] : []), ...(later === null ? ["later"] : [])];
     if (unknown.length > 0) {
@@ -178,12 +183,12 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
     const signs = [...later, ...(seen.includes(name) ? ["下書きの記入"] : [])];
     const found = (signs.length > 0 && stop(`later:${name}`, `${name} が、後の情報に触れたか、触れなかったと言えない: ${signs.join("、")}`))
       || (halt && stop(`halt:${name}`, `${name} の後に、続きを始められない理由がある: ${halt}`))
-      || (ranFor(review) && ([model, effort].includes(null) || (before !== null && (model !== before.model || effort !== before.effort))) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない（${ranWith(review)}${before === null ? "" : `。それまでは ${ranWith(before)}`}）`))
+      || (ranFor(review) && (!oneOfEach(review) || (before !== null && (review.model !== before.model || review.effort !== before.effort))) && stop(`model:${name}`, `${name} のモデルか推論の設定が、それまでと違うか、分からない（${ranWith(review)}${before === null ? "" : `。それまでは、${ranWith(before)}`}）`))
       || (slot === `start-${LIMITS.start.pull}` && tokens > LIMITS.start.tokens && stop(`start_large:${name}`, `起動の確認の #${LIMITS.start.pull} が ${tokens.toLocaleString("en")} トークンを使った（基準は ${LIMITS.start.tokens.toLocaleString("en")}）`));
     if (found) {
       return found;
     }
-    before = [model, effort].includes(null) ? before : review;
+    before = oneOfEach(review) ? review : before;
   }
   const retries = reviews.filter(({ attempt }) => attempt > 1).length;
   const early = reviews.filter(inFirst);
