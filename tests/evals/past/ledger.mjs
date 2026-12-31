@@ -118,7 +118,7 @@ export function lacksOf({ outcome, tokens, least, model, effort, codex, unsearch
     [unsaved !== null, `判断に使う記録を、保存先に写せなかった（${unsaved}）`],
     [read === "unclear", "記録を人が読んでも、後の情報に触れたかを決められなかった"],
   ];
-  return outcome === "not_started" ? [] : lacks.filter(([is]) => is).map(([, what]) => what);
+  return lacks.filter(([is]) => is).map(([, what]) => what);
 }
 
 // What was used, as far as it is known for sure, at least with all that the records

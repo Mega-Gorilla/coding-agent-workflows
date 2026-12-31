@@ -584,6 +584,8 @@ describe("what comes next", () => {
     assert.equal(next(ledgerOf([failed], { allowed: allow(to.stop) }), { unread: [`${start}.1`] }).stop, to.stop, "no words stand for it");
     assert.equal(next(ledgerOf([failed]), { seen: [`${start}.1`] }).stop, `later:${start}.1`);
     assert.deepEqual(next(ledgerOf([failed]), { unread: [] }), { slot: SLOTS[0], attempt: 2 });
+    // What is for the user already comes first.
+    assert.equal(next(ledgerOf([{ ...failed, halt: "使い切った" }]), { unread: [`${start}.1`] }).stop, `halt:${start}.1`);
     // Also where it is not made again any more.
     assert.equal(next(ledgerOf([failed, { ...failed, attempt: 2 }]), { unread: [`${start}.2`] }).stop, `read:${start}.2`);
     // One with an answer is read in the scoring: to read it before would tell whoever
@@ -1304,9 +1306,11 @@ describe("the command", () => {
     const during = async () => {
       const made = await stageOf().stage();
       return { ...made, review: async (one) => {
+        // Nobody reads what it wrote so far.
+        await write(join(busy, "private", one.name, "codex-sessions", "one.jsonl"), chat());
         for (const argv of [["allow", "--stop", "closed:start-88.1", "--words", "進める"], RUN, ["sheet"], ["check"], ["score"], ["status"]]) {
           const { code, said } = await call(busy, argv, { stage });
-          meanwhile.push(code === 1 && /動いています/.test(said) && !/再開不可/.test(said));
+          meanwhile.push(code === 1 && /動いています/.test(said) && !/再開不可|少なくとも/.test(said));
         }
         return made.review(one);
       } };
