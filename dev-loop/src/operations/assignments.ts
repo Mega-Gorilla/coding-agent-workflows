@@ -5,6 +5,7 @@ import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
 import { Id, PositiveInt, RepoId, strict } from '../contracts/index.js'
 import { authorize, type Identity } from '../rules/access.js'
+import { isConditionRef } from '../rules/resync.js'
 import { decisions, describe } from './decisions.js'
 import { revision } from './revisions.js'
 import { checkTarget, type Access, type Snapshot } from '../rules/sources.js'
@@ -76,7 +77,7 @@ type State = 'active' | 'unknown' | 'expired' | 'free'
 type Details = Partial<Times> & { generation?: number, blockers?: readonly string[], error?: string, handoff?: Choice }
 type Result = Details & { status: number, receipt_id?: string, duplicate?: boolean, state?: State, owner?: string | null }
 type Current = Pull & Times & {
-  claim_receipt: string, claim_seq: number, basis_receipt: string,
+  claim_receipt: string, claim_seq: number, basis_receipt: string, amended: boolean, change_ref: string | null,
   generation: number, target_epoch: number, snapshot: Snapshot, state: State,
   actor: string, agent: string, device: string, session: string, restore_id: string,
   head_repo_id: string, head_ref: string, invalid: boolean, restoredEpoch?: number
@@ -114,6 +115,7 @@ async function current(db: PoolClient, keys: unknown[], stamp: Stamp, locked?: P
   const { rows } = await db.query<Current>(`
     WITH observed AS (SELECT ${instant('$5')} AS at)
     SELECT p.repo_id,p.pr,p.generation::float8, basis.target_epoch,basis.snapshot,basis.basis_receipt,
+      basis.amended,basis.change_ref,
       a.actor,a.agent,a.device,a.session,a.restore_id,a.head_repo_id,a.head_ref,
       a.claim_receipt,coalesce(c.event_seq,0) AS claim_seq,
       a.generation<>p.generation OR a.last_heartbeat_at>at AS invalid,
@@ -123,7 +125,8 @@ async function current(db: PoolClient, keys: unknown[], stamp: Stamp, locked?: P
     LEFT JOIN assignments a ON (a.repo_id,a.pr)=(p.repo_id,p.pr) AND a.released_at IS NULL
     LEFT JOIN receipts c ON (c.repo_id,c.pr,c.receipt_id)=(a.repo_id,a.pr,a.claim_receipt)
     LEFT JOIN LATERAL (
-      SELECT r.target_epoch,r.receipt_id AS basis_receipt,coalesce(c.snapshot,t.snapshot) AS snapshot
+      SELECT r.target_epoch,r.receipt_id AS basis_receipt,coalesce(c.snapshot,t.snapshot) AS snapshot,
+        r.receipt_id<>t.sync_receipt AS amended,c.change_ref
       FROM receipts r JOIN targets t USING(repo_id,pr,target_epoch)
       LEFT JOIN sync_changes c ON (c.repo_id,c.pr,c.receipt_id)=(r.repo_id,r.pr,r.receipt_id)
       WHERE (r.repo_id,r.pr)=(p.repo_id,p.pr) AND (c.receipt_id IS NOT NULL OR t.sync_receipt=r.receipt_id)
@@ -358,8 +361,9 @@ async function update(db: PoolClient, p: Current, rows: Current[], input: Comman
   await db.query('SAVEPOINT assignment_change')
   try {
     if (!same(p.snapshot, snapshot)) throw new Fault(409, 'target_changed')
-    if (input.target_epoch !== p.target_epoch ||
-        (source.basis_receipt !== undefined && source.basis_receipt !== p.basis_receipt))
+    // An epoch alone cannot identify a same-epoch amendment or prove a post-sync read.
+    const pinned = source.basis_receipt !== undefined || (op === 'claim' && (p.amended || isConditionRef(p.change_ref ?? '')))
+    if (input.target_epoch !== p.target_epoch || (pinned && source.basis_receipt !== p.basis_receipt))
       throw new Fault(409, 'stale_source')
     if (input.generation !== effective(p)) throw new Fault(409, 'stale_owner')
     if (op === 'claim') {

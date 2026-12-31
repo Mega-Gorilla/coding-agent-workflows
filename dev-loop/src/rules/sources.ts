@@ -25,6 +25,8 @@ export const Amendment = strict({
 export type Amendment = Static<typeof Amendment>
 export type ChangeSet = Scope & {
   claim_receipt?: string
+  // Attested by the resolver for the entire proposal, never by the applicant.
+  condition_review?: { ref: string, items: 'revised' | 'unchanged' }
   target_epoch: number, basis_receipt: string, expected_seq: number,
   observations: { before: string, snapshot: Snapshot }[], items: Amendment[], reason: string,
   // For issues absent during the observed path, the adapter can attest a change

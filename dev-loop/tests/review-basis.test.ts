@@ -5,11 +5,12 @@ import { Pool } from 'pg'
 import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
-import { service } from '../src/operations/service.js'
-import { Fixtures, answer, current, decision, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
+import { service, syncConditions } from '../src/operations/service.js'
+import { Fixtures, age, answer, current, decision, initial, item, one, repo, request, syncToken, token, transfer, two } from './fixtures.js'
 import { apply, assignment, completion, examplePlan } from './plan-fixtures.js'
 import { cluster, testPool } from './postgres.js'
 import { report } from './report-fixtures.js'
+import { conditions } from './resync.js'
 import { round } from './review-fixtures.js'
 
 test('Review dependencies on PostgreSQL', async t => {
@@ -125,11 +126,10 @@ test('Review dependencies on PostgreSQL', async t => {
     assert.equal((await status()).reviews!.code.usable, true)
   })
 
-  const selections = [[42, 'both reviews'], [43, 'consistency'], [45, 'report'], [46, 'none']] as const
-  for (const [pr, by] of selections) await t.test('B/V1 revision, selected by ' + by, async () => {
+  async function shared(pr: number) {
     const issue = pr + 100
-    const both = by === 'both reviews', reviewed = both || by === 'consistency'
-    const { post, status, scope, review, measure, accept, plan, approval, trail } = await setup(pr, issue)
+    const context = await setup(pr, issue)
+    const { post, measure, accept } = context
     const a = await post('requests', request([{ ...one, issue }]))
     const b = await post('requests', request([{ ...one, issue, required: false }, { ...two, issue }]))
     const source = await measure(a)
@@ -137,6 +137,15 @@ test('Review dependencies on PostgreSQL', async t => {
     await accept(b, source)
     const b2 = await accept(b, await measure(b, two.item_id), undefined, two.item_id)
     const selected = [{ request_id: b.request_id!, item_id: one.item_id }]
+    const change = { ...selected[0], item_epoch: 1, expected_seq: b2.event_seq, issue, condition_version: 'v2',
+      proposal_ref: 'proposal', definition: one.definition, version: one.version, conditions: 'new' }
+    return { ...context, issue, a1, b2, selected, change }
+  }
+
+  const selections = [[42, 'both reviews'], [43, 'consistency'], [45, 'report'], [46, 'none']] as const
+  for (const [pr, by] of selections) await t.test('B/V1 revision, selected by ' + by, async () => {
+    const both = by === 'both reviews', reviewed = both || by === 'consistency'
+    const { post, status, scope, review, plan, approval, trail, issue, a1, b2, selected, change } = await shared(pr)
     const code = await review('code', both ? selected : [])
     const consistency = await review('consistency', reviewed ? selected : [])
     const d1 = await post('reports', report(f, await status(), by === 'report' ? selected : []))
@@ -153,8 +162,6 @@ test('Review dependencies on PostgreSQL', async t => {
     }
     const before = await status()
     check(before, true, true, 'valid')
-    const change = { ...selected[0], item_epoch: 1, expected_seq: b2.event_seq, issue, condition_version: 'v2',
-      proposal_ref: 'proposal', definition: one.definition, version: one.version, conditions: 'new' }
     const decision_ref = f.register({ ...scope, action: 'revise', ...change })
     f.state.snapshot.requirements = { [issue]: 'v2' }
     trail.push({ ...trail[0], evidence_revision: 'S2', requirements: { [issue]: 'v2' } })
@@ -202,6 +209,47 @@ test('Review dependencies on PostgreSQL', async t => {
       await post('reviews/' + id + '/result', r.result, 503, r.reviewer)
       await post('reviews/' + id + '/interrupt', r.ended, 201, r.launcher)
     }
+  })
+
+  for (const [pr, mode] of [[55, 'B/V1 revision'], [56, 'decision round trip']] as const) await t.test(
+    'D2: the same owner cannot reuse approvals after expiry and a ' + mode, async () => {
+    const { status, scope, review, finalize, plan, issue, a1, b2, change } = await shared(pr)
+    // Neither review nor the report selected B/V1. The generation alone invalidates them even on epoch 1.
+    const code = await review('code')
+    const before = await finalize()
+    await age(admin, pr, 300)
+    const basis = await status(), proof = await transfer(admin, pr)
+    const roundTrip = mode === 'decision round trip'
+    let input
+    if (roundTrip) {
+      const original = f.state.snapshot.decisions
+      f.state.snapshot.decisions = 'changed'
+      const middle = (await f.resolve(token, repo, pr)).access.snapshot
+      f.state.snapshot.decisions = original
+      const last = (await f.resolve(token, repo, pr)).access.snapshot
+      input = conditions(f, pr, basis, proof, [middle, last])
+    } else {
+      const decision_ref = f.register({ ...scope, action: 'revise', ...change })
+      f.state.snapshot.requirements = { [issue]: 'v2' }
+      input = conditions(f, pr, basis, proof, undefined, { items: [{ ...change, decision_ref }] })
+    }
+    const sync = await syncConditions(pool, f.resolve, 'expired_conditions')(input)
+    assert.equal(sync.status, 201)
+    const idle = await status()
+    assert.partialDeepStrictEqual(idle, { owner: null, generation: 2, target_epoch: roundTrip ? 3 : 1,
+      basis_receipt: (sync.data as Receipt).receipt_id })
+    await f.claim(pool, pr, idle.generation, idle.target_epoch, [], idle.basis_receipt)
+    const after = await status()
+    assert.partialDeepStrictEqual(after, { owner: before.owner, generation: 3,
+      plan: { plan_id: plan, state: 'held', reason: 'assignment_changed', next: 'register' },
+      reviews: { code: { review_id: code, usable: false, reason: 'assignment_changed' },
+        consistency: { review_id: before.reviews!.consistency.review_id, usable: false, reason: 'assignment_changed' } } })
+    assert.equal(after.plan?.approval_receipt, undefined)
+    stale(before, after, 'owner_changed', 'owner')
+    assert.deepEqual(after.answers.map(r => r.receipt_id), roundTrip ? [] : [a1.receipt_id, b2.receipt_id])
+    if (roundTrip) stale(before, after, 'target_replaced', idle.basis_receipt)
+    else assert.partialDeepStrictEqual(after.requests[1].items[0],
+      { item_id: change.item_id, item_epoch: 2, state: 'unanswered', revision_receipt: idle.basis_receipt })
   })
 
   for (const [pr, by] of [[53, 'report'], [54, 'both reviews']] as const) await t.test(

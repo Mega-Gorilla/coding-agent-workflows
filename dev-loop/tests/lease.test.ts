@@ -9,12 +9,13 @@ import { assignment } from '../src/operations/assignments.js'
 import { reader } from '../src/operations/browse.js'
 import { digest } from '../src/operations/common.js'
 import { History } from '../src/operations/history.js'
-import { recoverExpiredGit, resync, service } from '../src/operations/service.js'
-import { age, claimToken, current, Fixtures, initial, item, one, repo, request, syncToken, token, transfer } from './fixtures.js'
+import { recoverExpiredGit, resync, service, syncConditions } from '../src/operations/service.js'
+import type { Decision } from '../src/rules/sources.js'
+import { age, answer, claimToken, current, Fixtures, initial, item, one, repo, request, syncToken, token, transfer, two } from './fixtures.js'
 import { assignment as planRequest, examplePlan } from './plan-fixtures.js'
 import { cluster, testPool } from './postgres.js'
 import { approved, report } from './report-fixtures.js'
-import { proposal, recovery } from './resync.js'
+import { conditions, proposal, recovery } from './resync.js'
 import { round } from './review-fixtures.js'
 
 test('Business operations use the current PostgreSQL assignment', async t => {
@@ -209,6 +210,7 @@ test('Business operations use the current PostgreSQL assignment', async t => {
       else f.state.snapshot[side].sha = 'd'.repeat(40)
       assert.partialDeepStrictEqual(await f.tryClaim(pool, pr, 2, [proof]), { status: 409, error: 'target_changed' })
       assert.deepEqual(await run(proposal(f, pr, basis)), { status: 409, data: { error: 'stale_owner' } })
+      if (side === 'head') await conflict(conditions(f, pr, basis, proof), syncConditions(pool, f.resolve, 'expired_conditions'))
       await recoverAndClaim(recovery(f, pr, basis, proof))
     }
   })
@@ -377,6 +379,56 @@ test('Business operations use the current PostgreSQL assignment', async t => {
       { issue_before: { 99: 'v1' } }, { claim_receipt: owner.receipt_id }]) {
       await conflict(proposal(f, pr, basis, undefined, delta))
     }
+  })
+
+  await t.test('D2/D5: revising a declined proposal preserves an ordinary refusal and rechecks both decisions', async () => {
+    const pr = 580
+    const { f, scope, start, status, call, conflict, saved } = setup(pr)
+    const send = syncConditions(pool, f.resolve, 'expired_conditions')
+    await start()
+    const requestBody = { ...current, command_id: uuid(), ...request([one, two]) }
+    const { request_id } = (await call({ op: 'request', body: requestBody })).data as Receipt
+    assert.ok(request_id)
+    const proposal_ref = uuid()
+    for (const { item_id } of [one, two]) {
+      const intent: Decision = { ...scope, target_epoch: 1, request_id, item_id, item_epoch: 1, kind: 'test',
+        answer: 'decline', reason_code: 'user_declined', ...(item_id === one.item_id && { proposal_ref }) }
+      const body: Input['body'] = { ...answer(intent, f.register(intent)), command_id: uuid() }
+      assert.equal((await call({ op: 'answer', body })).status, 201)
+    }
+    await age(admin, pr, 300)
+    const basis = await status(), proof = await transfer(admin, pr)
+    const [proposalDecline, ordinary] = basis.declines
+    const items = [one, two].map(({ item_id, definition, version }) => {
+      const edit = { request_id, item_id, item_epoch: 1, expected_seq: basis.requests[0].expected_seq,
+        definition, version, conditions: 'offline', ...(item_id === one.item_id
+          ? { proposal_ref, corrects_receipt: proposalDecline.receipt_id } : { proposal_ref: uuid() }) }
+      return { ...edit, decision_ref: f.register({ ...scope, target_epoch: 1, action: 'revise', ...edit }) }
+    })
+    const revise = (changes = items) => conditions(f, pr, basis, proof, undefined, { items: changes })
+    await conflict(revise([{ ...items[0], proposal_ref: uuid() }]), send)
+    await conflict(revise([{ ...items[1], corrects_receipt: ordinary.receipt_id }]), send)
+    const missing = revise([items[0], { ...items[1], decision_ref: uuid() }])
+    const denied = await send(missing)
+    assert.partialDeepStrictEqual(denied, { status: 422, data: { outcome: 'rejected', error: 'missing_decision' } })
+    assert.deepEqual(await status(), basis)
+    const input = revise(), accepted = await send(input)
+    assert.equal(accepted.status, 201)
+    const next = await status()
+    assert.deepEqual(next.declines, [ordinary])
+    assert.deepEqual(next.requests[0].items.map(i => [i.item_epoch, i.state]), [[2, 'unanswered'], [2, 'declined']])
+    assert.deepEqual(next.blockers.map(b => b.until), ['explicit_answer', 'explicit_answer_or_withdraw'])
+    const before = await saved()
+    for (const { decision_ref } of items) {
+      const source = f.decisions.get(decision_ref)!
+      f.decisions.delete(decision_ref)
+      assert.deepEqual(await send(input), { status: 503, data: { error: 'unavailable' } })
+      f.decisions.set(decision_ref, source)
+    }
+    assert.deepEqual(await send(input), { status: 200, data: { ...accepted.data, duplicate: true } })
+    assert.deepEqual(await send(missing), { status: 200, data: { ...denied.data, duplicate: true } })
+    assert.deepEqual(await saved(), before)
+    assert.equal((await pool.query('SELECT FROM item_revisions WHERE pr=$1', [pr])).rowCount, 2)
   })
 
   await t.test('S3/C2: only an aligned expiry qualifies for recovery, never for ordinary resync', async () => {
@@ -710,7 +762,7 @@ test('Business operations use the current PostgreSQL assignment', async t => {
       { status: 201, data: { event_seq: accepted.event_seq + 2 } })
     const waiting = await proposal()
     assert.equal((await lease('release')).status, 201)
-    await f.claim(pool, 5, 2)
+    await f.claim(pool, 5, 2, 1, [], (await status()).basis_receipt)
     assert.equal((await call({ op: 'sync', body: { ...waiting, generation: 3 } })).status, 409)
     assert.equal((await call({ op: 'sync', body: { ...await proposal(), generation: 3 } })).status, 201)
     const replay = { op: 'request', body } as const

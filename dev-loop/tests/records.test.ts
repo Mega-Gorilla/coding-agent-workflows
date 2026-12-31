@@ -8,9 +8,10 @@ import { migrate } from '../src/adapters/migrations.js'
 import { makeApi } from '../src/api/index.js'
 import { updates, type Receipt, type Status } from '../src/contracts/index.js'
 import { History } from '../src/operations/history.js'
-import { service } from '../src/operations/service.js'
+import { service, syncConditions } from '../src/operations/service.js'
 import { Fixtures, age, answer, current, decision, initial, item, one, repo, request, syncToken, token, transfer, two } from './fixtures.js'
 import { cluster, testClock, testPool } from './postgres.js'
+import { conditions } from './resync.js'
 
 test('PR-scoped records', async t => {
   const pg = await cluster()
@@ -272,6 +273,89 @@ test('PR-scoped records', async t => {
       fixture.changes.get(back.change_ref)!.issue_before = { 116: 'v3' }
       assert.equal((await writer.post('targets/sync', back)).target_epoch, 3)
     } finally {
+      delete fixture.state.removed_requirements
+      fixture.state.snapshot.requirements = {}
+    }
+  })
+
+  await t.test('D2/D3: unassigned sync holds only unchecked dependencies and needs an explicit unlink', async () => {
+    const writer = calls(60), peer = calls(61), ref = calls(62)
+    const sync = syncConditions(pool, fixture.resolve, 'free_conditions')
+    const cursors = async () => (await pool.query(`SELECT pr,next_seq,generation FROM pulls
+      WHERE repo_id=$1 AND pr IN (60,61,62) ORDER BY pr`, [repo])).rows
+    await writer.post('targets/sync', initial, 201, syncToken)
+    await admin.query("INSERT INTO issues VALUES ($1,118,'v1')", [repo])
+    await admin.query('INSERT INTO pulls (repo_id,pr) VALUES ($1,61),($1,62)', [repo])
+    await admin.query(`INSERT INTO issue_pr VALUES
+      ($1,118,61,'requirement','explicit'),($1,118,62,'reference','explicit')`, [repo])
+    await ref.sync()
+    const simple = await ref.post('requests', request())
+    await ref.accept(simple, await ref.measure(simple))
+    const reference = await ref.status(), initialBasis = await writer.status()
+    try {
+      fixture.state.snapshot.requirements = { 118: 'v1' }
+      await peer.sync()
+      const dependent = await peer.post('requests', request([{ ...one, issue: 118 }]))
+      await peer.accept(dependent, await peer.measure(dependent))
+      const independent = await peer.post('requests', request())
+      const retained = await peer.accept(independent, await peer.measure(independent))
+      const original = await peer.status(), untouched = await cursors()
+      const add = conditions(fixture, 60, initialBasis, undefined, undefined, { links: { 118: 'requirement' } })
+      assert.partialDeepStrictEqual(await sync(add), { status: 201, data: { target_epoch: 2 } })
+      const linked = await writer.status()
+      fixture.state.snapshot.requirements = { 118: 'v2' }
+      for (const condition_review of [undefined, { ref: randomUUID(), items: 'revised' as const }]) {
+        const incomplete = conditions(fixture, 60, linked, undefined, undefined, { condition_review })
+        assert.deepEqual(await sync(incomplete), { status: 503, data: { error: 'unavailable' } })
+      }
+      const confirmed = conditions(fixture, 60, linked)
+      const updated = await sync(confirmed)
+      assert.partialDeepStrictEqual(updated, { status: 201, data: { target_epoch: 2, event_seq: linked.accepted_seq + 1 } })
+      const checked = await writer.status()
+      assert.equal(checked.basis_receipt, (updated.data as Receipt).receipt_id)
+      fixture.state.snapshot.requirements = { 118: 'v1' }
+      const held = await peer.status()
+      assert.deepEqual(held.answers.map(a => a.receipt_id), [retained.receipt_id])
+      assert.ok(held.blockers.some(b => b.code === 'issue_changed' && b.source === '118'))
+      fixture.state.snapshot.requirements = {}
+      assert.deepEqual(await ref.status(), reference)
+      assert.deepEqual((await cursors()).slice(1), untouched.slice(1))
+
+      // The second PR explicitly confirms no item changes along v1 → v2 → v3.
+      fixture.state.snapshot.requirements = { 118: 'v1' }
+      await age(admin, 61, 300)
+      const basis = await peer.status(), proof = await transfer(admin, 61)
+      fixture.state.snapshot.requirements = { 118: 'v2' }
+      const middle = (await fixture.resolve(token, repo, 61)).access.snapshot
+      fixture.state.snapshot.requirements = { 118: 'v3' }
+      const last = (await fixture.resolve(token, repo, 61)).access.snapshot
+      const catchUp = conditions(fixture, 61, basis, proof, [middle, last])
+      const result = await syncConditions(pool, fixture.resolve, 'expired_conditions')(catchUp)
+      assert.partialDeepStrictEqual(result, { status: 201, data: { target_epoch: 1 } })
+      const resumed = await peer.status()
+      assert.deepEqual(resumed.answers, original.answers)
+      assert.deepEqual(resumed.requests, original.requests)
+      assert.deepEqual(resumed.blockers, [])
+
+      // Replaying the first PR's v2 receipt cannot change v3 or write to any of the three PRs.
+      const beforeReplay = await cursors()
+      fixture.state.snapshot.requirements = {}
+      assert.deepEqual(await sync(confirmed), { status: 200, data: { ...updated.data, duplicate: true } })
+      assert.deepEqual(await cursors(), beforeReplay)
+      const shared = await pool.query('SELECT condition_version FROM issues WHERE repo_id=$1 AND issue=118', [repo])
+      assert.deepEqual(shared.rows, [{ condition_version: 'v3' }])
+
+      await writer.call('status', undefined, 503)
+      assert.equal((await sync(conditions(fixture, 60, checked))).status, 409)
+      fixture.state.removed_requirements = [118]
+      const pending = await writer.status()
+      assert.equal(pending.basis_receipt, checked.basis_receipt)
+      const unlink = conditions(fixture, 60, pending, undefined, undefined, { links: { 118: null } })
+      assert.partialDeepStrictEqual(await sync(unlink), { status: 201, data: { target_epoch: 3 } })
+      delete fixture.state.removed_requirements
+      assert.deepEqual((await writer.status()).blockers, [])
+    } finally {
+      delete fixture.state.recovery
       delete fixture.state.removed_requirements
       fixture.state.snapshot.requirements = {}
     }
