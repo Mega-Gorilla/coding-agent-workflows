@@ -1415,7 +1415,10 @@ test('Assignment of a PR and its source branch', async t => {
     assert.deepEqual(await a.saved(), after)
   })
 
-  for (const [pr, mode] of [[62, 'receipt wait'], [64, 'committed reply'], [65, 'lost reply']] as const) await t.test(
+  for (const [pr, mode, expected] of [
+    [62, 'receipt wait', 503], [64, 'committed reply', 201],
+    [65, 'lost reply', 503], [66, 'lost reply and expired credential', 401],
+  ] as const) await t.test(
     'H6: implementation session ends during heartbeat (' + mode + ')', async t => {
     const clock = await testClock(pg.app), origin = await clock.sample(await clock.start())
     setTime(pg.app, origin)
@@ -1428,7 +1431,8 @@ test('Assignment of a PR and its source branch', async t => {
     }, threadId, f.state.identity.session)
     const a = await setup(pr, 'session-end-' + pr, '3', f)
     const claim = await f.claim(pool, pr)
-    const target = mode === 'lost reply' ? testPool({ ...pg.app, max: 1 }) : pool
+    const loseReply = mode === 'lost reply' || mode === 'lost reply and expired credential'
+    const target = loseReply ? testPool({ ...pg.app, max: 1 }) : pool
     if (target !== pool) t.after(() => target.end())
     const { port } = heartbeatSession(target, f, pr, claim, a.start)
     const timer = manualClock()
@@ -1441,13 +1445,15 @@ test('Assignment of a PR and its source branch', async t => {
         sent.push(input.op)
         if (input.op !== 'heartbeat') return view.send(input, valid)
         command = input.command_id
-        if (mode === 'lost reply') {
+        if (loseReply) {
           // Arm the isolated connection only after all status reads have finished.
           const db = await target.connect(), query = db.query
           t.mock.method(db, 'query', async (...args: unknown[]) => {
             const result = await Reflect.apply(query, db, args)
             if (args[0] !== 'COMMIT') return result
             ended = client.end()
+            // The write was authorized, but its receipt lookup can be refused.
+            if (mode === 'lost reply and expired credential') t.mock.method(Date, 'now', () => f.state.identity.expires + 1)
             throw new Error('lost heartbeat COMMIT response')
           })
           db.release()
@@ -1470,8 +1476,7 @@ test('Assignment of a PR and its source branch', async t => {
     await ended
     assert.equal(client.stopped, true)
     assert.equal(client.reason, 'ended')
-    assert.equal(client.uncertain, mode !== 'committed reply')
-    assert.equal(status, mode === 'committed reply' ? 201 : 503)
+    assert.equal(status, expected)
     assert.equal(timer.scheduled, false)
     const after = await a.saved()
     if (mode === 'receipt wait') assert.deepEqual(after, before)
@@ -1492,5 +1497,6 @@ test('Assignment of a PR and its source branch', async t => {
     await timer.step()
     assert.deepEqual(sent, ['status', 'heartbeat'])
     assert.deepEqual(await a.saved(), after)
+    assert.equal(client.uncertain, mode !== 'committed reply')
   })
 })

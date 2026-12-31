@@ -104,8 +104,8 @@ export function implementationSession(connection: SessionConnection, threadId: s
           const prior = uncertain
           uncertain = true
           const result = await view.send(input, valid)
-          if (((result.status === 201 || result.status === 200) && result.receipt_id) ||
-              [400, 401, 403, 409].includes(result.status)) uncertain = prior
+          // A refusal without a receipt may be from the lookup after a lost COMMIT reply.
+          if (result.receipt_id && [200, 201, 409].includes(result.status)) uncertain = prior
           return result
         } }
       },
