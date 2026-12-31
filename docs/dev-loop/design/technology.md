@@ -17,7 +17,13 @@
 | CLI | `util.parseArgs`、`fetch`、非同期の [child_process](https://nodejs.org/api/child_process.html) | 照会・1 操作・JSON 出力を先に通す。DB 接続を配らず、判定を複製しない |
 | 試験 | `node:test`、Fastify の `inject`、隔離した実 PostgreSQL | 同じ例を入力検査、並行更新、実プロセスの確認で使い分ける |
 
-段階 3A では、1 操作ごとの CLI と別に、実装セッションの生存を確認できる軽量なローカル処理から [Heartbeat](../storage.md#heartbeat-と自動失効) を送る。更新のたびに LLM を呼ばない。長い推論・試験中にも更新でき、会話の終了・識別不能・担当失効で更新を止められるかを検証する。端末やアプリが開いているだけでは継続しない。
+### 実装セッションの存続
+
+実装クライアントは取得前に、専用の接続、Codex の `thread.id`、Dev Loop の実装セッションを[一つの利用期間](../../../dev-loop/src/cli/session-heartbeat.ts)に結ぶ。Codex の [sessionId](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server-protocol/src/protocol/v2/thread_data.rs#L217-L218) は同じツリーで共有される。監視のために会話を起動・再開・購読しない。
+
+既存の [Heartbeat](../storage.md#heartbeat-と自動失効) が各操作を始める前に、同じ接続で `thread/read` を使って対象だけを照合する。応答待ちは最長 5 秒。実装側が使い続けている間は `active` と `idle` を認め、本人待ちや長い試験で出力がなくても更新する。利用終了時は購読解除より先に送信を止める。[解放までの猶予](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/app-server/src/request_processors/thread_lifecycle.rs#L75-L97)があり、終了後もしばらく `idle` と読めるためである。
+
+接続を失ったり対象を識別できなかったりした場合もその送信器は止まる。担当 API だけの通信断には、従来どおり期限内の再照合と再接続を使う。DB の確定直前には同期的に存続を再検査する。[Windows の試験](testing/records.md#段階-3a-6d-の実装セッション)は専用クライアントの内部経路を対象とする。既存の Desktop チャットへの接続と実モデルでの検証は含まない。
 
 TypeScript は `strict`、モジュールは ESM。`tsc --noEmit` で型を検査し、配布用 JavaScript をビルドして Windows で実行する。[Node.js の型構文の除去](https://nodejs.org/api/typescript.html#type-stripping)だけでは型検査を担えない。CAW の既存 `.mjs` を転用するときは、必要な部分だけを分離し、JSDoc と `checkJs` で境界を確認する。
 

@@ -13,6 +13,7 @@ import { cluster, setTime, testClock, testPool } from './postgres.js'
 import { blockWriters } from './block-writers.js'
 import { conditions, proposal, recovery } from './resync.js'
 import { startHeartbeat } from '../src/cli/heartbeat.js'
+import { implementationSession } from '../src/cli/session-heartbeat.js'
 import { heartbeatSession, manualClock } from './heartbeat.js'
 
 type Command = Exclude<AssignmentInput, { op: 'status' }>
@@ -1414,33 +1415,82 @@ test('Assignment of a PR and its source branch', async t => {
     assert.deepEqual(await a.saved(), after)
   })
 
-  await t.test('H6: stopping during receipt wait rolls back, stopping after commit keeps just one receipt', async () => {
-    const f = new Fixtures(), a = await setup(62, 'session-end', '3', f)
-    const { port } = heartbeatSession(pool, f, 62, await f.claim(pool, 62), a.start)
+  for (const [pr, mode] of [[62, 'receipt wait'], [64, 'committed reply'], [65, 'lost reply']] as const) await t.test(
+    'H6: implementation session ends during heartbeat (' + mode + ')', async t => {
+    const clock = await testClock(pg.app), origin = await clock.sample(await clock.start())
+    setTime(pg.app, origin)
+    const f = new Fixtures(), threadId = randomUUID()
+    const client = implementationSession({
+      closed: new AbortController().signal, onNotification: () => () => {},
+      async request(method) {
+        return method === 'thread/read' ? { thread: { id: threadId, status: { type: 'idle' } } } : { status: 'unsubscribed' }
+      },
+    }, threadId, f.state.identity.session)
+    const a = await setup(pr, 'session-end-' + pr, '3', f)
+    const claim = await f.claim(pool, pr)
+    const target = mode === 'lost reply' ? testPool({ ...pg.app, max: 1 }) : pool
+    if (target !== pool) t.after(() => target.end())
+    const { port } = heartbeatSession(target, f, pr, claim, a.start)
     const timer = manualClock()
-    const monitor = startHeartbeat(port, 'acquired', timer.clock)
-    const before = await a.saved()
-    await blocked([() => timer.step()], undefined, async () => { port.alive = () => false })
-    assert.equal(monitor.stopped, true)
-    assert.equal(timer.scheduled, false)
-    assert.deepEqual(await a.saved(), before)
-
-    // A different session survives the same wait and stops before delivery of the committed reply.
-    const g = new Fixtures(), b = await setup(64, 'after-commit', '3', g)
-    const control = heartbeatSession(pool, g, 64, await g.claim(pool, 64), b.start)
-    const observe = control.port.observe
-    control.port.observe = async signal => {
+    const sent: string[] = []
+    let command: string | undefined, status: number | undefined, ended: Promise<void> | undefined
+    const observe = port.observe
+    port.observe = async signal => {
       const view = await observe(signal)
       return { ...view, async send(input, valid) {
+        sent.push(input.op)
+        if (input.op !== 'heartbeat') return view.send(input, valid)
+        command = input.command_id
+        if (mode === 'lost reply') {
+          // Arm the isolated connection only after all status reads have finished.
+          const db = await target.connect(), query = db.query
+          t.mock.method(db, 'query', async (...args: unknown[]) => {
+            const result = await Reflect.apply(query, db, args)
+            if (args[0] !== 'COMMIT') return result
+            ended = client.end()
+            throw new Error('lost heartbeat COMMIT response')
+          })
+          db.release()
+        }
         const reply = await view.send(input, valid)
-        if (input.op === 'heartbeat') void running.stop()
+        status = reply.status
+        if (mode === 'committed reply') ended = client.end()
         return reply
       } }
     }
-    const running = startHeartbeat(control.port, 'acquired', timer.clock)
-    await blocked([() => timer.step()])
-    assert.equal(running.stopped, true)
+    await client.start(port, 'acquired', timer.clock)
+    const before = await a.saved()
+    setTime(pg.app, origin + 30_000_000n)
+    await blocked([() => timer.step()], undefined, async () => {
+      if (mode !== 'receipt wait') return
+      ended = client.end()
+      assert.equal(timer.scheduled, false)
+    })
+    assert.ok(ended)
+    await ended
+    assert.equal(client.stopped, true)
+    assert.equal(client.reason, 'ended')
+    assert.equal(client.uncertain, mode !== 'committed reply')
+    assert.equal(status, mode === 'committed reply' ? 201 : 503)
+    assert.equal(timer.scheduled, false)
+    const after = await a.saved()
+    if (mode === 'receipt wait') assert.deepEqual(after, before)
+    else {
+      assert.deepEqual(after.events, [...before.events, 'heartbeat:201'])
+      assert.equal(after.generation, claim.generation)
+      const [lease] = after.leases
+      assert.equal(lease.claim_receipt, claim.receipt_id)
+      assert.equal(Date.parse(lease.lease_expires_at) - Date.parse(before.leases[0].lease_expires_at), 30_000)
+      // Only the independent test connection can verify the original command after session loss.
+      const { rows } = await admin.query(`
+        SELECT details FROM receipts WHERE repo_id=$1 AND pr=$2 AND command_id=$3 AND operation='heartbeat' AND status=201`,
+        [repo, pr, command])
+      assert.equal(rows.length, 1)
+      assert.partialDeepStrictEqual(rows[0].details, { generation: claim.generation,
+        last_heartbeat_at: lease.last_heartbeat_at, lease_expires_at: lease.lease_expires_at })
+    }
     await timer.step()
-    assert.deepEqual((await b.saved()).events, ['sync:201', 'claim:201', 'heartbeat:201'])
+    assert.deepEqual(sent, ['status', 'heartbeat'])
+    assert.deepEqual(await a.saved(), after)
   })
 })
