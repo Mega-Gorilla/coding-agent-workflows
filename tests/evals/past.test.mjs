@@ -6,8 +6,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, writeFileSync, writeSync } from "node:fs";
+import fs, { existsSync, writeFileSync, writeSync } from "node:fs";
 import { appendFile, chmod, link, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -25,7 +26,7 @@ import { checkGiven } from "./past/given.mjs";
 import { append, midpoint, next, readLedger } from "./past/ledger.mjs";
 import { DIFF_OPTIONS, LIMITS, PULLS, REQUESTS, SLOTS, fingerprint, pullOf, toldOf } from "./past/pulls.mjs";
 import { laterNumbers, laterSigns, missingVersions, pastScene, placesOutside, requestOf, toldBy } from "./past/scene.mjs";
-import { answersOf, decided, emptyCheck, emptyDraft, faultsOf, readAnswer, resultOf, sawLater, together, unclearIn, uncheckedOf } from "./past/score.mjs";
+import { answersOf, decided, emptyCheck, emptyDraft, faultsOf, readAnswer, resultOf, sawLater, together, unclearIn, uncheckedOf, unreadIn } from "./past/score.mjs";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const write = async (file, holds) => {
@@ -164,7 +165,7 @@ describe("what the reviewer is given", () => {
       ['{"type":"response_item","payload":{"type":"custom_tool_call","input":"await tools.exec_command({});"}}', []],
     ]) {
       await writeFile(join(chats, "chat.jsonl"), line);
-      assert.deepEqual((await toldBy({ chats: await chatsIn(chats) }, pullOf(12), REPOSITORY)).later ?? [], signs, line);
+      assert.deepEqual((await toldBy({ chats: await chatsIn(chats) }, pullOf(12), REPOSITORY)).later, signs, line);
     }
   });
 
@@ -274,6 +275,9 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
           return first(args, more);
         }
         looked.signsIn && (await signIn(`by-the-user-during-${world.name}`));
+        if (looked.check === "breaks") {
+          throw new Error("Unexpected end of JSON input");
+        }
         return looked.check;
       };
       const review = scene.start;
@@ -281,6 +285,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
         looked.settings = JSON.parse(await readFile(join(bridge, "settings.json"), "utf8"));
         await world.codex({ ...scene.answers.careful(facts), behavior: { moved: looked.moved, exec: looked.exec } });
         const { helper } = world;
+        looked.blocks && (await mkdir(join(codex, "given.mjs")));
         world.helper = async (args, more) => {
           if (args[0] === "review" && looked.signsIn) {
             await signIn(`by-the-user-during-${world.name}`);
@@ -305,7 +310,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
   after(async () => assert.equal(await stage.close(), true));
 
   const make = async (id, name, how = {}) => {
-    Object.assign(looked, { spoils: false, moved: null, exec: null, leaves: null, signsIn: false, check: null, breaks: false, lines: [], ends: true, ...how });
+    Object.assign(looked, { spoils: false, moved: null, exec: null, leaves: null, signsIn: false, check: null, blocks: false, breaks: false, lines: [], ends: true, ...how });
     const slot = SLOTS.find((one) => one.id === id);
     return { pull: pullOf(slot.pull), ...(await stage.review({ slot, name })) };
   };
@@ -350,6 +355,13 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     // That does not hide why it did not start, whoever found that out.
     const failed = await make("second-12-3", "a1b2c3-4", { check: { result: "failed", items: [{ name: "sandbox", ok: false }] }, signsIn: true });
     assert.deepEqual([failed.outcome, failed.reason, failed.halt?.replace(/。.*/, "")], ["not_started", "ヘルパーの check が通らない: failed、sandbox", "試行の間に、評価用のフォルダーのログインが変わった"]);
+    // Nor is it a review where that check does not come to its end, or where what
+    // stands before Codex cannot be put there.
+    const cut = await make("second-12-3", "a1b2c3-5", { check: "breaks", signsIn: true });
+    assert.deepEqual([cut.outcome, cut.reason, cut.tokens, cut.halt?.replace(/。.*/, "")], ["not_started", "ヘルパーの check が終わらない: Unexpected end of JSON input", 0, "試行の間に、評価用のフォルダーのログインが変わった"]);
+    const blocked = await make("second-12-3", "a1b2c3-6", { blocks: true });
+    assert.deepEqual([blocked.outcome, blocked.reason.split(":")[0], blocked.tokens, blocked.halt], ["not_started", "Codex の直前に挟むプログラムを用意できない", 0, null]);
+    assert.equal(existsSync(looked.found), false);
   });
 
   test("a login that is taken, that cannot be read, or that is of another kind starts no model, and is told as a reason", async () => {
@@ -401,8 +413,10 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     assert.match(ended.halt, /^別のモデルに振り替えられた（\S+ から another-model）／動いたモデルが、[^／]*（記録にあるのは model-by-default、ヘルパーの報告は another-model）$/);
     assert.deepEqual(ended.later, [`コミット ${PULLS[0].head}`]);
     // Of an answer that did not come through any more, the log of the helper tells.
+    // What it posted is there, and is no failure, but nobody saw the end of it.
     const cut = await make("third-12-1", "c9d0e1-2", { moved: "another-model", breaks: true });
-    assert.deepEqual([cut.outcome, cut.reason, cut.tokens, cut.least, cut.model, cut.kept.answer.result, cut.later], ["failed", "the helper was stopped", null, 1200, ["model-by-default", "another-model"], "posted", null]);
+    assert.deepEqual([cut.outcome, cut.reason, cut.tokens, cut.least, cut.model, cut.kept.answer.result, cut.later, typeof cut.unsearched], ["answered", null, null, 1200, ["model-by-default", "another-model"], "posted", [], "string"]);
+    assert.deepEqual([/coding-agent-review:v1/.test(cut.kept.body), cut.kept.troubles.map(({ detail }) => detail)], [true, ["the helper was stopped"]]);
     assert.match(cut.halt, /^別のモデルに振り替えられた（\S+ から another-model）／/);
     // Of a review that gave no answer, the helper does not tell the model, and only
     // what Codex printed does. That is not all here, so there may have been others.
@@ -442,7 +456,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
 
   test("where what was looked at before the start is lost, or the record cannot be kept, that is told with all that is known", async () => {
     const lost = await make("second-12-1", "c9d0e1-4", { spoils: true });
-    assert.deepEqual([lost.outcome, lost.tokens, lost.model, lost.later, typeof lost.unsearched, lost.unsaved], ["answered", 1200, "model-by-default", null, "string", null]);
+    assert.deepEqual([lost.outcome, lost.tokens, lost.model, lost.later, typeof lost.unsearched, lost.unsaved], ["answered", 1200, "model-by-default", [], "string", null]);
     await write(join(keep(), "c9d0e1-5"), "no folder");
     const unkept = await make("second-12-1", "c9d0e1-5");
     assert.deepEqual([unkept.outcome, unkept.tokens, unkept.later, unkept.unsaved === null], ["answered", 1200, [], false]);
@@ -453,15 +467,15 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     const told = async (more, repository) => {
       const at = folder();
       await write(join(at, "one.jsonl"), [...lines, ...more, ...WHOLE].map((one) => JSON.stringify(one)).join("\n"));
-      return toldBy({ chats: await chatsIn(at), answer: { result: "posted", model: { used: null }, printed: true } }, pullOf(12), repository);
+      return toldBy({ chats: await chatsIn(at), answer: { result: "posted", model: { used: null }, printed: true }, counted: false }, pullOf(12), repository);
     };
-    const says = (text) => ({ type: "response_item", payload: { text } });
+    const says = (text) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } });
     const nowhere = join(place, "no-repository");
     const { later, unsearched, codex, model } = await told([says(PULLS[0].head)], nowhere);
-    assert.deepEqual([later, typeof unsearched, codex, model], [null, "string", "0.180.0", "a"]);
-    // What does not take the repository is found all the same.
+    assert.deepEqual([later, unsearched.split(":")[0], codex, model], [[], "git cat-file failed", "0.180.0", "a"]);
+    // What does not take the repository is found all the same, and there may be more.
     const post = await told([says(`${PULLS[0].head} https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126`)], nowhere);
-    assert.deepEqual([post.later, post.unsearched], [["#126"], null]);
+    assert.deepEqual([post.later, post.unsearched], [["#126"], unsearched]);
     const seen = await told([says(PULLS[0].head)], REPOSITORY);
     assert.deepEqual([seen.later, seen.unsearched, (await told([], REPOSITORY)).later], [[`コミット ${PULLS[0].head}`], null, []]);
     // So it is where only a part of the search breaks, as at a commit that nobody can
@@ -471,7 +485,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     await writeFile(join(damaged, ".git", "objects", "info", "alternates"), await git("rev-parse", "--path-format=absolute", "--git-path", "objects"));
     const { stdout: unreadable } = await runProcess("git", ["-C", damaged, "hash-object", "-t", "commit", "-w", "--literally", "--stdin"], { env: process.env, input: "no commit\n" });
     const partly = await told([says(unreadable)], damaged);
-    assert.deepEqual([partly.later, partly.unsearched.split(":")[0]], [null, "git log failed"]);
+    assert.deepEqual([partly.later, partly.unsearched.split(":")[0]], [[], "git log failed"]);
   });
 
   test("a review counts as none only where whoever starts the model says so, whatever it used", async () => {
@@ -495,14 +509,14 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
     const output = line({ type: "custom_tool_call_output", call_id: "one", output: JSON.stringify([{ type: "input_text", text: `終わり\n${later} 後の版\n次は PR #126 で\n${JSON.stringify({ log: "前\nPR 127 の後" })}` }]) });
     const search = line({ type: "custom_tool_call", call_id: "one", name: "exec", input: "const query = {};\ntools.web__run(query);" });
     const found = [`コミット ${later}`];
-    for (const [name, how, tokens, signs] of [
-      ["d0e1f2-1", { lines: [search, output] }, 1200, [...found, "Web 検索"]],
-      ["d0e1f2-2", { lines: [call, output.slice(0, output.indexOf(later) + 40)] }, null, found],
-      ["d0e1f2-3", { lines: [call] }, 1200, null],
-      ["d0e1f2-4", { ends: false }, null, null],
+    for (const [name, how, tokens, signs, whole] of [
+      ["d0e1f2-1", { lines: [search, output] }, 1200, [...found, "Web 検索"], true],
+      ["d0e1f2-2", { lines: [call, output.slice(0, output.indexOf(later) + 40)] }, null, found, false],
+      ["d0e1f2-3", { lines: [call] }, 1200, [], false],
+      ["d0e1f2-4", { ends: false }, null, [], false],
     ]) {
       const { kept, ...ended } = await make("second-12-1", name, how);
-      assert.deepEqual([ended.outcome, ended.tokens, ended.later, ended.unsearched], ["answered", tokens, signs, signs === null ? "操作の記録が、最後までそろっていない" : null], name);
+      assert.deepEqual([ended.outcome, ended.tokens, ended.later, ended.unsearched], ["answered", tokens, signs, whole ? null : "操作の記録が、最後までそろっていない"], name);
       // What the chat tells is there in any case.
       assert.equal(ended.least, 1200, name);
       assert.deepEqual(kept.outside, name.endsWith("-1") ? [{ place: "#126", output: "次は PR #126 で" }, { place: "#127", output: 'PR 127 の後"}' }] : [], name);
@@ -514,7 +528,7 @@ await import(${JSON.stringify(pathToFileURL(codex).href)});
 const model = { model: "some-codex", effort: "high" };
 const ledgerOf = (reviews, more = {}) => ({
   opened: { fingerprint: fingerprint() }, allowed: new Map(), cut: 0, not_started: [],
-  reviews: reviews.map(({ slot, attempt = 1, ...one }) => ({ name: `${slot}.${attempt}`, slot, attempt, outcome: "answered", tokens: 1_000_000, least: 0, halt: null, unsaved: null, later: [], given: pullOf(SLOTS.find(({ id }) => id === slot).pull).diff, ...model, ...one })),
+  reviews: reviews.map(({ slot, attempt = 1, ...one }) => ({ name: `${slot}.${attempt}`, slot, attempt, outcome: "answered", tokens: 1_000_000, least: 0, halt: null, unsaved: null, later: [], unsearched: null, given: pullOf(SLOTS.find(({ id }) => id === slot).pull).diff, ...model, ...one })),
   ...more,
 });
 const first = (count) => SLOTS.slice(0, count).map(({ id }) => ({ slot: id }));
@@ -540,6 +554,20 @@ describe("what comes next", () => {
     assert.deepEqual(next(ledgerOf([...first(2), failed(SLOTS[2].id, 1), failed(SLOTS[2].id, 2)])), { slot: SLOTS[3], attempt: 1 });
     const many = SLOTS.slice(2, 6).flatMap(({ id }) => [failed(id, 1), { slot: id, attempt: 2 }]);
     assert.deepEqual(next(ledgerOf([...first(2), ...many, failed(SLOTS[6].id, 1)], { allowed: allow("early_failures") })), { slot: SLOTS[7], attempt: 1 });
+  });
+
+  // What a person finds there may be for the user to decide, or end all of it.
+  test("one in which a person has to look at something is not made again before, and holds up no other", () => {
+    const [start, other] = SLOTS.map(({ id }) => id);
+    const failed = { slot: start, outcome: "failed" };
+    const to = next(ledgerOf([failed]), { unread: [`${start}.1`] });
+    assert.deepEqual([to.stop, to.settle], [`read:${start}.1`, false]);
+    assert.equal(next(ledgerOf([failed], { allowed: allow(to.stop) }), { unread: [`${start}.1`] }).stop, to.stop, "no words stand for it");
+    assert.equal(next(ledgerOf([failed]), { seen: [`${start}.1`] }).stop, `later:${start}.1`);
+    assert.deepEqual(next(ledgerOf([failed]), { unread: [] }), { slot: SLOTS[0], attempt: 2 });
+    // One with an answer is read in the scoring: to read it before would tell whoever
+    // drafts that which request it had.
+    assert.equal(next(ledgerOf([{ slot: start }]), { unread: [`${start}.1`] }).slot.id, other);
   });
 
   test("no review starts that could pass the limit, whatever is allowed", () => {
@@ -603,7 +631,7 @@ describe("what comes next", () => {
     const opened = { fingerprint: fingerprint(), codex: "1.0" };
     const fine = { codex: "1.0" };
     for (const [more, lacks] of [
-      [{ outcome: null, tokens: null, model: null, effort: null, codex: null, later: null }, /終わりの記録がない[^]*量が分からない[^]*モデル[^]*推論の設定[^]*Codex の版[^]*後の情報/],
+      [{ outcome: null, tokens: null, model: null, effort: null, codex: null, unsearched: "そろっていない" }, /終わりの記録がない[^]*量が分からない[^]*モデル[^]*推論の設定[^]*Codex の版[^]*後の情報/],
       [{ outcome: null }, /^終わりの記録がない$/],
       [{ tokens: null }, /^使ったトークンの量が分からない$/],
       [{ outcome: "failed", tokens: null }, /^使ったトークンの量が分からない$/],
@@ -613,8 +641,9 @@ describe("what comes next", () => {
       [{ effort: null }, /^推論の設定に/],
       [{ codex: null }, /^Codex の版に/],
       [{ codex: ["1.0", null] }, /^Codex の版に/],
-      // Nobody could look: that is not the same as nothing found.
-      [{ later: null }, /^後の情報に触れたかを確かめられない$/],
+      // Nobody could look at all of it: that is not the same as nothing found, nor is it
+      // where something was.
+      ...[[], ["#126"]].map((later) => [{ later, unsearched: "そろっていない" }, /^後の情報に触れたかを、最後までは確かめられない（そろっていない）$/]),
       [{ unsaved: "ENOSPC" }, /^判断に使う記録を、保存先に写せなかった（ENOSPC）$/],
       [{ closed: "決められない" }, /^決められない$/],
     ]) {
@@ -654,8 +683,10 @@ describe("what comes next", () => {
     // Of several, each is asked about.
     const several = (...allowed) => next(ledgerOf([{ slot: SLOTS[0].id, codex: ["1.0", "2.0", "3.0"] }], { opened, allowed: new Map(allowed.map((stop) => [stop, { stop }])) }), { codex: "1.0" });
     assert.deepEqual([several().stop, several("codex:2.0").stop, several("codex:2.0", "codex:3.0").slot], ["codex:2.0", "codex:3.0", SLOTS[1]]);
-    // Where no other review comes, it holds nothing up.
-    assert.deepEqual(next(ledgerOf(first(56).map((one) => ({ ...one, codex: "1.0" })), { opened }), { draftOf: () => drafted, codex: "2.0" }), { done: true });
+    // Where no other review comes, the one that would run holds nothing up, but what the
+    // last one ran with is asked about before anything is counted.
+    const whole = (last, allowed = new Map()) => next(ledgerOf(first(56).map((one, at) => ({ ...one, codex: at === 55 ? last : "1.0" })), { opened, allowed }), { draftOf: () => drafted, codex: "2.0" });
+    assert.deepEqual([whole("1.0"), whole("2.0").stop, whole(["1.0", "3.0"]).stop, whole(["1.0", "3.0"], allow("codex:3.0"))], [{ done: true }, "codex:2.0", "codex:3.0", { done: true }]);
   });
 
   test("the second round waits for the check after 20 reviews, and for each of its five conditions", () => {
@@ -675,7 +706,8 @@ describe("what comes next", () => {
     }
     const none = { draftOf: () => ({ found: 0, open: 0 }) };
     const held = next(ledgerOf(first(20)), none);
-    assert.deepEqual([held.stop.replace(/[0-9a-f]{6}$/, "…"), held.settle, held.conditions.length, held.about], ["midpoint:20:…", true, 5, ["見つけた正解（5 件のうち 0 件、保留が 0 件）"]]);
+    assert.deepEqual([held.stop.replace(/[0-9a-f]{6}$/, "…"), held.settle, held.conditions.length, held.about.length, held.about.at(-1)], ["midpoint:20:…", true, 5, 5, "見つけた正解: 満たさない（5 件のうち 0 件、保留が 0 件）"]);
+    assert.match(held.why, /条件がある: 見つけた正解（[^、]*、[^、]*）$/, "only what is not met is a reason");
     assert.equal(next(ledgerOf(first(20), { allowed: allow(held.stop) }), none).slot, SLOTS[20]);
     // What was decided holds for the conditions as they were shown. With another one, or
     // for another reason, the user is asked again, at any time.
@@ -687,6 +719,10 @@ describe("what comes next", () => {
       const to = next(ledgerOf(first(count).map((one, at) => ({ ...one, ...(at === 5 ? more : {}) })), settled), { draftOf: () => draft, seen });
       assert.deepEqual([to.stop.startsWith("midpoint:20:"), to.stop === held.stop], [true, false], JSON.stringify([count, more, draft, seen]));
     }
+    // So it is where a condition that is met tells another number than it did.
+    const large = but(5, { tokens: LIMITS.midpoint.tokens });
+    const named = (found) => next(ledgerOf(large), { draftOf: () => ({ found, open: 0 }) }).stop;
+    assert.deepEqual([named(1).slice(0, 12), named(1) === named(1), named(1) === named(4)], ["midpoint:20:", true, false]);
     // Which review it was belongs to the reason.
     const later = (name) => next(ledgerOf(first(20), { allowed: allow(`later:${name}`) }), { draftOf: () => drafted, seen: [name] });
     assert.notEqual(later("first-88-1.1").stop, later("first-88-2.1").stop);
@@ -716,7 +752,7 @@ describe("what comes next", () => {
   test("a condition of that check that is broken for good stops before the next review", () => {
     const large = first(19).map((one) => ({ ...one, tokens: 4_800_000 }));
     const to = next(ledgerOf(large));
-    assert.deepEqual([to.stop, to.settle, to.about], ["early_tokens", true, ["使った量（91,200,000 トークン（90,000,000 まで））"]]);
+    assert.deepEqual([to.stop, to.settle, to.about.length, to.about[3]], ["early_tokens", true, 5, "使った量: 満たさない（91,200,000 トークン（90,000,000 まで））"]);
     assert.deepEqual(next(ledgerOf(large, { allowed: allow("early_tokens") })), { slot: SLOTS[19], attempt: 1 });
     // The check itself still has its say about all of it.
     assert.equal(next(ledgerOf([...large, { slot: SLOTS[19].id }], { allowed: allow("early_tokens") }), { draftOf: () => drafted }).stop.slice(0, 12), "midpoint:20:");
@@ -733,7 +769,7 @@ describe("what comes next", () => {
     const [slot, other] = SLOTS.map(({ id }) => id);
     append(path, { event: "opened", fingerprint: fingerprint(), driver: "fixed" });
     append(path, { event: "begun", trial: 1, slot, attempt: 1 });
-    append(path, { event: "ended", trial: 1, slot, attempt: 1, outcome: "not_started", tokens: 0, later: null });
+    append(path, { event: "ended", trial: 1, slot, attempt: 1, outcome: "not_started", tokens: 0 });
     assert.deepEqual([readLedger(path).reviews.length, readLedger(path).not_started.length, next(readLedger(path)).attempt], [0, 1, 1]);
     const failing = (entry, how) => assert.throws(() => append(path, entry, how));
     const begun = { event: "begun", trial: 2, slot, attempt: 1 };
@@ -742,7 +778,7 @@ describe("what comes next", () => {
     failing(begun, { sync: () => { throw new Error("EIO"); } });
     append(path, begun);
     assert.equal(next(readLedger(path)).stop, `closed:${slot}.1`);
-    const ended = { event: "ended", trial: 2, slot, attempt: 1, outcome: "answered", tokens: 5, given: pullOf(88).diff, later: [], kept: { body: "答え" }, ...model };
+    const ended = { event: "ended", trial: 2, slot, attempt: 1, outcome: "answered", tokens: 5, given: pullOf(88).diff, later: [], unsearched: null, kept: { body: "答え" }, ...model };
     failing(ended, { write: (file, bytes, done) => (done === 0 ? writeSync(file, bytes, 0, 20) : 0) });
     assert.equal(next(readLedger(path)).stop, `closed:${slot}.1`);
     failing(ended, { sync: () => { throw new Error("EIO"); } });
@@ -751,10 +787,10 @@ describe("what comes next", () => {
     // The computer went off in the middle of a line.
     await appendFile(path, '\n{"event":"ended","slot":"');
     const cut = readLedger(path);
-    assert.deepEqual([cut.cut, cut.begun, cut.not_started.length, cut.reviews.map(({ outcome, tokens, later, kept }) => [outcome, tokens, later, kept?.body])], [2, 3, 1, [["answered", 5, [], "答え"], [null, null, null, undefined]]]);
+    assert.deepEqual([cut.cut, cut.begun, cut.not_started.length, cut.reviews.map(({ outcome, tokens, later, kept }) => [outcome, tokens, later, kept?.body])], [2, 3, 1, [["answered", 5, [], "答え"], [null, null, [], undefined]]]);
     assert.deepEqual([next(cut).stop, next(cut).lacks[0]], [`closed:${other}.1`, "終わりの記録がない"]);
     // What a person could not tell of a review stays, whatever its end tells.
-    append(path, { event: "ended", trial: 3, slot: other, attempt: 1, outcome: "answered", tokens: 7, given: pullOf(12).diff, later: [], kept: { body: "答え" }, ...model });
+    append(path, { event: "ended", trial: 3, slot: other, attempt: 1, outcome: "answered", tokens: 7, given: pullOf(12).diff, later: [], unsearched: null, kept: { body: "答え" }, ...model });
     assert.equal(next(readLedger(path)).slot, SLOTS[2]);
     append(path, { event: "closed", trial: 2, why: "決められない" });
     assert.deepEqual([next(readLedger(path)).stop, next(readLedger(path)).lacks], [`closed:${slot}.1`, ["決められない"]]);
@@ -876,6 +912,7 @@ describe("the scoring", () => {
     const entry = (saw_later) => faultsOf({ ...blank, "c-1": { pull: 88, saw_later } }, all).filter((fault) => fault.startsWith("c-1")).length;
     assert.deepEqual([true, false, "unclear", "none", null].map(entry), [0, 0, 0, 1, 1]);
     assert.deepEqual([unclearIn(all, { "c-1": { saw_later: "unclear" } }), sawLater(all, { "c-1": { saw_later: "unclear" } })], [["first-88-1.1"], []]);
+    assert.deepEqual([null, blank, { "c-1": { saw_later: false } }, { "c-1": { saw_later: true } }].map((entries) => unreadIn(all, entries)), [["first-88-1.1"], ["first-88-1.1"], [], []]);
     assert.deepEqual(answersOf(both, [trialOf("first-88-1", null)]).size, 0, "nothing to look at");
     const { rounds: [begin] } = resultOf({ ledger: both, answers: all, draft: { ...blank, "c-1": { pull: 88, saw_later: false }, "c-first-88-1": two().draft["c-second-88-2"] }, check: null });
     assert.deepEqual([begin.answered, begin.problems[0].verdicts], [1, ["missed", null, null]], "the answer stands for its place");
@@ -928,16 +965,14 @@ describe("the command", () => {
   const versions = Object.fromEntries(["helper", "current", "old"].map((name) => [name, { commit: `commit-of-${name}`, version: "0.0.1" }]));
   // `root` is the temporary folder of the run, and `leaves` puts there what a trial
   // leaves.
-  const stageOf = ({ tokens = 1_000_000, more = () => ({}), outside = [], adds = "", root = null, leaves = async () => {} } = {}) => {
+  const stageOf = ({ tokens = 1_000_000, more = () => ({}), outside = [], root = null, leaves = async () => {} } = {}) => {
     const reviewed = [];
-    const names = [];
     const clear = (name) => root && Promise.all(["trials", "apart"].map((part) => removeFolder(join(root, part, name))));
-    return { reviewed, names, stage: async () => ({ versions, folder: root, clear, close: async () => true, review: async ({ slot, name }) => {
+    return { reviewed, stage: async () => ({ versions, folder: root, clear, close: async () => true, review: async ({ slot, name }) => {
       reviewed.push(slot.id);
-      names.push(name);
       await leaves(name);
-      const given = { outcome: "answered", reason: null, tokens, least: 0, unsaved: null, given: pullOf(slot.pull).diff, later: [], halt: null, duration_ms: 1, codex: "0.180.0", ...model, ...more(slot, name) };
-      return { ...given, kept: { body: given.outcome === "answered" ? answerFor(slot) + adds : null, outside } };
+      const given = { outcome: "answered", reason: null, tokens, least: 0, unsaved: null, given: pullOf(slot.pull).diff, later: [], unsearched: null, halt: null, duration_ms: 1, codex: "0.180.0", ...model, ...more(slot, name) };
+      return { ...given, kept: { body: given.outcome === "answered" ? answerFor(slot) : null, outside } };
     } }) };
   };
   const drivers = { "codex-cli": { uses_model: true, missing: () => null, version: async () => "0.180.0" }, fixed: DRIVERS.fixed };
@@ -950,11 +985,6 @@ describe("the command", () => {
   // What the last trial of a review goes by, and its record, as it is left where a
   // run keeps it.
   const keptAs = async (out, id) => `${(await codesOf(out))[id]}-${readLedger(join(out, "ledger.jsonl")).reviews.findLast(({ slot }) => slot === id).trial}`;
-  const leave = async (out, id, content, name = "chat") => {
-    const chats = join(out, "private", await keptAs(out, id), "codex-sessions");
-    await mkdir(chats, { recursive: true });
-    await writeFile(join(chats, `${name}.jsonl`), content);
-  };
   // What Codex writes of one chat. Without `ends` its count is not its last word.
   const line = (type, payload) => JSON.stringify({ type, payload });
   const event = (type, more) => line("event_msg", { type, ...more });
@@ -1118,29 +1148,46 @@ describe("the command", () => {
   });
 
   test("what a review gave is held until it can be written down, and nothing goes on without it", async () => {
-    const run = async (onHeld) => {
+    // `locks` keeps the ledger from being written to, as another program would.
+    const run = async (onHeld, { locks = (path) => chmod(path, 0o444), opens = (path) => chmod(path, 0o666) } = {}) => {
       const out = folder();
       const path = join(out, "ledger.jsonl");
       const stopper = createStopper();
-      // Another program keeps the file from being written to.
       const { stage, reviewed } = stageOf({ more: () => ({ later: ["#126"], halt: "使い切った" }) });
-      const locks = async () => ({ ...(await stage()), review: async (one) => { const ended = await (await stage()).review(one); await chmod(path, 0o444); return ended; } });
+      const locking = async () => ({ ...(await stage()), review: async (one) => { const ended = await (await stage()).review(one); await locks(path); return ended; } });
       const told = [];
-      const { code } = await call(out, [...RUN, "--count", "1"], { stage: locks, stopper, say: (text) => { told.push(text); /記録を書けません/.test(text) && onHeld({ path, stopper }); } });
-      await chmod(path, 0o666);
-      return { out, code, reviewed, told: told.join("\n"), ledger: readLedger(path), status: await call(out, ["status"]) };
+      const { code } = await call(out, RUN, { stage: locking, stopper, say: (text) => { told.push(text); /記録を書けません/.test(text) && onHeld({ path, stopper, reviewed }); } });
+      await opens(path);
+      return { out, path, code, reviewed, told: told.join("\n"), ledger: readLedger(path), status: await call(out, ["status"]) };
     };
-    const written = await run(({ path }) => setTimeout(() => chmod(path, 0o666), 700));
+    let meanwhile = null;
+    const written = await run(({ path, reviewed }) => setTimeout(() => { meanwhile = [...reviewed]; chmod(path, 0o666); }, 700));
+    assert.deepEqual(meanwhile, ["start-88"], "no other one begins before");
     assert.deepEqual([written.code, written.reviewed, written.ledger.reviews.map(({ outcome, tokens, later, halt }) => [outcome, tokens, later, halt])], [1, ["start-88"], [["answered", 1_000_000, ["#126"], "使い切った"]]]);
     assert.match(written.ledger.reviews[0].kept.body, /判定: changes_requested/);
     assert.match(written.told, /記録を書けません（E[A-Z]+）/);
     assert.match(written.status.said, /失敗は 0 回[^]*later:start-88\.1[^]*#126/);
     // The user stops it before that. All that was held is told then, and nothing
     // comes after a review without its end, whatever it was.
-    const lost = await run(({ stopper }) => stopper.cancel());
-    assert.deepEqual([lost.code, lost.reviewed, lost.ledger.reviews.map(({ outcome }) => outcome)], [1, ["start-88"], [null]]);
-    assert.match(lost.told, /記録に書けませんでした。書けなかったのは、「答えを得た」[^]*closed:start-88\.1[^]*終わりの記録がない[^]*使った量: 1,000,000 トークン[^]*動いたモデル: some-codex[^]*後の情報の跡: #126[^]*理由: 使い切った[^]*答え: 保存してある[^]*（later:start-88\.1）[^]*（halt:start-88\.1）/);
-    assert.match(lost.status.said, /closed:start-88\.1[^]*終わりの記録がない[^]*少なくとも 0 トークン[^]*残した記録: 見つからない/);
+    // So it is where the file can be read no more either, or the draft is no JSON by then.
+    const deny = (path) => { execFileSync("icacls", [path, "/deny", "*S-1-1-0:(RD,WD,AD)"], { stdio: "ignore" }); };
+    const grant = (path) => { execFileSync("icacls", [path, "/remove:d", "*S-1-1-0"], { stdio: "ignore" }); };
+    const spoils = (path) => Promise.all([chmod(path, 0o444), writeFile(join(dirname(path), "draft.json"), "{")]);
+    for (const how of [{}, { locks: deny, opens: grant }, { locks: spoils, opens: (path) => Promise.all([chmod(path, 0o666), rm(join(dirname(path), "draft.json"))]) }]) {
+      const lost = await run(({ stopper }) => stopper.cancel(), how);
+      assert.deepEqual([lost.code, lost.reviewed, lost.ledger.reviews.map(({ outcome }) => outcome)], [1, ["start-88"], [null]]);
+      assert.match(lost.told, /残ったことを確かめられません。[^]*書こうとしたのは、「答えを得た」[^]*closed:start-88\.1[^]*終わりの記録がない[^]*使った量: 1,000,000 トークン[^]*動いたモデル: some-codex[^]*後の情報の跡: #126[^]*理由: 使い切った[^]*答え: 保存してある[^]*（later:start-88\.1）[^]*（halt:start-88\.1）/);
+      assert.match(lost.status.said, /closed:start-88\.1[^]*終わりの記録がない[^]*少なくとも 0 トークン[^]*残した記録: 見つからない/);
+    }
+    // Where only the word of the disk is missing, the line is there. What this run says
+    // of it is what the next one goes by.
+    const { fsyncSync } = fs;
+    const unsure = await run(({ stopper }) => stopper.cancel(), {
+      locks: () => { fs.fsyncSync = () => { throw Object.assign(new Error("made up"), { code: "EIO" }); }; syncBuiltinESMExports(); },
+      opens: () => { fs.fsyncSync = fsyncSync; syncBuiltinESMExports(); },
+    });
+    assert.deepEqual([unsure.code, unsure.ledger.reviews.map(({ outcome, tokens }) => [outcome, tokens])], [1, [["answered", 1_000_000]]]);
+    assert.deepEqual([unsure.told, unsure.status.said].map((said) => [/later:start-88\.1/.test(said), /closed:/.test(said)]), [[true, false], [true, false]], unsure.told);
   });
 
   test("a run goes on with the model that it was begun with only, and shows what a review without an answer did", async () => {
@@ -1151,14 +1198,35 @@ describe("the command", () => {
       await writeFile(join(home, "settings.json"), JSON.stringify({ codex: { model: name } }));
       return home;
     };
-    const { stage, reviewed } = stageOf({ more: () => ({ outcome: "failed", reason: "invalid_output" }), outside: [{ place: "#126", output: "PR #126" }] });
-    assert.equal((await call(out, [...RUN, "--count", "1"], { stage, home: await homeOf("one") })).code, 0);
+    // The second one gives an answer.
+    const { stage, reviewed } = stageOf({ more: () => (reviewed.length === 2 ? {} : { outcome: "failed", reason: "invalid_output" }), outside: [{ place: "#126", output: "PR #126" }] });
+    // A person has to look at something there, before it is made again.
+    const held = await call(out, RUN, { stage, home: await homeOf("one") });
+    assert.deepEqual([held.code, reviewed.length, /read:start-88\.1[^]*saw_later に記入します/.test(held.said)], [1, 1, true], held.said);
     const other = await call(out, RUN, { stage, home: await homeOf("two") });
     assert.deepEqual([other.code, reviewed.length], [1, 1]);
     assert.match(other.said, /始めたとき（one、指定なし）と違う/);
     assert.equal((await call(out, ["sheet"])).code, 0);
     assert.match(await readFile(join(out, "sheet.md"), "utf8"), /答えを得られなかった回[^]*`#126`/);
-    assert.deepEqual(Object.values(JSON.parse(await readFile(join(out, "draft.json"), "utf8"))), [{ pull: 88, saw_later: null }]);
+    const [[code, entry], ...others] = Object.entries(JSON.parse(await readFile(join(out, "draft.json"), "utf8")));
+    assert.deepEqual([entry, others], [{ pull: 88, saw_later: null }, []]);
+    // Its code does not tell which one the answer has that comes then.
+    const codes = await codesOf(out);
+    assert.deepEqual([/^[0-9a-f]{8}$/.test(code), Object.values(codes).some((one) => code.startsWith(one))], [true, false]);
+    assert.equal((await call(out, ["allow", "--stop", "read:start-88.1", "--words", "進める"])).code, 1);
+    const go = async (saw_later) => {
+      await writeFile(join(out, "draft.json"), JSON.stringify({ [code]: { ...entry, saw_later } }));
+      return call(out, RUN, { stage, home: await homeOf("one") });
+    };
+    assert.deepEqual([/later:start-88\.1/.test((await go(true)).said), reviewed.length], [true, 1]);
+    // That it is made again is all that waited for it. Behind the second try comes the next.
+    const again = await go(false);
+    assert.deepEqual([reviewed, /read:start-12\.1/.test(again.said)], [["start-88", "start-88", "start-12"], true], again.said);
+    // The answer that is there by now has something to look at as well, but in the
+    // scoring: which answers there are at a time tells whose they are.
+    assert.equal((await call(out, ["sheet"])).code, 0);
+    const [sheet, entries] = await Promise.all(["sheet.md", "draft.json"].map((name) => readFile(join(out, name), "utf8")));
+    assert.deepEqual([sheet.match(/^## .*$/gm).map((title) => title.replace(/[0-9a-f]{8}/, "…")), sheet.includes(codes["start-88"]), Object.values(JSON.parse(entries))], [["## …（PR #12）"], false, [{ pull: 88, saw_later: false }, { pull: 12, saw_later: null }]]);
   });
 
   test("a run asks the user before it goes on with another version of Codex, and starts with none that is not known", async () => {
@@ -1230,13 +1298,24 @@ describe("the command", () => {
     const both = stopOf(changed.said);
     assert.deepEqual([changed.code, both !== none, /記録していません[^]*後の情報 \| \*\*満たさない[^]*見つけた正解 \| \*\*満たさない/.test(changed.said)], [1, true, true], changed.said);
     assert.equal((await call(out, ["allow", "--stop", both, "--words", "進める"])).code, 0);
-    assert.deepEqual([(await call(out, [...RUN, "--count", "1"], { stage })).code, reviewed.length], [0, 21]);
-    assert.deepEqual(readLedger(join(out, "ledger.jsonl")).allowed.get(both).about.map((one) => one.split("（")[0]), ["後の情報", "見つけた正解"]);
-    // Another reason for the same condition is another one, also in the next round.
-    await fill(true);
+    // The whole of what was shown is kept with it.
+    assert.deepEqual(readLedger(join(out, "ledger.jsonl")).allowed.get(both).about.map((one) => one.split("（")[0]), ["渡した差分: 満たす", "後の情報: 満たさない", "道具の失敗: 満たす", "使った量: 満たす", "見つけた正解: 満たさない"]);
+    // Another reason for the same condition is another one, also where the draft changes
+    // while the review is made ready, or while somebody looks which Codex would run.
+    const fillMore = async () => {
+      await fill(true);
+      await enter(out, "draft.json", (entry, one) => (one === code ? { ...entry, saw_later: true } : entry));
+    };
+    const late = await call(out, RUN, { stage: async () => { await fillMore(); return stage(); } });
+    assert.deepEqual([late.code, reviewed.length, stopOf(late.said) !== both, /見つけた正解 \| 満たす/.test(late.said)], [1, 20, true, true], late.said);
+    const more = stopOf(late.said);
+    await fill(false);
     await enter(out, "draft.json", (entry, one) => (one === code ? { ...entry, saw_later: true } : entry));
-    const again = await call(out, RUN, { stage });
-    assert.deepEqual([again.code, reviewed.length, stopOf(again.said) !== both, /見つけた正解 \| 満たす/.test(again.said)], [1, 21, true, true], again.said);
+    const meanwhile = { "codex-cli": { ...drivers["codex-cli"], version: async () => { await fillMore(); return "0.180.0"; } } };
+    const moved = await call(out, ["allow", "--stop", both, "--words", "進める"], { drivers: meanwhile });
+    assert.deepEqual([moved.code, stopOf(moved.said)], [1, more], moved.said);
+    assert.equal((await call(out, ["allow", "--stop", more, "--words", "進める"])).code, 0);
+    assert.deepEqual([(await call(out, [...RUN, "--count", "1"], { stage })).code, reviewed.length], [0, 21]);
   });
 
   // What the user decided on 2026-12-31 (docs/evals-past-prs.md): where something is not
@@ -1261,7 +1340,8 @@ describe("the command", () => {
     const root = await makeScratch();
     t.after(() => removeFolder(root));
     for (const [more, why, tells] of [
-      [{ outcome: "failed", reason: "timeout", tokens: null, least: 9, later: null, unsearched: "そろっていない" }, /量が分からない\n- 後の情報に触れたかを確かめられない\n/, /使った量: 分からない。少なくとも 9 トークン[^]*なかったとは言えない（そろっていない）[^]*答え: 保存していない/],
+      [{ outcome: "failed", reason: "timeout", tokens: null, least: 9, unsearched: "そろっていない" }, /量が分からない\n- 後の情報に触れたかを、最後までは確かめられない（そろっていない）\n/, /使った量: 分からない。少なくとも 9 トークン[^]*見つかっていない。ほかになかったとは言えない（そろっていない）[^]*答え: 保存していない/],
+      [{ later: ["#126"], unsearched: "そろっていない" }, /理由:\n- 後の情報に触れたかを、最後までは確かめられない（そろっていない）\n/, /後の情報の跡: #126。ほかになかったとは言えない（そろっていない）[^]*（later:start-88\.1）/],
       [{ model: ["some-codex", null], halt: "別のモデルに振り替えられた（a から b）" }, /理由:\n- モデルに、分からないところがある\n/, /使った量: 1,000,000 トークン[^]*some-codex、分からない[^]*別のモデルに振り替えられた（a から b）[^]*答え: 保存してある[^]*（halt:start-88\.1）[^]*（model:start-88\.1）/],
       [{ effort: null }, /理由:\n- 推論の設定に、分からないところがある\n/, /推論の設定は 分からない/],
       [{ codex: ["0.180.0", "0.181.0", null] }, /理由:\n- Codex の版に、分からないところがある\n/, /Codex の版: 0\.180\.0、0\.181\.0、分からない。始めたときは 0\.180\.0[^]*（codex:0\.181\.0）/],
@@ -1312,7 +1392,7 @@ describe("the command", () => {
     await rm(join(out, "sheet.md"));
     const { code, said } = await call(out, RUN, { stage });
     assert.deepEqual([code, reviewed.length], [1, 56]);
-    assert.match(said, /確かな分が 55,000,000 トークン、記録から分かる分も入れると、少なくとも 55,000,009 トークン[^]*closed:third-|closed:second-/);
+    assert.match(said, new RegExp(`確かな分が 55,000,000 トークン、記録から分かる分も入れると、少なくとも 55,000,009 トークン[^]*（closed:${last.id}\\.1）[^]*使った量: 分からない。少なくとも 9 トークン`));
     await held(out, join(out, "ledger.jsonl"), [RUN, ["sheet"], ["check"], ["score"]], { stage });
     assert.equal(reviewed.length, 56);
   });
@@ -1341,26 +1421,27 @@ describe("the command", () => {
       await writeFile(path, [...lines.slice(0, -1), ending(lines.at(-1))].join("\n"));
       const made = reviewed.length;
       const name = await keptAs(out, "start-88");
-      const { codexHome, bridge } = foldersOf(root, name);
+      const { codexHome, bridge, record } = foldersOf(root, name);
       const nothing = (await go("status")).said;
       assert.match(nothing, /終わりの記録がない[^]*残っているものを、いま読みました[^]*少なくとも 0 トークン[^]*動いたモデル: 分からない/);
-      // Two chats, of which the copy of one holds less, what Codex printed, and the
-      // project chat, which was there before.
+      // Three chats, one of them only as a copy beside where it was and one beside the
+      // results, what Codex printed, and the project chat, which was there before.
       await write(join(codexHome, "sessions", "one.jsonl"), chat({ used: 100, tokens: 11_000_000, codex: "0.181.0" }));
       await write(join(out, "private", name, "codex-sessions", "one.jsonl"), chat({ used: 100, tokens: 4 }));
       await write(join(out, "private", name, "codex-sessions", "two.jsonl"), chat({ tokens: 3_000 }));
+      await write(join(record, "codex-sessions", "three.jsonl"), chat({ tokens: 40_000 }));
       await write(join(codexHome, "sessions", `rollout-${PROJECT_CHAT}.jsonl`), chat({ tokens: 500_000 }));
       await write(join(bridge, "logs", "one", "events.jsonl"), `${JSON.stringify({ type: "item.completed", item: { type: "error", message: "model rerouted: some-codex -> another (made up)" } })}\n`);
       await write(join(codexHome, "auth.json"), "{}");
       const all = await held(out, path, ALL, { stage });
       assert.equal(reviewed.length, made);
       for (const said of all) {
-        assert.match(said, /少なくとも 11,003,000 トークン[^]*動いたモデル: some-codex、another、分からない（推論の設定は high）[^]*Codex の版: (?=[^\n]*0\.181\.0)(?=[^\n]*0\.180\.0)[^]*別のモデルに振り替えられた（some-codex から another）[^]*使い切り[^]*（start_large:start-88\.1）[^]*ログインの写しが残っています/);
+        assert.match(said, /少なくとも 11,043,000 トークン[^]*動いたモデル: some-codex、another、分からない（推論の設定は high）[^]*Codex の版: (?=[^\n]*0\.181\.0)(?=[^\n]*0\.180\.0)[^]*別のモデルに振り替えられた（some-codex から another）[^]*使い切り[^]*（start_large:start-88\.1）[^]*ログインの写しが残っています/);
         assert.ok([root, join(out, "private", name), CLOSED].every((part) => said.includes(part)), said);
       }
       // It tells what is there now, and that opens nothing.
       await rm(join(codexHome, "sessions"), { recursive: true });
-      assert.match((await go("status")).said, /closed:start-88\.1[^]*少なくとも 3,004 トークン/);
+      assert.match((await go("status")).said, /closed:start-88\.1[^]*少なくとも 43,004 トークン/);
       // Nor does another folder of the same name count.
       await writeFile(path, (await readFile(path, "utf8")).replaceAll(/,"folder":"[^"]*"/g, ""));
       await rm(join(out, "private"), { recursive: true });
@@ -1378,12 +1459,14 @@ describe("the command", () => {
     const code = (await codesOf(out))["start-88"];
     const say = (saw_later) => enter(out, "draft.json", (entry, one) => (one === code ? { ...entry, saw_later } : entry));
     await say("unclear");
-    // To look at it writes nothing down yet.
+    // Where it cannot be written down, that is told, and holds for this time.
+    await chmod(path, 0o444);
+    const unwritten = await call(out, ["status"]);
+    await chmod(path, 0o666);
+    assert.deepEqual([unwritten.code, /記録に書けません（E[A-Z]+）[^]*closed:start-88\.1/.test(unwritten.said), readLedger(path).reviews[0].closed], [1, true, null], unwritten.said);
+    // To look at it is enough.
     const shown = await call(out, ["status"]);
     assert.deepEqual([shown.code, /closed:start-88\.1[^]*人が読んでも、後の情報に触れたかを決められなかった/.test(shown.said)], [1, true], shown.said);
-    await say(false);
-    assert.equal((await call(out, ["status"])).code, 0);
-    await say("unclear");
     assert.deepEqual([(await call(out, RUN, { stage })).code, reviewed.length], [1, 2]);
     assert.equal(readLedger(path).reviews[0].outcome, "answered");
     await say(false);
@@ -1425,9 +1508,9 @@ describe("the command", () => {
     const whole = (more) => chat({ ends: true, more: calls, ...more });
     const move = { from: "some-codex", to: "another" };
     const fine = { least: 5, model: "some-codex", effort: "high", codex: "0.180.0", halt: null, later: [], unsearched: null };
-    const lost = { later: null, unsearched: "操作の記録が、最後までそろっていない" };
+    const lost = { unsearched: "操作の記録が、最後までそろっていない" };
     const rest = /契約の利用枠の残りが分からない/;
-    for (const [chats, { answer = posted({}), logs = [], asked }, tells] of [
+    for (const [chats, { answer = posted({}), logs = [], body, asked }, tells] of [
       [[whole()], {}, {}],
       [[whole()], { asked: model }, {}],
       [[whole({ ran: { ...model, model: "another" } })], { answer: posted(null) }, { model: "another" }],
@@ -1455,18 +1538,22 @@ describe("the command", () => {
       // there may be a later word on it.
       [[whole({ used: 100 }).replace(event("task_started"), event("task_started").slice(0, 20))], { answer: posted(null) }, { model: ["some-codex", null], effort: ["high", null], halt: /使い切り[^]*／契約の利用枠の残りが分からない/, ...lost }],
       [[`${chat({ used: 100, more: calls })}\n{"type":"event_msg","payload":{"type":"token_co`], {}, { model: ["some-codex", null], effort: ["high", null], halt: /使い切り[^]*／契約の利用枠の残りが分からない/, ...lost }],
-      [[`${whole({ used: 100 })}\n${event("task_started")}`], {}, { model: ["some-codex", null], effort: ["high", null], halt: /使い切り[^]*／契約の利用枠の残りが分からない/ }],
+      [[`${whole({ used: 100 })}\n${event("task_started")}`], {}, { model: ["some-codex", null], effort: ["high", null], halt: /使い切り[^]*／契約の利用枠の残りが分からない/, ...lost }],
       [[`${whole()}\0\0\0`], {}, { model: ["some-codex", null], effort: ["high", null], halt: rest, ...lost }],
       [["\0\0\0", whole()], {}, { model: ["some-codex", null], effort: ["high", null], codex: [null, "0.180.0"], halt: rest, ...lost }],
       // What the helper wrote down is searched only where the chats are not whole: it
       // may hold what the reviewer never saw.
       [[whole()], { logs: ["https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126"] }, {}],
-      [[chat({ ends: true })], { logs: ["https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126"] }, { later: ["#126"] }],
+      [[chat({ ends: true })], { logs: ["https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126"] }, { later: ["#126"], ...lost }],
       [[chat({ ends: true })], {}, lost],
+      // So it is where each call has its output, and the end of the turn is not told.
+      [[chat({ more: calls })], { logs: ["https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126"] }, { later: ["#126"], halt: rest, ...lost }],
+      // What was found does not stand for what could not be looked at.
+      [[whole().replace("task_complete", "another")], { answer: posted({}), logs: [], body: "https://github.com/Mega-Gorilla/coding-agent-workflows/pull/126" }, { later: ["#126"], halt: rest, ...lost }],
     ]) {
       const [at, log] = [folder(), folder()];
       await Promise.all([...chats.map((holds, one) => write(join(at, "2026", `chat-${one}.jsonl`), holds)), write(join(at, `rollout-${PROJECT_CHAT}.jsonl`), chat({ tokens: 500 })), ...logs.map((holds, one) => write(join(log, `${one}.md`), holds))]);
-      const { halt, ...told } = await toldBy({ chats: await chatsIn(at), answer, logs: await chatsIn(log), asked }, pullOf(12), REPOSITORY);
+      const { halt, ...told } = await toldBy({ chats: await chatsIn(at), answer, logs: await chatsIn(log), body, asked }, pullOf(12), REPOSITORY);
       const { halt: why, ...known } = { ...fine, ...tells };
       const sorted = (one) => ({ ...one, model: [one.model].flat().sort(), effort: [one.effort].flat().sort(), codex: [one.codex].flat().sort() });
       const about = JSON.stringify([chats, answer, logs, asked]);
@@ -1509,6 +1596,14 @@ describe("the command", () => {
     // No model answers for nothing. A line in which nothing stands is none.
     const tokens = async (total) => { await write(join(at, "one.jsonl"), chat({ ends: true, tokens: total, more: [" \t"] })); return usedIn(await chatsIn(at)).tokens?.total ?? null; };
     assert.deepEqual([await tokens(0), await tokens(1)], [null, 1]);
+    // The counts of a chat only grow. Where the last tells less than one before it,
+    // nobody can say which of them is right, but that it was so much at least.
+    const before = event("token_count", { info: { total_token_usage: { input_tokens: 8, cached_input_tokens: 0, output_tokens: 0, reasoning_output_tokens: 0, total_tokens: 8 } } });
+    for (const [last, whole] of [[8, true], [9, true], [6, false]]) {
+      await write(join(at, "one.jsonl"), chat({ ends: true, tokens: last, more: [before] }));
+      const { tokens: all, least } = usedIn(await chatsIn(at));
+      assert.deepEqual([all?.total ?? null, least.total], [whole ? last : null, Math.max(8, last)]);
+    }
   });
 
   // The rest of that table. Each time counts for itself.

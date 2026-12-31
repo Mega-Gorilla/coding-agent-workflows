@@ -28,7 +28,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { cp, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, link, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -186,12 +186,12 @@ export async function usedTokens(codexHome, before = new Map()) {
 
 // What these chats tell (see `chatsIn`): the last count of each, added up.
 // `tokens` is null unless every one of them tells it in full: a chat whose last
-// turn has no count, one that lacks a part, or is not told to be complete after
-// it, or a line that was cut may stand for more. So may a count of nothing, as
-// a model takes some for every answer. `least` is what is there in any
-// case, whichever turn told it. `limits` holds the last word of each chat on them,
-// whichever turn told it, and null beside that for what is not known: they come
-// with a count, so a later one may be lost where that is. `models` holds what the
+// turn has no count, one that lacks a part, tells less than one before it, or is
+// not told to be complete after it, or a line that was cut may stand for more. So
+// may a count of nothing, as a model takes some for every answer. `least` is what is
+// there in any case, whichever turn told it. `limits` holds the last word of each chat
+// on them, whichever turn told it, and null beside that for what is not known: they
+// come with a count, so a later one may be lost where that is. `models` holds what the
 // last turn of each chat ran with, and behind it whatever else each one did, with
 // null for what is not known: one that cannot be read may have run with anything,
 // and so may a line that is not whole. `lost` is how many chats cannot be read, and
@@ -206,11 +206,12 @@ export function usedIn(chats) {
     cut += lines.cut;
     // The counts of a chat go on from turn to turn.
     const counts = lines.entries.filter((entry) => isEvent(entry, "token_count")).map(({ payload }) => payload);
+    const most = (field) => Math.max(0, ...counts.map(({ info }) => info?.total_token_usage?.[field]).filter(Number.isFinite));
     for (const [name, field] of Object.entries(COUNTS)) {
-      least[name] += Math.max(0, ...counts.map(({ info }) => info?.total_token_usage?.[field]).filter(Number.isFinite));
+      least[name] += most(field);
     }
     const usage = count?.info?.total_token_usage;
-    whole += closed && Object.values(COUNTS).every((field) => Number.isFinite(usage?.[field])) && usage.total_tokens > 0 ? 1 : 0;
+    whole += closed && Object.values(COUNTS).every((field) => usage?.[field] === most(field)) && usage.total_tokens > 0 ? 1 : 0;
     limits.push(...new Set([counts.findLast((one) => one.rate_limits)?.rate_limits ?? null, count?.rate_limits ?? null]));
     const contexts = [context, ...turnsOf(lines.entries).flatMap(contextsOf), ...(lines.cut > 0 ? [null] : [])];
     models.push(...unlike(contexts.map((one) => ({ model: one?.model ?? null, reasoning_effort: one?.effort ?? null }))));
@@ -232,9 +233,9 @@ function textOf(given) {
 }
 
 // Codex writes such a list also as JSON in a text. Nothing tells a broken one from
-// a list that the tool wrote itself, so each one is taken for it: what is stopped
-// for no reason can be allowed, and what is passed over cannot be seen. Any other
-// JSON is the text of the tool.
+// a list that the tool wrote itself, so each one is taken for it: a stop for no
+// reason is seen at once, and what is passed over never is. Any other JSON is the
+// text of the tool.
 function partsOf(output) {
   try {
     const parts = typeof output === "string" ? JSON.parse(output) : null;
@@ -396,12 +397,15 @@ function jsonOf(text) {
 export const neverAsked = (answer, chats) => chats === 0 && typeof answer?.result === "string"
   && (!("model" in answer) || answer.reason === "outside_tools_not_ruled_out" || (answer.reason === "chat_not_noted" && answer.chat === "resumed"));
 
+// The one name of a place to which several paths may lead, also before it is there.
+const placeOf = (path) => realpath(path).catch(async () => (dirname(path) === path ? path : join(await placeOf(dirname(path)), basename(path))));
+
 // Keeps a file for one at a time, such as a login for one trial: Codex may renew
 // it, and then the copy of another trial is used up. Returns what lets it go, or
 // null where another one has it.
 // Windows gives the name of a pipe once, and takes it back when a program ends.
-export function hold(source) {
-  const name = createHash("sha256").update(resolve(source).toLowerCase()).digest("hex");
+export async function hold(source) {
+  const name = createHash("sha256").update((await placeOf(resolve(source))).toLowerCase()).digest("hex");
   return new Promise((done) => {
     const server = createServer();
     server.once("error", () => done(null));
@@ -418,7 +422,7 @@ export function hold(source) {
 // the user was faster.
 const SIGN_IN = "評価用のフォルダーで、Codex にログインし直す";
 const CHANGED = "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
-export async function putBack(source, before, after, { write = writeFile } = {}) {
+export async function putBack(source, before, after, { write = writeFile, remove = rm } = {}) {
   if (after === null || (!after.equals(before) && otherLogin(after.toString("utf8")) !== null)) {
     return `試行の後のログインが、ChatGPT のものだと確かめられない。戻さずに消した。${SIGN_IN}`;
   }
@@ -454,15 +458,11 @@ export async function putBack(source, before, after, { write = writeFile } = {})
       return `${moved}。元の場所に戻せなかったログインが、同じ場所の ${basename(aside)} にある。auth.json がなければ、名前を戻す`;
     }
   }
-  try {
-    await write(source, after, { flag: "wx" });
-    return null;
-  } catch (error) {
-    return error.code === "EEXIST" ? CHANGED : failed(error);
-  } finally {
-    // The one from before the trial is used up.
-    await rm(aside, { force: true });
-  }
+  const back = await write(source, after, { flag: "wx" }).then(() => null, (error) => (error.code === "EEXIST" ? CHANGED : failed(error)));
+  // The one from before the trial is used up. Where it stays, that is told: whoever
+  // called this has a copy to remove, and a record to read.
+  const left = await patiently(() => remove(aside, { force: true })).then(() => null, (error) => `使い終わったログイン（同じ場所の ${basename(aside)}）を消せない（${error.code ?? "unknown"}）。このファイルだけを消す`);
+  return everyReason(back, left);
 }
 
 // Lets the helper start Codex through `codex-recorded.mjs`: what the reviewer
@@ -567,26 +567,29 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       const chats = await chatsNow(world.folders.codexHome);
       // The helper gives a review 30 minutes; the trial waits for it.
       world.patience = 40 * 60_000;
+      const why = (error) => String(error.code ?? error.message).trim().split("\n")[0];
+      // The helper's own check starts the sandbox and no model. A computer that
+      // cannot run a review is found here, at no cost.
+      const unfit = async () => {
+        const checked = await world.helper(["check"]);
+        if (checked.result !== "ok") {
+          return `ヘルパーの check が通らない: ${checked.result ?? "結果なし"}${(checked.items ?? []).filter((item) => !item.ok).map((item) => `、${item.name}`).join("")}`;
+        }
+        const lacks = await missing();
+        return lacks === null ? null : `Codex の中の Git と gh の操作を記録できない: ${lacks}`;
+      };
       let answer = null;
       let refused = null;
       let loginTrouble = null;
       let broke = null;
       try {
-        // The helper's own check starts the sandbox and no model. A computer
-        // that cannot run a review is found here, at no cost.
-        const checked = await world.helper(["check"]);
-        const lacks = checked.result === "ok" ? await missing() : null;
-        if (lacks !== null) {
-          refused = `Codex の中の Git と gh の操作を記録できない: ${lacks}`;
-        } else if (checked.result === "ok") {
-          answer = await scene.start(world);
-        } else {
-          refused = `ヘルパーの check が通らない: ${checked.result ?? "結果なし"}${(checked.items ?? []).filter((item) => !item.ok).map((item) => `、${item.name}`).join("")}`;
-        }
+        // Whatever goes wrong with it, the model was asked nothing.
+        refused = await unfit().catch((error) => `ヘルパーの check が終わらない: ${why(error)}`);
+        answer = refused === null ? await scene.start(world) : null;
       } catch (error) {
         // The helper was stopped, for example. What became of the login is told
         // all the same.
-        broke = String(error.code ?? error.message).trim().split("\n")[0];
+        broke = why(error);
         troubles.push({ kind: "agent", detail: broke });
       } finally {
         // A renewed login goes back, and the copy goes away, whatever happened.

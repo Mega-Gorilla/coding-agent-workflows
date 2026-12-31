@@ -21,14 +21,14 @@
 // `outcome` is `answered`, `failed` (a review that gave no answer), or
 // `not_started` (the model was asked nothing: that is no review). `tokens` is
 // null when nobody can tell, and `least` is what its record tells in any case.
-// `later` are the signs of a later time that were found, and null when none was
-// found and nobody can tell that there was none: the search or the record did not
-// come to its end, as `unsearched` says. That is never the same as none. `halt` is every reason why no
-// other review may follow by itself. `unsaved` says why the record that all of this
-// was judged by could not be kept, or is null. `kept` is what the scoring reads,
-// with the answer as it was posted (`body`). The model, the effort, and the version
-// of Codex are texts, null when nobody can tell them, or lists where there are
-// several, with null among them for what is not known.
+// `later` are the signs of a later time that were found. `unsearched` says why there
+// may be others: the record, or the search, did not come to its end. It is null
+// where all of it was searched, and only then does nothing found stand for nothing
+// seen. `halt` is every reason why no other review may follow by itself. `unsaved`
+// says why the record that all of this was judged by could not be kept, or is null.
+// `kept` is what the scoring reads, with the answer as it was posted (`body`). The
+// model, the effort, and the version of Codex are texts, null when nobody can tell
+// them, or lists where there are several, with null among them for what is not known.
 //
 // All of that is found out once, right after the review. Where some of it is not
 // known, or there is no such line, the review is closed (see `lacksOf`): nothing
@@ -70,12 +70,15 @@ export function append(path, entry, { write = writeSync, sync = fsyncSync } = {}
   }
 }
 
-// The steps so far. A line that is not whole is one that a stop cut off, and
-// `cut` is how many there are. A review without its end is there with the outcome
-// null. One that never started is no review: `not_started` has those. `begun` is the
-// number of the last one. `more` are lines that are not in it yet.
-export function readLedger(path, more = []) {
-  const { entries: written, cut } = linesOf(existsSync(path) ? readFileSync(path, "utf8") : "");
+// The lines that are there. One that is not whole is one that a stop cut off, and
+// `cut` is how many of these there are.
+export const writtenIn = (path) => linesOf(existsSync(path) ? readFileSync(path, "utf8") : "");
+export const readLedger = (path) => ledgerOf(writtenIn(path));
+
+// The steps so far, from these lines and from `more`, which are not there yet. A
+// review without its end is there with the outcome null. One that never started is no
+// review: `not_started` has those. `begun` is the number of the last one.
+export function ledgerOf({ entries: written, cut }, more = []) {
   const entries = [...written, ...more];
   const named = (event) => entries.filter((entry) => entry.event === event);
   // By its number, each is there once, however often its lines were written.
@@ -85,7 +88,7 @@ export function readLedger(path, more = []) {
     trials.set(trial, { trial, slot, attempt, folder, name: `${slot}.${attempt}`, end: event === "ended" ? entry : trials.get(trial)?.end ?? null });
   }
   const { idle = [], begun = [] } = Object.groupBy(trials.values(), ({ end }) => (end?.outcome === "not_started" ? "idle" : "begun"));
-  const nothing = { outcome: null, reason: null, tokens: null, least: 0, model: null, effort: null, codex: null, later: null, unsearched: null, halt: null, unsaved: null };
+  const nothing = { outcome: null, reason: null, tokens: null, least: 0, model: null, effort: null, codex: null, later: [], unsearched: "記録を読めていない", halt: null, unsaved: null };
   return {
     opened: named("opened")[0] ?? null,
     allowed: new Map(named("allowed").map((entry) => [entry.stop, entry])),
@@ -101,7 +104,7 @@ export function readLedger(path, more = []) {
 // answer may count, so nothing goes on from there. A review that ran with several
 // models, or without anything left of the plan, is none of these: where all of it is
 // known, the user decides. `opened` has no version of Codex where no model runs.
-export function lacksOf({ outcome, tokens, least, model, effort, codex, later, unsaved, closed = null }, opened) {
+export function lacksOf({ outcome, tokens, least, model, effort, codex, unsearched, unsaved, closed = null }, opened) {
   const unknown = (value) => allOf(value).includes(null);
   const lacks = [
     [outcome === null, "終わりの記録がない"],
@@ -110,7 +113,7 @@ export function lacksOf({ outcome, tokens, least, model, effort, codex, later, u
     [unknown(model), "モデルに、分からないところがある"],
     [unknown(effort), "推論の設定に、分からないところがある"],
     [unknown(codex) && (opened?.codex ?? null) !== null, "Codex の版に、分からないところがある"],
-    [later === null, "後の情報に触れたかを確かめられない"],
+    [unsearched !== null, `後の情報に触れたかを、最後までは確かめられない（${unsearched}）`],
     [unsaved !== null, `判断に使う記録を、保存先に写せなかった（${unsaved}）`],
     [closed !== null, closed],
   ];
@@ -126,7 +129,7 @@ const most = ({ reviews }) => Math.max(LIMITS.reserve, ...reviews.map(leastOf));
 export const failuresOf = ({ reviews }) => reviews.filter(({ outcome }) => outcome === "failed").length;
 
 // Whether it is known of a review that it saw nothing of a later time.
-export const sawNothing = ({ later }) => later?.length === 0;
+export const sawNothing = ({ later, unsearched }) => later.length === 0 && unsearched === null;
 
 // A model, an effort, or a version, as it is kept: null for one that is not known,
 // and a list where there are several. `knownOf` are those of it that are known, and
@@ -187,7 +190,7 @@ function askedOf({ reviews, not_started: idle }, seen) {
   const before = { model: null, effort: null };
   for (const review of reviews) {
     const { name, slot, tokens, later, halt } = review;
-    const signs = [...(later ?? []), ...(seen.includes(name) ? ["下書きの記入"] : [])];
+    const signs = [...later, ...(seen.includes(name) ? ["下書きの記入"] : [])];
     if (signs.length > 0) {
       ask(`later:${name}`, `${name} が、後の情報に触れた: ${signs.join("、")}`);
     }
@@ -222,22 +225,25 @@ function versionsOf({ opened }, versions) {
 // { stop, why, settle } for something that the user has to decide first. `settle`
 // says whether their words are enough to go on. `limit` is the most tokens that were
 // asked for in this call, never above what was approved. `draftOf(ledger)` and `seen`
-// are what `midpoint` needs, and `codex` is the version that would start now. A stop
-// at the check has its `conditions` with it, and in `about` those that are not met:
-// its name stands for them as they are, so that nobody decides about others than they
-// were shown. A review that is closed (see `lacksOf`) ends all of it, and nothing the
-// user says does away with that: it is there in `of`, with what it `lacks` and, in
-// `also`, every other stop that the user did not decide about.
-export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.tokens, codex = null } = {}) {
+// are what `midpoint` needs, and `codex` is the version that would start now. `unread`
+// are the names of the reviews in which a person has to look at something, and did not
+// yet: none of them is made again before. A stop at the check has its `conditions` with
+// it, and in `about` all of them as they were shown: its name stands for that, so that
+// nobody decides about others than they saw. A review that is closed (see `lacksOf`)
+// ends all of it, and nothing the user says does away with that: it is there in `of`,
+// with what it `lacks` and, in `also`, every other stop that the user did not decide
+// about.
+export function next(ledger, { draftOf = () => null, seen = [], unread = [], limit = LIMITS.tokens, codex = null } = {}) {
   const { opened, reviews, allowed } = ledger;
   const open = ({ stop }) => !allowed.has(stop);
-  const asked = askedOf(ledger, seen).filter(open);
-  const changed = opened && opened.fingerprint !== fingerprint() ? [{ stop: "changed", why: "問題集、上限、順番、依頼文の版のどれかが、始めたときと違う。承認を取り直して、別のフォルダーで始める", settle: false }] : [];
+  // A version that ran is asked about also where no other review comes.
   const ran = reviews.flatMap((review) => knownOf(review.codex));
+  const asked = [...askedOf(ledger, seen), ...versionsOf(ledger, ran)].filter(open);
+  const changed = opened && opened.fingerprint !== fingerprint() ? [{ stop: "changed", why: "問題集、上限、順番、依頼文の版のどれかが、始めたときと違う。承認を取り直して、別のフォルダーで始める", settle: false }] : [];
   const closed = reviews.find((review) => lacksOf(review, opened).length > 0);
   if (closed) {
     const lacks = lacksOf(closed, opened);
-    return { stop: `closed:${closed.name}`, why: `${closed.name} は「再開不可」`, settle: false, of: closed, lacks, also: [...changed, ...asked, ...versionsOf(ledger, ran).filter(open)] };
+    return { stop: `closed:${closed.name}`, why: `${closed.name} は「再開不可」`, settle: false, of: closed, lacks, also: [...changed, ...asked] };
   }
   const [first] = [...changed, ...asked];
   if (first) {
@@ -245,8 +251,8 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
   }
   const retries = reviews.filter(({ attempt }) => attempt > 1).length;
   const early = reviews.filter(inFirst);
-  const told = (conditions) => conditions.filter(({ ok }) => !ok).map(({ id, tells }) => `${id}（${tells}）`);
-  const stop = (name, why, conditions, more = {}) => [{ stop: name, why: `${why}: ${told(conditions).join("、")}`, settle: true, about: told(conditions), conditions, ...more }].find(open) ?? null;
+  const told = (conditions) => conditions.map(({ id, ok, tells }) => `${id}: ${ok ? "満たす" : "満たさない"}（${tells}）`);
+  const stop = (name, why, broken, conditions) => [{ stop: name, why: `${why}: ${broken.map(({ id, tells }) => `${id}（${tells}）`).join("、")}`, settle: true, about: told(conditions), conditions }].find(open) ?? null;
   // The check of the first `count` reviews.
   const checked = (count) => {
     const some = { ...ledger, reviews: early.slice(0, count) };
@@ -255,8 +261,9 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
     if (draft === null) {
       return { stop: "draft", why: `${count} 回での点検の前に、そこまでの答えの下書きの採点が要る`, settle: false, conditions };
     }
+    const broken = conditions.filter(({ ok }) => !ok);
     const mark = createHash("sha256").update(told(conditions).join("\n")).digest("hex").slice(0, 6);
-    return conditions.every(({ ok }) => ok) ? null : stop(`midpoint:${count}:${mark}`, `${count} 回での点検で、満たさない条件がある`, conditions);
+    return broken.length === 0 ? null : stop(`midpoint:${count}:${mark}`, `${count} 回での点検で、満たさない条件がある`, broken, conditions);
   };
   // What cannot be mended any more is asked about at once, unless the check of
   // the first 20 has told it already.
@@ -264,7 +271,7 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
     const broken = (some) => midpoint({ ...ledger, reviews: some }).filter(({ ok, lasting }) => lasting && !ok);
     const before = early.length < untilCheck.length ? [] : broken(early.slice(0, untilCheck.length)).map(({ id }) => id);
     const one = broken(early).find(({ id, lasting }) => !before.includes(id) && !allowed.has(lasting));
-    return one ? stop(one.lasting, "中間の点検の条件を、もう満たせない", [one], { conditions: midpoint(ledger) }) : null;
+    return one ? stop(one.lasting, "中間の点検の条件を、もう満たせない", [one], midpoint(ledger)) : null;
   };
   for (const [at, slot] of SLOTS.entries()) {
     // Where one was made again, there are more reviews than the check saw.
@@ -280,6 +287,10 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
     }
     // The check comes after 20 reviews, also when one of them was made again
     // and a place of the first round is still open.
+    const [waits] = tried.filter(({ name }) => unread.includes(name));
+    if (waits) {
+      return { stop: `read:${waits.name}`, why: `${waits.name} をやり直す前に、後の情報を見たかもしれないところを、人が読んで決める必要がある`, settle: false };
+    }
     const held = at >= untilCheck.length ? null : (early.length < untilCheck.length ? null : checked(untilCheck.length)) ?? lost();
     if (held) {
       return held;
@@ -288,7 +299,7 @@ export function next(ledger, { draftOf = () => null, seen = [], limit = LIMITS.t
     if (reckoned > Math.min(limit, LIMITS.tokens)) {
       return { stop: "tokens", why: `次の 1 回で、トークンの上限を超えるおそれがある（ここまで ${usedOf(ledger).toLocaleString("en")}、次の見込み ${most(ledger).toLocaleString("en")}、上限 ${Math.min(limit, LIMITS.tokens).toLocaleString("en")}）`, settle: false };
     }
-    return versionsOf(ledger, [...ran, codex]).find(open) ?? { slot, attempt: tried.length + 1 };
+    return versionsOf(ledger, [codex]).find(open) ?? { slot, attempt: tried.length + 1 };
   }
   return { done: true };
 }

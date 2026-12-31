@@ -243,6 +243,9 @@ export const sawLater = saying(true);
 const UNCLEAR = "unclear";
 export const unclearIn = saying(UNCLEAR);
 
+// Those in which something has to be looked at, and nobody said yet what it is.
+export const unreadIn = (answers, entries) => [...answers.values()].filter(({ code, outside }) => outside.length > 0 && !isFlag(entries?.[code]?.saw_later)).map(({ name }) => name);
+
 // What the check needs of the draft for the reviews that the ledger holds of
 // the first round, or null when the draft is not done for them.
 export function draftFor(ledger, answers, draft) {

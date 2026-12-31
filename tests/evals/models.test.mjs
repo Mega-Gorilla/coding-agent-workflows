@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
@@ -726,6 +726,31 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     };
     assert.match(await putBack(source, before, renewed, { write: first }), /ログインが変わった/);
     assert.deepEqual([await readdir(folder), await readFile(source, "utf8")], [["auth.json"], loginOf("signed-in-again")]);
+    // One that is used up and cannot be removed is told by its name, beside what became
+    // of the other. It keeps nobody from what comes next.
+    const remove = async () => { throw Object.assign(new Error("in use"), { code: "EBUSY" }); };
+    for (const [how, why, there] of [[{ remove }, /^/, true], [{ remove, write }, /戻せなかった（ENOSPC）[^／]*／/, false]]) {
+      await writeFile(source, before);
+      const told = await putBack(source, before, renewed, how);
+      const [aside] = (await readdir(folder)).filter((one) => one.endsWith(".old"));
+      assert.match(told, new RegExp(`${why.source}使い終わったログイン（同じ場所の ${aside}）を消せない（EBUSY）`));
+      assert.equal(existsSync(source), there);
+      await rm(join(folder, aside));
+    }
+  });
+
+  test("a place is kept for one at a time, by whatever path it is named, and before it is there", async () => {
+    const [folder, alias] = ["held", "held-alias"].map((one) => join(shared.root, one));
+    await mkdir(folder);
+    await symlink(folder, alias, "junction");
+    for (const file of [["one.jsonl"], ["not", "there", "one.jsonl"]]) {
+      const release = await hold(join(folder, ...file));
+      assert.deepEqual([await hold(join(alias, ...file)), await hold(join(alias.toUpperCase(), ...file))], [null, null], file.join("/"));
+      await release();
+      const again = await hold(join(alias, ...file));
+      assert.equal(await hold(join(folder, ...file)), null);
+      await again();
+    }
   });
 
   test("one login serves one trial at a time", async () => {
