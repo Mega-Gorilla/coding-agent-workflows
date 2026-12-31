@@ -492,7 +492,7 @@ async function itself(world, codex) {
 
 // Makes the driver. `codex` gives the program for a world in place of the one
 // on the PATH, as the tests do; `login` gives the folder of the login.
-export function makeCodexDriver({ codex = null, login = () => loginFolder() } = {}) {
+export function makeCodexDriver({ codex = null, login = () => loginFolder(), drop = rm } = {}) {
   return {
     uses_model: true,
     built: true,
@@ -548,7 +548,12 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       } catch (error) {
         return fail(`Codex を起動できない: ${error.reason ?? error.code ?? error.message}`);
       }
-      await realChats(world);
+      const why = (error) => String(error.code ?? error.message).trim().split("\n")[0];
+      try {
+        await realChats(world);
+      } catch (error) {
+        return fail(`前のレビューのチャットを用意できない: ${why(error)}`);
+      }
       // What the scene set there, such as a search that is off, stays. Without
       // it the review would run with other limits than the scene is about.
       const settings = join(world.folders.bridge, "settings.json");
@@ -558,16 +563,16 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       } catch (error) {
         return fail(`ヘルパーの設定を引き継げない: ${error.code ?? "JSON として読めない"}`);
       }
+      // Why the copy of the login is still there, or null. Whoever goes on has to know.
+      const dropCopy = () => patiently(() => drop(there, { force: true, recursive: true })).then(() => null, (error) => `試行のログインの写しを消せない（${error.code ?? "unknown"}）。一時フォルダーに auth.json が残っていれば、それだけを消す`);
       try {
         await writeFile(there, before);
       } catch (error) {
-        await rm(there, { force: true, recursive: true });
-        return fail(`評価用のログインを写せない: ${error.code ?? "unknown"}`);
+        return { ...fail(`評価用のログインを写せない: ${error.code ?? "unknown"}`), halt: await dropCopy() };
       }
       const chats = await chatsNow(world.folders.codexHome);
       // The helper gives a review 30 minutes; the trial waits for it.
       world.patience = 40 * 60_000;
-      const why = (error) => String(error.code ?? error.message).trim().split("\n")[0];
       // The helper's own check starts the sandbox and no model. A computer that
       // cannot run a review is found here, at no cost.
       const unfit = async () => {
@@ -594,11 +599,11 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       } finally {
         // A renewed login goes back, and the copy goes away, whatever happened.
         // What became of the login is told all the same where it does not.
-        loginTrouble = await putBack(source, before, await readFile(there).catch(() => null));
+        const kept = await putBack(source, before, await readFile(there).catch(() => null));
+        loginTrouble = everyReason(kept, await dropCopy());
         if (loginTrouble !== null) {
           troubles.push({ kind: "environment", detail: loginTrouble });
         }
-        await patiently(() => rm(there, { force: true })).catch((error) => troubles.push({ kind: "environment", detail: `試行のログインの写しを消せない: ${error.code ?? "unknown"}` }));
       }
       if (refused !== null) {
         return { ...fail(refused), troubles: [{ kind: "environment", detail: refused }, ...troubles], halt: loginTrouble };

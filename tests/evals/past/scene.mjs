@@ -249,11 +249,18 @@ export function pastScene(pull, { repository, answers = {}, asked, counted }) {
 
   // Takes what the driver read of the review once it was over, whether or not the
   // helper took its answer. What it posted is there also where it did not come to say
-  // so any more.
+  // so, or could not see it any more: nobody else posts there.
   async function read(chats, { answer, logs }) {
     const { folders } = here;
-    const body = ["posted", null].includes(answer?.result ?? null) ? here.github().comments.findLast((comment) => comment.on === PULL)?.body ?? null : null;
+    let body = null;
+    let unread = null;
+    try {
+      body = here.github().comments.findLast((comment) => comment.on === PULL)?.body ?? null;
+    } catch (error) {
+      unread = `投稿された答えを読めない: ${reasonOf(error)}`;
+    }
     const told = await toldBy({ chats, answer, logs, body, asked, counted }, pull, repository);
+    told.unsearched ??= unread;
     Object.assign(left, { answer, body, told });
     try {
       Object.assign(left, existsSync(found) ? JSON.parse(await readFile(found, "utf8")) : {});

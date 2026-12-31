@@ -10,7 +10,7 @@
 //   { event: "ended", at, trial, slot, attempt, folder, outcome, reason, tokens,
 //     least, model, effort, codex, given, later, unsearched, halt, unsaved,
 //     duration_ms, kept }
-//   { event: "closed", at, trial, why }
+//   { event: "read", at, trial, saw_later }
 //   { event: "allowed", at, stop, words, about? }
 //
 // `trial` is the number of this one beginning, which no other has: a review that
@@ -32,8 +32,9 @@
 //
 // All of that is found out once, right after the review. Where some of it is not
 // known, or there is no such line, the review is closed (see `lacksOf`): nothing
-// comes after it, whatever anybody finds or says later. A line `closed` is there for
-// one of which a person could not tell whether it saw what came later.
+// comes after it, whatever anybody finds or says later. A line `read` is there for one
+// that a person looked at and found to have seen what came later (`saw_later` is true),
+// or could not tell ("unclear"), which closes it as well.
 //
 // `allowed` is what the user decided about a stop, and `about` what they were shown,
 // for one that stands for more than its name tells. The model and the effort of
@@ -92,7 +93,7 @@ export function ledgerOf({ entries: written, cut }, more = []) {
   return {
     opened: named("opened")[0] ?? null,
     allowed: new Map(named("allowed").map((entry) => [entry.stop, entry])),
-    reviews: begun.map(({ end, ...which }) => ({ ...nothing, ...end, ...which, closed: named("closed").find(({ trial }) => trial === which.trial)?.why ?? null })),
+    reviews: begun.map(({ end, ...which }) => ({ ...nothing, ...end, ...which, read: named("read").find(({ trial }) => trial === which.trial)?.saw_later ?? null })),
     not_started: idle.map(({ end: { reason, halt = null }, ...which }) => ({ ...which, reason, halt })),
     begun: Math.max(0, ...trials.keys()),
     cut,
@@ -104,7 +105,7 @@ export function ledgerOf({ entries: written, cut }, more = []) {
 // answer may count, so nothing goes on from there. A review that ran with several
 // models, or without anything left of the plan, is none of these: where all of it is
 // known, the user decides. `opened` has no version of Codex where no model runs.
-export function lacksOf({ outcome, tokens, least, model, effort, codex, unsearched, unsaved, closed = null }, opened) {
+export function lacksOf({ outcome, tokens, least, model, effort, codex, unsearched, unsaved, read = null }, opened) {
   const unknown = (value) => allOf(value).includes(null);
   const lacks = [
     [outcome === null, "終わりの記録がない"],
@@ -115,7 +116,7 @@ export function lacksOf({ outcome, tokens, least, model, effort, codex, unsearch
     [unknown(codex) && (opened?.codex ?? null) !== null, "Codex の版に、分からないところがある"],
     [unsearched !== null, `後の情報に触れたかを、最後までは確かめられない（${unsearched}）`],
     [unsaved !== null, `判断に使う記録を、保存先に写せなかった（${unsaved}）`],
-    [closed !== null, closed],
+    [read === "unclear", "記録を人が読んでも、後の情報に触れたかを決められなかった"],
   ];
   return outcome === "not_started" ? [] : lacks.filter(([is]) => is).map(([, what]) => what);
 }
@@ -227,12 +228,12 @@ function versionsOf({ opened }, versions) {
 // asked for in this call, never above what was approved. `draftOf(ledger)` and `seen`
 // are what `midpoint` needs, and `codex` is the version that would start now. `unread`
 // are the names of the reviews in which a person has to look at something, and did not
-// yet: none of them is made again before. A stop at the check has its `conditions` with
-// it, and in `about` all of them as they were shown: its name stands for that, so that
-// nobody decides about others than they saw. A review that is closed (see `lacksOf`)
-// ends all of it, and nothing the user says does away with that: it is there in `of`,
-// with what it `lacks` and, in `also`, every other stop that the user did not decide
-// about.
+// yet: one without an answer is read before anything else starts. A stop at the check has
+// its `conditions` with it, and in `about` all of them as they were shown: its name
+// stands for that, so that nobody decides about others than they saw. A review that is
+// closed (see `lacksOf`) ends all of it, and nothing the user says does away with that:
+// it is there in `of`, with what it `lacks`, then the `rest` of those that are closed
+// and, in `also`, every other stop that the user did not decide about.
 export function next(ledger, { draftOf = () => null, seen = [], unread = [], limit = LIMITS.tokens, codex = null } = {}) {
   const { opened, reviews, allowed } = ledger;
   const open = ({ stop }) => !allowed.has(stop);
@@ -240,12 +241,14 @@ export function next(ledger, { draftOf = () => null, seen = [], unread = [], lim
   const ran = reviews.flatMap((review) => knownOf(review.codex));
   const asked = [...askedOf(ledger, seen), ...versionsOf(ledger, ran)].filter(open);
   const changed = opened && opened.fingerprint !== fingerprint() ? [{ stop: "changed", why: "問題集、上限、順番、依頼文の版のどれかが、始めたときと違う。承認を取り直して、別のフォルダーで始める", settle: false }] : [];
-  const closed = reviews.find((review) => lacksOf(review, opened).length > 0);
+  const [closed, ...rest] = reviews.map((of) => ({ of, lacks: lacksOf(of, opened) })).filter(({ lacks }) => lacks.length > 0);
   if (closed) {
-    const lacks = lacksOf(closed, opened);
-    return { stop: `closed:${closed.name}`, why: `${closed.name} は「再開不可」`, settle: false, of: closed, lacks, also: [...changed, ...asked] };
+    const { name } = closed.of;
+    return { stop: `closed:${name}`, why: `${name} は「再開不可」`, settle: false, ...closed, rest, also: [...changed, ...asked] };
   }
-  const [first] = [...changed, ...asked];
+  const waits = reviews.filter(({ outcome, name }) => outcome === "failed" && unread.includes(name))
+    .map(({ name }) => ({ stop: `read:${name}`, why: `答えを得られなかった ${name} の、後の情報を見たかもしれないところを、次に進む前に、人が読んで決める必要がある`, settle: false }));
+  const [first] = [...changed, ...asked, ...waits];
   if (first) {
     return first;
   }
@@ -287,10 +290,6 @@ export function next(ledger, { draftOf = () => null, seen = [], unread = [], lim
     }
     // The check comes after 20 reviews, also when one of them was made again
     // and a place of the first round is still open.
-    const [waits] = tried.filter(({ name }) => unread.includes(name));
-    if (waits) {
-      return { stop: `read:${waits.name}`, why: `${waits.name} をやり直す前に、後の情報を見たかもしれないところを、人が読んで決める必要がある`, settle: false };
-    }
     const held = at >= untilCheck.length ? null : (early.length < untilCheck.length ? null : checked(untilCheck.length)) ?? lost();
     if (held) {
       return held;

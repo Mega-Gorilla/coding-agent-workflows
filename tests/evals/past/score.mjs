@@ -235,13 +235,23 @@ function roundOf(part, { ledger, answers, entries }) {
 }
 
 // The names of the reviews that a person found to have seen what came later.
-const saying = (value) => (answers, entries) => [...answers.values()].filter(({ code }) => entries?.[code]?.saw_later === value).map(({ name }) => name);
-export const sawLater = saying(true);
+export const sawLater = (answers, entries) => [...answers.values()].filter(({ code }) => entries?.[code]?.saw_later === true).map(({ name }) => name);
 
-// Those of which a person read the record, and could not tell. That ends all of it
-// (see `lacksOf` in ledger.mjs), so no scoring ever meets this word.
+// What a person said of a review, that it saw what came later or that nobody can tell
+// (`UNCLEAR`), holds from when the ledger has it (`read`): no other entry takes it back.
+// Returns the draft with that in it, and the lines that the ledger lacks. Where nobody
+// can tell, all of it ends (see `lacksOf` in ledger.mjs), so no scoring meets that word.
 const UNCLEAR = "unclear";
-export const unclearIn = saying(UNCLEAR);
+export function heldTo({ reviews }, answers, draft) {
+  const said = [...answers.values()].map(({ code, name }) => {
+    const { trial, read } = reviews.find((review) => review.name === name);
+    return { code, trial, read, saw_later: read ?? draft?.[code]?.saw_later };
+  }).filter(({ saw_later: word }) => [true, UNCLEAR].includes(word));
+  return {
+    draft: said.length === 0 ? draft : { ...draft, ...Object.fromEntries(said.map(({ code, saw_later }) => [code, { ...draft?.[code], saw_later }])) },
+    lines: said.filter(({ read }) => read === null).map(({ trial, saw_later }) => ({ event: "read", trial, saw_later })),
+  };
+}
 
 // Those in which something has to be looked at, and nobody said yet what it is.
 export const unreadIn = (answers, entries) => [...answers.values()].filter(({ code, outside }) => outside.length > 0 && !isFlag(entries?.[code]?.saw_later)).map(({ name }) => name);
