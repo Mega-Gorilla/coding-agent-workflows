@@ -7,11 +7,11 @@ import type { Receipt, Status } from '../src/contracts/index.js'
 import { assignment, type AssignmentInput, type AssignmentSource } from '../src/operations/assignments.js'
 import { Fault } from '../src/operations/common.js'
 import { unfinished } from '../src/operations/interruptions.js'
-import { recoverExpiredGit, resync, service } from '../src/operations/service.js'
-import { age as ageLease, claimToken, current, Fixtures, initial, item, repo, request, syncToken, transfer } from './fixtures.js'
+import { recoverExpiredGit, resync, service, syncConditions } from '../src/operations/service.js'
+import { age as ageLease, claimToken, current, Fixtures, initial, item, one, repo, request, syncToken, transfer } from './fixtures.js'
 import { cluster, setTime, testClock, testPool } from './postgres.js'
 import { blockWriters } from './block-writers.js'
-import { proposal, recovery } from './resync.js'
+import { conditions, proposal, recovery } from './resync.js'
 import { startHeartbeat } from '../src/cli/heartbeat.js'
 import { heartbeatSession, manualClock } from './heartbeat.js'
 
@@ -59,9 +59,15 @@ test('Assignment of a PR and its source branch', async t => {
       return result
     }
     const status = () => call({ ...scope, op: 'status' })
-    async function measure() {
+    async function basis() {
+      const result = await send({ ...scope, token: f.token(pr), op: 'status' })
+      assert.ok(result.status === 200 && 'basis_revision' in result.data)
+      return result.data
+    }
+    async function measure(issue?: number) {
       const owner = { ...scope, token: f.token(pr) }
-      const req = await send({ ...owner, op: 'request', body: { ...current, ...request(), command_id: randomUUID() } })
+      const registration = request(issue ? [{ ...one, issue }] : undefined)
+      const req = await send({ ...owner, op: 'request', body: { ...current, ...registration, command_id: randomUUID() } })
       assert.ok(req.status === 201 && 'request_id' in req.data && req.data.request_id)
       const target = { ...item, request_id: req.data.request_id, target_epoch: current.target_epoch }
       const start = await send({ ...owner, op: 'start', body: { ...current, ...target, command_id: randomUUID() } })
@@ -85,7 +91,8 @@ test('Assignment of a PR and its source branch', async t => {
       return state
     }
     const start = { identity, snapshot, sync: sync.data as Receipt }
-    return { scope, send, start, get source() { return source }, command, call, status, saved, measure, claim: command('claim', 0) }
+    return { scope, send, start, get source() { return source }, command, call, status, basis,
+      saved, measure, claim: command('claim', 0) }
   }
 
   const age = (pr: number, seconds: number, db: Pool | PoolClient = admin) => ageLease(db, pr, seconds)
@@ -120,12 +127,11 @@ test('Assignment of a PR and its source branch', async t => {
     if (mode !== 'free') assert.equal((await a.call(a.claim)).status, 201)
     const interrupts = mode === 'interrupted' ? [(await a.measure()).evidence, (await a.measure()).evidence] : []
     if (mode !== 'free') await age(pr, 300)
-    const basis = await a.send({ ...a.scope, token: f.token(pr), op: 'status' })
-    assert.ok(basis.status === 200 && 'basis_revision' in basis.data)
-    const { generation } = basis.data
+    const basis = await a.basis()
+    const { generation } = basis
     f.state.snapshot.head.sha = 'f'.repeat(40)
-    const input = mode === 'free' ? proposal(f, pr, basis.data)
-      : recovery(f, pr, basis.data, { ...await transfer(admin, pr), interrupts })
+    const input = mode === 'free' ? proposal(f, pr, basis)
+      : recovery(f, pr, basis, { ...await transfer(admin, pr), interrupts })
     const submit = mode === 'free' ? resync : recoverExpiredGit
     const send = submit(pool, f.resolve)
     const claim = async () => {
@@ -188,6 +194,32 @@ test('Assignment of a PR and its source branch', async t => {
     const leases = [...(await a.saved()).leases, ...((await b.saved()).leases ?? [])]
     assert.deepEqual(leases.filter(l => !l.released_at).map(l => l.claim_receipt),
       claims.filter(c => c.status === 201).map(c => c.receipt_id))
+  })
+
+  await t.test('D4: another PR takes the head before expiry sync, only a fresh free sync can proceed', async () => {
+    const pr = 46, f = new Fixtures(), a = await setup(pr, 'competing', '3', f), b = await setup(47, 'competing')
+    assert.equal((await a.call(a.claim)).status, 201)
+    await age(pr, 300)
+    const basis = await a.basis(), handoffs = [await transfer(admin, pr, b.scope.pr)]
+    f.state.snapshot.criteria = 'changed'
+    const input = conditions(f, pr, basis, await transfer(admin, pr))
+    const recover = syncConditions(pool, f.resolve, 'expired_conditions')
+    const [won, lost] = await blocked<{ status: number }>([
+      () => b.call(b.claim, { handoffs }), () => recover(input),
+    ], pr)
+    assert.equal(won.status, 201)
+    assert.deepEqual(lost, { status: 409, data: { error: 'stale_owner' } })
+    assert.partialDeepStrictEqual(await a.saved(), { generation: 2, epochs: [1], changes: [],
+      events: ['sync:201', 'claim:201', 'expire:201'] })
+    const held = await b.saved()
+    const fresh = conditions(f, pr, await a.basis())
+    const synced = await syncConditions(pool, f.resolve, 'free_conditions')(fresh)
+    assert.ok(synced.status === 201 && 'receipt_id' in synced.data)
+    const { access, stillCurrent } = await f.resolve(claimToken, repo, pr)
+    const claim = { ...a.command('claim', 2), target_epoch: 2 }
+    assert.partialDeepStrictEqual(await a.call(claim, { snapshot: access.snapshot, stillCurrent,
+      basis_receipt: synced.data.receipt_id }), { status: 409, error: 'conflict' })
+    assert.deepEqual(await b.saved(), held)
   })
 
   await t.test('Same PR serializes claims, independent forks and case-sensitive branches still progress', async () => {
@@ -725,6 +757,27 @@ test('Assignment of a PR and its source branch', async t => {
     return f
   }
 
+  await t.test('D3: a queued v1 to v3 change lacks the v2 accepted on another PR during the wait', async t => {
+    async function candidate(pr: number, version: string) {
+      const f = await linked(pr, 101), a = await setup(pr, undefined, '3', f)
+      const basis = await a.basis()
+      f.state.snapshot.requirements = { 101: version }
+      const input = conditions(f, pr, basis)
+      const send = syncConditions(pool, f.resolve, 'free_conditions')
+      return { sync: () => send(input), saved: a.saved }
+    }
+    const a = await candidate(44, 'v2'), b = await candidate(45, 'v3')
+    const before = await b.saved()
+    t.after(async () => { await admin.query("UPDATE issues SET condition_version='v1' WHERE repo_id=$1 AND issue=101", [repo]) })
+    const [won, lost] = await blocked([a.sync, b.sync], 'issue')
+    assert.ok(won.status === 201 && 'receipt_id' in won.data)
+    assert.partialDeepStrictEqual(lost, { status: 409, data: { outcome: 'rejected', error: 'conflict' } })
+    assert.deepEqual(await b.saved(), withRefusal(before))
+    assert.partialDeepStrictEqual(await a.saved(), { events: ['sync:201', 'sync:201'], changes: [won.data.receipt_id] })
+    assert.deepEqual((await admin.query('SELECT condition_version FROM issues WHERE repo_id=$1 AND issue=101', [repo])).rows,
+      [{ condition_version: 'v2' }])
+  })
+
   await t.test('T5: recheck the old deadline, shared version and related issue after waiting', async () => {
     const old = await setup(75, 'handover'), next = await setup(76, 'handover', '3', await linked(76, 101))
     assert.equal((await old.call(old.claim)).status, 201)
@@ -803,9 +856,11 @@ test('Assignment of a PR and its source branch', async t => {
     assert.partialDeepStrictEqual(await a.call(a.command('release', 1), currentSource), { status: 201, generation: 2 })
     assert.equal((await a.call({ ...a.command('claim', 2), command_id }, currentSource)).status, 409)
     assert.equal((await a.call(a.command('claim', 2), { stillCurrent })).error, 'target_changed')
-    assert.partialDeepStrictEqual(await a.call(a.command('claim', 2), currentSource), { status: 201, generation: 3 })
+    assert.partialDeepStrictEqual(await a.call(a.command('claim', 2), currentSource), { status: 409, error: 'stale_source' })
+    assert.partialDeepStrictEqual(await a.call(a.command('claim', 2), { ...currentSource, basis_receipt: sync.data.receipt_id }),
+      { status: 201, generation: 3 })
     assert.deepEqual((await a.saved()).events,
-      ['sync:201', 'claim:201', 'sync:201', 'reconnect:201', 'heartbeat:201', 'release:201', 'claim:409', 'claim:201'])
+      ['sync:201', 'claim:201', 'sync:201', 'reconnect:201', 'heartbeat:201', 'release:201', 'claim:409', 'claim:409', 'claim:201'])
   })
 
   await t.test('H5: a reference-only sync between observation and renewal pins a new receipt', async () => {
@@ -826,13 +881,62 @@ test('Assignment of a PR and its source branch', async t => {
     const proof = await transfer(admin, 63)
     const { stillCurrent } = await f.resolve(claimToken, repo, 63)
     assert.notEqual(proof.binding.basis_receipt, change.basis_receipt)
+    const observed = { stillCurrent, basis_receipt: proof.binding.basis_receipt }
     for (const scope of ['old', 'target']) {
       const stale = structuredClone(proof)
       const binding = scope === 'old' ? stale.binding : stale.binding.target
       binding.basis_receipt = change.basis_receipt
-      assert.equal((await a.call(a.command('claim', 2), { handoffs: [stale], stillCurrent })).status, 409)
+      assert.equal((await a.call(a.command('claim', 2), { handoffs: [stale], ...observed })).status, 409)
     }
-    assert.equal((await a.call(a.command('claim', 2), { handoffs: [proof], stillCurrent })).status, 201)
+    assert.equal((await a.call(a.command('claim', 2), { handoffs: [proof], ...observed })).status, 201)
+  })
+
+  function revise(f: Fixtures, basis: Status, issue: number) {
+    const { repo_id, pr, target_epoch } = basis
+    const { request_id, expected_seq } = basis.requests[0]
+    const edit = { ...item, request_id, expected_seq, definition: one.definition, version: one.version,
+      conditions: 'windows offline', proposal_ref: randomUUID(), issue, condition_version: 'v2' }
+    const decision_ref = f.register({ repo_id, pr, target_epoch, action: 'revise', ...edit })
+    return { ...edit, decision_ref }
+  }
+
+  for (const [pr, target_epoch] of [[42, 1], [43, 2]] as const) await t.test(
+    'D1: claims observing the new ' + (target_epoch === 1 ? 'item' : 'criteria') + ' before the sync commits', async () => {
+    const issue = 103, f = target_epoch === 1 ? await linked(pr, issue) : new Fixtures()
+    const a = await setup(pr, undefined, '3', f)
+    assert.equal((await a.call(a.claim)).status, 201)
+    if (target_epoch === 1) {
+      const body = { ...current, ...request([{ ...one, issue, required: false }]), command_id: randomUUID() }
+      assert.equal((await a.send({ ...a.scope, op: 'request', token: f.token(pr), body })).status, 201)
+    }
+    assert.equal((await a.call(a.command('release', 1))).status, 201)
+    const basis = await a.basis(), before = await a.saved()
+    if (target_epoch === 1) f.state.snapshot.requirements = { [issue]: 'v2' }
+    else f.state.snapshot.criteria = 'changed'
+    const edits = target_epoch === 1 ? { items: [revise(f, basis, issue)] } : undefined
+    const input = conditions(f, pr, basis, undefined, undefined, edits)
+    const send = syncConditions(pool, f.resolve, 'free_conditions')
+    // Both callers know the incoming snapshot, generation and epoch, but cannot know the new receipt.
+    const { access, stillCurrent } = await f.resolve(claimToken, repo, pr)
+    assert.notEqual(access.snapshot.source_revision, basis.basis_revision)
+    const observed = { stillCurrent, snapshot: access.snapshot }
+    const claim = () => ({ ...a.command('claim', basis.generation), target_epoch })
+    const commands = [claim(), claim()]
+    const [synced, ...denied] = await blocked<Awaited<ReturnType<typeof a.call>>>([
+      () => send(input), () => a.call(commands[0], { ...observed, basis_receipt: basis.basis_receipt }),
+      () => a.call(commands[1], observed),
+    ], pr)
+    const latest = await a.basis()
+    assert.partialDeepStrictEqual(latest, { owner: null, generation: 2, target_epoch })
+    assert.notEqual(latest.basis_receipt, basis.basis_receipt)
+    assert.partialDeepStrictEqual(synced, { status: 201, data: { receipt_id: latest.basis_receipt, target_epoch } })
+    const confirmed = { ...observed, basis_receipt: latest.basis_receipt }
+    for (const [i, refusal] of denied.entries()) {
+      assert.ok(refusal.status === 409 && refusal.error === 'stale_source' && refusal.receipt_id)
+      assert.deepEqual(await a.call(commands[i], confirmed), { ...refusal, status: 200, duplicate: true })
+    }
+    assert.partialDeepStrictEqual(await a.call(claim(), confirmed), { status: 201, generation: 3 })
+    assert.deepEqual((await a.saved()).events, [...before.events, 'sync:201', 'claim:409', 'claim:409', 'claim:201'])
   })
 
   await t.test('No receipt for unreadable inputs or a revocation while the insert waits', async () => {
@@ -1024,6 +1128,100 @@ test('Assignment of a PR and its source branch', async t => {
       grant.resync_purpose = resync_purpose
     }
     assert.deepEqual(await saved(), held)
+  })
+
+  await t.test('D4/D5: interrupt on the old SHA, expire and revise the measured item in a single commit', async t => {
+    const pr = 48, issue = 102, f = await linked(pr, issue)
+    const a = await setup(pr, undefined, '3', f), b = await setup(49, undefined, '3', await linked(49, issue))
+    assert.equal((await a.call(a.claim)).status, 201)
+    const run = await a.measure(issue)
+    await age(pr, 300)
+    const basis = await a.basis(), proof = await transfer(admin, pr)
+    f.state.snapshot.head.sha = 'e'.repeat(40)
+    f.state.snapshot.requirements = { [issue]: 'v2' }
+    const edit = revise(f, basis, issue)
+    const prepare = (interrupts: typeof run.evidence[]) =>
+      conditions(f, pr, basis, { ...proof, interrupts }, undefined, { items: [edit] })
+    const saved = async () => {
+      const { rows: [state] } = await admin.query(`
+        SELECT condition_version,
+          ARRAY(SELECT start_receipt FROM ${unfinished} WHERE repo_id=$1 AND pr=$2) pending,
+          ARRAY(SELECT target_epoch FROM receipts WHERE repo_id=$1 AND pr=$2
+            AND operation IN ('attempt_interrupt','expire') ORDER BY event_seq) closed,
+          ARRAY(SELECT item_epoch FROM items WHERE repo_id=$1 AND pr=$2 ORDER BY item_epoch) items,
+          ARRAY(SELECT receipt_id FROM item_revisions WHERE repo_id=$1 AND pr=$2) revisions
+        FROM issues WHERE repo_id=$1 AND issue=$3`, [repo, pr, issue])
+      return { ...state, here: await a.saved(), other: await b.saved() }
+    }
+    const before = await saved()
+    assert.deepEqual(before.pending, [run.evidence.start_receipt])
+    const isolated = testPool({ ...pg.app, max: 1 })
+    t.after(() => isolated.end())
+    const send = syncConditions(isolated, f.resolve, 'expired_conditions')
+    const missing = prepare([]), refusal = await send(missing)
+    assert.partialDeepStrictEqual(refusal, { status: 409, data: { outcome: 'rejected', error: 'conflict' } })
+    const refused = { ...before, here: withRefusal(before.here) }
+    assert.deepEqual(await saved(), refused)
+
+    const input = prepare([run.evidence])
+    const db = await isolated.connect(), query = db.query.bind(db)
+    let updated = false
+    const failure = t.mock.method(db, 'query', async (sql: string, values?: unknown[]) => {
+      const result = await query(sql, values)
+      if (sql.includes('UPDATE issues SET condition_version')) {
+        updated = result.rowCount === 1
+        throw new Error('failure after updating the shared issue')
+      }
+      return result
+    })
+    db.release()
+    assert.equal((await send(input)).status, 503)
+    failure.mock.restore()
+    assert.ok(updated)
+    assert.deepEqual(await saved(), refused)
+    await loseCommit(t, isolated, false)
+    assert.equal((await send(input)).status, 503)
+    assert.deepEqual(await saved(), refused)
+    await loseCommit(t, isolated, true)
+    const result = await send(input)
+    assert.ok(result.status === 200 && 'receipt_id' in result.data && result.data.duplicate)
+    const { receipt_id } = result.data
+    const after = await saved(), { here, ...changes } = after
+    assert.deepEqual(here.events, [...refused.here.events, 'attempt_interrupt:201', 'expire:201', 'sync:201'])
+    assert.deepEqual(changes, { other: before.other, condition_version: 'v2',
+      pending: [], closed: [1, 1], items: [1, 2], revisions: [receipt_id] })
+    assert.partialDeepStrictEqual(here, { generation: 2, epochs: [1, 2], changes: [receipt_id],
+      leases: [{ release_reason: 'expired', released_at: proof.binding.lease_expires_at }] })
+    assert.deepEqual(await run.finish(), { status: 409, data: { error: 'stale_owner' } })
+    const latest = await a.basis()
+    assert.partialDeepStrictEqual(latest, { owner: null, basis_receipt: receipt_id, target_epoch: 2,
+      requests: [{ items: [{ item_epoch: 2, state: 'unanswered', revision_receipt: receipt_id }] }] })
+
+    // A different grant for the same principal must fail before either receipt is returned.
+    const free = syncConditions(isolated, f.resolve, 'free_conditions')
+    const git = recoverExpiredGit(isolated, f.resolve)
+    for (const command of [input, missing]) {
+      const grant = f.launchers.get(command.token)!
+      grant.resync_purpose = 'free_conditions'
+      assert.equal((await free(command)).status, 403)
+      grant.resync_purpose = 'expired_git_sync'
+      assert.equal((await git(command)).status, 403)
+      delete grant.resync_purpose
+      assert.equal((await resync(isolated, f.resolve)(command)).status, 403)
+      grant.resync_purpose = 'expired_conditions'
+      assert.equal((await send({ ...command, body: { ...command.body, basis_receipt: randomUUID() } })).status, 409)
+    }
+    // Both receipts remain readable after expiry, even without a live recovery proof.
+    delete f.state.recovery
+    assert.deepEqual(await send(missing), { status: 200, data: { ...refusal.data, duplicate: true } })
+    assert.deepEqual(await send(input), result)
+    assert.deepEqual(await saved(), after)
+    const { access, stillCurrent } = await f.resolve(claimToken, repo, pr)
+    const observed = { snapshot: access.snapshot, stillCurrent }
+    const claim = () => ({ ...a.command('claim', latest.generation), target_epoch: latest.target_epoch })
+    assert.partialDeepStrictEqual(await a.call(claim(), observed), { status: 409, error: 'stale_source' })
+    assert.partialDeepStrictEqual(await a.call(claim(), { ...observed, basis_receipt: latest.basis_receipt }),
+      { status: 201, generation: 3 })
   })
 
   await t.test('C: a rollback during a table or shared issue wait cancels the entire attempt', async t => {

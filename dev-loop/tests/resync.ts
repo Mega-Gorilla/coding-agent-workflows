@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Status } from '../src/contracts/index.js'
 import type { Transfer } from '../src/operations/assignments.js'
-import { expiryRef, resyncRef } from '../src/rules/resync.js'
+import { conditionRef, expiryRef, resyncRef } from '../src/rules/resync.js'
 import type { ChangeSet, Snapshot } from '../src/rules/sources.js'
 import { repo, type Fixtures } from './fixtures.js'
 
@@ -20,27 +20,43 @@ function prepare(f: Fixtures, pr: number, basis: Status, trail?: Snapshot[], edi
   return { input, change }
 }
 
-export function proposal(f: Fixtures, pr: number, basis: Status, trail?: Snapshot[], edits?: Partial<ChangeSet>) {
-  const { input, change } = prepare(f, pr, basis, trail, edits)
-  f.resync.set(pr, { open: true, unshared: false, running: false, reviewing: false, posting: false, send_unknown: false })
-  input.body.change_ref = resyncRef(change, input.body.restore_id, input.body.generation)
-  f.changes.set(input.body.change_ref, change)
+function propose(f: Fixtures, prepared: ReturnType<typeof prepare>, proof?: Transfer, conditions = false) {
+  const { input, change } = prepared
+  const { pr, token, body } = input
+  const grant = f.launchers.get(token)!
+  const resync = { open: true, unshared: false, running: false, reviewing: false, posting: false, send_unknown: false }
+  if (proof) {
+    const { repo_id, generation, sha, expired, stopped, work, binding, interrupts = [],
+      running, reviewing, posting, send_unknown } = proof
+    const { target, ...source } = binding
+    f.state.recovery = { repo_id, pr: proof.pr, generation, sha, expired, stopped, work, ...source,
+      interrupts: [...interrupts] }
+    Object.assign(resync, { unshared: work !== 'clean', running, reviewing, posting, send_unknown })
+    grant.resync_purpose = 'expired_git_sync'
+  }
+  f.resync.set(pr, resync)
+  const { restore_id, generation } = body
+  if (conditions) {
+    grant.resync_purpose = proof ? 'expired_conditions' : 'free_conditions'
+    body.change_ref = conditionRef(change, restore_id, generation, resync, proof ? f.state.recovery : undefined)
+  } else body.change_ref = proof ? expiryRef(change, restore_id, generation, f.state.recovery!, resync)
+    : resyncRef(change, restore_id, generation)
+  f.changes.set(body.change_ref, change)
   return input
+}
+
+export function proposal(f: Fixtures, pr: number, basis: Status, trail?: Snapshot[], edits?: Partial<ChangeSet>) {
+  return propose(f, prepare(f, pr, basis, trail, edits))
 }
 
 export function recovery(f: Fixtures, pr: number, basis: Status, proof: Transfer,
                          trail?: Snapshot[], edits?: Partial<ChangeSet>) {
-  const { input, change } = prepare(f, pr, basis, trail, edits)
-  const { token, body } = input
-  const { repo_id, generation, sha, expired, stopped, work, binding, interrupts = [],
-    running, reviewing, posting, send_unknown } = proof
-  const { target, ...source } = binding
-  f.state.recovery = { repo_id, pr: proof.pr, generation, sha, expired, stopped, work, ...source,
-    interrupts: [...interrupts] }
-  const resync = { open: true, unshared: work !== 'clean', running, reviewing, posting, send_unknown }
-  f.resync.set(pr, resync)
-  f.launchers.get(token)!.resync_purpose = 'expired_git_sync'
-  body.change_ref = expiryRef(change, body.restore_id, body.generation, f.state.recovery, resync)
-  f.changes.set(body.change_ref, change)
-  return input
+  return propose(f, prepare(f, pr, basis, trail, edits), proof)
+}
+
+export function conditions(f: Fixtures, pr: number, basis: Status, proof?: Transfer,
+                           trail?: Snapshot[], edits?: Partial<ChangeSet>) {
+  return propose(f, prepare(f, pr, basis, trail, {
+    condition_review: { ref: randomUUID(), items: edits?.items?.length ? 'revised' : 'unchanged' }, ...edits,
+  }), proof, true)
 }

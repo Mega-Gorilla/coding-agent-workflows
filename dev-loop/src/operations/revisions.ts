@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg'
 import { Value } from 'typebox/value'
 import { PositiveInt, type Input, type Sync } from '../contracts/index.js'
 import { Amendment, checkTarget, requireSource, sameBranch, type Access, type Snapshot } from '../rules/sources.js'
+import { isConditionMode } from '../rules/resync.js'
 import { Fault } from './common.js'
 import { decisions } from './decisions.js'
 
@@ -83,11 +84,14 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
   const change = access.changes.get(change_ref)
   if (!change) throw new Fault(503, 'unavailable')
   const unassigned = access.identity.role === 'resync'
+  const conditions = unassigned && isConditionMode(access.identity.resync_purpose)
+  if (!conditions && change.condition_review !== undefined) conflict()
   if (unassigned) {
     const { open, unshared, running, reviewing, posting, send_unknown } = access.resync!
-    if (!open || unshared || running || reviewing || posting || send_unknown || current.pending.size ||
-        change.claim_receipt !== undefined || change.issue_before !== undefined ||
-        change.items.length || Object.keys(change.links).length) conflict()
+    if (!open || unshared || running || reviewing || posting || send_unknown || change.claim_receipt !== undefined)
+      conflict()
+    if (!conditions && (current.pending.size || change.issue_before !== undefined ||
+        change.items.length || Object.keys(change.links).length)) conflict()
   } else if (!access.lease?.claim_receipt || change.claim_receipt !== access.lease.claim_receipt) conflict()
   if (!basis || basis_receipt !== basis.receipt_id || change.basis_receipt !== basis_receipt ||
       change.pr !== pr || change.repo_id !== repo_id || change.target_epoch !== epoch ||
@@ -105,6 +109,7 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
   // The adapter links each observation to its immediate predecessor. An
   // identical head at the endpoints cannot prove that nothing intervened.
   let prior = basis.snapshot
+  let conditionsChanged = false
   const seen = new Set([prior.source_revision])
   const transitions: Snapshot[] = []
   for (const { before, snapshot: next } of observations) {
@@ -112,14 +117,17 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
     if (before !== prior.source_revision || next.base.repo_id !== repo_id) conflict()
     if (seen.has(next.source_revision) && !(observations.length === 1 && same(prior, next))) conflict()
     // Compare the full Issue versions on every step, including a return to the old SHA.
-    if (unassigned && (!sameBranch(next.head, prior.head) || !sameBranch(next.base, prior.base) ||
-        !same(next.requirements, prior.requirements) || next.criteria !== prior.criteria ||
-        next.decisions !== prior.decisions)) conflict()
+    if (unassigned) {
+      if (!sameBranch(next.head, prior.head) || !sameBranch(next.base, prior.base)) conflict()
+      if (!same(next.requirements, prior.requirements) || next.criteria !== prior.criteria ||
+          next.decisions !== prior.decisions) conditionsChanged = true
+    }
     seen.add(next.source_revision)
     if (!same(whole(prior), whole(next))) transitions.push(next)
     prior = next
   }
-  if (unassigned && !transitions.length) conflict()
+  if (conditions && !conditionsChanged && !items.length) conflict()
+  if (unassigned && !conditions && (conditionsChanged || !transitions.length)) conflict()
   if (!items.length && !Object.keys(links).length && same(basis.snapshot, snapshot)) conflict()
   const roles = new Map([...issues].map(([id, r]) => [String(id), r.role]))
   for (const [key, role] of Object.entries(links)) {
@@ -139,7 +147,7 @@ export async function applyChange(db: PoolClient, access: Access, current: Revis
       }
     },
   }
-  if (unassigned) return target
+  if (unassigned && !conditions) return target
 
   const trail = [basis.snapshot, ...observations.map(o => o.snapshot)]
   const versions = new Map<number, string>()

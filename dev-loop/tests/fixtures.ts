@@ -113,17 +113,18 @@ export class Fixtures {
     this.credentials.set(pr, credential)
     return credential
   }
-  async tryClaim(pool: Pool, pr: number, generation: number, handoffs: Handoff[], command_id: string = randomUUID(), target_epoch = 1) {
+  async tryClaim(pool: Pool, pr: number, generation: number, handoffs: Handoff[],
+                 command_id: string = randomUUID(), target_epoch = 1, basis_receipt?: string) {
     const { access, stillCurrent } = await this.resolve(claimToken, repo, pr)
     const { identity, snapshot, checked_at } = access
     return assignment(pool, { op: 'claim', repo_id: repo, pr, generation, target_epoch,
       command_id, restore_id: identity.restore_id }, { identity, agent: identity.agent!, pr,
       snapshot, checked_at, decisions: access.decisions, reviews: access.reviews,
-      stillCurrent, clockTrusted: true, open: true, blockers: [], handoffs })
+      stillCurrent, clockTrusted: true, open: true, blockers: [], handoffs, basis_receipt })
   }
 
-  async claim(pool: Pool, pr: number, generation = 0, target_epoch = 1, handoffs: Handoff[] = []) {
-    const result = await this.tryClaim(pool, pr, generation, handoffs, undefined, target_epoch)
+  async claim(pool: Pool, pr: number, generation = 0, target_epoch = 1, handoffs: Handoff[] = [], basis_receipt?: string) {
+    const result = await this.tryClaim(pool, pr, generation, handoffs, undefined, target_epoch, basis_receipt)
     assert.equal(result.status, 201, JSON.stringify(result))
     assert.equal(result.generation, generation + 1)
     assert.ok(result.receipt_id)

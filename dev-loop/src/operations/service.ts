@@ -2,7 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import { Value } from 'typebox/value'
-import { Resync, authorizeRecovery, authorizeResync, checkResyncGrant } from '../rules/resync.js'
+import {
+  Resync, authorizeResync, checkResyncGrant, isConditionMode, isConditionRef, isRecovery, type ConditionMode, type SyncMode,
+} from '../rules/resync.js'
 import type { Input, Plan, Receipt, Report, Result, Service, Status } from '../contracts/index.js'
 import { authorizeOperation, returnScope } from '../rules/plans.js'
 import { Attempt, checkDisplay } from './time.js'
@@ -141,7 +143,7 @@ export async function status(db: PoolClient, input: Input, access: Access,
 class ObservationChanged extends Error {}
 
 async function execute(db: PoolClient, input: Input, observed: Observation, lookupOnly: boolean, time: Attempt,
-                       authorize: typeof authorizeOperation): Promise<Result> {
+                       authorize: typeof authorizeOperation, recovering: boolean): Promise<Result> {
   const { access } = observed
   const { body, repo_id, pr, op } = input
   const { identity } = access
@@ -193,7 +195,6 @@ async function execute(db: PoolClient, input: Input, observed: Observation, look
   let code = 201
   let details: Details
   let save: (() => Promise<void>) | undefined
-  const recovering = authorize === authorizeRecovery
   if (recovering) await db.query('SAVEPOINT expired_sync')
   try {
     const update = op === 'sync' && 'change_ref' in body
@@ -277,16 +278,21 @@ export async function verifyReads(pool: Pool, observed: Access[], time: Attempt)
 }
 
 export function service(pool: Pool, resolve: Resolve): Service {
-  return run(pool, resolve, authorizeOperation)
+  return run(pool, resolve)
 }
 
 // No route or command flag can opt into the unassigned path.
 export function resync(pool: Pool, resolve: Resolve): Service {
-  return internalSync(run(pool, resolve, authorizeResync))
+  return internalSync(run(pool, resolve, 'free_git'))
 }
 
 export function recoverExpiredGit(pool: Pool, resolve: Resolve): Service {
-  return internalSync(run(pool, resolve, authorizeRecovery))
+  return internalSync(run(pool, resolve, 'expired_git_sync'))
+}
+
+export function syncConditions(pool: Pool, resolve: Resolve, mode: ConditionMode): Service {
+  if (!isConditionMode(mode)) throw new Fault(400, 'invalid_input')
+  return internalSync(run(pool, resolve, mode))
 }
 
 function internalSync(submit: Service): Service {
@@ -296,7 +302,13 @@ function internalSync(submit: Service): Service {
   }
 }
 
-function run(pool: Pool, resolve: Resolve, authorize: typeof authorizeOperation): Service {
+function run(pool: Pool, resolve: Resolve, mode?: SyncMode): Service {
+  const authorize = (access: Access, input: Input, write = false, completed = false) => {
+    if (mode) return authorizeResync(access, input, mode, write, completed)
+    authorizeOperation(access, input, write)
+    if (input.body && 'change_ref' in input.body && isConditionRef(input.body.change_ref))
+      throw new Fault(403, 'forbidden')
+  }
   return async input => {
     let time = await Attempt.begin(pool)
     async function attempt(lookupOnly: boolean, refresh = true): Promise<Result> {
@@ -308,14 +320,14 @@ function run(pool: Pool, resolve: Resolve, authorize: typeof authorizeOperation)
       checkTarget(access)
       if (access.pr !== pr || access.snapshot.base.repo_id !== repo_id) throw new Fault(403, 'forbidden')
       try {
-        let write = false, recovered = false
+        let write = false, completed = false
         const result = await atomic(pool, async db => {
-          const result = await execute(db, input, observed, lookupOnly, time, authorize)
+          const result = await execute(db, input, observed, lookupOnly, time, authorize, isRecovery(mode))
           if (result.status !== 200) {
             await checkRestore(db, access.identity)
-            const synced = authorize === authorizeRecovery && result.status === 201 && 'receipt_id' in result.data
+            const synced = mode && result.status === 201 && 'receipt_id' in result.data
               ? { basis_receipt: result.data.receipt_id, target_epoch: result.data.target_epoch } : undefined
-            recovered = !!synced
+            completed = !!synced
             const latest = await readLease(db, access, await time.sample(), synced)
             // A successful head transition invalidates this holder for future writes.
             // Check its original claim through commit, not ownership of the new branch.
@@ -329,8 +341,7 @@ function run(pool: Pool, resolve: Resolve, authorize: typeof authorizeOperation)
           return result
         }, () => {
           if (!observed.stillCurrent()) throw new ObservationChanged()
-          if (recovered) authorizeRecovery(access, input, true, true)
-          else authorize(access, input, write)
+          authorize(access, input, write, completed)
           time.check()
         })
         if (result.status === 200) {
@@ -343,10 +354,10 @@ function run(pool: Pool, resolve: Resolve, authorize: typeof authorizeOperation)
       } catch (error) {
         // A lookup miss can reveal existence just as a successful lookup can.
         if (error instanceof ObservationChanged || (error instanceof Fault && !observed.stillCurrent())) {
-          if (access.identity.role === 'resync') {
+          if (mode) {
             // Diagnose revocation only. A new observation needs a fresh proposal.
             const latest = await resolve(token, repo_id, pr)
-            checkResyncGrant(latest.access, input, !lookupOnly && access.identity.write, authorize === authorizeRecovery)
+            checkResyncGrant(latest.access, input, !lookupOnly && access.identity.write, mode)
             throw new Fault(503, 'unavailable')
           }
           if (refresh) return attempt(lookupOnly, false)
