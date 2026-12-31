@@ -9,11 +9,13 @@ import { assignment } from '../src/operations/assignments.js'
 import { reader } from '../src/operations/browse.js'
 import { digest } from '../src/operations/common.js'
 import { History } from '../src/operations/history.js'
-import { resync, service } from '../src/operations/service.js'
+import { recoverExpiredGit, resync, service } from '../src/operations/service.js'
 import { age, claimToken, current, Fixtures, initial, item, one, repo, request, syncToken, token, transfer } from './fixtures.js'
 import { assignment as planRequest, examplePlan } from './plan-fixtures.js'
 import { cluster, testPool } from './postgres.js'
-import { proposal } from './resync.js'
+import { approved, report } from './report-fixtures.js'
+import { proposal, recovery } from './resync.js'
+import { round } from './review-fixtures.js'
 
 test('Business operations use the current PostgreSQL assignment', async t => {
   const pg = await cluster()
@@ -27,6 +29,7 @@ test('Business operations use the current PostgreSQL assignment', async t => {
   function setup(pr: number) {
     const f = new Fixtures(), scope = { repo_id: repo, pr }
     const run = resync(pool, f.resolve)
+    const recover = recoverExpiredGit(pool, f.resolve)
     const call = (input: Pick<Input, 'op' | 'body' | 'id' | 'command'>, who = f.token(pr), db = pool) =>
       service(db, f.resolve)({ ...scope, ...input, token: who })
     const sync = () => call({ op: 'sync', body: { ...initial, command_id: uuid() } }, syncToken)
@@ -57,7 +60,7 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     }
     async function saved() {
       const { rows: [row] } = await pool.query(`
-        SELECT generation,next_seq,
+        SELECT generation::int,next_seq,
           (SELECT count(*)::int FROM receipts WHERE pr=$1) AS receipts,
           (SELECT count(*)::int FROM targets WHERE pr=$1) AS targets,
           (SELECT count(*)::int FROM sync_changes WHERE pr=$1) AS changes,
@@ -65,15 +68,42 @@ test('Business operations use the current PostgreSQL assignment', async t => {
         FROM pulls WHERE pr=$1`, [pr])
       return row
     }
-    async function conflict(input: ReturnType<typeof proposal>) {
+    async function conflict(input: ReturnType<typeof proposal>, send = run) {
       const before = await saved()
-      const result = await run(input)
+      const result = await send(input)
       assert.partialDeepStrictEqual(result, { status: 409, data: { operation: 'sync', error: 'conflict',
         outcome: 'rejected', duplicate: false, event_seq: before.next_seq } })
-      assert.deepEqual(await run(input), { status: 200, data: { ...result.data, duplicate: true } })
+      assert.deepEqual(await send(input), { status: 200, data: { ...result.data, duplicate: true } })
       assert.deepEqual(await saved(), { ...before, next_seq: before.next_seq + 1, receipts: before.receipts + 1 })
     }
-    return { f, scope, call, sync, start, submit, status, lease, run, saved, conflict, register }
+    async function recoverAndClaim(input: ReturnType<typeof recovery>, target_epoch = 2,
+                                   stop?: { operation: 'attempt_interrupt' | 'review_interrupt', start_receipt: string }) {
+      const before = await saved()
+      assert.equal(before.generation, 1)
+      const result = await recover(input)
+      const seq = before.next_seq + (stop ? 1 : 0)
+      assert.partialDeepStrictEqual(result, { status: 201, data: { operation: 'sync', outcome: 'accepted',
+        target_epoch, event_seq: seq + 1, duplicate: false } })
+      const { rows } = await pool.query(`
+        SELECT event_seq,actor,operation,command_id,target_epoch FROM receipts
+        WHERE pr=$1 AND event_seq>=$2 ORDER BY event_seq`, [pr, before.next_seq])
+      assert.deepEqual(rows, [
+        ...stop ? [{ event_seq: seq - 1, actor: 'system', operation: stop.operation,
+          command_id: '@interrupt:' + stop.start_receipt, target_epoch: 1 }] : [],
+        { event_seq: seq, actor: 'system', operation: 'expire', command_id: '@expire:1', target_epoch: 1 },
+        { event_seq: seq + 1, actor: 'dev', operation: 'sync', command_id: input.body.command_id, target_epoch },
+      ])
+      assert.partialDeepStrictEqual(await saved(), { generation: 2, next_seq: seq + 2, targets: target_epoch, changes: 1,
+        leases: [{ release_reason: 'expired', released_at: before.leases[0].lease_expires_at }] })
+      const next = await status()
+      assert.deepEqual(next.allowed, ['inspect'])
+      assert.partialDeepStrictEqual(next, { owner: null, generation: 2, target_epoch,
+        basis_receipt: (result.data as Receipt).receipt_id, basis_revision: next.observed_revision, accepted_seq: seq + 1 })
+      await f.claim(pool, pr, next.generation, next.target_epoch)
+      assert.partialDeepStrictEqual(await status(), { owner: 'dev', generation: 3, target_epoch })
+      return result
+    }
+    return { f, scope, call, sync, start, submit, status, lease, run, saved, conflict, register, recover, recoverAndClaim }
   }
 
   await t.test('B1: concurrent initial sync creates one target, only an explicit claim authorizes updates', async () => {
@@ -162,6 +192,27 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     }
   })
 
+  await t.test('C1: only a Git transition allows expiry and sync before a separate claim', async () => {
+    for (const [pr, side] of [[521, 'head'], [522, 'base'], [523, 'merge_base'], [524, null]] as const) {
+      const { f, start, status, run, recover, recoverAndClaim, conflict } = setup(pr)
+      await start()
+      await age(admin, pr, 300)
+      const basis = await status(), proof = await transfer(admin, pr)
+      assert.partialDeepStrictEqual(basis, { generation: 2, owner: null, target_epoch: 1, allowed: ['inspect'] })
+      if (!side) {
+        await conflict(recovery(f, pr, basis, proof), recover)
+        await f.claim(pool, pr, 2, 1, [proof])
+        assert.partialDeepStrictEqual(await status(), { owner: 'dev', generation: 3, target_epoch: 1 })
+        continue
+      }
+      if (side === 'merge_base') f.state.snapshot.merge_base = 'd'.repeat(40)
+      else f.state.snapshot[side].sha = 'd'.repeat(40)
+      assert.partialDeepStrictEqual(await f.tryClaim(pool, pr, 2, [proof]), { status: 409, error: 'target_changed' })
+      assert.deepEqual(await run(proposal(f, pr, basis)), { status: 409, data: { error: 'stale_owner' } })
+      await recoverAndClaim(recovery(f, pr, basis, proof))
+    }
+  })
+
   await t.test('S5: resync is PR-specific and cannot write history, acquire or disclose a revoked receipt', async () => {
     const pr = 519
     const { f, sync, status, saved, run, conflict } = setup(pr)
@@ -223,9 +274,10 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     assert.deepEqual(await saved(), before)
   })
 
-  await t.test('S2: A to B to A records both targets and keeps declines and unanswered items', async () => {
-    const pr = 505
-    const { f, scope, start, call, status, lease, conflict, run } = setup(pr)
+  for (const expired of [false, true]) await t.test(
+    (expired ? 'C1/C3: expired' : 'S2: released') + ' A to B to A keeps both targets, declines and open items', async () => {
+    const pr = expired ? 525 : 505
+    const { f, scope, start, call, status, lease, conflict, run, recover, recoverAndClaim } = setup(pr)
     await start()
     const items = ['yes', 'no', 'open'].map(item_id => ({ ...one, item_id, required: false }))
     const registration = await call({ op: 'request', body: { ...current, command_id: uuid(), kind: 'decision', items } })
@@ -238,7 +290,8 @@ test('Business operations use the current PostgreSQL assignment', async t => {
       const body = { ...current, command_id: uuid(), ...intent, decision_ref }
       assert.equal((await call({ op: 'answer', body })).status, 201)
     }
-    assert.equal((await lease('release')).status, 201)
+    if (expired) await age(admin, pr, 300)
+    else assert.equal((await lease('release')).status, 201)
     const basis = await status()
     assert.deepEqual(basis.answers.map(a => a.item_id), ['yes'])
     assert.deepEqual(basis.declines.map(a => a.item_id), ['no'])
@@ -247,7 +300,9 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     const middle = await observe()
     f.state.snapshot.head.sha = basis.head.sha
     const last = await observe()
-    const result = await run(proposal(f, pr, basis, [middle, last]))
+    const result = expired
+      ? await recoverAndClaim(recovery(f, pr, basis, await transfer(admin, pr), [middle, last]), 3)
+      : await run(proposal(f, pr, basis, [middle, last]))
     assert.partialDeepStrictEqual(result, { status: 201, data: { target_epoch: 3 } })
     const targets = await pool.query('SELECT snapshot FROM targets WHERE pr=$1 AND sync_receipt=$2 ORDER BY target_epoch',
       [pr, (result.data as Receipt).receipt_id])
@@ -257,15 +312,19 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     assert.deepEqual(next.declines, basis.declines)
     assert.deepEqual(next.requests[0].items.map(i => i.state), ['unanswered', 'declined', 'unanswered'])
     assert.equal(next.requests[0].items[0].corrects_receipt, basis.answers[0].receipt_id)
+    if (expired) await age(admin, pr, 300)
+    const idle = expired ? await status() : next
     const snapshot = { ...last, source_revision: uuid() }
     f.targets.set(pr, snapshot)
-    await conflict(proposal(f, pr, next, undefined, { observations: [{ before: next.basis_revision, snapshot }] }))
+    const edits = { observations: [{ before: idle.basis_revision, snapshot }] }
+    if (expired) await conflict(recovery(f, pr, idle, await transfer(admin, pr), undefined, edits), recover)
+    else await conflict(proposal(f, pr, idle, undefined, edits))
   })
 
-  await t.test('S2: each observation must preserve the source, destination and business conditions', async () => {
-    for (const [pr, change] of [[506, 'head'], [507, 'base'], [508, 'decisions'], [509, 'criteria'],
-      [510, 'requirements'], [511, 'repo']] as const) {
-      const { f, sync, status, conflict } = setup(pr)
+  await t.test('S2/C2: every observation must preserve the source, destination and business conditions', async () => {
+    for (const [pr, change, expired] of [[506, 'head'], [507, 'base'], [508, 'decisions'], [509, 'criteria'],
+      [510, 'requirements'], [511, 'repo'], [526, 'head', true], [527, 'decisions', true], [528, 'criteria', true]] as const) {
+      const { f, sync, start, status, conflict, recover } = setup(pr)
       const snapshot = f.state.snapshot
       if (change === 'requirements') {
         await pool.query('INSERT INTO repositories VALUES ($1) ON CONFLICT DO NOTHING', [repo])
@@ -274,7 +333,10 @@ test('Business operations use the current PostgreSQL assignment', async t => {
         await pool.query("INSERT INTO issue_pr VALUES ($1,98,$2,'requirement','explicit')", [repo, pr])
         snapshot.requirements = { 98: 'v1' }
       }
-      assert.equal((await sync()).status, 201)
+      if (expired) {
+        await start()
+        await age(admin, pr, 300)
+      } else assert.equal((await sync()).status, 201)
       const basis = await status(), original = structuredClone(snapshot)
       snapshot.head.sha = 'd'.repeat(40)
       if (change === 'requirements') snapshot.requirements[98] = 'v2'
@@ -282,14 +344,17 @@ test('Business operations use the current PostgreSQL assignment', async t => {
       else if (change === 'repo') snapshot.head.repo_id = '4'
       else snapshot[change] += '-other'
       const trail = [(await f.resolve(token, repo, pr)).access.snapshot]
+      const reject = async (steps: typeof trail) => expired
+        ? conflict(recovery(f, pr, basis, await transfer(admin, pr), steps), recover)
+        : conflict(proposal(f, pr, basis, steps))
       if (change === 'requirements' || change === 'decisions') {
         // A clean final snapshot cannot hide a temporary change. Omitting it also leaves a gap.
         f.state.snapshot = original
         original.head.sha = 'e'.repeat(40)
         trail.push((await f.resolve(token, repo, pr)).access.snapshot)
-        if (change === 'requirements') await conflict(proposal(f, pr, basis, trail.slice(1)))
+        if (change === 'requirements' || expired) await reject(trail.slice(1))
       }
-      await conflict(proposal(f, pr, basis, trail))
+      await reject(trail)
       assert.partialDeepStrictEqual(await status(), { accepted_seq: 1, target_epoch: 1, basis_receipt: basis.basis_receipt })
     }
   })
@@ -314,9 +379,9 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     }
   })
 
-  await t.test('S3: an active, unknown, expired or moved assignment is still unreleased', async () => {
+  await t.test('S3/C2: only an aligned expiry qualifies for recovery, never for ordinary resync', async () => {
     for (const [pr, state] of [[513, 'active'], [514, 'unknown'], [515, 'expired'], [516, 'moved']] as const) {
-      const { f, start, call, status, run, saved } = setup(pr)
+      const { f, start, call, status, run, recover, saved } = setup(pr)
       await start()
       if (state === 'moved') {
         const basis = await status()
@@ -334,13 +399,50 @@ test('Business operations use the current PostgreSQL assignment', async t => {
       const pending = proposal(f, pr, basis)
       assert.deepEqual(await run(pending), { status: 409, data: { error: 'stale_owner' } })
       assert.deepEqual(await saved(), before)
+      if (state === 'moved') await age(admin, pr, 300)
+      const input = recovery(f, pr, await status(), await transfer(admin, pr))
       if (state === 'expired') {
         await admin.query("UPDATE assignments SET restore_id='prior' WHERE pr=$1", [pr])
         const restored = await saved()
         assert.deepEqual(await run(pending), { status: 503, data: { error: 'unavailable' } })
+        assert.deepEqual(await recover(input), { status: 503, data: { error: 'unavailable' } })
         assert.deepEqual(await saved(), restored)
+      } else {
+        const held = await saved()
+        assert.deepEqual(await recover(input), { status: 409, data: { error: 'stale_owner' } })
+        assert.deepEqual(await saved(), held)
       }
     }
+  })
+
+  await t.test('C2: recovery requires its own grant and stopped, clean work for this exact expiry', async () => {
+    const pr = 529
+    const { f, start, status, run, recover, saved, conflict } = setup(pr)
+    const old = await start()
+    await age(admin, pr, 301)
+    const prior = await transfer(admin, pr)
+    // A renewed deadline that differs only below JavaScript Date precision is a different expiry.
+    await admin.query(`UPDATE assignments SET last_heartbeat_at=last_heartbeat_at+interval '1 microsecond',
+      lease_expires_at=lease_expires_at+interval '1 microsecond' WHERE pr=$1`, [pr])
+    const basis = await status(), proof = await transfer(admin, pr)
+    f.state.snapshot.head.sha = 'd'.repeat(40)
+    const before = await saved(), ordinary = proposal(f, pr, basis), input = recovery(f, pr, basis, proof)
+    for (const token of [old.token, ordinary.token]) assert.equal((await recover({ ...input, token })).status, 403)
+    assert.equal((await run({ ...ordinary, token: input.token })).status, 403)
+    assert.equal((await run({ ...input, token: ordinary.token })).status, 403)
+    assert.equal((await recover({ ...ordinary, token: input.token })).status, 403)
+    assert.equal((await recover({ ...input, pr: pr + 1 })).status, 403)
+    f.state.recovery!.sha = 'e'.repeat(40)
+    assert.equal((await recover(input)).status, 503)
+    delete f.state.recovery
+    assert.equal((await recover(input)).status, 503)
+    for (const stale of [prior, { ...proof, pr: pr + 1 }, { ...proof, generation: proof.generation + 1 },
+      { ...proof, binding: { ...proof.binding, claim_receipt: uuid() } }])
+      assert.deepEqual(await recover(recovery(f, pr, basis, stale)), { status: 409, data: { error: 'stale_owner' } })
+    assert.deepEqual(await saved(), before)
+    for (const work of ['preserved', 'unavailable'] as const)
+      await conflict(recovery(f, pr, basis, { ...proof, work }), recover)
+    await conflict(recovery(f, pr, basis, { ...proof, stopped: false }), recover)
   })
 
   await t.test('S3: unfinished measurements and plan reviews on older targets each block resync', async () => {
@@ -403,9 +505,9 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     })
   }
 
-  await t.test('U1–3: match every unfinished measurement, keep the question open and fence late results', async () => {
-    const pr = 560
-    const { f, call, start, submit, status } = setup(pr)
+  async function measurements(pr: number) {
+    const context = setup(pr)
+    const { start, submit, call } = context
     const old = await start()
     const { request_id } = (await submit()).data as Receipt
     assert.ok(request_id)
@@ -418,10 +520,16 @@ test('Business operations use the current PostgreSQL assignment', async t => {
       return { kind: 'measurement', ...question, start_receipt: receipt_id, measurement_id,
         evidence_ref: uuid(), target_epoch: 1 } as const
     }
+    const finish = (id: string, generation: number, who?: string, target_epoch = 1) => call({ op: 'result', id,
+      body: { ...current, generation, target_epoch, command_id: uuid(), result: 'pass' } }, who)
+    return { ...context, old, begin, finish }
+  }
+
+  await t.test('U1–3: match every unfinished measurement, keep the question open and fence late results', async () => {
+    const pr = 560
+    const { f, call, old, begin, finish, status } = await measurements(pr)
     const a = { ...await begin(1), mode: 'ended' as const, execution_id: uuid() }
     const b = { ...await begin(1), mode: 'not_started' as const }
-    const finish = (id: string, generation: number, who?: string) => call({ op: 'result', id,
-      body: { ...current, generation, command_id: uuid(), result: 'pass' } }, who)
     await age(admin, pr, 300)
     const proof = await transfer(admin, pr)
     const claim = (interrupts: (typeof a | typeof b)[], id?: string) =>
@@ -442,6 +550,75 @@ test('Business operations use the current PostgreSQL assignment', async t => {
     assert.equal((await finish(b.measurement_id, 3)).status, 409)
     assert.equal((await status()).requests[0].items[0].state, 'unanswered')
     assert.equal((await finish((await begin(3)).measurement_id, 3)).status, 201)
+  })
+
+  await t.test('C3: only complete evidence against the old SHA can interrupt a measurement', async () => {
+    const pr = 561
+    const { f, old, begin, finish, status, recover, conflict, recoverAndClaim } = await measurements(pr)
+    const end = { ...await begin(1), mode: 'ended' as const, execution_id: uuid() }
+    await age(admin, pr, 300)
+    const basis = await status(), proof = await transfer(admin, pr)
+    f.state.snapshot.head.sha = 'd'.repeat(40)
+    await conflict(recovery(f, pr, basis, proof), recover)
+    const complete = { ...proof, interrupts: [end] }
+    await conflict(recovery(f, pr, basis, { ...complete, sha: f.state.snapshot.head.sha }), recover)
+    await recoverAndClaim(recovery(f, pr, basis, complete), 2,
+      { operation: 'attempt_interrupt', start_receipt: end.start_receipt })
+    assert.equal((await finish(end.measurement_id, 1, old.token)).status, 409)
+    assert.equal((await finish(end.measurement_id, 3, undefined, 2)).status, 409)
+    const next = await status()
+    assert.deepEqual(next.answers, [])
+    assert.partialDeepStrictEqual(next.requests, [{ request_id: end.request_id,
+      items: [{ ...item, required: true, state: 'unanswered' }] }])
+    assert.deepEqual(next.blockers.map(b => b.code), ['unanswered'])
+  })
+
+  await t.test('C3: a permitted review ends on the old target, leaving findings open and approvals unusable', async () => {
+    const pr = 562
+    const { f, call, start, status, recoverAndClaim } = setup(pr)
+    await start()
+    const write: Parameters<typeof approved>[1] = async (op, body, id, who) => {
+      const result = await call({ op, body, id }, who)
+      assert.equal(result.status, 201, op + ' ' + JSON.stringify(result.data))
+      return result.data as Receipt
+    }
+    await approved(f, write, status)
+    const report_id = (await write('report', report(f, await status()))).receipt_id
+    assert.equal((await status()).report.usable, true)
+    async function launch() {
+      const review = round(f, await status(), 'consistency')
+      const id = (await write('review_start', review.start)).receipt_id
+      const r = review.bind(id)
+      const launch_receipt = (await write('review_launch', r.launch, id, r.launcher)).receipt_id
+      return { id, r, launch_receipt, verify: review.verify }
+    }
+    const prior = await launch()
+    const verdict = f.reviews.records.get(prior.r.result.result_ref)
+    assert.ok(verdict?.type === 'result')
+    verdict.verdict = 'changes_requested'
+    verdict.findings = [{ finding_id: 'F1', reason: 'scope' }]
+    prior.verify((await write('review_result', prior.r.result, prior.id, prior.r.reviewer)).receipt_id)
+    const { id, r, launch_receipt } = await launch()
+    const { termination_ref } = r.ended
+    const proof = f.reviews.records.get(termination_ref)
+    assert.ok(proof?.type === 'ended')
+    const end = { mode: 'ended', launch_receipt, termination_ref, proof } as const
+    const attempt = { kind: 'consistency', start_receipt: id, target_epoch: 1, evidence_ref: uuid(), end } as const
+    await age(admin, pr, 300)
+    const basis = await status(), observed = { ...await transfer(admin, pr), interrupts: [attempt] }
+    f.state.snapshot.base.sha = 'd'.repeat(40)
+    const result = await recoverAndClaim(recovery(f, pr, basis, observed), 2,
+      { operation: 'review_interrupt', start_receipt: id })
+    const next = await status()
+    assert.partialDeepStrictEqual(next, { plan: { state: 'held', next: 'register' },
+      reviews: { code: { verdict: 'approved', usable: false },
+        consistency: { review_id: id, state: 'interrupted', reason: 'ended', usable: false,
+          findings: [{ origin_id: prior.id, finding_id: 'F1' }] } },
+      report: { report_id, usable: false, blockers: [
+        { code: 'target_replaced', source: (result.data as Receipt).receipt_id },
+      ] } })
+    assert.ok(next.blocked.includes('merge') && next.blocked.includes('review_start'))
+    assert.equal((await call({ op: 'review_result', id, body: r.result }, r.reviewer)).status, 403)
   })
 
   await t.test('B3: replacing a plan cannot confirm that its reviewer finished', async () => {

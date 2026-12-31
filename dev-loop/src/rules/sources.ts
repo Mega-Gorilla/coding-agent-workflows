@@ -6,6 +6,7 @@ import { Fault } from '../operations/common.js'
 import type { PlanSources } from './plans.js'
 import type { ReviewSources } from './reviews.js'
 import type { ReportSources } from './reports.js'
+import type { RecoveryEvidence } from './resync.js'
 import type { Identity } from './access.js'
 
 // The source assigns a fresh revision for each observed change, even A -> B -> A.
@@ -47,6 +48,7 @@ export type Access = {
   planOwnerAuthorized?: boolean
   // Positive evidence for this PR, obtained by the resolver, never from the command.
   resync?: Static<typeof ResyncEvidence>
+  recovery?: RecoveryEvidence
   // Populated inside the transaction, never trusted from an adapter.
   lease?: {
     state: 'active' | 'unknown' | 'expired' | 'free'

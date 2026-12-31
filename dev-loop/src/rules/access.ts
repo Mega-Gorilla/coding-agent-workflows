@@ -10,6 +10,7 @@ export type Identity = {
   claim?: { pr: number, generation: number, claim_receipt: string }
   role: 'viewer' | 'implementer' | 'plan_return' | 'review_launcher' | 'review_return' | 'resync'
   resync_pr?: number
+  resync_purpose?: 'expired_git_sync'
   grant?: { pr: number, review_request_id: string, assignment_ref: string, attempt_id?: string }
   repo_id: string
   write: boolean
