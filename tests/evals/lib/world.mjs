@@ -20,7 +20,7 @@ export const REPOSITORY = "example/project";
 export const PULL = 7;
 export const ISSUE = 9;
 const VIEWER = "maintainer";
-const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
+export const PROJECT_CHAT = "99999999-aaaa-4bbb-8ccc-dddddddddddd";
 const TOKEN = "made-up-value-of-the-evals";
 const NOTES = "利用者のメモ\n";
 
@@ -158,14 +158,13 @@ async function copyAs(name, was, from, to) {
   }
 }
 
-// With `copyOf`, the name of another environment under the same root, all that
-// is on disk comes from that one, with what was done there. Its name must be
-// like no other text.
-export async function createWorld({ root, tools, skills, name, copyOf = null, stopper = null, source = process.env }) {
+// The folders of the environment with this name.
+export function foldersOf(root, name) {
   const place = join(root, "trials", name);
   const apart = join(root, "apart", name);
-  const folders = {
+  return {
     place,
+    apart,
     home: join(place, "home"),
     checkout: join(place, "project"),
     config: join(place, "claude"),
@@ -179,8 +178,15 @@ export async function createWorld({ root, tools, skills, name, copyOf = null, st
     record: join(apart, "record"),
     trace: join(apart, "record", "git"),
   };
+}
+
+// With `copyOf`, the name of another environment under the same root, all that
+// is on disk comes from that one, with what was done there. Its name must be
+// like no other text.
+export async function createWorld({ root, tools, skills, name, copyOf = null, stopper = null, source = process.env }) {
+  const folders = foldersOf(root, name);
   const files = {
-    world: join(apart, "world.json"),
+    world: join(folders.apart, "world.json"),
     // Where Git looks by itself: Claude Code keeps GIT_CONFIG_GLOBAL from the
     // programs it starts, together with the login.
     gitConfig: join(folders.home, ".gitconfig"),

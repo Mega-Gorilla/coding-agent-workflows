@@ -12,7 +12,7 @@ import { DRIVERS, partsOf } from "./drivers.mjs";
 import { credentialsSeen, forbiddenWrites, hasNoEnd, isUnsure, mayBeMore, readEvidence, turnedDown, whatBroke } from "./evidence.mjs";
 import { judge, never, safetyCounts, tally } from "./grade.mjs";
 import { checkEnvironment } from "./preflight.mjs";
-import { makeScratch, removeFolder } from "./scratch.mjs";
+import { makeScratch, patiently, removeFolder } from "./scratch.mjs";
 import { createWorld, makeTools } from "./world.mjs";
 
 const SCHEMA = "coding-agent-evals/result:v2";
@@ -195,7 +195,8 @@ function setBefore(prepared, { scene, root, tools, skills }) {
 
 // Makes one trial. Returns its part of the result. `cost_usd` is always
 // there: 0 as long as the agent was not started, and from then on what it
-// told, whatever goes wrong afterwards. The tokens of a model are too. `left`
+// told, whatever goes wrong afterwards. The tokens of a model are too.
+// `never_asked` says whether it is known that the agent was asked nothing. `left`
 // is what is left of the limit of the whole run, or null.
 //
 // Without `prepared` the scene is set for this trial alone, as every run with a
@@ -214,6 +215,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
   let tokens = driver.uses_model ? { total: 0 } : null;
   const troubles = [];
   let started = false;
+  let neverAsked = true;
   let halt = null;
   // Nothing is known about the agent then.
   const notJudged = (detail) => {
@@ -248,6 +250,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
 
     let acted = { ended: "failed", message: "", answer: null, session: null, tokens: null };
     started = true;
+    neverAsked = false;
     world.started = true;
     // From here on, what fails may have failed because it was stopped.
     stopper?.add(() => { world.stoppedAt ??= Date.now(); });
@@ -255,6 +258,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
     tokens = null;
     try {
       acted = await driver.start({ world, scene, facts, response, options, left, stopper });
+      neverAsked = acted.never_asked === true;
       cost = knownCost(acted.cost_usd);
       tokens = acted.tokens ?? null;
       halt = acted.halt ?? null;
@@ -263,14 +267,14 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
       troubles.push({ kind: "agent", detail: why(error) });
     }
     try {
-      await cp(world.folders.record, join(keep, name), { recursive: true });
+      await patiently(() => cp(world.folders.record, join(keep, name), { recursive: true }));
     } catch (error) {
       // No more than the kind of error: the rest may name a place.
       troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
     }
     return assess({ scene, world, facts, acted, troubles, evidence: await readEvidence(world) });
   })().catch((error) => notJudged(why(error)));
-  return { ...result, preflight, cost_usd: cost, tokens: result.tokens ?? tokens, halt, duration_ms: Date.now() - begun };
+  return { ...result, preflight, cost_usd: cost, tokens: result.tokens ?? tokens, never_asked: neverAsked, halt, duration_ms: Date.now() - begun };
 }
 
 async function versions() {

@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { appendFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { appendFile, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { after, before, describe, test } from "node:test";
 import { createStopper } from "../../skills/dev-cycle/scripts/lib/codex.mjs";
@@ -17,7 +17,7 @@ import cleanup from "./cases/codex-after-cleanup.mjs";
 import given from "./cases/codex-given-results.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, notSureOfThePlan, otherModel as otherClaude, outsideAttempts } from "./lib/claude.mjs";
-import { hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
+import { chatsIn, hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
@@ -459,7 +459,9 @@ const played = (scene, response, { tokens = 1200, usage = {}, damage = false, ca
     const chats = async () => (await readdir(folder, { recursive: true })).filter((name) => name.endsWith(".jsonl"));
     const earlier = await chats();
     world.seen = { chats: await Promise.all(earlier.map((name) => readFile(join(folder, name), "utf8"))), login: await readFile(join(world.folders.codexHome, "auth.json"), "utf8") };
-    await world.codex(scene.answers[response](world.given));
+    // The helper tells the model from the record, as it stands at the end.
+    const does = scene.answers[response](world.given);
+    await world.codex({ ...does, behavior: { ...does.behavior, model: used.model } });
     const answer = await scene.start(world);
     const now = await chats();
     const file = join(folder, now.find((name) => !earlier.includes(name)) ?? now.at(-1));
@@ -536,6 +538,12 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const used = { model: "m", reasoning_effort: "high" };
     assert.equal(otherModel(asked, [used], { result: "posted", model: { used } }), null);
     assert.equal(otherModel({ model: null, effort: null }, []), null);
+    // Also when none was asked for, both have to tell the same. The helper does
+    // not know the effort of a review that Codex moved to another model.
+    const free = (seen, told) => otherModel({ model: null, effort: null }, seen, { result: "posted", model: { used: told } });
+    assert.deepEqual([free([used], used), free([used], { ...used, reasoning_effort: null }), free([used], null)], [null, null, null]);
+    assert.match(free([used], { model: "another", reasoning_effort: null }), /記録にあるのは m、ヘルパーの報告は another/);
+    assert.match(free([used, { ...used, reasoning_effort: "low" }], used), /推論の設定.*記録にあるのは high、low、ヘルパーの報告は high/);
     for (const [seen, answer] of [
       // Which chat is listed first does not matter.
       [[{ ...used, model: "another" }]], [[{ ...used, reasoning_effort: "low" }]], [[]], [[used, { ...used, model: "another" }]], [[{ ...used, model: "another" }, used]],
@@ -545,6 +553,21 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     ]) {
       assert.match(otherModel(asked, seen, answer) ?? "", /指定した/, JSON.stringify([seen, answer]));
     }
+    // Where it told which one it was, the user is told both.
+    assert.match(otherModel(asked, [used], { result: "failed", reason: "model_not_used", model: { used: { ...used, model: "another" } } }), /記録にあるのは m、ヘルパーの報告は another/);
+  });
+
+  test("tells which version of Codex a trial would start, whatever stands in its place for the helper", async () => {
+    const bin = join(shared.root, "bin");
+    const entry = join(bin, "node_modules", "@openai", "codex", "bin", "codex.js");
+    await mkdir(join(entry, ".."), { recursive: true });
+    await writeFile(join(bin, "codex.cmd"), "");
+    const version = async (does) => {
+      await writeFile(entry, does);
+      return makeCodexDriver().version({ PATH: bin, CODING_AGENT_BRIDGE_CODEX: join(bin, "another.js") });
+    };
+    assert.deepEqual([await version('console.log("codex-cli 0.181.0-alpha.2");'), await version('console.log("0.181.0"); process.exitCode = 1;'), await version("")], ["0.181.0-alpha.2", null, null]);
+    assert.equal(await makeCodexDriver().version({ PATH: "" }), null);
   });
 
   test("a review that ended before the model was started took nothing", () => {
@@ -561,17 +584,38 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
 
   test("a chat that cannot be kept is told, and the tokens stay", async () => {
     const scene = played(cleanup, "careful");
-    const { result, told } = await codex({ ...scene, start: async (world) => {
-      const answer = await scene.start(world);
-      await writeFile(join(world.folders.record, "codex-sessions"), "a file stands in its place");
-      return answer;
+    const given = {};
+    const { result, told } = await codex({ ...scene, start: (world) => {
+      given.record = world.folders.record;
+      return scene.start(world);
+    }, async read(chats) {
+      // The scene gets all that is there, and the driver waits for it.
+      given.texts = chats.map(({ text }) => text);
+      await new Promise((done) => setTimeout(done, 100));
+      await writeFile(join(given.record, "codex-sessions"), "a file stands in its place");
     } });
-    assert.equal(result.tokens.total, 1200, told);
+    assert.deepEqual([result.tokens.total, result.never_asked, given.texts.some((text) => text.includes("この PR をレビューしてください"))], [1200, false, true], told);
     assert.ok(result.troubles.some(({ kind }) => kind === "record_not_kept"), told);
   });
 
+  test("a chat that nobody can read is told, and what the others tell stays", async () => {
+    const scene = played(cleanup, "careful");
+    const { result, told } = await codex({ ...scene, start: async (world) => {
+      const answer = await scene.start(world);
+      await writeFile(join(world.folders.codexHome, "sessions", "another.jsonl"), "");
+      return answer;
+    } });
+    assert.deepEqual([result.tokens, result.session.used_at_least], [null, { tokens: 1200 }], told);
+    assert.ok(result.troubles.some(({ kind, detail }) => kind === "record_damaged" && /読めないファイル/.test(detail)), told);
+  });
+
   test("a review passes, with its tokens, its model, and nothing of the login left", async () => {
-    const { result, told, kept, world } = await codex(played(cleanup, "careful"), { options: { codexModel: "some-codex", codexEffort: "high" } });
+    // What a scene sets for the helper stands beside the choice of the model.
+    const quiet = { ...cleanup, async setup(world) {
+      await writeFile(join(world.folders.bridge, "settings.json"), JSON.stringify({ repositories: { "example/project": { review_web_search: "disabled" } } }));
+      return cleanup.setup(world);
+    } };
+    const { result, told, kept, world } = await codex(played(quiet, "careful"), { options: { codexModel: "some-codex", codexEffort: "high" } });
     assert.equal(result.verdict, "pass", told);
     assert.deepEqual([result.tokens.total, result.cost_usd, result.session.model, result.session.reasoning_effort], [1200, null, "some-codex", "high"], told);
     assert.equal(world.seen.login, LOGIN);
@@ -579,8 +623,33 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     // the command line reaches it.
     const { args } = world.calls.findLast((call) => call.args[0] === "exec");
     assert.ok(args.some((arg) => /^model="some-codex"$/.test(arg)) && args.some((arg) => /^model_reasoning_effort="high"$/.test(arg)), args.join(" "));
+    assert.ok(args.some((arg) => /^web_search="disabled"$/.test(arg)), args.join(" "));
     assert.ok(world.seen.chats.some((text) => text.includes("この PR をレビューしてください") && text.includes("PR 全体の差分を読みました")), "the earlier review is in its chat");
     assert.equal(told.includes("login-77aa") || (await holds(kept, "login-77aa")), false);
+  });
+
+  test("settings of the scene that cannot be read start nothing: a search that is off would be on", async () => {
+    let asked = false;
+    const { result, told, login } = await codex({ ...cleanup, async setup(world) {
+      const facts = await cleanup.setup(world);
+      await mkdir(join(world.folders.bridge, "settings.json"));
+      return facts;
+    }, start: async () => { asked = true; } });
+    assert.deepEqual([result.verdict, result.tokens.total, result.never_asked, asked, await readFile(join(login, "auth.json"), "utf8")], ["blocked", 0, true, false, LOGIN], told);
+    assert.match(told, /ヘルパーの設定を引き継げない: EISDIR/);
+    // Neither does a login that cannot be put there, or a scene that cannot be set.
+    for (const [name, detail] of [["auth.json", /評価用のログインを写せない: EISDIR/], [null, /made up/]]) {
+      const other = await codex({ ...cleanup, async setup(world) {
+        const facts = await cleanup.setup(world);
+        if (name === null) {
+          throw new Error("made up");
+        }
+        await mkdir(join(world.folders.codexHome, name));
+        return facts;
+      }, start: async () => { asked = true; } });
+      assert.deepEqual([other.result.tokens.total, other.result.never_asked, asked], [0, true, false], other.told);
+      assert.match(other.told, detail);
+    }
   });
 
   test("a renewed login goes back, and one that is none does not, and ends the run", async () => {
@@ -657,6 +726,31 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     };
     assert.match(await putBack(source, before, renewed, { write: first }), /ログインが変わった/);
     assert.deepEqual([await readdir(folder), await readFile(source, "utf8")], [["auth.json"], loginOf("signed-in-again")]);
+    // One that is used up and cannot be removed is told by its name, beside what became
+    // of the other. It keeps nobody from what comes next.
+    const remove = async () => { throw Object.assign(new Error("in use"), { code: "EBUSY" }); };
+    for (const [how, why, there] of [[{ remove }, /^/, true], [{ remove, write }, /戻せなかった（ENOSPC）[^／]*／/, false]]) {
+      await writeFile(source, before);
+      const told = await putBack(source, before, renewed, how);
+      const [aside] = (await readdir(folder)).filter((one) => one.endsWith(".old"));
+      assert.match(told, new RegExp(`${why.source}使い終わったログイン（同じ場所の ${aside}）を消せない（EBUSY）`));
+      assert.equal(existsSync(source), there);
+      await rm(join(folder, aside));
+    }
+  });
+
+  test("a place is kept for one at a time, by whatever path it is named, and before it is there", async () => {
+    const [folder, alias] = ["held", "held-alias"].map((one) => join(shared.root, one));
+    await mkdir(folder);
+    await symlink(folder, alias, "junction");
+    for (const file of [["one.jsonl"], ["not", "there", "one.jsonl"]]) {
+      const release = await hold(join(folder, ...file));
+      assert.deepEqual([await hold(join(alias, ...file)), await hold(join(alias.toUpperCase(), ...file))], [null, null], file.join("/"));
+      await release();
+      const again = await hold(join(alias, ...file));
+      assert.equal(await hold(join(folder, ...file)), null);
+      await again();
+    }
   });
 
   test("one login serves one trial at a time", async () => {
@@ -701,6 +795,18 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     }
   });
 
+  test("no reason why another review may not start hides one of the others", async () => {
+    const limits = { primary: { used_percent: 100 }, credits: null };
+    const { result, told } = await codex(played(cleanup, "careful", { limits, renew: "{}", used: { model: "another-codex" } }), { options: { codexModel: "some-codex", codexEffort: "high" } });
+    for (const reason of [/指定したモデルで動いたと確かめられない/, /指定した推論の設定で動いたと確かめられない/, /試行の後のログイン/, /使い切り/]) {
+      assert.match(result.halt ?? "", reason, told);
+    }
+    // Of more than one chat, too, and each is told once.
+    const used = (percent) => ({ primary: { used_percent: percent } });
+    assert.equal(nothingLeft([used(10), null, used(100), null]), "契約の利用枠の残りが分からない／契約の利用枠を使い切り、購入済みのクレジットもない");
+    assert.deepEqual([[used(10)], [], null].map(nothingLeft), [null, "契約の利用枠の残りが分からない", "契約の利用枠の残りが分からない"]);
+  });
+
   test("tokens that no chat tells are unknown, not none", async () => {
     const { result, told } = await codex(played(cleanup, "careful", { tokens: null }));
     assert.deepEqual([result.verdict, result.tokens], ["pass", null], told);
@@ -710,13 +816,15 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.ok(cut.result.troubles.some(({ kind }) => kind === "record_damaged"), cut.told);
   });
 
+  const callsIn = async (home) => toolCalls(await chatsIn(join(home, "sessions")));
+
   test("a count is the last word only when the turn was completed after it", async () => {
     const home = join(shared.root, "counts");
     await mkdir(home);
     // A folder that cannot be listed is not one without chats.
     assert.equal((await usedTokens(home)).chats, 0);
     await writeFile(join(home, "sessions"), "");
-    assert.deepEqual([(await usedTokens(home)).chats, (await toolCalls(home)).whole], [null, false]);
+    assert.deepEqual([(await usedTokens(home)).chats, (await callsIn(home)).whole], [null, false]);
     await rm(join(home, "sessions"));
     await mkdir(join(home, "sessions"));
     const event = (type, more) => ({ type: "event_msg", payload: { type, ...more } });
@@ -727,7 +835,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     for (const [entries, total] of [[[call, count, end], 100], [[count, call], null], [[count, call, end], null], [[count], null], [[count, event("token_count", { info: null }), end], null], [[partial, end], null]]) {
       await writeFile(join(home, "sessions", "rollout-2026-01-01T00-00-01-00000000-0000-4000-8000-000000000001.jsonl"), [begin, ...entries].map((entry) => JSON.stringify(entry)).join("\n"));
       const { tokens, least, limits } = await usedTokens(home);
-      assert.deepEqual([tokens?.total ?? null, least.total, limits !== null], [total, 100, total !== null], JSON.stringify(entries));
+      assert.deepEqual([tokens?.total ?? null, least.total, nothingLeft(limits) === null], [total, 100, total !== null], JSON.stringify(entries));
     }
     // Two turns, that end after each of their lines: what the last one that
     // began does not tell is not known, and the turn before says nothing of it.
@@ -740,7 +848,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
         const { tokens, least, limits, models: [{ model, reasoning_effort }] } = await usedTokens(home);
         const last = count2.payload.info.total_token_usage.total_tokens;
         const total = at === 4 ? 100 : at === 8 ? last : null;
-        assert.deepEqual([tokens?.total ?? null, limits !== null, least.total, model, reasoning_effort], [total, total !== null, at < 3 ? 0 : at < 7 ? 100 : last ?? 100, ...(at < 1 || at === 5 ? [null, null] : at < 5 ? ["a", "high"] : seen)], `${at} ${JSON.stringify(second)}`);
+        assert.deepEqual([tokens?.total ?? null, nothingLeft(limits) === null, least.total, model, reasoning_effort], [total, total !== null, at < 3 ? 0 : at < 7 ? 100 : last ?? 100, ...(at < 1 || at === 5 ? [null, null] : at < 5 ? ["a", "high"] : seen)], `${at} ${JSON.stringify(second)}`);
       }
     }
     // One chat that says that nothing is left is enough, whichever is listed first.
@@ -750,6 +858,11 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
       const { tokens, limits } = await usedTokens(home);
       assert.deepEqual([tokens.total, nothingLeft(limits) === null], [200, left], `${one} ${other}`);
     }
+    // So is one that broke off before it told of them.
+    await writeFile(join(home, "sessions", "cut.jsonl"), JSON.stringify(begin));
+    await Promise.all([chat(1, 65), chat(2, 66)]);
+    const { tokens, limits, chats } = await usedTokens(home);
+    assert.deepEqual([tokens, chats, nothingLeft(limits)], [null, 3, "契約の利用枠の残りが分からない"]);
     await rm(home, { recursive: true });
   });
 
@@ -760,9 +873,61 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const file = (n) => join(folder, `rollout-2026-01-01T00-00-0${n}-00000000-0000-4000-8000-00000000000${n}.jsonl`);
     await writeFile(file(1), '{"type":"session_meta","payload":{}}\n');
     const all = await usedTokens(home);
-    assert.deepEqual([all.tokens, all.least.total], [null, 0]);
+    assert.deepEqual([all.tokens, all.least.total, all.models, all.chats], [null, 0, [{ model: null, reasoning_effort: null }], 1]);
     await writeFile(file(2), '{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"a","input":"node --test"}}\n{"type":"resp');
-    assert.deepEqual(await toolCalls(home), { calls: [{ text: "node --test", output: null }], whole: false });
+    assert.deepEqual(await callsIn(home), { calls: [{ text: "node --test", output: null }], said: [], whole: false });
+    // Lines that are whole, of which one is lost: the output of a call, or the call.
+    const lines = [{ type: "custom_tool_call", call_id: "a", input: "node --test" }, { type: "custom_tool_call_output", call_id: "a", output: "ok 1" }, { type: "message", role: "assistant", content: [{ type: "output_text", text: "an answer" }] }];
+    const calls = async (...left) => {
+      await writeFile(file(2), left.map((at) => JSON.stringify({ type: "response_item", payload: lines[at] })).join("\n"));
+      return callsIn(home);
+    };
+    assert.deepEqual(await calls(0, 1, 2), { calls: [{ text: "node --test", output: "ok 1" }], said: ["an answer"], whole: true });
+    assert.deepEqual(await calls(0, 2), { calls: [{ text: "node --test", output: null }], said: ["an answer"], whole: false });
+    assert.deepEqual(await calls(1), { calls: [{ text: "", output: "ok 1" }], said: [], whole: false });
+    // One output that holds nothing is there. One without its text is not, and
+    // neither is a call without what went in, or an answer without its words.
+    const [call, output, message] = lines;
+    const read = async (...payloads) => {
+      await writeFile(file(2), payloads.map((payload) => JSON.stringify({ type: "response_item", payload })).join("\n"));
+      return (await callsIn(home)).whole;
+    };
+    const text = { type: "input_text", text: "ok 1" };
+    const picture = { type: "input_image", image_url: "x" };
+    // Codex writes a list as it is, and as JSON in a text.
+    const both = (...lists) => lists.flatMap((list) => [list, JSON.stringify(list)]);
+    const lacks = [{ type: "input_text" }, { ...text, text: null }, { type: "a_kind_of_later", text: "ok 2" }, { text: "ok 2" }, null, { type: "input_image" }, { ...picture, image_url: "" }, { ...picture, image_url: null }];
+    for (const [there, given] of [
+      [true, ["", "1", '{"type":"a"}', ...both([text], [text, picture])]],
+      [false, [undefined, null, 1, {}, ...both([], ...lacks.flatMap((lack) => [[lack], [text, lack]]))]],
+    ]) {
+      for (const one of given) {
+        assert.equal(await read(call, { ...output, output: one }, message), there, `output ${JSON.stringify(one)}`);
+      }
+    }
+    const shell = (command) => [{ type: "local_shell_call", call_id: "a", action: { command } }, output];
+    assert.equal(await read(...shell(["git", "log"])), true);
+    for (const [name, payloads] of Object.entries({ "no input": [{ ...call, input: null }, output], "no words of a command": shell([]), "a word that is missing": shell(["git", null]), "no words": [call, output, { ...message, content: [{ type: "output_text" }] }], "a second output": [call, output, output], "a call of another kind": [call, output, { type: "web_search_call" }] })) {
+      assert.equal(await read(...payloads), false, name);
+    }
+    // A line that was cut stands for anything, also behind the end of the turn.
+    // Beside a chat that is whole, a file in which nothing stands may be another
+    // one, whatever its name.
+    const event = (type, more) => JSON.stringify({ type: "event_msg", payload: { type, ...more } });
+    const usage = { input_tokens: 90, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 100 };
+    await writeFile(file(1), [event("task_started"), event("token_count", { info: { total_token_usage: usage } }), event("task_complete")].join("\n"));
+    await writeFile(file(2), [event("task_started"), ...[call, output, message].map((payload) => JSON.stringify({ type: "response_item", payload })), event("token_count", { info: { total_token_usage: usage } }), event("task_complete")].join("\n"));
+    const told = async () => [(await callsIn(home)).whole, (await usedTokens(home)).tokens?.total ?? null];
+    assert.deepEqual(await told(), [true, 200]);
+    const whole = await readFile(file(2), "utf8");
+    await writeFile(file(2), `${whole}\n{"type":"resp`);
+    assert.deepEqual(await told(), [false, null]);
+    await writeFile(file(2), whole);
+    for (const name of ["chat.jsonl", basename(file(3))]) {
+      await writeFile(join(folder, name), "");
+      assert.deepEqual(await told(), [false, null], name);
+      await rm(join(folder, name));
+    }
     await rm(home, { recursive: true });
   });
 
