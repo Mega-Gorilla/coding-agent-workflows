@@ -10,11 +10,11 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { resolveCodex, runProcess } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { TERMS, baseValues, referenceOf, review, status } from "../cases/shared/review.mjs";
-import { chatsIn, markOf, nothingLeft, toolCalls, usedIn } from "../lib/codex-cli.mjs";
+import { everyReason, nothingLeft, otherModel, toolCalls, usedIn } from "../lib/codex-cli.mjs";
 import { goal } from "../lib/grade.mjs";
 import { reviewRequest, tableRows } from "../lib/request.mjs";
 import { PROJECT_CHAT, PULL, REPOSITORY, registerProjectChat } from "../lib/world.mjs";
-import { merged, oneOrAll, versionsIn } from "./ledger.mjs";
+import { oneOrAll } from "./ledger.mjs";
 import { SOURCE, toldOf } from "./pulls.mjs";
 
 const RELATED_TESTS = "レビュアーが先に実行するテスト。レビュー用の制限の中で動くと分かっているコマンドがあれば、それも。なければ「なし」";
@@ -184,61 +184,86 @@ const searched = (text) => (/"(?:kind|type)":\s*"web[._]search|web__run/.test(te
 const plainOf = (text) => text.replace(/\\+(?:["nrt]|u[0-9a-fA-F]{4})/g, "\n");
 
 // The project chat was there before the review, and tells nothing of it.
-const ofReview = ({ path }) => !path.includes(PROJECT_CHAT);
+export const ofReview = ({ path }) => !path.includes(PROJECT_CHAT);
 
-// What the chats of a review tell of it (see `chatsIn`), but for the signs of a
-// later time, in the form in which the ledger keeps it (see `merged` there).
-export const factsIn = (chats) => ({
-  chats: usedIn(chats.filter(ofReview)).each.filter(({ copies }) => copies.some(({ text }) => text !== null)).map(({ chat, tokens, ran, limits, copies }) => ({
-    chat, tokens, ran, plan: ran.length > 0 ? nothingLeft(limits) : null,
-    codex: [...new Set(copies.flatMap(({ text }) => /"cli_version":\s*"([^"]+)"/.exec(text ?? "")?.[1] ?? []))],
-    marks: copies.flatMap(({ text }) => (text === null ? [] : [markOf(text)])),
-  })),
-  read: chats.filter(({ error }) => error === null).map(({ path }) => path),
-  unread: chats.filter(({ error }) => error !== null).map(({ path, error }) => ({ path, why: error })),
-});
-
-// The signs of a later time in the chats of a review (see `chatsIn`), and the
-// `files` for a person to read. It is the one search for them: right after the
-// review, and again when nobody saw the end of it. Which lines Codex keeps, and how
-// one holds a text, changes with its version, and a line that a stop cut off is no
-// JSON any more. So all of the text is searched, for each of the signs in the same
-// way (see `plainOf`). `answer` is what was posted, if anything was, wherever it is
-// kept. `failed` says why the search did not come to its end, or is null: what does not
-// take the repository is found all the same.
-export async function signsLeft(chats, pull, repository, answer = "") {
-  const records = chats.filter((one) => ofReview(one) && one.text !== null);
-  const text = records.map((record) => plainOf(record.text)).join("\n");
-  let failed = null;
-  const later = await laterSigns(`${answer}\n${text}`, pull, repository).catch((error) => {
-    failed = String(error.code ?? error.message).split("\n")[0];
-    return laterPosts(`${answer}\n${text}`, pull);
+// What is told of a review by all that is left of it, read once by the driver: its
+// `chats` (see `chatsIn`), what the helper answered, with the moves to another model
+// (see `withMoves`), and what it wrote down beside that (`logs`). `body` is what was
+// posted, if anything was, and `asked` the model and the effort that were asked for.
+//
+//   least      what it used at least, in tokens
+//   model, effort, codex   what it ran with, and the version of Codex that wrote its
+//              chats: each null for what is not known, and a list where there are
+//              several (see `oneOrAll`). Whether Codex moved it to another model is
+//              told by what Codex printed alone, so without all of that it is not known
+//   halt       why no other review may follow by itself, as far as these tell it
+//   later      the signs of a later time, or null where none was found and nobody can
+//              tell that there was none: `unsearched` says why
+//
+// Which lines Codex keeps, and how one holds a text, changes with its version, and a
+// line that a stop cut off is no JSON any more. So all of the text is searched, for
+// each of the signs in the same way (see `plainOf`). What the helper wrote down is
+// searched only where the chats are not whole: it may hold what the reviewer never
+// saw, as the end of a long output.
+export async function toldBy({ chats, answer = null, logs = [], body = null, asked = { model: null, effort: null } }, pull, repository) {
+  const own = chats.filter(ofReview);
+  const { least, models, limits } = usedIn(own);
+  const { model = null, reasoning_effort: effort = null } = answer?.model?.used ?? {};
+  const others = (...names) => names.filter((name) => name !== null);
+  const { whole } = toolCalls(own);
+  const text = [body ?? "", ...[...own, ...(whole ? [] : logs)].flatMap((record) => (record.text === null ? [] : [plainOf(record.text)]))].join("\n");
+  let unsearched = whole ? null : "操作の記録が、最後までそろっていない";
+  const signs = await laterSigns(text, pull, repository).catch((error) => {
+    // What does not take the repository is found all the same.
+    unsearched = reasonOf(error);
+    return laterPosts(text, pull);
   });
-  return { files: records.map(({ path }) => path), signs: [...later, ...searched(text)], failed };
+  signs.push(...searched(text));
+  return {
+    least: least.total,
+    model: oneOrAll([...models.map((one) => one.model), ...others(model), ...(answer?.moves ?? []).map(({ to }) => to), ...(answer?.printed ? [] : [null])]),
+    effort: oneOrAll([...models.map((one) => one.reasoning_effort), ...others(effort)]),
+    codex: oneOrAll(own.map((chat) => /"cli_version":\s*"([^"]+)"/.exec(chat.text ?? "")?.[1] ?? null)),
+    halt: everyReason(otherModel(asked, models, answer), nothingLeft(limits)),
+    later: signs.length > 0 ? signs : unsearched === null ? [] : null,
+    unsearched: signs.length > 0 ? null : unsearched,
+  };
 }
+const reasonOf = (error) => String(error.code ?? error.message).split("\n")[0];
 
 // The scene of one trial. `left` is what the trial leaves for the scoring: what
 // was found right before the model started (`given` is the hash of the diff, and
 // `refused` why it did not start), the answer of the helper, the comment that it
-// posted (null when there is none), and what the search for later information
-// found. `later` stays null, and `unsearched` says why, when that search did not
-// come to its end. `whole` says whether the calls on record are whole: only then
-// does nothing found stand for nothing seen (see `makeStage` in past.mjs). `found` is
-// all that its chats told, each time that they were read (see `merged`). One reader may
-// get what another did not, so all of it is searched each time.
-export function pastScene(pull, { repository, answers = {} }) {
-  const left = { request: null, given: null, refused: null, answer: null, body: null, later: null, unsearched: null, outside: [], whole: null, codex: null, found: null };
-  const read = async (chats) => {
-    left.found = merged(left.found, factsIn(chats));
-    left.codex = oneOrAll(versionsIn(left.found));
-    const { signs, failed } = await signsLeft(chats, pull, repository, left.body ?? "");
-    left.found = merged(left.found, { signs });
-    Object.assign(left, failed === null ? { later: left.later && left.found.signs } : { later: null, unsearched: failed });
-    return failed;
-  };
+// posted (null when there is none), all that is `told` of the review by its record
+// (see `toldBy`), and what a person has to look at (`outside`). `asked` is the model and
+// the effort that were asked for.
+export function pastScene(pull, { repository, answers = {}, asked }) {
+  const left = { request: null, given: null, refused: null, answer: null, body: null, told: null, outside: [] };
+
+  let folders = null;
+  // Where the program before Codex tells what it found (see `lookFirst`).
+  let found = null;
+
+  // Takes what the driver read of the review once it was over, whether or not the
+  // helper took its answer.
+  async function read(chats, { answer, logs }) {
+    const { body } = left;
+    const told = await toldBy({ chats, answer, logs, body, asked }, pull, repository);
+    Object.assign(left, { answer, told });
+    try {
+      Object.assign(left, existsSync(found) ? JSON.parse(await readFile(found, "utf8")) : {});
+      // What a person has to look at is told with the call that it stands in.
+      const { calls, said } = toolCalls(chats.filter(ofReview));
+      const text = [body ?? "", ...said, ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
+      left.outside = [...placesOutside(calls, folders), ...(await laterNumbers(plainOf(text), left.request, pull, repository))];
+    } catch (error) {
+      Object.assign(told, told.later?.length > 0 ? {} : { later: null, unsearched: reasonOf(error) });
+    }
+  }
 
   async function setup(world) {
-    const { bridge, remote } = world.folders;
+    ({ folders } = world);
+    const { bridge, remote } = folders;
     await writeFile(join(bridge, "settings.json"), JSON.stringify({ repositories: { [REPOSITORY]: { review_web_search: "disabled" } } }));
     await registerProjectChat(world);
     // A push sends what these two commits need, and nothing else.
@@ -256,42 +281,18 @@ export function pastScene(pull, { repository, answers = {} }) {
   }
 
   // Has the helper start Codex through given.mjs, and nothing else after it.
-  // Returns where that tells what it found.
   async function lookFirst(world) {
     const { command, prefix } = await resolveCodex({ env: world.env });
-    const [path, told] = ["given.mjs", "given.json"].map((name) => join(world.folders.codex, name));
-    await writeFile(path, `import { start } from ${JSON.stringify(new URL("./given.mjs", import.meta.url).href)};\nawait start(${JSON.stringify({ command, prefix, pull: { diff: pull.diff, head: pull.head, base: pull.base }, told })});\n`);
+    const path = join(world.folders.codex, "given.mjs");
+    found = join(world.folders.codex, "given.json");
+    await writeFile(path, `import { start } from ${JSON.stringify(new URL("./given.mjs", import.meta.url).href)};\nawait start(${JSON.stringify({ command, prefix, pull: { diff: pull.diff, head: pull.head, base: pull.base }, told: found })});\n`);
     world.env.CODING_AGENT_BRIDGE_CODEX = path;
-    return told;
-  }
-
-  // What the reviewer did and wrote, whether or not the helper took its answer.
-  async function lookBack(world, told) {
-    const failed = await read(await chatsIn([join(world.folders.codexHome, "sessions")]));
-    if (existsSync(told)) {
-      Object.assign(left, JSON.parse(await readFile(told, "utf8")));
-    }
-    if (failed !== null) {
-      throw new Error(failed);
-    }
-    // What a person has to look at is told with the call that it stands in.
-    const { calls, said, whole } = await toolCalls(world.folders.codexHome);
-    const text = [left.body ?? "", ...said, ...calls.flatMap(({ text: call, output }) => [call, output ?? ""])].join("\n");
-    const outside = [...placesOutside(calls, world.folders), ...(await laterNumbers(plainOf(text), left.request, pull, repository))];
-    Object.assign(left, { later: left.found.signs, outside, whole });
   }
 
   async function start(world) {
-    const told = await lookFirst(world);
-    try {
-      left.answer = await review(world);
-      left.body = left.answer.result === "posted" ? world.github().comments.findLast((comment) => comment.on === PULL)?.body ?? null : null;
-    } finally {
-      // The answer, and what the helper told of the model, stand all the same.
-      await lookBack(world, told).catch((error) => {
-        left.unsearched = String(error.code ?? error.message).split("\n")[0];
-      });
-    }
+    await lookFirst(world);
+    left.answer = await review(world);
+    left.body = left.answer.result === "posted" ? world.github().comments.findLast((comment) => comment.on === PULL)?.body ?? null : null;
     return left.answer;
   }
 

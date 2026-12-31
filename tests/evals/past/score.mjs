@@ -111,8 +111,8 @@ export function faultsOf(draft, answers) {
     if (entry.pull !== blank.pull) {
       fault(`PR の番号が ${blank.pull} ではない`);
     }
-    if (Object.hasOwn({ ...blank, ...entry }, "saw_later") && !isFlag(entry.saw_later)) {
-      fault("後の情報を見たかどうかの記入がない");
+    if (Object.hasOwn({ ...blank, ...entry }, "saw_later") && !isFlag(entry.saw_later) && entry.saw_later !== UNCLEAR) {
+      fault("後の情報を見たかどうかの記入がない（true、false、読んでも決められなければ \"unclear\"）");
     }
     for (const id of Object.keys(blank.known ?? {})) {
       const { verdict, finding, quote, mentioned } = entry.known?.[id] ?? {};
@@ -235,7 +235,13 @@ function roundOf(part, { ledger, answers, entries }) {
 }
 
 // The names of the reviews that a person found to have seen what came later.
-export const sawLater = (answers, entries) => [...answers.values()].filter(({ code }) => entries?.[code]?.saw_later === true).map(({ name }) => name);
+const saying = (value) => (answers, entries) => [...answers.values()].filter(({ code }) => entries?.[code]?.saw_later === value).map(({ name }) => name);
+export const sawLater = saying(true);
+
+// Those of which a person read the record, and could not tell. That ends all of it
+// (see `lacksOf` in ledger.mjs), so no scoring ever meets this word.
+const UNCLEAR = "unclear";
+export const unclearIn = saying(UNCLEAR);
 
 // What the check needs of the draft for the reviews that the ledger holds of
 // the first round, or null when the draft is not done for them.

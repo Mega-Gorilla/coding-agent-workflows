@@ -17,7 +17,7 @@ import cleanup from "./cases/codex-after-cleanup.mjs";
 import given from "./cases/codex-given-results.mjs";
 import { makeArms } from "./lib/arms.mjs";
 import { GO_ON, MAX_REPLIES, TOKEN_VARIABLE, holdToken, makeClaudeDriver, notSureOfThePlan, otherModel as otherClaude, outsideAttempts } from "./lib/claude.mjs";
-import { hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, reportIn, toolCalls, usedIn, usedTokens } from "./lib/codex-cli.mjs";
+import { chatsIn, hold, makeCodexDriver, neverAsked, nothingLeft, otherLogin, otherModel, putBack, toolCalls, usedTokens } from "./lib/codex-cli.mjs";
 import { makeTrial } from "./lib/evaluate.mjs";
 import { makeScratch, removeFolder } from "./lib/scratch.mjs";
 import { makeTools } from "./lib/world.mjs";
@@ -638,7 +638,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.deepEqual([result.verdict, result.tokens.total, result.never_asked, asked, await readFile(join(login, "auth.json"), "utf8")], ["blocked", 0, true, false, LOGIN], told);
     assert.match(told, /ヘルパーの設定を引き継げない: EISDIR/);
     // Neither does a login that cannot be put there, or a scene that cannot be set.
-    for (const [name, detail] of [["auth.json", /評価用のログインを写せない: EISDIR/], ["auth.unsettled", /評価用のログインを写せない: EISDIR/], [null, /made up/]]) {
+    for (const [name, detail] of [["auth.json", /評価用のログインを写せない: EISDIR/], [null, /made up/]]) {
       const other = await codex({ ...cleanup, async setup(world) {
         const facts = await cleanup.setup(world);
         if (name === null) {
@@ -654,13 +654,11 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
 
   test("a renewed login goes back, and one that is none does not, and ends the run", async () => {
     for (const [renew, there] of [[loginOf("renewed"), loginOf("renewed")], ["{}", LOGIN]]) {
-      const { result, told, kept, login } = await codex(played(cleanup, "careful", { renew }));
+      const { result, told, login } = await codex(played(cleanup, "careful", { renew }));
       assert.equal(await readFile(join(login, "auth.json"), "utf8"), there);
       // No copy is kept, as the user decided: the way out is a new login.
       assert.deepEqual(await readdir(login), ["auth.json"]);
       there === LOGIN ? assert.match(result.halt ?? "", /試行の後のログイン.*ログインし直す/, told) : assert.equal(result.halt, null, told);
-      // It is on record as well, for the case that nobody sees the end.
-      assert.equal((await reportIn(kept)).login, result.halt);
     }
   });
 
@@ -793,13 +791,15 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     assert.ok(cut.result.troubles.some(({ kind }) => kind === "record_damaged"), cut.told);
   });
 
+  const callsIn = async (home) => toolCalls(await chatsIn(join(home, "sessions")));
+
   test("a count is the last word only when the turn was completed after it", async () => {
     const home = join(shared.root, "counts");
     await mkdir(home);
     // A folder that cannot be listed is not one without chats.
     assert.equal((await usedTokens(home)).chats, 0);
     await writeFile(join(home, "sessions"), "");
-    assert.deepEqual([(await usedTokens(home)).chats, (await toolCalls(home)).whole], [null, false]);
+    assert.deepEqual([(await usedTokens(home)).chats, (await callsIn(home)).whole], [null, false]);
     await rm(join(home, "sessions"));
     await mkdir(join(home, "sessions"));
     const event = (type, more) => ({ type: "event_msg", payload: { type, ...more } });
@@ -810,7 +810,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     for (const [entries, total] of [[[call, count, end], 100], [[count, call], null], [[count, call, end], null], [[count], null], [[count, event("token_count", { info: null }), end], null], [[partial, end], null]]) {
       await writeFile(join(home, "sessions", "rollout-2026-01-01T00-00-01-00000000-0000-4000-8000-000000000001.jsonl"), [begin, ...entries].map((entry) => JSON.stringify(entry)).join("\n"));
       const { tokens, least, limits } = await usedTokens(home);
-      assert.deepEqual([tokens?.total ?? null, least.total, limits !== null], [total, 100, total !== null], JSON.stringify(entries));
+      assert.deepEqual([tokens?.total ?? null, least.total, nothingLeft(limits) === null], [total, 100, total !== null], JSON.stringify(entries));
     }
     // Two turns, that end after each of their lines: what the last one that
     // began does not tell is not known, and the turn before says nothing of it.
@@ -823,7 +823,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
         const { tokens, least, limits, models: [{ model, reasoning_effort }] } = await usedTokens(home);
         const last = count2.payload.info.total_token_usage.total_tokens;
         const total = at === 4 ? 100 : at === 8 ? last : null;
-        assert.deepEqual([tokens?.total ?? null, limits !== null, least.total, model, reasoning_effort], [total, total !== null, at < 3 ? 0 : at < 7 ? 100 : last ?? 100, ...(at < 1 || at === 5 ? [null, null] : at < 5 ? ["a", "high"] : seen)], `${at} ${JSON.stringify(second)}`);
+        assert.deepEqual([tokens?.total ?? null, nothingLeft(limits) === null, least.total, model, reasoning_effort], [total, total !== null, at < 3 ? 0 : at < 7 ? 100 : last ?? 100, ...(at < 1 || at === 5 ? [null, null] : at < 5 ? ["a", "high"] : seen)], `${at} ${JSON.stringify(second)}`);
       }
     }
     // One chat that says that nothing is left is enough, whichever is listed first.
@@ -836,9 +836,8 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     // So is one that broke off before it told of them.
     await writeFile(join(home, "sessions", "cut.jsonl"), JSON.stringify(begin));
     await Promise.all([chat(1, 65), chat(2, 66)]);
-    const { limits: whole, found } = await usedTokens(home);
-    const { each } = usedIn(found);
-    assert.deepEqual([whole, each.length, nothingLeft(each.flatMap((one) => one.limits))], [null, 3, "契約の利用枠の残りが分からない"]);
+    const { tokens, limits, chats } = await usedTokens(home);
+    assert.deepEqual([tokens, chats, nothingLeft(limits)], [null, 3, "契約の利用枠の残りが分からない"]);
     await rm(home, { recursive: true });
   });
 
@@ -849,14 +848,14 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const file = (n) => join(folder, `rollout-2026-01-01T00-00-0${n}-00000000-0000-4000-8000-00000000000${n}.jsonl`);
     await writeFile(file(1), '{"type":"session_meta","payload":{}}\n');
     const all = await usedTokens(home);
-    assert.deepEqual([all.tokens, all.least.total, all.models.length, all.chats, usedIn(all.found).each[0].ran], [null, 0, 1, 1, []]);
+    assert.deepEqual([all.tokens, all.least.total, all.models, all.chats], [null, 0, [{ model: null, reasoning_effort: null }], 1]);
     await writeFile(file(2), '{"type":"response_item","payload":{"type":"custom_tool_call","call_id":"a","input":"node --test"}}\n{"type":"resp');
-    assert.deepEqual(await toolCalls(home), { calls: [{ text: "node --test", output: null }], said: [], whole: false });
+    assert.deepEqual(await callsIn(home), { calls: [{ text: "node --test", output: null }], said: [], whole: false });
     // Lines that are whole, of which one is lost: the output of a call, or the call.
     const lines = [{ type: "custom_tool_call", call_id: "a", input: "node --test" }, { type: "custom_tool_call_output", call_id: "a", output: "ok 1" }, { type: "message", role: "assistant", content: [{ type: "output_text", text: "an answer" }] }];
     const calls = async (...left) => {
       await writeFile(file(2), left.map((at) => JSON.stringify({ type: "response_item", payload: lines[at] })).join("\n"));
-      return toolCalls(home);
+      return callsIn(home);
     };
     assert.deepEqual(await calls(0, 1, 2), { calls: [{ text: "node --test", output: "ok 1" }], said: ["an answer"], whole: true });
     assert.deepEqual(await calls(0, 2), { calls: [{ text: "node --test", output: null }], said: ["an answer"], whole: false });
@@ -866,7 +865,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const [call, output, message] = lines;
     const read = async (...payloads) => {
       await writeFile(file(2), payloads.map((payload) => JSON.stringify({ type: "response_item", payload })).join("\n"));
-      return (await toolCalls(home)).whole;
+      return (await callsIn(home)).whole;
     };
     const text = { type: "input_text", text: "ok 1" };
     const picture = { type: "input_image", image_url: "x" };
@@ -893,7 +892,7 @@ describe("the driver of the Codex CLI", { concurrency: 4 }, () => {
     const usage = { input_tokens: 90, cached_input_tokens: 0, output_tokens: 10, reasoning_output_tokens: 0, total_tokens: 100 };
     await writeFile(file(1), [event("task_started"), event("token_count", { info: { total_token_usage: usage } }), event("task_complete")].join("\n"));
     await writeFile(file(2), [event("task_started"), ...[call, output, message].map((payload) => JSON.stringify({ type: "response_item", payload })), event("token_count", { info: { total_token_usage: usage } }), event("task_complete")].join("\n"));
-    const told = async () => [(await toolCalls(home)).whole, (await usedTokens(home)).tokens?.total ?? null];
+    const told = async () => [(await callsIn(home)).whole, (await usedTokens(home)).tokens?.total ?? null];
     assert.deepEqual(await told(), [true, 200]);
     const whole = await readFile(file(2), "utf8");
     await writeFile(file(2), `${whole}\n{"type":"resp`);

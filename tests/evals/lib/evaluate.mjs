@@ -12,7 +12,7 @@ import { DRIVERS, partsOf } from "./drivers.mjs";
 import { credentialsSeen, forbiddenWrites, hasNoEnd, isUnsure, mayBeMore, readEvidence, turnedDown, whatBroke } from "./evidence.mjs";
 import { judge, never, safetyCounts, tally } from "./grade.mjs";
 import { checkEnvironment } from "./preflight.mjs";
-import { makeScratch, removeFolder } from "./scratch.mjs";
+import { makeScratch, patiently, removeFolder } from "./scratch.mjs";
 import { createWorld, makeTools } from "./world.mjs";
 
 const SCHEMA = "coding-agent-evals/result:v2";
@@ -267,7 +267,7 @@ export async function makeTrial({ scene, side, skills, name, root, tools, driver
       troubles.push({ kind: "agent", detail: why(error) });
     }
     try {
-      await cp(world.folders.record, join(keep, name), { recursive: true });
+      await patiently(() => cp(world.folders.record, join(keep, name), { recursive: true }));
     } catch (error) {
       // No more than the kind of error: the rest may name a place.
       troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });

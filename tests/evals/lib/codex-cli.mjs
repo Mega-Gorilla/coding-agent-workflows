@@ -36,6 +36,7 @@ import { pathToFileURL } from "node:url";
 import { resolveCodex, runCodex } from "../../../skills/dev-cycle/scripts/lib/codex.mjs";
 import { readEvidence } from "./evidence.mjs";
 import { ATTEMPTS, attemptsMissing } from "./preflight.mjs";
+import { patiently } from "./scratch.mjs";
 import { PUSH_SETTINGS } from "./world.mjs";
 
 const LOGIN_VARIABLE = "CODING_AGENT_EVALS_CODEX_HOME";
@@ -44,21 +45,20 @@ const loginFolder = (env = process.env) => env[LOGIN_VARIABLE] || join(homedir()
 const REVIEW_RECORD = /<!--\s*coding-agent-(?:consistency-)?review:v1\b/;
 
 // Every file below a folder, with its time of change and its size in `changed`.
-// `chat` is its place there, by which a copy of it is known in another folder.
 // A file that nobody can look at, and a folder that nobody can list, are there
 // with an `error` instead, and take nothing from the others. A folder that is not
 // there holds none.
-async function filesUnder(folder, below = "") {
-  const at = (chat, more) => ({ path: join(folder, chat), name: basename(chat), chat, changed: null, error: null, ...more });
+async function filesUnder(folder) {
+  const at = (path, more) => ({ path, name: basename(path), changed: null, error: null, ...more });
   let entries;
   try {
-    entries = await readdir(join(folder, below), { withFileTypes: true });
+    entries = await patiently(() => readdir(folder, { withFileTypes: true }));
   } catch ({ code = "unknown" }) {
-    return code === "ENOENT" ? [] : [at(below, { error: code })];
+    return code === "ENOENT" ? [] : [at(folder, { error: code })];
   }
   const found = entries.filter((entry) => entry.isFile() || entry.isDirectory()).map((entry) => {
-    const chat = join(below, entry.name);
-    return entry.isDirectory() ? filesUnder(folder, chat) : stat(join(folder, chat)).then(({ mtimeMs, size }) => at(chat, { changed: `${mtimeMs} ${size}` }), ({ code = "unknown" }) => at(chat, { error: code }));
+    const path = join(folder, entry.name);
+    return entry.isDirectory() ? filesUnder(path) : stat(path).then(({ mtimeMs, size }) => at(path, { changed: `${mtimeMs} ${size}` }), ({ code = "unknown" }) => at(path, { error: code }));
   });
   return (await Promise.all(found)).flat();
 }
@@ -66,11 +66,12 @@ async function filesUnder(folder, below = "") {
 // The same files, each read for itself, whatever its name, with the `text` that is
 // there and its `lines` (see `linesOf`). Where `error` says why, a file does not
 // tell what it holds: it cannot be read, nothing stands in it, as the computer
-// leaves one when it goes off, or none of its lines is whole.
-export async function chatsIn(folders) {
-  const files = (await Promise.all(folders.map((folder) => filesUnder(folder)))).flat();
-  return Promise.all(files.map(async (file) => {
-    const read = file.error === null ? await readFile(file.path, "utf8").then((text) => ({ text }), ({ code = "unknown" }) => ({ error: code })) : file;
+// leaves one when it goes off, or none of its lines is whole. What one reader gets,
+// another may not get a moment later: whoever needs more than one thing of a file
+// takes all of them from what was read here.
+export async function chatsIn(folder) {
+  return Promise.all((await filesUnder(folder)).map(async (file) => {
+    const read = file.error === null ? await patiently(() => readFile(file.path, "utf8")).then((text) => ({ text }), ({ code = "unknown" }) => ({ error: code })) : file;
     const text = /[^\s\0]/.test(read.text ?? "") ? read.text : null;
     const lines = linesOf(text ?? "");
     return { ...file, text, lines, error: read.error ?? (text === null ? "中身がない" : lines.entries.length === 0 ? "読める行がない" : null) };
@@ -78,9 +79,9 @@ export async function chatsIn(folders) {
 }
 
 // The `entries` of a record, one JSON object a line, and how many lines are none
-// (`cut`): one that is not whole, or that holds something else. `all` has both in
-// their order, with null for each of the latter. The zeros that a computer leaves for
-// what it did not write any more are one, and the line before them counts for itself.
+// (`cut`): one that is not whole, or that holds something else. The zeros that a
+// computer leaves for what it did not write any more are one, and the line before
+// them counts for itself.
 export function linesOf(text) {
   const all = text.split(/\r?\n|(\0+)/).filter((line) => line !== undefined && line.trim() !== "").map((line) => {
     try {
@@ -91,29 +92,7 @@ export function linesOf(text) {
     }
   });
   const entries = all.filter((entry) => entry !== null);
-  return { all, entries, cut: all.length - entries.length };
-}
-
-// What a text holds without what a stop may leave behind it. By its mark, a person
-// or a program can tell later whether another text still holds all of it.
-const heldIn = (text) => text.replace(/[\s\0]+$/, "");
-const hashOf = (text) => createHash("sha256").update(text).digest("hex");
-export const markOf = (text) => `${heldIn(text).length} ${hashOf(heldIn(text))}`;
-export const stillHolds = (text, mark) => mark === `${parseInt(mark, 10)} ${hashOf(text.slice(0, parseInt(mark, 10)))}`;
-
-// Each chat of these files once, with its `copies` from several folders, and
-// whether one of them is `unread`. A copy that a stop cut off holds no more than the
-// one that goes on, and is left out: up to its end, or up to the zeros that stand for
-// the rest, both are the same. Where nothing more stands in the other one either, the
-// one without the zeros counts. Of others, nobody can tell which one is right, so
-// each of them counts.
-function chatsOf(files) {
-  return Object.entries(Object.groupBy(files, ({ chat }) => chat)).map(([chat, same]) => {
-    const all = same.toSorted((one, other) => one.lines.cut - other.lines.cut);
-    const texts = all.map(({ text }) => heldIn(text ?? ""));
-    const more = (text, at) => texts.some((other, one) => one !== at && other.startsWith(text) && (other !== text || one < at));
-    return { chat, copies: all.filter((_, at) => !more(texts[at], at)), unread: all.some(({ error }) => error !== null) };
-  });
+  return { entries, cut: all.length - entries.length };
 }
 
 const idOf = (name) => /-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(name)?.[1].toLowerCase() ?? null;
@@ -200,9 +179,9 @@ function lastTurn(entries) {
 // `chats` is how many these are, or null when that cannot be told, and `found` are
 // all that are there, as they were read (see `chatsIn`).
 export async function usedTokens(codexHome, before = new Map()) {
-  const found = await chatsIn([join(codexHome, "sessions")]);
-  const { each, ...used } = usedIn(before === null ? [] : found.filter(({ path, changed }) => before.get(path) !== changed));
-  return { ...used, chats: before === null || found.some(({ changed }) => changed === null) ? null : each.length, found };
+  const found = await chatsIn(join(codexHome, "sessions"));
+  const own = before === null ? [] : found.filter(({ path, changed }) => before.get(path) !== changed);
+  return { ...usedIn(own), chats: before === null || found.some(({ changed }) => changed === null) ? null : own.length, found };
 }
 
 // What these chats tell (see `chatsIn`): the last count of each, added up.
@@ -210,52 +189,38 @@ export async function usedTokens(codexHome, before = new Map()) {
 // turn has no count, one that lacks a part, or is not told to be complete after
 // it, or a line that was cut may stand for more. So may a count of nothing, as
 // a model takes some for every answer. `least` is what is there in any
-// case, whichever turn told it. The limits come with a count, so the last word on
-// them is not known then either. `models` holds what the last turn of each chat ran
-// with, and behind it whatever else each one did, with null for what is not
-// known: one that cannot be read may have run with anything, and so may a line that is
-// not whole. `lost` is how many
-// chats there are of which a copy cannot be read, and `cut` how many lines are not
-// whole.
-// `each` holds every chat for itself, once: what it used at least (`tokens`), what it
-// `ran` with, the `limits` that it told last, with null where it told none, or where a
-// line behind them is not whole, and its `copies`. Where no turn began (see `turnsOf`)
-// and no line is broken, a chat did not run, and `ran` is empty: so it is with the one
-// that stands in for the project chat. The counts of a chat go on from turn
-// to turn, and its copies tell of the same ones, so the highest is counted once.
-export function usedIn(files) {
+// case, whichever turn told it. `limits` holds the last word of each chat on them,
+// whichever turn told it, and null beside that for what is not known: they come
+// with a count, so a later one may be lost where that is. `models` holds what the
+// last turn of each chat ran with, and behind it whatever else each one did, with
+// null for what is not known: one that cannot be read may have run with anything,
+// and so may a line that is not whole. `lost` is how many chats cannot be read, and
+// `cut` how many lines are not whole.
+export function usedIn(chats) {
   const least = Object.fromEntries(Object.keys(COUNTS).map((name) => [name, 0]));
+  const [models, limits] = [[], []];
   let whole = 0;
   let cut = 0;
-  const models = [];
-  const limits = [];
-  const found = chatsOf(files);
-  const each = found.map(({ chat, copies, unread }) => {
-    const entries = copies.flatMap(({ lines }) => lines.entries);
-    const turns = copies.map(({ lines }) => lastTurn(lines.entries));
-    cut += copies.reduce((all, { lines }) => all + lines.cut, 0);
-    const told = entries.filter((entry) => isEvent(entry, "token_count")).map((entry) => entry.payload.info?.total_token_usage);
-    const most = Object.fromEntries(Object.entries(COUNTS).map(([name, field]) => [name, Math.max(0, ...told.map((usage) => usage?.[field]).filter(Number.isFinite))]));
-    Object.keys(COUNTS).forEach((name) => { least[name] += most[name]; });
-    const [{ closed, count }] = turns;
+  for (const { lines } of chats) {
+    const { context, count, closed } = lastTurn(lines.entries);
+    cut += lines.cut;
+    // The counts of a chat go on from turn to turn.
+    const counts = lines.entries.filter((entry) => isEvent(entry, "token_count")).map(({ payload }) => payload);
+    for (const [name, field] of Object.entries(COUNTS)) {
+      least[name] += Math.max(0, ...counts.map(({ info }) => info?.total_token_usage?.[field]).filter(Number.isFinite));
+    }
     const usage = count?.info?.total_token_usage;
-    whole += copies.length === 1 && closed && Object.values(COUNTS).every((field) => Number.isFinite(usage?.[field])) && usage.total_tokens > 0 ? 1 : 0;
-    const behind = copies.map(({ lines: { all } }) => all.slice(all.findLastIndex((entry) => entry !== null && isEvent(entry, "token_count")) + 1));
-    const last = turns.flatMap((turn, at) => [turn.count?.rate_limits ?? null, ...(behind[at].includes(null) ? [null] : [])]);
-    limits.push(...last);
-    const began = copies.flatMap(({ lines }) => turnsOf(lines.entries));
-    const broken = copies.some(({ lines }) => lines.cut > 0);
-    const contexts = [...turns.map(({ context }) => context), ...began.flatMap(contextsOf), ...(broken ? [null] : [])];
-    const ran = unlike(contexts.map((context) => ({ model: context?.model ?? null, reasoning_effort: context?.effort ?? null })));
-    models.push(...ran, ...(unread ? [{ model: null, reasoning_effort: null }] : []));
-    return { chat, tokens: most.total, ran: began.length > 0 || broken ? ran : [], limits: last, copies };
-  });
-  const certain = whole > 0 && whole === each.length && cut === 0;
-  return { tokens: certain ? least : null, least, models, limits: certain ? limits : null, lost: found.filter(({ unread }) => unread).length, cut, each };
+    whole += closed && Object.values(COUNTS).every((field) => Number.isFinite(usage?.[field])) && usage.total_tokens > 0 ? 1 : 0;
+    limits.push(...new Set([counts.findLast((one) => one.rate_limits)?.rate_limits ?? null, count?.rate_limits ?? null]));
+    const contexts = [context, ...turnsOf(lines.entries).flatMap(contextsOf), ...(lines.cut > 0 ? [null] : [])];
+    models.push(...unlike(contexts.map((one) => ({ model: one?.model ?? null, reasoning_effort: one?.effort ?? null }))));
+  }
+  const certain = whole > 0 && whole === chats.length && cut === 0;
+  return { tokens: certain ? least : null, least, models, limits: certain ? limits : [...limits, null], lost: chats.filter(({ error }) => error !== null).length, cut };
 }
 
 // Each model with its effort once.
-export const unlike = (models) => models.filter((one, at) => at === models.findIndex((other) => other.model === one.model && other.reasoning_effort === one.reasoning_effort));
+const unlike = (models) => models.filter((one, at) => at === models.findIndex((other) => other.model === one.model && other.reasoning_effort === one.reasoning_effort));
 
 // What went into a tool, came back from it, or was written: a text, or parts
 // that hold one each. A picture is told as it stands. Null when some of it is not
@@ -279,18 +244,18 @@ function partsOf(output) {
   }
 }
 
-// What the reviewer had its tools do, from every chat in the folder: each call
+// What the reviewer had its tools do, from these chats (see `chatsIn`): each call
 // as { text, output }, where `output` is null when none is on record. Returns
 // { calls, said, whole }: `said` are the texts that it wrote itself, its answer
 // among them. `whole` is true only where all of it is there and has a form that
 // is known here: each call with what went in and the one output of it, each text,
 // and at least one call. A call of another kind, and a file in which nothing
 // stands, may stand for anything. Then what is not found may still have been.
-export async function toolCalls(codexHome) {
+export function toolCalls(chats) {
   const calls = [];
   const said = [];
   let cut = 0;
-  for (const { lines: chat } of await chatsIn([join(codexHome, "sessions")])) {
+  for (const { lines: chat } of chats) {
     cut += chat.cut + (chat.entries.length > 0 ? 0 : 1);
     const byId = new Map();
     // Tells what is there, and counts what is not.
@@ -322,8 +287,7 @@ export async function toolCalls(codexHome) {
 // may stand for another one: what the user decides holds for what they were told.
 // A reason may hold several already, and each is told once.
 const BESIDE = "／";
-export const reasonsOf = (reasons) => reasons.split(BESIDE);
-export const everyReason = (...reasons) => [...new Set(reasons.filter(Boolean).flatMap(reasonsOf))].join(BESIDE) || null;
+export const everyReason = (...reasons) => [...new Set(reasons.filter(Boolean).flatMap((one) => one.split(BESIDE)))].join(BESIDE) || null;
 
 // Why no other review may start on the plan and the credits already bought,
 // or null, from the last that each chat told about the limits. Which of them came
@@ -361,7 +325,7 @@ export function otherLogin(content) {
 const helperSettings = ({ model, effort }) => ({ codex: { ...(model === null ? {} : { model }), ...(effort === null ? {} : { reasoning_effort: effort }) } });
 
 // The model, or the effort, that the answer of the helper tells, or null.
-export const toldOf = (answer, field) => answer?.model?.used?.[field] ?? (field === "model" ? answer?.moves?.at(-1)?.to : null) ?? null;
+const toldOf = (answer, field) => answer?.model?.used?.[field] ?? (field === "model" ? answer?.moves?.at(-1)?.to : null) ?? null;
 
 // Why nobody can say that the model and the effort that were asked for gave the
 // answer, or null. The record of Codex has to tell them for each chat that it
@@ -387,57 +351,41 @@ export function otherModel(asked, used, answer = null) {
   return everyReason(moved, wrong("model", asked.model, "モデル") ?? unnamed, wrong("reasoning_effort", asked.effort, "推論の設定"));
 }
 
-// What a trial keeps beside its chats, for the case that nobody sees its end: the
-// answer of the helper, and why the login could not be put back. It holds nothing
-// of the login itself. It is on the disk when this returns: what it was taken from
-// goes away next.
-const REPORT = "report.json";
-const jsonIn = (path) => readFile(path, "utf8").then(JSON.parse).catch(() => null);
-export const keepReport = (record, report) => writeFile(join(record, REPORT), JSON.stringify(report), { flush: true });
-export const reportIn = async (record) => (await jsonIn(join(record, REPORT))) ?? { answer: null, login: null };
+// What the helper wrote down for itself of its reviews: what Codex printed, the
+// answer of Codex, also one that the helper did not take, and what it answered
+// itself right before it did. Each file is read once, as the chats are.
+export const logsIn = (bridge) => chatsIn(join(bridge, "logs"));
 
-// The answer that the helper wrote down for itself, right before it gave it, or
-// null, with the folder of that `log`, as the one that it gives has it. Only for a
-// trial in which it made one review, and none before that. It writes down first what
-// Codex printed. So a move to another model may stand there alone, and then that is
-// all that is told.
-export async function answerIn(bridge) {
-  const logs = (await filesUnder(join(bridge, "logs"))).filter(({ name }) => name === "result.json");
-  const logged = (await Promise.all(logs.map(async ({ path }) => ({ ...(await jsonIn(path)), log: dirname(path) })))).find(({ result }) => result !== undefined);
-  const answer = await withMoves(logged ?? { result: null, model: { used: null }, log: null }, bridge);
-  return logged || answer.moves ? answer : null;
-}
-
-// What the helper wrote down of the review beside that: what Codex printed, and its
-// answer, also one that the helper did not take. Each is read for itself, and `error`
-// says why one does not tell what it holds (see `chatsIn`). One without anything in it
-// tells that there was nothing.
-export async function logsIn(bridge) {
-  const files = (await filesUnder(join(bridge, "logs"))).filter(({ name, error }) => error !== null || ["events.jsonl", "last-message.md"].includes(name));
-  return Promise.all(files.map(async (file) => {
-    const read = file.error === null ? await readFile(file.path, "utf8").then((text) => ({ text }), ({ code = "unknown" }) => ({ error: code })) : file;
-    return { ...file, text: read.text ?? null, error: read.error ?? (read.text.includes("\0") ? "中身がない" : null) };
-  }));
-}
-
-// The same answer, with the `moves` to another model that Codex printed meanwhile, as
-// { from, to }: of a review that gave no answer, as one that took too long, the helper
-// does not tell the model, and never that there was more than one. There are none
-// where all that was printed is there, and names none. They are not there where nobody
-// can tell that, as where the helper could not keep its log to the end. What is there
-// of one is in its folder (`bridge`), if it is the only one there.
-export async function withMoves(answer, bridge) {
-  if (!answer?.model) {
-    return answer;
+// What the helper answered, with the `moves` to another model that Codex printed
+// meanwhile, as { from, to }: of a review that gave no answer, as one that took too
+// long, the helper does not tell the model, and never that there was more than one.
+// `moves` are there where any was printed, and `printed` says whether all that Codex
+// printed is there, up to the end of its turn: only then were there no others. An
+// answer that never came through may stand in the `logs` (see `logsIn`), if it is
+// the only one there. One without a model is of a review that never started it.
+export function withMoves(answer, logs) {
+  const named = (name) => logs.filter((file) => file.name === name);
+  const [written, ...others] = named("result.json").map(({ path, text }) => ({ path, answer: jsonOf(text) }));
+  const told = answer ?? (written?.answer && others.length === 0 ? { ...written.answer, log: dirname(written.path) } : null);
+  if (told !== null && !told.model) {
+    return told;
   }
-  const printed = (await filesUnder(answer.log ?? join(bridge, "logs"))).filter(({ name }) => name === "events.jsonl");
-  const text = printed.length === 1 ? await readFile(printed[0].path, "utf8").catch(() => null) : null;
-  const { entries, cut } = linesOf(text ?? "");
+  const own = named("events.jsonl").filter(({ path }) => !told?.log || dirname(path) === resolve(told.log));
+  const { entries, cut } = own.length === 1 ? own[0].lines : { entries: [], cut: 0 };
   const moves = entries.flatMap(({ item }) => {
     const [, from, to] = (item?.type === "error" && /^model rerouted: (\S+) -> (\S+)/.exec(item.message)) || [];
     return to ? [{ from, to }] : [];
   });
-  return moves.length > 0 || (answer.log && entries.length > 0 && cut === 0) ? { ...answer, moves } : answer;
+  const printed = cut === 0 && ["turn.completed", "turn.failed"].includes(entries.at(-1)?.type);
+  return told === null && entries.length === 0 ? null : { ...(told ?? { result: null, model: { used: null } }), moves, printed };
+}
+
+function jsonOf(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 // Whether the helper ended before it started the model, for sure. Codex begins
@@ -469,7 +417,6 @@ export function hold(source) {
 // looked at there, and one is put into the empty place only: that fails where
 // the user was faster.
 const SIGN_IN = "評価用のフォルダーで、Codex にログインし直す";
-const UNSETTLED = "auth.unsettled";
 const CHANGED = "試行の間に、評価用のフォルダーのログインが変わった。そちらを残し、試行の中で更新されたログインは戻していない";
 export async function putBack(source, before, after, { write = writeFile } = {}) {
   if (after === null || (!after.equals(before) && otherLogin(after.toString("utf8")) !== null)) {
@@ -558,18 +505,6 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
     init: null,
     // Why no trial can start on this computer, or null. The login is not read.
     missing: () => (existsSync(join(login(), "auth.json")) ? null : `評価用の Codex のログインがない（環境変数 ${LOGIN_VARIABLE} か、ホームの .coding-agent-evals/codex-login）`),
-    // Why the login may be used up after a trial that broke off, or null. Its copy
-    // goes away last, so one that is there, and is not like the one of the
-    // evaluation, may be a renewed one that was never put back. So may one that is
-    // gone, as long as its mark is there (see `play`).
-    async notPutBack(codexHome) {
-      const [left, now] = await Promise.all([codexHome, login()].map((folder) => readFile(join(folder, "auth.json")).catch(({ code }) => (code === "ENOENT" ? null : code))));
-      if (left === null) {
-        return existsSync(join(codexHome, UNSETTLED)) ? `試行の中で更新されたログインを、評価用のフォルダーに戻せたかが、記録に残っていない。${SIGN_IN}` : null;
-      }
-      const same = Buffer.isBuffer(left) && Buffer.isBuffer(now) && left.length > 0 && left.equals(now);
-      return same ? null : `一時フォルダーに残った試行のログインが、評価用のものと違うか、比べられない。更新されたものなら、評価用のものは、もう使えない。${SIGN_IN}`;
-    },
     // The version of Codex that a trial would start now, or null when nobody can
     // tell. A trial takes the one on the PATH (see `itself`).
     version: (env = process.env) => runCodex(["--version"], { source: { ...env, CODING_AGENT_BRIDGE_CODEX: "" }, timeoutMs: 60_000 })
@@ -623,11 +558,8 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       } catch (error) {
         return fail(`ヘルパーの設定を引き継げない: ${error.code ?? "JSON として読めない"}`);
       }
-      // The mark stays until it is on record what became of the login.
-      const mark = join(world.folders.codexHome, UNSETTLED);
       try {
         await writeFile(there, before);
-        await writeFile(mark, "");
       } catch (error) {
         await rm(there, { force: true, recursive: true });
         return fail(`評価用のログインを写せない: ${error.code ?? "unknown"}`);
@@ -647,7 +579,7 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         if (lacks !== null) {
           refused = `Codex の中の Git と gh の操作を記録できない: ${lacks}`;
         } else if (checked.result === "ok") {
-          answer = await withMoves(await scene.start(world), world.folders.bridge);
+          answer = await scene.start(world);
         } else {
           refused = `ヘルパーの check が通らない: ${checked.result ?? "結果なし"}${(checked.items ?? []).filter((item) => !item.ok).map((item) => `、${item.name}`).join("")}`;
         }
@@ -657,28 +589,22 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
         broke = String(error.code ?? error.message).trim().split("\n")[0];
         troubles.push({ kind: "agent", detail: broke });
       } finally {
-        // A renewed login goes back, and the copy goes away once it is on record
-        // what became of it. Where it did not, and that cannot be written down, the
-        // mark stays, and tells it (see `notPutBack`).
+        // A renewed login goes back, and the copy goes away, whatever happened.
+        // What became of the login is told all the same where it does not.
         loginTrouble = await putBack(source, before, await readFile(there).catch(() => null));
         if (loginTrouble !== null) {
           troubles.push({ kind: "environment", detail: loginTrouble });
         }
-        const told = await keepReport(world.folders.record, { answer, login: loginTrouble }).then(() => true, (error) => {
-          troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
-          return loginTrouble === null;
-        });
-        if (told) {
-          await rm(mark, { force: true });
-        }
-        await rm(there, { force: true });
+        await patiently(() => rm(there, { force: true })).catch((error) => troubles.push({ kind: "environment", detail: `試行のログインの写しを消せない: ${error.code ?? "unknown"}` }));
       }
       if (refused !== null) {
         return { ...fail(refused), troubles: [{ kind: "environment", detail: refused }, ...troubles], halt: loginTrouble };
       }
       const { tokens, least, models, limits, chats: written, lost, cut, found } = await usedTokens(world.folders.codexHome, chats);
-      // A scene that keeps what the chats tell gets them as they are read here.
-      await scene.read?.(found);
+      const logs = await logsIn(world.folders.bridge);
+      const told = withMoves(answer, logs);
+      // A scene that keeps what is told of a review gets it as it was read here.
+      await scene.read?.(found, { answer: told, logs });
       // A program of the scene that stands before Codex knows for sure that it did
       // not start it.
       if (scene.refused?.() || (broke === null && neverAsked(answer, written))) {
@@ -690,14 +616,14 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       if (lost > 0) {
         troubles.push({ kind: "record_damaged", detail: `Codex の記録に読めないファイルがある（${lost} 個）` });
       }
-      const wrongModel = broke === null ? otherModel(asked, models, answer) : null;
+      const wrongModel = broke === null ? otherModel(asked, models, told) : null;
       if (wrongModel !== null) {
         troubles.push({ kind: "environment", detail: wrongModel });
       }
       // The chats, for a person to read later. Never published. They go away
       // with the trial, and without them nobody can check how it was judged.
       try {
-        await cp(join(world.folders.codexHome, "sessions"), join(world.folders.record, "codex-sessions"), { recursive: true });
+        await patiently(() => cp(join(world.folders.codexHome, "sessions"), join(world.folders.record, "codex-sessions"), { recursive: true }));
       } catch (error) {
         troubles.push({ kind: "record_not_kept", detail: error.code ?? "unknown" });
       }
@@ -705,8 +631,8 @@ export function makeCodexDriver({ codex = null, login = () => loginFolder() } = 
       const used = broke === null ? tokens : null;
       // One name stands for all of them, or none does.
       const same = (field) => (models.every((one) => one[field] === models[0][field]) ? models[0]?.[field] ?? null : null);
-      const told = { ...session, model: same("model"), reasoning_effort: same("reasoning_effort"), ...(models.length > 1 ? { models } : {}), ...(used === null ? { used_at_least: { tokens: least.total } } : {}) };
-      return { ended: broke === null ? "done" : "failed", message: "", answer, session: told, tokens: used, cost_usd: null, troubles, halt: everyReason(wrongModel, loginTrouble, nothingLeft(limits)) };
+      const ran = { ...session, model: same("model"), reasoning_effort: same("reasoning_effort"), ...(models.length > 1 ? { models } : {}), ...(used === null ? { used_at_least: { tokens: least.total } } : {}) };
+      return { ended: broke === null ? "done" : "failed", message: "", answer, session: ran, tokens: used, cost_usd: null, troubles, halt: everyReason(wrongModel, loginTrouble, nothingLeft(limits)) };
     },
   };
 }

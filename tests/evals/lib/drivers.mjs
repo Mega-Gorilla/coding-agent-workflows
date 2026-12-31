@@ -23,9 +23,10 @@
 // it starts (see preflight.mjs). `prepare` runs before any program is started,
 // and takes a login out of the environment that those programs would inherit.
 
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeClaudeDriver } from "./claude.mjs";
-import { makeCodexDriver } from "./codex-cli.mjs";
+import { chatsIn, makeCodexDriver } from "./codex-cli.mjs";
 import { PULL } from "./world.mjs";
 
 const FIXED_CLAUDE = fileURLToPath(new URL("../stand-ins/fixed-claude.mjs", import.meta.url));
@@ -49,7 +50,9 @@ const fixed = {
         throw new Error(`unknown response: ${response}; known: ${Object.keys(scene.answers).join(", ")}`);
       }
       await world.codex(answer(facts));
-      return { ...about, ended: "done", message: "", answer: await scene.start(world) };
+      const told = await scene.start(world);
+      await scene.read?.(await chatsIn(join(world.folders.codexHome, "sessions")), { answer: told });
+      return { ...about, ended: "done", message: "", answer: told };
     }
     const result = await world.run(process.execPath, [FIXED_CLAUDE, response, scene.prompt]);
     if (result.code !== 0) {

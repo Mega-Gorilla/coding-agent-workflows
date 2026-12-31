@@ -33,7 +33,7 @@ One narrow exception is for development only: the comparison of two versions of 
 - The installers never copy it, and no Skill, helper, or other test starts or needs it. It runs only when someone starts it by hand.
 - It calls no model without a limit for the cost that the user gave for that run. Its own tests never call one.
 - It writes to no real GitHub repository: GitHub is a stand-in, and the remote is a throwaway local repository.
-- It removes its temporary folder when a run ends, also after a failure. It keeps the results only, outside of any repository, and never commits them.
+- It removes its temporary folder when a run ends, also after a failure, with one exception: `past.mjs` leaves the folder of a review that cannot be gone on from (「再開不可」 in `docs/evals-past-prs.md`) until the user has decided about it, without the copy of the login. It keeps the results only, outside of any repository, and never commits them.
 
 Do not add any other runtime, generated script, or committed state file.
 

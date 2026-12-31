@@ -19,6 +19,21 @@ export async function removeFolder(path) {
   }
 }
 
+// Does again what another program kept from being done, as one that has the file
+// open for a moment. What is still in the way in the end is thrown.
+export async function patiently(action) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await action();
+    } catch (error) {
+      if (attempt >= 5 || !["EPERM", "EBUSY", "EACCES"].includes(error.code)) {
+        throw error;
+      }
+      await new Promise((done) => setTimeout(done, 100 * attempt));
+    }
+  }
+}
+
 function runs(pid) {
   try {
     process.kill(pid, 0);
