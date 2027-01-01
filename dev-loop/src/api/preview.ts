@@ -129,10 +129,10 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
 
   async function finish(runId: string, outcome: PreviewOutcome) {
     const launch = launches.get(runId)
-    if (!launch || (outcome.state === 'completed' && launch.phase !== 'confirmed') ||
-        launch.finishDigest && launch.finishDigest !== digest(outcome))
-      throw new Fault(409, 'conflict')
-    launch.finishDigest = digest(outcome)
+    if (!launch || (outcome.state === 'completed' && launch.phase !== 'confirmed')) throw new Fault(409, 'conflict')
+    const finishDigest = digest(outcome)
+    if (launch.finishDigest && launch.finishDigest !== finishDigest) throw new Fault(409, 'conflict')
+    launch.finishDigest = finishDigest
     const action = { op: 'finish' as const, reservation: launch, outcome: structuredClone(outcome) }
     await call('POST', 'runs/' + runId + '/finish', operations => operations.run(runId, action))
   }

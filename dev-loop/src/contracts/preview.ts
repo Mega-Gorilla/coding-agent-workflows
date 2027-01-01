@@ -11,6 +11,10 @@ export const previewFiles = [
 export type PreviewTarget = { runId: string, inputDigest: string, files: readonly PreviewFile[] }
 export const previewLimits = { input: 64 * 1024, output: 32 * 1024, timeout: 300_000 } as const
 
+export function requirePreview(ok: unknown): asserts ok {
+  if (!ok) throw new Error('Preview evidence unavailable')
+}
+
 const path = Type.String({ minLength: 1, maxLength: 256 })
 const note = Type.String({ minLength: 1, maxLength: 512 })
 const digest = Type.String({ pattern: '^[0-9a-f]{64}$' })

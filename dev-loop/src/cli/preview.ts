@@ -12,7 +12,8 @@ import { digest, Fault } from '../operations/common.js'
 import type { PreviewSource, PreviewView } from '../operations/preview.js'
 import { Id, strict } from '../contracts/index.js'
 import { Uuid } from '../contracts/browse.js'
-import { fixture, matchesObservation, observe, observedVersion, readMaterial, requirePreview } from './preview-target.js'
+import { requirePreview } from '../contracts/preview.js'
+import { fixture, matchesObservation, observe, observedVersion, readMaterial } from './preview-target.js'
 
 type Input = Awaited<ReturnType<typeof readMaterial>>
 type Api = Awaited<ReturnType<typeof listenPreview>>
@@ -95,7 +96,7 @@ export function readStation(dir: string, chat: string | undefined) {
   return { config, stillCurrent: () => readFileSync(path, 'utf8') === original }
 }
 
-export async function main(args: string[]) {
+async function main(args: string[]) {
   const [mode, id] = args
   requirePreview(args.length === 2 && (mode === 'inspect' ? id === String(fixture.pr) : mode === 'show'
     ? Value.Check(Uuid, id) : ['lookup','run'].includes(mode) && Value.Check(Id, id)))

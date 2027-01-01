@@ -3,8 +3,8 @@ import { createInterface } from 'node:readline'
 import { Type } from 'typebox'
 import { Value } from 'typebox/value'
 import { Id, strict } from '../contracts/index.js'
+import { requirePreview } from '../contracts/preview.js'
 import { digest } from '../operations/common.js'
-import { requirePreview } from '../cli/preview-target.js'
 
 // The trusted launcher can only read the designated local chat. No turn/start,
 // model input, thread resume, or secret is passed to the reviewer from this path.

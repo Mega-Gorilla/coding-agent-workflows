@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { previewFiles, previewLimits } from '../contracts/preview.js'
+import { previewFiles, previewLimits, requirePreview } from '../contracts/preview.js'
 import { digest } from '../operations/common.js'
 
 // A-1 intentionally accepts just this audited, synthetic pair of added files.
@@ -21,9 +21,6 @@ const spec = [
   '合計から割引を一度だけ引き、請求額の下限を 0 円とします。表示は桁区切りなしの整数、半角空白、円の順です。',
   '範囲外の金額や上限を超えた件数は \`RangeError\` とします。',
 ]
-export function requirePreview(ok: unknown): asserts ok {
-  if (!ok) throw new Error('Preview evidence unavailable')
-}
 
 const run = promisify(execFile)
 async function git(root: string, ...args: string[]) {
