@@ -13,7 +13,7 @@ import { allRows, type Cluster } from './postgres.js'
 const ref = () => digest({ id: randomUUID() })
 export function approval(): PreviewRequest {
   const questionId = ref(), sourceId = ref()
-  return { questionId, sourceId, permitId: digest({ questionId, sourceId }), revision: ref(),
+  return { questionId, sourceId, permitId: digest({ questionId }), revision: ref(),
     head: 'a'.repeat(40), base: 'b'.repeat(40), mergeBase: 'c'.repeat(40),
     inputDigest: ref(), settingsDigest: ref(), model: 'simulation', files: previewFiles }
 }
@@ -57,7 +57,7 @@ export async function previewDb(pg: Cluster) {
   let input = approval(), active = true, revoked = false
   let recovery: RecoveryProof | undefined
   const source: PreviewSource = {
-    launcher: 'local-test', restoreId: 'initial', stillCurrent: () => active,
+    launcher: 'local-test', restoreId: 'initial', stillCurrent: () => active, bodyDigest: runId => digest({ runId }),
     current: async () => {
       if (revoked) throw new Error('synthetic-private-response')
       return input

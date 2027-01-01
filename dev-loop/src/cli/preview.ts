@@ -1,6 +1,8 @@
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { readFile, realpath } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { Type } from 'typebox'
 import { Value } from 'typebox/value'
 import { model, settingsDigest, checkInstall, review, type Installation } from '../adapters/preview-model.js'
@@ -16,42 +18,50 @@ type Input = Awaited<ReturnType<typeof readMaterial>>
 type Api = Awaited<ReturnType<typeof listenPreview>>
 const scope = '試用・未投稿'
 const url = 'https://github.com/Mega-Gorilla/coding-agent-workflows/pull/149'
+const bodyDigest = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex')
 
 export function describe(input: Input, revision: string, restoreId: string, chat: string) {
   const { base, head, mergeBase, files, inputDigest } = input
-  const bytes = Buffer.byteLength(input.prompt('00000000-0000-4000-8000-000000000000'))
-  const binding = digest({ revision, restoreId, chat, inputDigest, settingsDigest, base, head, mergeBase })
+  const template = input.prompt('00000000-0000-4000-8000-000000000000')
+  const bytes = Buffer.byteLength(template)
+  const templateDigest = bodyDigest(template)
+  const binding = digest({ revision, restoreId, chat, inputDigest, templateDigest, settingsDigest, base, head, mergeBase })
   const question = '#149 合成注文2ファイル（' + bytes + 'バイト、照合 ' + binding.slice(0,24) + '）を ' +
     model + '・low に1ターン、5分まで送信します。ChatGPT通常枠のみ、追加課金・再送・投稿なし。' +
     '試用専用の読み取り環境で実行し、対象版・許可の出典・所見・利用量を手元のDBに保存してよいですか？'
-  return { scope, url, base, head, mergeBase, files, inputDigest, settingsDigest, revision, bytes, question, answer: acceptTrial }
+  return { scope, url, base, head, mergeBase, files, inputDigest, templateDigest, settingsDigest, revision, bytes,
+    question, answer: acceptTrial }
 }
 
 export function previewSource(input: Input, chat: string, restoreId: string,
     current: () => Promise<string>, answer: () => Promise<OwnerMessage>,
-    matches: (version: string) => boolean): PreviewSource {
+    matches: (version: string) => boolean, stillCurrent: () => boolean): PreviewSource {
   return {
-    launcher: digest({ chat, url }), restoreId, matchesObservation: matches,
+    launcher: digest({ chat, url }), restoreId, matchesObservation: matches, stillCurrent,
+    bodyDigest: runId => bodyDigest(input.prompt(runId)),
     async current() {
       const revision = await current()
       const owner = await answer()
       requirePreview(owner.chat === chat)
-      const evidence = permission(owner, describe(input, revision, restoreId, chat).question)
+      const { question, templateDigest } = describe(input, revision, restoreId, chat)
+      const evidence = permission(owner, question)
       const { base, head, mergeBase, files, inputDigest } = input
-      return { ...evidence, revision, base, head, mergeBase, files, inputDigest, model, settingsDigest }
+      return { ...evidence, revision, base, head, mergeBase, files, inputDigest, model,
+        settingsDigest: digest({ settingsDigest, templateDigest }) }
     },
   }
 }
 
 export async function runPreview(api: Api, requestId: string, input: Input,
     send: (job: Parameters<typeof review>[1]) => ReturnType<typeof review>) {
-  const { runId, status } = await api.start(requestId)
+  const { runId, status, bodyDigest: expected } = await api.start(requestId)
   if (status === 201) {
-    // A thrown exception after reservation leaves pending intact, never replay.
-    const outcome = await send({
-      runId, files: input.files, inputDigest: input.inputDigest,
-      prompt: input.prompt(runId), beforeTurn: () => api.beforeTurn(runId),
-    })
+    let prompt: string | undefined
+    try { prompt = input.prompt(runId) } catch { /* no model child yet */ }
+    const outcome = prompt && bodyDigest(prompt) === expected
+      ? await send({ runId, files: input.files, inputDigest: input.inputDigest, prompt,
+          beforeTurn: () => api.beforeTurn(runId) })
+      : { state: 'stopped', reason: 'not_sent' } as const
     await api.finish(runId, outcome)
   }
   return api.show(runId)
@@ -65,7 +75,8 @@ export function display(view: PreviewView) {
     : state === 'completed' ? '所見と未確認事項を本人が確認。正式承認には使えません'
     : '停止理由を確認。再試行には新しい許可が必要'
   return { scope, url, runId, requestId, state, reason, next, result, totalTokens,
-    ...(request && { head: request.head, base: request.base, mergeBase: request.mergeBase, inputDigest: request.inputDigest }) }
+    ...(request && { head: request.head, base: request.base, mergeBase: request.mergeBase,
+      inputDigest: request.inputDigest, bodyDigest: request.bodyDigest }) }
 }
 
 // A trusted operator provisions one permanent station. Only the preview role is
@@ -75,14 +86,22 @@ const station = strict({
   restoreId: Id, exe: Type.String({ minLength: 1 }),
 })
 
+export function readStation(dir: string, chat: string | undefined) {
+  const path = join(dir, 'station.json')
+  const original = readFileSync(path, 'utf8')
+  const config: unknown = JSON.parse(original)
+  requirePreview(Value.Check(station, config) && config.chat === chat)
+  // A replaced or removed configuration invalidates the running launcher.
+  return { config, stillCurrent: () => readFileSync(path, 'utf8') === original }
+}
+
 export async function main(args: string[]) {
   const [mode, id] = args
   requirePreview(args.length === 2 && (mode === 'inspect' ? id === String(fixture.pr) : mode === 'show'
     ? Value.Check(Uuid, id) : ['lookup','run'].includes(mode) && Value.Check(Id, id)))
   const root = fileURLToPath(new URL('../../../../', import.meta.url))
   const dir = await realpath(join(root, '..', '..', 'personal-a1'))
-  const config = JSON.parse(await readFile(join(dir, 'station.json'), 'utf8'))
-  requirePreview(Value.Check(station, config) && config.chat === process.env.CODEX_THREAD_ID)
+  const { config, stillCurrent } = readStation(dir, process.env.CODEX_THREAD_ID)
   const { port, password, chat, restoreId, exe } = config
   const installation: Installation = { exe, home: join(dir, 'model'), cwd: join(dir, 'empty'), temp: join(dir, 'temp') }
   const input = await readMaterial(root)
@@ -90,7 +109,7 @@ export async function main(args: string[]) {
   const current = () => observedVersion(dir, () => observe(root))
   if (mode === 'inspect') return describe(input, await current(), restoreId, chat)
   const source = previewSource(input, chat, restoreId, current,
-    () => latestOwnerMessage(exe, installation.cwd, chat), version => matchesObservation(dir, version))
+    () => latestOwnerMessage(exe, installation.cwd, chat), version => matchesObservation(dir, version), stillCurrent)
   const api = await listenPreview({ user: 'dl_preview', database: 'postgres', host: '127.0.0.1',
     port, password, ssl: false, options: '-c timezone=UTC', client_encoding: 'UTF8' }, source)
   try {

@@ -115,7 +115,7 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
     // Only receipt of the complete initial 201 arms a turn, never a lookup
     // or an INSERT whose COMMIT or HTTP response was lost.
     if (result.status === 201) launches.set(result.runId, { ...result.reservation, phase: 'new' })
-    return { status: result.status, runId: result.runId }
+    return { status: result.status, runId: result.runId, bodyDigest: result.reservation?.request.bodyDigest }
   }
 
   async function beforeTurn(runId: string) {

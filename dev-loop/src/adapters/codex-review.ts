@@ -7,7 +7,7 @@ import { listen, send, type CodexStdio, type Notification } from './codex-stdio.
 export type ReviewOptions = PreviewTarget & {
   prompt: string, cwd: string, codexHome: string, cliVersion: string,
   model: string, modelProvider: string, effort: string,
-  prepare?: (request: (method: string, params: object) => Promise<unknown>) => Promise<void>
+  prepare?: (request: (method: string, params: object) => Promise<unknown>, threadId?: string) => Promise<void>
   signal: AbortSignal, beforeTurn: () => Promise<void>,
 }
 type Review = { threadId: string, turnId: string, result: PreviewResult, totalTokens: number | null }
@@ -69,7 +69,7 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
     let threadId = '', turnId = '', sent = false, started = false, complete = false, closed = false
     let final: { id: string, text: string, result: PreviewResult } | undefined
     let totalTokens: number | null = null
-    let seq = 0, totalBytes = 0, earlyBytes = 0, threadRequested = false
+    let seq = 0, totalBytes = 0, earlyBytes = 0, threadRequested = false, usageChanged = false
     let pending: ((value: unknown) => void) | undefined
     let cancelPreparation: (() => void) | undefined
     const deadline = performance.now() + previewLimits.timeout
@@ -140,9 +140,12 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
       check(live() && (totalBytes += bytes) <= 4 * 1024 * 1024)
       const { method, params } = message
       if (method === 'remoteControl/status/changed') return check(params.status === 'disabled')
-      if (method === 'account/rateLimits/updated') return
-      if (method === 'account/updated') return check(!sent && params.authMode === 'chatgpt' &&
-        params.planType === 'pro' && params.reason === 'workspaceRoutingReady')
+      if (method === 'account/rateLimits/updated' || method === 'account/updated') {
+        if (method === 'account/updated') check(!sent && params.authMode === 'chatgpt' &&
+          params.planType === 'pro' && params.reason === 'workspaceRoutingReady')
+        if (!sent) usageChanged = true
+        return
+      }
       if (method === 'thread/started') {
         check(threadRequested && !complete)
         return threadInfo(params.thread)
@@ -177,9 +180,30 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
       arm()
       receive(value)
     }
+    async function inspect(id?: string) {
+      check(options.prepare)
+      const allowed = new Set(['account/read', 'account/rateLimits/read'])
+      if (!id) allowed.add('config/read')
+      await options.prepare((method, params) => new Promise((resolve, reject) => {
+        check(!pending && allowed.delete(method))
+        if (!id && method === 'account/read') usageChanged = false
+        cancelPreparation = () => reject(new PreviewWireError(false))
+        request(method, params, result => {
+          cancelPreparation = undefined
+          resolve(result)
+        })
+      }), id)
+      check(!allowed.size && !pending)
+    }
     async function startTurn() {
+      // Updates are sparse. Refresh once, before consuming the one-shot launcher check.
+      if (usageChanged) {
+        usageChanged = false
+        await inspect(threadId)
+        check(!usageChanged)
+      }
       await options.beforeTurn()
-      check(live() && io.stdin.writable && io.stdout.readable)
+      check(!usageChanged && live() && io.stdin.writable && io.stdout.readable)
       sent = true
       request('turn/start', {
         threadId, model, effort, input: [{ type: 'text', text: prompt }], outputSchema: PreviewResult,
@@ -194,17 +218,7 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
     async function prepare(value: unknown) {
       check(Value.Check(initialized, value) && value.codexHome === options.codexHome)
       send(io, { method: 'initialized' })
-      if (options.prepare) {
-        const allowed = new Set(['config/read', 'account/read', 'account/rateLimits/read'])
-        await options.prepare((method, params) => new Promise((resolve, reject) => {
-          check(!threadRequested && !pending && allowed.delete(method))
-          cancelPreparation = () => reject(new PreviewWireError(false))
-          request(method, params, result => {
-            cancelPreparation = undefined
-            resolve(result)
-          })
-        }))
-      }
+      if (options.prepare) await inspect()
       threadRequested = true
       request('thread/start', {
         model, modelProvider, cwd, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only',

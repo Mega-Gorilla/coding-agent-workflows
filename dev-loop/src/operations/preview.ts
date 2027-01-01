@@ -6,16 +6,19 @@ import { Value } from 'typebox/value'
 import { Id, PositiveInt, strict } from '../contracts/index.js'
 import { Uuid } from '../contracts/browse.js'
 import { PreviewResult, previewFiles, validPreviewResult, type PreviewFile } from '../contracts/preview.js'
-import { atomic, checkRestore, digest, Fault } from './common.js'
+import { atomic, checkPreviewAccess, checkRestore, digest, Fault } from './common.js'
 
 const hash = Type.String({ pattern: '^[a-f0-9]{64}$' })
 const sha = Type.String({ pattern: '^[a-f0-9]{40}$' })
-const request = strict({
+const fields = {
   permitId: hash, questionId: hash, sourceId: hash, revision: hash,
   head: sha, base: sha, mergeBase: sha, inputDigest: hash, settingsDigest: hash, model: Id,
   files: Type.Array(strict({ path: Type.String(), maxLine: PositiveInt })),
-})
+}
+const request = strict(fields)
+const stored = strict({ ...fields, bodyDigest: hash })
 export type PreviewRequest = Omit<Static<typeof request>, 'files'> & { files: readonly PreviewFile[] }
+type Recorded = PreviewRequest & { bodyDigest: string }
 const recovery = strict({
   runId: Uuid, restoreId: Id, previousLauncherStopped: Type.Literal(true),
   childStopped: Type.Literal(true), workPreserved: Type.Literal(true), sourceId: hash,
@@ -26,6 +29,7 @@ export type PreviewSource = {
   restoreId: string
   // Resolve the designated chat's immutable answer and recheck all conditions outside DB locks.
   current: () => Promise<PreviewRequest>
+  bodyDigest: (runId: string) => string
   stillCurrent?: () => boolean
   matchesObservation?: (revision: string) => boolean
   recovery?: (runId: string) => Promise<RecoveryProof>
@@ -45,16 +49,15 @@ const record = Type.Union([outcome,
 type RecordValue = Static<typeof record>
 export type PreviewView = {
   runId: string, requestId: string, state: 'pending' | 'stale' | RecordValue['state'], reason: string,
-  request?: PreviewRequest, result?: PreviewResult, totalTokens?: number | null,
+  request?: Recorded, result?: PreviewResult, totalTokens?: number | null,
 }
 
-function validRequest(value: unknown): value is PreviewRequest {
-  return Value.Check(request, value) && isDeepStrictEqual(value.files, previewFiles) &&
-    value.permitId === digest({ questionId: value.questionId, sourceId: value.sourceId })
+function validRequest(value: PreviewRequest) {
+  return isDeepStrictEqual(value.files, previewFiles) && value.permitId === digest({ questionId: value.questionId })
 }
 
 type Row = {
-  run_id: string, request_id: string, permission_id: string, request: PreviewRequest,
+  run_id: string, request_id: string, permission_id: string, request: Recorded,
   status: 'pending' | RecordValue['state'], invalidated: boolean, reason: string,
   result: RecordValue | null, result_digest: string | null,
 }
@@ -79,7 +82,7 @@ function view(row: Row, fresh: boolean): PreviewView {
     ...(result?.state === 'completed' && { result: result.result, totalTokens: result.totalTokens }) }
 }
 
-export type Reservation = { requestId: string, request: PreviewRequest }
+export type Reservation = { requestId: string, request: Recorded }
 type Action =
   | { op: 'check', reservation: Reservation }
   | { op: 'finish', reservation: Reservation, outcome: PreviewOutcome }
@@ -102,18 +105,28 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
     return atomic(pool, async db => {
       verify()
       await checkRestore(db, { restore_id: restoreId })
-      return work(db)
+      const result = await work(db)
+      await checkPreviewAccess(db)
+      return result
     }, verify)
   }
 
   async function observe(track = true) {
     try {
       const value = structuredClone(await source.current())
-      if (validRequest(value)) {
+      if (Value.Check(request, value) && validRequest(value)) {
         if (track) revision = value.revision
         return value
       }
     } catch { /* Never include an upstream exception or credential in the response. */ }
+  }
+
+  // The approved template has a fixed placeholder. Only the reservation knows
+  // the real run ID, so bind the exact UTF-8 body here and reuse that ID on replay.
+  function bind(current: PreviewRequest, runId: string): Recorded {
+    const bodyDigest = source.bodyDigest(runId)
+    if (!Value.Check(hash, bodyDigest)) throw new Fault(503, 'unavailable')
+    return { ...current, bodyDigest }
   }
 
   async function start(requestId: string) {
@@ -127,17 +140,18 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
         return
       }
       const runId = randomUUID()
+      const request = bind(current, runId)
       const inserted = await db.query(`
         INSERT INTO public.preview_runs(run_id,request_id,permission_id,restore_id,launcher,request)
         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-        [runId, requestId, current.permitId, restoreId, launcher, current])
-      if (inserted.rowCount) return { status: 201 as const, runId, reservation: { requestId, request: current } }
+        [runId, requestId, current.permitId, restoreId, launcher, request])
+      if (inserted.rowCount) return { status: 201 as const, runId, reservation: { requestId, request } }
       const { rows: [previous] } = await db.query<Row>(`
         SELECT run_id,request_id,request FROM public.preview_runs
         WHERE permission_id=$1 AND restore_id=$2 AND launcher=$3 FOR UPDATE`,
         [current.permitId, restoreId, launcher])
       if (!previous) return
-      if (!isDeepStrictEqual(previous.request, current)) {
+      if (!isDeepStrictEqual(previous.request, bind(current, previous.run_id))) {
         await db.query('UPDATE public.preview_runs SET invalidated=true WHERE run_id=$1', [previous.run_id])
         return
       }
@@ -168,14 +182,14 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
         [byRequest ? null : id, byRequest ? id : null, restoreId, launcher])
       if (!row) throw new Fault(404, 'not_found')
       if (!Value.Check(Uuid, row.run_id) || !Value.Check(Id, row.request_id) ||
-          !validRequest(row.request) || row.request.permitId !== row.permission_id)
+          !Value.Check(stored, row.request) || !validRequest(row.request) || row.request.permitId !== row.permission_id)
         throw new Fault(503, 'unavailable')
       if ('reservation' in action && (row.request_id !== action.reservation.requestId ||
           !isDeepStrictEqual(row.request, action.reservation.request))) throw new Fault(409, 'conflict')
 
       // Commit the invalidation even on a rejected preflight. A later A -> B -> A
       // must not resurrect this observation, including after the listener exits.
-      const fresh = !row.invalidated && isDeepStrictEqual(row.request, current)
+      const fresh = !row.invalidated && !!current && isDeepStrictEqual(row.request, bind(current, row.run_id))
       if (!manual && !fresh && !row.invalidated)
         await db.query('UPDATE public.preview_runs SET invalidated=true WHERE run_id=$1', [row.run_id])
       if (action.op === 'show' || action.op === 'lookup') return view(row, fresh)

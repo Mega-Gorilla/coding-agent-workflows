@@ -1,5 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { Type } from 'typebox'
+import { Value } from 'typebox/value'
+import { Id, strict } from '../contracts/index.js'
 import { digest } from '../operations/common.js'
 import { requirePreview } from '../cli/preview-target.js'
 
@@ -29,13 +32,10 @@ export async function latestOwnerMessage(exe: string, cwd: string, chat: string)
       requirePreview(message.id === pending && !message.error && !message.method && message.result)
       if (pending === 1) {
         write('initialized', {})
-        write('thread/turns/list', { threadId: chat, itemsView: 'full', sortDirection: 'desc', limit: 1 }, ++pending)
+        write('thread/turns/list', { threadId: chat, itemsView: 'full', sortDirection: 'desc', limit: 2 }, ++pending)
         continue
       }
-      const turn = message.result.data[0]
-      const last = turn.items.findLast((item: {type:string}) => item.type === 'userMessage')
-      requirePreview(turn.id && last?.clientId && last.content.length === 1 && last.content[0].type === 'text')
-      return { chat, turn: String(turn.id), client: String(last.clientId), text: String(last.content[0].text) }
+      return ownerMessage(chat, message.result.data)
     }
     throw new Error('No owner message')
   } finally {
@@ -47,17 +47,49 @@ export async function latestOwnerMessage(exe: string, cwd: string, chat: string)
 }
 
 export const acceptTrial = '指定した条件で1回の実証を許可する'
-export type OwnerMessage = Awaited<ReturnType<typeof latestOwnerMessage>>
+const turns = Type.Array(Type.Object({
+  id: Id, itemsView: Type.Literal('full'),
+  items: Type.Array(Type.Object({ type: Type.String(), id: Type.String(), questions: Type.Optional(Type.Unknown()) })),
+}), { minItems: 1, maxItems: 2 })
+const issuedQuestion = Type.Object({
+  type: Type.Literal('agentMessage'), id: Type.String({ pattern: '^call_[a-zA-Z0-9_-]+$' }),
+  delivery: Type.Literal('async'), phase: Type.Literal('final_answer'),
+  questions: Type.Tuple([Type.Object({ title: Type.String(), options: Type.Array(Type.String()) })]),
+})
+const userMessage = Type.Object({
+  type: Type.Literal('userMessage'), clientId: Type.String({ minLength: 1 }),
+  content: Type.Tuple([Type.Object({ type: Type.Literal('text'), text: Type.String() })]),
+})
+const answer = Type.Tuple([strict({
+  questionItemId: Type.String(), question: Type.String(), answer: Type.Literal(acceptTrial),
+})])
+
+// A reply can arrive during the issuing turn or open the next one. Never
+// search past another user message or a newer question for a matching grant.
+export function ownerMessage(chat: string, data: unknown) {
+  requirePreview(Value.Check(turns, data) && data[0].id !== data[1]?.id)
+  const items = [...data].reverse().flatMap(t => t.items.map(item => ({ turn: t.id, item })))
+  const relevant = items.filter(({ item }) => item.type === 'userMessage' ||
+    (item.type === 'agentMessage' && item.questions != null))
+  const asked = relevant.at(-2), last = relevant.at(-1)
+  requirePreview(asked && Value.Check(issuedQuestion, asked.item) &&
+    last?.turn === data[0].id && Value.Check(userMessage, last.item))
+  const { id: call, questions: [{ title, options }] } = asked.item
+  requirePreview(options.includes(acceptTrial) && items.filter(({ item }) => item.id === call).length === 1)
+  return { chat, turn: last.turn, client: last.item.clientId, text: last.item.content[0].text,
+    issued: { turn: asked.turn, call, title } }
+}
+export type OwnerMessage = ReturnType<typeof ownerMessage>
 
 export function permission(message: OwnerMessage, question: string) {
+  const { chat, turn, client, issued } = message
   const reply = /^<send_user_message_question_reply>\s*(\[.*\])\s*<\/send_user_message_question_reply>$/su.exec(message.text.trim())
-  requirePreview(reply && message.chat && message.turn && message.client)
-  const answers = JSON.parse(reply[1])
-  requirePreview(Array.isArray(answers) && answers.length === 1 &&
-    answers[0].question === question && answers[0].answer === acceptTrial)
-  const [method, call, index] = JSON.parse(answers[0].questionItemId)
-  requirePreview(method === 'request_user_input_async' && /^call_[a-zA-Z0-9_-]+$/.test(call) && index === 0)
-  const questionId = digest({ chat: message.chat, call, index })
-  const sourceId = digest({ chat: message.chat, turn: message.turn, client: message.client, questionId })
-  return { questionId, sourceId, permitId: digest({ questionId, sourceId }) }
+  requirePreview(reply && chat && turn && client && issued.title === question)
+  const answers: unknown = JSON.parse(reply[1])
+  requirePreview(Value.Check(answer, answers) && answers[0].question === question &&
+    answers[0].questionItemId === JSON.stringify(['request_user_input_async', issued.call, 0]))
+  const questionId = digest({ chat, call: issued.call, index: 0 })
+  const sourceId = digest({ chat, turn, client, questionId, issuedTurn: issued.turn })
+  // A different answer source must not mint another grant for this question.
+  return { questionId, sourceId, permitId: digest({ questionId }) }
 }

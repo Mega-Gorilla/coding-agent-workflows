@@ -65,13 +65,20 @@ const account = Type.Object({
   account: Type.Object({ type: Type.Literal('chatgpt'), planType: Type.Literal('pro') }),
   userId: Type.String({ minLength: 1 }),
 })
-const limits = Type.Object({ ordinaryUsageAllowed: Type.Literal(true),
-  rateLimits: Type.Object({ limitId: Type.Literal('codex'), credits: Type.Object({ hasCredits: Type.Literal(false) }) }) })
+const codexLimits = Type.Object({
+  limitId: Type.Literal('codex'), planType: Type.Optional(Type.Union([Type.Literal('pro'), Type.Null()])),
+  credits: Type.Object({ hasCredits: Type.Literal(false), unlimited: Type.Optional(Type.Literal(false)) }),
+})
+const limits = Type.Object({
+  ordinaryUsageAllowed: Type.Literal(true), rateLimits: codexLimits,
+  rateLimitsByLimitId: Type.Optional(Type.Union([Type.Null(), Type.Object({ codex: codexLimits })])),
+})
 
-export async function includedOnly(request: Parameters<NonNullable<ReviewOptions['prepare']>>[0], cwd: string) {
-  if (!Value.Check(config, await request('config/read', { includeLayers: false, cwd })) ||
+export async function includedOnly(request: Parameters<NonNullable<ReviewOptions['prepare']>>[0], cwd: string, threadId?: string) {
+  if ((!threadId && !Value.Check(config, await request('config/read', { includeLayers: false, cwd }))) ||
       !Value.Check(account, await request('account/read', { refreshToken: false })) ||
-      !Value.Check(limits, await request('account/rateLimits/read', {}))) throw new Error('Model not available')
+      !Value.Check(limits, await request('account/rateLimits/read', threadId ? { threadId } : {})))
+    throw new Error('Model not available')
 }
 
 export type Installation = { exe: string, home: string, cwd: string, temp: string }
@@ -89,17 +96,22 @@ export async function checkInstall({ exe, home, cwd, temp }: Installation) {
 
 export async function review(installation: Installation, job: Job): Promise<PreviewOutcome> {
   const { exe, home, cwd, temp } = installation
-  await checkInstall(installation)
-  const child = spawn(exe, ['app-server', '--stdio', '--strict-config', '--forced-login-method', 'chatgpt'],
-    { cwd, windowsHide: true, env: modelEnv(home, temp) })
+  let child
+  try {
+    await checkInstall(installation)
+    child = spawn(exe, ['app-server', '--stdio', '--strict-config', '--forced-login-method', 'chatgpt'],
+      { cwd, windowsHide: true, env: modelEnv(home, temp) })
+  } catch {
+    return { state: 'stopped', reason: 'not_sent' }
+  }
   const signal = AbortSignal.timeout(previewLimits.timeout)
   const closed = new Promise<number | null>(resolve => child.once('close', resolve))
   child.once('error', () => child.stdout.destroy())
   child.stderr.resume()
   let outcome: PreviewOutcome
   try {
-    const result = await codexReview(child, { ...reviewSettings, ...job, cwd, codexHome: home, signal,
-      prepare: request => includedOnly(request, cwd) })
+    const result = await codexReview(child, { ...job, ...reviewSettings, cwd, codexHome: home, signal,
+      prepare: (request, threadId) => includedOnly(request, cwd, threadId) })
     outcome = { state: 'completed', ...result }
   } catch (e) {
     outcome = e instanceof PreviewWireError && !e.sent ? { state: 'stopped', reason: 'not_sent' }
@@ -109,6 +121,8 @@ export async function review(installation: Installation, job: Job): Promise<Prev
   const kill = setTimeout(() => child.kill(), 3000)
   const exit = await closed
   clearTimeout(kill)
+  // Node can report a spawn failure asynchronously, without ever creating a process.
+  if (child.pid === undefined) return { state: 'stopped', reason: 'not_sent' }
   if (exit !== 0 || signal.aborted) return { state: 'unknown', reason: 'interrupted' }
   return outcome
 }

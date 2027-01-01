@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import { codexReview, PreviewWireError, type ReviewOptions } from '../src/adapters/codex-review.js'
+import { includedOnly } from '../src/adapters/preview-model.js'
 import { PreviewResult, previewLimits, validPreviewResult } from '../src/contracts/preview.js'
 
 const runId = '00000000-0000-0000-0000-000000000001', inputDigest = 'a'.repeat(64)
@@ -111,19 +113,38 @@ test('P4: one read-only turn, only the final item and its matching terminal even
   assert.equal((await io.review).totalTokens, null)
 })
 
-test('P4: inspect the same connection before creating a thread, allow only read requests', async () => {
-  const methods = ['config/read', 'account/read', 'account/rateLimits/read']
-  const io = open({ async prepare(request) {
-    for (const method of methods) assert.deepEqual(await request(method, {}), { method })
-  } })
+const config = { config: {
+  sandbox_mode: 'read-only', approval_policy: 'never', web_search: 'disabled',
+  agents: { enabled: false }, mcp_servers: {}, plugins: {},
+  features: { apps: false, browser_use: false, computer_use: false, plugins: false, memories: false, hooks: false,
+    shell_tool: false, shell_snapshot: false, unified_exec: false, multi_agent_v2: false, image_generation: false, code_mode: false },
+  model_providers: { dl: {
+    name: 'OpenAI', base_url: null, auth: null, env_key: null, http_headers: null, env_http_headers: null,
+    experimental_bearer_token: null, requires_openai_auth: true, supports_websockets: false,
+    request_max_retries: 0, stream_max_retries: 0,
+  } },
+} }
+const account = { account: { type: 'chatgpt', planType: 'pro' }, userId: 'user' }
+const rateLimits = { limitId: 'codex', credits: { hasCredits: false, unlimited: false }, planType: 'pro' }
+const usage = { ordinaryUsageAllowed: true, rateLimits }
+const changed = { method: 'account/rateLimits/updated', params: { rateLimits: { credits: { hasCredits: true } } } }
+
+async function prepared(...duringRead: object[]) {
+  const io = open({ prepare: (request, id) => includedOnly(request, cwd, id) })
   io.send(initialized, login, { method: 'remoteControl/status/changed', params: { status: 'disabled' } })
-  for (const [index, method] of methods.entries()) {
-    assert.equal(io.writes.at(-1)?.method, method)
-    io.send({ id: index + 2, result: { method } })
-    await Promise.resolve()
-  }
+  io.send({ id: 2, result: config })
   await Promise.resolve()
-  assert.equal(io.writes.at(-1)?.method, 'thread/start')
+  io.send({ id: 3, result: account })
+  await Promise.resolve()
+  io.send(...duringRead, { id: 4, result: usage })
+  await setImmediate()
+  assert.deepEqual(io.writes.map(w => w.method),
+    ['initialize', 'initialized', 'config/read', 'account/read', 'account/rateLimits/read', 'thread/start'])
+  return io
+}
+
+test('P4: inspect the same connection before creating a thread, allow only read requests', async () => {
+  const io = await prepared()
   io.send({ id: 5, result: settings })
   await Promise.resolve()
   io.send({ ...ack, id: 6 }, final, done)
@@ -144,6 +165,39 @@ test('P4: inspect the same connection before creating a thread, allow only read 
   const review = await codexReview(fixture, { ...target, cwd, codexHome, model, modelProvider, effort, cliVersion,
     prompt, signal: new AbortController().signal, async beforeTurn() {} })
   assert.deepEqual(review.result, result)
+})
+
+test('P2: refresh changed usage once for the current thread, stop on a conflict or a later change', async () => {
+  const io = await prepared(changed)
+  io.send({ id: 5, result: settings })
+  assert.equal(io.writes.at(-1)?.method, 'account/read')
+  io.send({ id: 6, result: account })
+  await Promise.resolve()
+  assert.deepEqual(io.writes.at(-1), { id: 7, method: 'account/rateLimits/read', params: { threadId } })
+  io.send({ id: 7, result: usage })
+  await setImmediate()
+  assert.equal(io.writes.at(-1)?.method, 'turn/start')
+  io.send(changed, { ...ack, id: 8 }, final, done)
+  io.stdout.end()
+  assert.deepEqual((await io.review).result, result)
+
+  const credits = { ...rateLimits, credits: { hasCredits: true, unlimited: false } }
+  for (const [response, ...events] of [
+    [{ ...usage, ordinaryUsageAllowed: false }], [{ ...usage, ordinaryUsageAllowed: null }],
+    [{ ...usage, rateLimits: credits }], [{ ...usage, rateLimits: { ...rateLimits, planType: 'plus' } }],
+    [{ ...usage, rateLimitsByLimitId: { codex: credits } }], [usage, changed],
+  ]) {
+    const blocked = await prepared()
+    blocked.send(changed, { id: 5, result: settings }, { id: 6, result: account })
+    await Promise.resolve()
+    blocked.send({ id: 7, result: response }, ...events)
+    await assert.rejects(blocked.review, { sent: false })
+    assert.equal(blocked.writes.at(-1)?.id, 7)
+  }
+  const late = await prepared()
+  late.send({ id: 5, result: settings }, changed)
+  await assert.rejects(late.review, { sent: false })
+  assert.equal(late.writes.at(-1)?.id, 5)
 })
 
 test('P4: reject unexpected identities, operations, errors and replies before or after the terminal event', async () => {
