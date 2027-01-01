@@ -13,7 +13,7 @@
 
 [比較 PR #113](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/113) を経て PostgreSQL を選定した。[開発言語の比較](research.md#開発言語の比較)を経て、初版の API・CLI・試験は Node.js＋TypeScript に統一する。各ライブラリは候補。実装で不都合が分かったら、合意した保証、権限、費用、運用範囲を守れる範囲で、実装担当が理由を残して設計と試験も更新する。
 
-[#107](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/107) と [#109](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/109) の計画を基に、**Windows 1 台での Codex 実装と独立した Codex 審査**を先に実証する。Hasura の検索比較は実証後に分ける。
+[#107](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/107) と [#109](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/109) の計画を基に、**Windows 1 台での Codex 実装と独立した Codex 審査**を先に実証する。次に作る[個人利用先行版](design/personal-preview.md)では、GitHub に投稿せず手元で結果を確認する。
 
 | 確認したいこと | 参照先 |
 | --- | --- |
@@ -50,6 +50,8 @@
 
 ## 利用者から見える流れ
 
+図は正式な担当と投稿を使う B 以降を示す。A では[手元での確認](design/personal-preview.md#実装する順序)までを先に通す。
+
 ```mermaid
 flowchart TD
     A["既存 PR を指定"] --> B["現担当・対象版・未送信の変更を確認"]
@@ -74,7 +76,7 @@ flowchart TD
     Y -->|いいえ| G["プロジェクト用チャットで整合性確認"]
     G -->|修正要求| L
     G -->|承認| H["全件試験と必須条件を確認し、対象版の最終資料を提示"]
-    H -->|初回実証| Z["最終資料と本人評価を記録・マージなし"]
+    H -->|段階 4| Z["最終資料と本人評価を記録・マージなし"]
     Z -->|保留を解消| W["担当を明示解放して完了・期限切れは未完了"]
     H -->|将来の運用| I{"指定チャットで本人が承認し、版も同じか"}
     I -->|はい| J["承認した版をマージ・結果を記録"]
@@ -91,9 +93,9 @@ flowchart TD
 
 [実装順と完了条件](implementation.md#作業を分ける順序)に沿って進める。
 
-1. [#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) で[共通 API による比較](verification.md#保存方式の選定結果)を実施済み。次に PostgreSQL で履歴・担当の排他・正式投稿を確認する。
-2. [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) で専用 PR 1 件を、Codex 実装から独立審査、修正・再審査、整理、整合性確認、全件試験、最終資料と本人の評価の記録まで通す。保留を解消し、担当を明示解放して完了とする。期限切れは未完了。試験ではマージしない。
-3. 実証後に Claude Code 対応と実機 2 台の引き継ぎを検証する。[Hasura の比較](storage.md#検索と閲覧の比較)は独立した後続作業とする。[親子チャット #83](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/83) は単一チャットの動作を確立してから扱う。
+1. **A　個人利用先行版**　[#98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の PostgreSQL と [#81](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/81) の実モデルを接続する。専用 PR 1 件で調査・計画・独立審査・実装・修正・再審査・整理・整合性確認・必須試験・本人評価を[手元で確認](verification.md#個人利用先行版の受け入れ条件)する。
+2. **B　個人利用正式版**　時計同期、資格、投稿と復元後の照合を含む段階 3 を完了し、段階 4 で正式な手順を実証する。保留を解消し、担当を明示解放して完了とする。期限切れは未完了。A・B の試験ではマージしない。
+3. **C　拡張**　段階 4 の後に Claude Code 対応と実機 2 台の引き継ぎを検証する。[Hasura の比較](storage.md#検索と閲覧の比較)は独立した後続作業とする。[親子チャット #83](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/83) は単一チャットの動作を確立してから扱う。
 
 実機、実モデル、模擬環境の結果を区別する。採用方式、設置先、費用、保証の変更はユーザー判断とする。この計画への同意だけではプログラムの導入、実サーバーの変更や実 PR のマージを行わない。
 

@@ -2,7 +2,7 @@
 
 [Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2 の記録](../docs/dev-loop/design/testing.md)と[段階 3A の担当](../docs/dev-loop/design/database.md#担当の移行-008)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画](#計画レビューを記録する)・[両審査](#コード審査と整合性確認を記録する)・[最終資料](#最終資料を登録する)は、過去の受付と今の対象に使えるかを分けて確認する。
 
-**段階 3A は Windows での隔離試験専用。** 既存の API と CLI は、PostgreSQL の担当と期限を参照する。[担当取得・延長・解放](src/operations/assignments.ts)は内部操作に限る。利用者の接続や外部投稿は開始しない。
+**段階 3A は Windows での隔離試験専用。** 既存の API と CLI は、PostgreSQL の担当と期限を参照する。[担当取得・延長・解放](src/operations/assignments.ts)は内部操作に限る。利用者の接続や外部投稿は開始しない。 [個人利用先行版の計画](../docs/dev-loop/design/personal-preview.md)では、この試験用の資格や模擬応答を利用者向けに転用しない。
 
 担当期限が切れ、実測や審査の結果が残っていない場合は、[未完の全試行の終了を確認して再申請](../docs/dev-loop/design/testing/records.md#未完の試行を残した失効)する。履歴では実測・計画も `state=interrupted` で検索できる。元の開始や依頼の受付から中断をたどり、現在の必須回答・未解決指摘・許可された操作を `status` で確かめる。中断した試行への結果の後付けはできない。必要なら新しい ID でやり直す。
 
