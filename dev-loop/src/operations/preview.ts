@@ -69,10 +69,11 @@ function reason(value: RecordValue) {
 
 function view(row: Row, fresh: boolean): PreviewView {
   const { run_id: runId, request_id: requestId, status: state, result } = row
-  if (!fresh) return { runId, requestId, state: state === 'completed' ? 'stale' : state, reason: 'stale' }
   if (state === 'pending' ? result !== null || row.reason !== 'completion_unconfirmed' :
       !validResult(result, row) || digest(result) !== row.result_digest ||
       result.state !== state || reason(result) !== row.reason) throw new Fault(503, 'unavailable')
+  if (!fresh) return { runId, requestId, state: state === 'completed' ? 'stale' : state,
+    reason: state === 'pending' || state === 'unknown' ? row.reason : 'stale' }
   return { runId, requestId, state, reason: row.reason, request: row.request,
     ...(result?.state === 'completed' && { result: result.result, totalTokens: result.totalTokens }) }
 }

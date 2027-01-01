@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -118,6 +119,13 @@ export async function observe(root: string) {
 
 // The trusted source remembers only its last observation, never decisions or
 // results. An interrupted observation leaves no current version: fail closed.
+export function matchesObservation(dir: string, version: string) {
+  try {
+    const stamp = readFileSync(join(dir, 'source-version'), 'utf8')
+    return /^[0-9a-f]{64} [0-9a-f]{64}$/.test(stamp) && stamp.endsWith(' ' + version)
+  } catch { return false }
+}
+
 export async function observedVersion(dir: string, read: () => Promise<string>) {
   const path = join(dir, 'source-version')
   const pending = path + '.observing'

@@ -4,6 +4,7 @@ import { ServerResponse } from 'node:http'
 import { mock } from 'node:test'
 import { Client } from 'pg'
 import { listenPreview } from '../src/api/preview.js'
+import { display } from '../src/cli/preview.js'
 import { previewFiles } from '../src/contracts/preview.js'
 import { digest } from '../src/operations/common.js'
 import type { PreviewOutcome, PreviewRequest, PreviewSource, RecoveryProof } from '../src/operations/preview.js'
@@ -168,6 +169,10 @@ export async function previewDb(pg: Cluster) {
     const stale = await next.start('revoked')
     revoked = true
     await assert.rejects(next.beforeTurn(stale.runId), conflict)
+    const pending = await next.show(stale.runId)
+    assert.equal(pending.reason, 'completion_unconfirmed')
+    assert.equal(pending.request, undefined)
+    assert.match(display(pending).next, /再送しない/)
     revoked = false
     await next.finish(stale.runId, stopped)
     assert.equal((await next.show(stale.runId)).request, undefined)
@@ -201,6 +206,10 @@ export async function previewDb(pg: Cluster) {
     await recoveryApi.stop()
     const finalApi = await open()
     input = approval()
+    const hidden = await finalApi.lookup('unknown')
+    assert.equal(hidden.reason, 'disconnected')
+    assert.equal(hidden.request, undefined)
+    assert.match(display(hidden).next, /再送しない/)
     await assert.rejects(finalApi.start('blocked'), conflict)
     await assert.rejects(finalApi.recover(unknown.runId), { status: 403 })
     recovery = { ...recovery, runId: unknown.runId, sourceId: ref() }

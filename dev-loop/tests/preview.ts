@@ -9,7 +9,7 @@ import { codexReview } from '../src/adapters/codex-review.js'
 import { migrate } from '../src/adapters/migrations.js'
 import { reviewSettings } from '../src/adapters/preview-model.js'
 import { acceptTrial } from '../src/adapters/preview-owner.js'
-import { fixture, material, revision, readMaterial, observedVersion } from '../src/cli/preview-target.js'
+import { fixture, matchesObservation, material, revision, readMaterial, observedVersion } from '../src/cli/preview-target.js'
 import { describe, previewSource, runPreview } from '../src/cli/preview.js'
 import { cluster } from './postgres.js'
 import { previewDb } from './preview-db.js'
@@ -56,7 +56,8 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
     questionItemId: JSON.stringify(['request_user_input_async','call_test',0]), question, answer,
   }]) + '\n</send_user_message_question_reply>'
   const owner = { chat, turn: randomUUID(), client: randomUUID(), text: reply(acceptTrial) }
-  const source = previewSource(input, chat, 'initial', async () => revision(meta, ''), async () => owner)
+  const source = previewSource(input, chat, 'initial', async () => revision(meta, ''), async () => owner,
+    v => v === initial)
   let calls = 0
   const simulate: Parameters<typeof runPreview>[3] = async job => {
     const options = { ...job, ...reviewSettings, codexHome: 'home', cwd: 'empty', signal: AbortSignal.timeout(12_000) }
@@ -89,5 +90,27 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
       assert.equal((await again.lookup(request)).state, 'stale')
       assert.equal(calls, 1)
     } finally { await again.stop() }
+
+    let recheck = false, sends = 0
+    const bound = { ...owner, client: randomUUID(), text: reply(acceptTrial)
+      .replace('call_test', 'call_race').replace(question, describe(input, changed, 'initial', chat).question) }
+    const concurrent = previewSource(input, chat, 'initial', inspect, async () => {
+      if (recheck) {
+        meta.data.repository.viewerPermission = 'READ'
+        await assert.rejects(inspect())
+        meta.data.repository.viewerPermission = 'WRITE'
+      }
+      return bound
+    }, v => matchesObservation(dir, v))
+    const race = await listenPreview(pg.preview, concurrent)
+    try {
+      await assert.rejects(runPreview(race, randomUUID(), input, async job => {
+        recheck = true
+        await job.beforeTurn()
+        sends++
+        return simulate(job)
+      }), { status: 503 })
+      assert.equal(sends, 0)
+    } finally { await race.stop() }
   } finally { await pg.close() }
 })

@@ -10,7 +10,7 @@ import { digest, Fault } from '../operations/common.js'
 import type { PreviewSource, PreviewView } from '../operations/preview.js'
 import { Id, strict } from '../contracts/index.js'
 import { Uuid } from '../contracts/browse.js'
-import { fixture, observe, observedVersion, readMaterial, requirePreview } from './preview-target.js'
+import { fixture, matchesObservation, observe, observedVersion, readMaterial, requirePreview } from './preview-target.js'
 
 type Input = Awaited<ReturnType<typeof readMaterial>>
 type Api = Awaited<ReturnType<typeof listenPreview>>
@@ -28,11 +28,17 @@ export function describe(input: Input, revision: string, restoreId: string, chat
 }
 
 export function previewSource(input: Input, chat: string, restoreId: string,
-    current: () => Promise<string>, answer: () => Promise<OwnerMessage>): PreviewSource {
+    current: () => Promise<string>, answer: () => Promise<OwnerMessage>,
+    matches: (version: string) => boolean): PreviewSource {
+  let last: string | undefined
   return {
     launcher: digest({ chat, url }), restoreId,
+    // Another local inspection can invalidate this observation during a chat
+    // read or a DB round trip. The API checks this through response delivery.
+    stillCurrent: () => last === undefined || matches(last),
     async current() {
       const revision = await current()
+      last = revision
       const owner = await answer()
       requirePreview(owner.chat === chat)
       const evidence = permission(owner, describe(input, revision, restoreId, chat).question)
@@ -56,12 +62,13 @@ export async function runPreview(api: Api, requestId: string, input: Input,
   return api.show(runId)
 }
 
-function display(view: PreviewView) {
+export function display(view: PreviewView) {
   const { runId, requestId, state, reason, request, result, totalTokens } = view
-  const next = reason === 'stale' ? '対象と権限を確認。旧所見は使用しない' :
-    state === 'completed' ? '所見と未確認事項を本人が確認。正式承認には使えません' :
-    state === 'stopped' ? '停止理由を確認。再試行には新しい許可が必要' :
-    '未完。終了確認・未共有分の保全・本人の明示指示が揃うまで再送しない'
+  const next = state === 'pending' || state === 'unknown'
+    ? '未完。終了確認・未共有分の保全・本人の明示指示が揃うまで再送しない'
+    : reason === 'stale' ? '対象と権限を確認。旧所見は使用しない'
+    : state === 'completed' ? '所見と未確認事項を本人が確認。正式承認には使えません'
+    : '停止理由を確認。再試行には新しい許可が必要'
   return { scope, url, runId, requestId, state, reason, next, result, totalTokens,
     ...(request && { head: request.head, base: request.base, mergeBase: request.mergeBase, inputDigest: request.inputDigest }) }
 }
@@ -88,7 +95,7 @@ export async function main(args: string[]) {
   const current = () => observedVersion(dir, () => observe(root))
   if (mode === 'inspect') return describe(input, await current(), restoreId, chat)
   const source = previewSource(input, chat, restoreId, current,
-    () => latestOwnerMessage(exe, installation.cwd, chat))
+    () => latestOwnerMessage(exe, installation.cwd, chat), version => matchesObservation(dir, version))
   const api = await listenPreview({ user: 'dl_preview', database: 'postgres', host: '127.0.0.1',
     port, password, ssl: false, options: '-c timezone=UTC', client_encoding: 'UTF8' }, source)
   try {
