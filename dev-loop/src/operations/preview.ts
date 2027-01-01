@@ -27,6 +27,7 @@ export type PreviewSource = {
   // Resolve the designated chat's immutable answer and recheck all conditions outside DB locks.
   current: () => Promise<PreviewRequest>
   stillCurrent?: () => boolean
+  matchesObservation?: (revision: string) => boolean
   recovery?: (runId: string) => Promise<RecoveryProof>
 }
 
@@ -73,7 +74,7 @@ function view(row: Row, fresh: boolean): PreviewView {
       !validResult(result, row) || digest(result) !== row.result_digest ||
       result.state !== state || reason(result) !== row.reason) throw new Fault(503, 'unavailable')
   if (!fresh) return { runId, requestId, state: state === 'completed' ? 'stale' : state,
-    reason: state === 'pending' || state === 'unknown' ? row.reason : 'stale' }
+    reason: state === 'completed' ? 'stale' : row.reason }
   return { runId, requestId, state, reason: row.reason, request: row.request,
     ...(result?.state === 'completed' && { result: result.result, totalTokens: result.totalTokens }) }
 }
@@ -85,22 +86,33 @@ type Action =
   | { op: 'recover' }
   | { op: 'show' | 'lookup' }
 
+// Scope the observation to one ticket. A failed preflight must not block
+// recording a confirmed non-send with the original reservation.
 export function previewOperations(pool: Pool, source: PreviewSource, available: () => void) {
   const { restoreId, launcher } = source
   if (!Value.Check(Id, restoreId) || !Value.Check(Id, launcher)) throw new Fault(403, 'forbidden')
+  let revision: string | undefined
+  function verify() {
+    available()
+    if (revision && source.matchesObservation && !source.matchesObservation(revision))
+      throw new Fault(503, 'unavailable')
+  }
 
   function transaction<T>(work: (db: PoolClient) => Promise<T>) {
     return atomic(pool, async db => {
-      available()
+      verify()
       await checkRestore(db, { restore_id: restoreId })
       return work(db)
-    }, available)
+    }, verify)
   }
 
-  async function observe() {
+  async function observe(track = true) {
     try {
       const value = structuredClone(await source.current())
-      if (validRequest(value)) return value
+      if (validRequest(value)) {
+        if (track) revision = value.revision
+        return value
+      }
     } catch { /* Never include an upstream exception or credential in the response. */ }
   }
 
@@ -146,7 +158,7 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
       if (!Value.Check(recovery, proof) || proof.runId !== id || proof.restoreId !== restoreId)
         throw new Fault(403, 'forbidden')
     }
-    const current = manual ? undefined : await observe()
+    const current = manual ? undefined : await observe(action.op !== 'finish' || action.outcome.state === 'completed')
     const answer = await transaction(async db => {
       const byRequest = action.op === 'lookup'
       const { rows: [row] } = await db.query<Row>(`
@@ -191,5 +203,5 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
     if (answer === false) throw new Fault(409, 'conflict')
     return answer
   }
-  return { start, run }
+  return { start, run, verify }
 }

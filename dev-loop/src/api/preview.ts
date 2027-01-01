@@ -48,7 +48,6 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
     } catch { /* A missing local observation is not an authorization. */ }
     throw unavailable()
   }
-  const operations = previewOperations(pool, source, available)
   function stop() {
     tickets.clear()
     launches.clear()
@@ -78,15 +77,18 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
     }
   } })
 
-  async function call<T>(method: 'GET' | 'POST', route: string, perform: () => Promise<T>,
+  async function call<T>(method: 'GET' | 'POST', route: string,
+                         perform: (operations: ReturnType<typeof previewOperations>) => Promise<T>,
                          status: (value: T) => number = () => 200) {
+    const operations = previewOperations(pool, source, available)
     const path = '/preview/v1/' + route
     const authorization = 'Bearer ' + randomBytes(32).toString('hex')
     let receipt: (Response & { value: T }) | undefined
     let failure: Fault | undefined
     tickets.set(authorization, { method, path, invoke: async () => {
       try {
-        const value = await perform()
+        const value = await perform(operations)
+        operations.verify()
         return receipt = { value, status: status(value), body: JSON.stringify(value) }
       } catch (error) {
         failure = error instanceof Fault ? error : unavailable()
@@ -96,7 +98,7 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
     try {
       available()
       const response = await localRequest(address + path, method, authorization)
-      available()
+      operations.verify()
       if (failure) throw failure
       if (!receipt || response.status !== receipt.status || response.body !== receipt.body) throw unavailable()
       return receipt.value
@@ -109,7 +111,7 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
 
   async function start(requestId: string) {
     if (!Value.Check(Id, requestId)) throw new Fault(400, 'invalid_input')
-    const result = await call('POST', 'runs', () => operations.start(requestId), r => r.status)
+    const result = await call('POST', 'runs', operations => operations.start(requestId), r => r.status)
     // Only receipt of the complete initial 201 arms a turn, never a lookup
     // or an INSERT whose COMMIT or HTTP response was lost.
     if (result.status === 201) launches.set(result.runId, { ...result.reservation, phase: 'new' })
@@ -120,7 +122,7 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
     const launch = launches.get(runId)
     if (!launch || launch.phase !== 'new' || launch.finishDigest) throw new Fault(409, 'conflict')
     launch.phase = 'checking'
-    await call('GET', 'runs/' + runId, () => operations.run(runId, { op: 'check', reservation: launch }))
+    await call('GET', 'runs/' + runId, operations => operations.run(runId, { op: 'check', reservation: launch }))
     if (launches.get(runId) !== launch || launch.finishDigest) throw unavailable()
     launch.phase = 'confirmed'
   }
@@ -132,19 +134,19 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
       throw new Fault(409, 'conflict')
     launch.finishDigest = digest(outcome)
     const action = { op: 'finish' as const, reservation: launch, outcome: structuredClone(outcome) }
-    await call('POST', 'runs/' + runId + '/finish', () => operations.run(runId, action))
+    await call('POST', 'runs/' + runId + '/finish', operations => operations.run(runId, action))
   }
 
   async function recover(runId: string) {
     if (!Value.Check(Uuid, runId)) throw new Fault(400, 'invalid_input')
     if (launches.has(runId)) throw new Fault(409, 'conflict')
-    await call('POST', 'runs/' + runId + '/finish', () => operations.run(runId, { op: 'recover' }))
+    await call('POST', 'runs/' + runId + '/finish', operations => operations.run(runId, { op: 'recover' }))
   }
 
   async function read(id: string, op: 'show' | 'lookup'): Promise<PreviewView> {
     if (!Value.Check(op === 'lookup' ? Id : Uuid, id)) throw new Fault(400, 'invalid_input')
     const route = (op === 'lookup' ? 'requests/' : 'runs/') + id
-    const result = await call('GET', route, () => operations.run(id, { op }))
+    const result = await call('GET', route, operations => operations.run(id, { op }))
     if (result === true) throw unavailable()
     return result
   }

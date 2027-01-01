@@ -30,15 +30,10 @@ export function describe(input: Input, revision: string, restoreId: string, chat
 export function previewSource(input: Input, chat: string, restoreId: string,
     current: () => Promise<string>, answer: () => Promise<OwnerMessage>,
     matches: (version: string) => boolean): PreviewSource {
-  let last: string | undefined
   return {
-    launcher: digest({ chat, url }), restoreId,
-    // Another local inspection can invalidate this observation during a chat
-    // read or a DB round trip. The API checks this through response delivery.
-    stillCurrent: () => last === undefined || matches(last),
+    launcher: digest({ chat, url }), restoreId, matchesObservation: matches,
     async current() {
       const revision = await current()
-      last = revision
       const owner = await answer()
       requirePreview(owner.chat === chat)
       const evidence = permission(owner, describe(input, revision, restoreId, chat).question)

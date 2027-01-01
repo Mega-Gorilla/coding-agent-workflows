@@ -92,10 +92,12 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
     } finally { await again.stop() }
 
     let recheck = false, sends = 0
-    const bound = { ...owner, client: randomUUID(), text: reply(acceptTrial)
-      .replace('call_test', 'call_race').replace(question, describe(input, changed, 'initial', chat).question) }
+    const permit = (revision: string) => ({ ...owner, client: randomUUID(), text: reply(acceptTrial)
+      .replace('call_test', 'call_' + randomUUID()).replace(question, describe(input, revision, 'initial', chat).question) })
+    let bound = permit(changed)
     const concurrent = previewSource(input, chat, 'initial', inspect, async () => {
       if (recheck) {
+        recheck = false
         meta.data.repository.viewerPermission = 'READ'
         await assert.rejects(inspect())
         meta.data.repository.viewerPermission = 'WRITE'
@@ -104,13 +106,24 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
     }, v => matchesObservation(dir, v))
     const race = await listenPreview(pg.preview, concurrent)
     try {
-      await assert.rejects(runPreview(race, randomUUID(), input, async job => {
-        recheck = true
-        await job.beforeTurn()
-        sends++
-        return simulate(job)
-      }), { status: 503 })
+      for (const failure of ['concurrent', 'unavailable']) {
+        const id = randomUUID()
+        const result = await runPreview(race, id, input, async job => {
+          recheck = failure === 'concurrent'
+          if (!recheck) meta.data.repository.viewerPermission = 'READ'
+          try { await job.beforeTurn() } catch {
+            return { state: 'stopped', reason: 'not_sent' }
+          } finally { meta.data.repository.viewerPermission = 'WRITE' }
+          sends++
+          throw new Error('Unverified turn')
+        })
+        assert.equal(result.state, 'stopped')
+        assert.equal((await race.lookup(id)).reason, 'not_sent')
+        bound = permit(await inspect())
+      }
       assert.equal(sends, 0)
+      assert.equal((await runPreview(race, randomUUID(), input, simulate)).state, 'completed')
+      assert.equal(calls, 2)
     } finally { await race.stop() }
   } finally { await pg.close() }
 })
