@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { codexReview, PreviewWireError, type ReviewOptions } from '../src/adapters/codex-review.js'
-import { includedOnly } from '../src/adapters/preview-model.js'
+import { afterClose, includedOnly } from '../src/adapters/preview-model.js'
 import { PreviewResult, previewLimits, validPreviewResult } from '../src/contracts/preview.js'
 
 const runId = '00000000-0000-0000-0000-000000000001', inputDigest = 'a'.repeat(64)
@@ -227,6 +227,20 @@ test('P4: reject unexpected identities, operations, errors and replies before or
   io.send({ id: 3, method: 'item/commandExecution/requestApproval', params: {} }, ack, final, done)
   await io.fails(true)
   assert.deepEqual(io.writes.at(-1), { id: 3, result: { decision: 'decline' } })
+})
+
+test('P4: an abnormal CLI exit preserves proof of a non-send only before turn/start', async () => {
+  for (const sent of [false, true]) {
+    const io = open()
+    if (sent) await io.start()
+    io.stdout.end()
+    await assert.rejects(io.review, (e: unknown) => {
+      assert.ok(e instanceof PreviewWireError)
+      for (const exit of [1, null]) assert.deepEqual(afterClose(e, exit, false),
+        sent ? { state: 'unknown', reason: 'interrupted' } : { state: 'stopped', reason: 'not_sent' })
+      return true
+    })
+  }
 })
 
 test('P4: check server settings and reauthorize just before sending, never retry', async () => {

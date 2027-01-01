@@ -108,14 +108,13 @@ export async function review(installation: Installation, job: Job): Promise<Prev
   const closed = new Promise<number | null>(resolve => child.once('close', resolve))
   child.once('error', () => child.stdout.destroy())
   child.stderr.resume()
-  let outcome: PreviewOutcome
+  let outcome: PreviewOutcome | PreviewWireError
   try {
     const result = await codexReview(child, { ...job, ...reviewSettings, cwd, codexHome: home, signal,
       prepare: (request, threadId) => includedOnly(request, cwd, threadId) })
     outcome = { state: 'completed', ...result }
   } catch (e) {
-    outcome = e instanceof PreviewWireError && !e.sent ? { state: 'stopped', reason: 'not_sent' }
-      : { state: 'unknown', reason: 'disconnected' }
+    outcome = e instanceof PreviewWireError ? e : { state: 'unknown', reason: 'disconnected' }
   }
   child.stdin.end()
   const kill = setTimeout(() => child.kill(), 3000)
@@ -123,6 +122,12 @@ export async function review(installation: Installation, job: Job): Promise<Prev
   clearTimeout(kill)
   // Node can report a spawn failure asynchronously, without ever creating a process.
   if (child.pid === undefined) return { state: 'stopped', reason: 'not_sent' }
-  if (exit !== 0 || signal.aborted) return { state: 'unknown', reason: 'interrupted' }
-  return outcome
+  return afterClose(outcome, exit, signal.aborted)
+}
+
+export function afterClose(outcome: PreviewOutcome | PreviewWireError, exit: number | null, timedOut: boolean): PreviewOutcome {
+  // Once the child is closed, a confirmed non-send survives even an abnormal exit.
+  if (outcome instanceof PreviewWireError && !outcome.sent) return { state: 'stopped', reason: 'not_sent' }
+  if (exit !== 0 || timedOut) return { state: 'unknown', reason: 'interrupted' }
+  return outcome instanceof PreviewWireError ? { state: 'unknown', reason: 'disconnected' } : outcome
 }
