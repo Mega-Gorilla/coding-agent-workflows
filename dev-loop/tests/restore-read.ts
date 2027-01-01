@@ -7,13 +7,13 @@ import { digest } from '../src/adapters/files.js'
 import { makeApi } from '../src/api/index.js'
 import type { BrowsePage } from '../src/contracts/browse.js'
 import { reader } from '../src/operations/browse.js'
-import { History } from '../src/operations/history.js'
+import type { History } from '../src/operations/history.js'
 import { service } from '../src/operations/service.js'
 import { guarded } from '../src/rules/read.js'
 import { Fixtures, repo, token } from './fixtures.js'
 import { testPool, type Cluster } from './postgres.js'
 import { evidence } from './restore-files.js'
-import { corrected as pr } from './restore-service.js'
+import { corrected as pr, legacyDist } from './restore-service.js'
 
 const issue = 781
 
@@ -21,9 +21,8 @@ export async function collect(pg: Cluster, root: string, version: 7 | 8) {
   const scope = { repo_id: repo, issue }
   const pool = new Pool(pg.app)
   try {
-    const Records: typeof History = version === 7
-      ? (await import(pathToFileURL(join(process.env.DL_OLD_DIST!, 'src/operations/history.js')).href)).History
-      : History
+    const { History: Records }: { History: typeof History } =
+      await import(pathToFileURL(join(legacyDist(version), 'src/operations/history.js')).href)
     const h = new Records(pool, root)
     const who = new Fixtures().state.identity
     const start = { op: 'start', condition_version: 'v1' } as const

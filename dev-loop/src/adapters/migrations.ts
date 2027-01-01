@@ -11,16 +11,19 @@ export async function verifiedSql(folder = new URL('../../migrations/', import.m
   return files
 }
 
-async function begin(db: Client, mode: 'migrate' | 'serve') {
+type Listener = 'dl_api' | 'dl_preview'
+
+async function begin(db: Client, role: Listener | 'dl_migrator') {
+  const writing = role === 'dl_migrator'
   await db.connect()
-  await db.query(mode === 'migrate' ? 'BEGIN' : 'BEGIN READ ONLY')
+  await db.query(writing ? 'BEGIN' : 'BEGIN READ ONLY')
   await db.query('SET LOCAL search_path = public')
-  const lock = mode === 'migrate' ? 'pg_try_advisory_xact_lock' : 'pg_try_advisory_lock_shared'
+  const lock = writing ? 'pg_try_advisory_xact_lock' : 'pg_try_advisory_lock_shared'
   const { rows: [server] } = await db.query(`
     SELECT ${lock}(984201) AS acquired, current_user AS role,
            current_setting('server_version_num')::int / 10000 AS major`)
   if (!server.acquired) throw new Error('Migration lock unavailable')
-  if (server.major !== 17 || server.role !== (mode === 'serve' ? 'dl_api' : 'dl_migrator')) {
+  if (server.major !== 17 || server.role !== role) {
     throw new Error('Unexpected PostgreSQL version or role')
   }
 }
@@ -51,7 +54,7 @@ export async function migrate(config: ClientConfig): Promise<void> {
   const db = new Client(config)
   db.on('error', () => { /* An interrupted query rejects. Retry starts with a fresh connection. */ })
   try {
-    await begin(db, 'migrate')
+    await begin(db, 'dl_migrator')
     const applied = await checkedVersion(db)
     if (!applied) await db.query(ledger)
     for (const { version, name, sha256, sql } of files.slice(applied)) {
@@ -69,8 +72,16 @@ export async function migrate(config: ClientConfig): Promise<void> {
   }
 }
 
+export function guard(config: ClientConfig, onLost: () => void) {
+  return listenerGuard('dl_api', config, onLost)
+}
+
+export function previewGuard(config: ClientConfig, onLost: () => void) {
+  return listenerGuard('dl_preview', config, onLost)
+}
+
 // The session lock survives COMMIT and spans the entire lifetime of the listener.
-export async function guard(config: ClientConfig, onLost: () => void): Promise<() => Promise<void>> {
+async function listenerGuard(role: Listener, config: ClientConfig, onLost: () => void) {
   await verifiedSql()
   const db = new Client(config)
   let active = false
@@ -81,7 +92,7 @@ export async function guard(config: ClientConfig, onLost: () => void): Promise<(
   }
   db.on('error', disconnected).on('end', disconnected)
   try {
-    await begin(db, 'serve')
+    await begin(db, role)
     if (await checkedVersion(db) !== manifest.length) throw new Error('Migration required')
     await db.query('COMMIT')
     if (lost) throw new Error('Migration lock lost')

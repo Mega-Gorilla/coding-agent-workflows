@@ -44,7 +44,7 @@ export async function atomic<T>(pool: Pool, work: (db: PoolClient) => Promise<T>
   }
 }
 
-export async function checkRestore(db: PoolClient, identity: Identity) {
+export async function checkRestore(db: PoolClient, identity: Pick<Identity, 'restore_id'>) {
   const { rows: [deployment] } = await db.query('SELECT restore_id, hold FROM deployment WHERE singleton')
   if (!deployment || deployment.hold) throw new Fault(503, 'unavailable')
   if (identity.restore_id !== deployment.restore_id) throw new Fault(409, 'stale_owner')

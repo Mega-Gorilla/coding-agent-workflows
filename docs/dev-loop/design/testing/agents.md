@@ -26,6 +26,52 @@
 
 **プロンプト流用の評価**　[流用候補](../research-and-plan.md#compound-engineering-から流用する範囲)は、小さな修正と外部仕様で案が変わる課題を共用し、上流標準版・選択流用版・最小の独自版を比較する。上流の版、入力、利用可能な公開資料、モデルと予算をそろえる。正答の根拠、調査漏れ・誤認、実行時間、利用量、権限逸脱を記録する。上流標準版は隔離した比較専用とし、動かない構成は理由を記録して権限を緩めない。安全条件を満たした候補のうち、計画に役立つ差が確認できた指示だけを残す。
 
+## 個人利用先行版 A-1
+
+[計画](../personal-preview.md)の第1段階。Windows 1 台、本人 1 人、[試験用 PR #149](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/149) の 2 ファイルに限定する。新規の一時スレッドで得た所見と未確認事項を本人に返す。正式な審査、投稿、実装、マージ、A 全体の完了には数えない。
+
+### 送信しない試験
+
+[Windows の準備](../../../../dev-loop/README.md#windows-で再現する)に従ってビルドし、試験用 PR の head と base がローカルにあることを確認する。通常試験に追加する専用試験は以下の順で実行する。実際の GitHub コメントや認証情報は使わない。
+
+```powershell
+# dev-loop フォルダー内。P1・P3・P4 は対象比較、専用 DB の競合、模擬通信
+node --test --test-isolation=none --test-timeout=180000 dist/tests/preview.js
+# P2 は導入した CLI とローカルの模擬サーバー。DL_CODEX_EXE は事前に固定
+node --test --test-isolation=none --test-timeout=180000 dist/tests/preview-isolation.js
+```
+
+- P1・P3・P4 では対象の欠落、許可撤回、同一許可の競合、応答喪失、開始応答より前の最終通知を確認する。P2 ではローカルの HTTP 503 とストリーム切断で自動再送 0、モデルに渡るツール 0、合成の資格・外部文書の混入 0 を確かめる。これは OS 全体の隔離の証明ではない。
+- [P5](../deployment.md#3a-2a-の再現手順) は移行・復元・切り戻し。同一 PC の試用枠は `pending`・`unknown` 合わせて 1 件。正式な担当の期限が切れても再送しない。
+
+### 専用の試用環境
+
+本人が管理する PC 上で、作業ツリーは `.local-work/worktrees/<作業名>`、固定の試用領域はその外の `.local-work/personal-a1` とする。Git の除外と本人用のアクセス制限を先に確認する。別の保存先を使って未完の記録を避けてはいけない。
+
+1. ループバックで PostgreSQL 17 の空の試用専用クラスタを用意する。[DB の準備](../../../../dev-loop/tests/postgres.ts)と同じく、`dl_api`、`dl_preview`、`dl_backup`、`dl_migrator` をそれぞれ新しい資格で用意し、DB・スキーマの `PUBLIC` 権限を取り消す。4 役に接続と `public` の利用、移行役だけに作成、移行役が作る表とシーケンスの既定の参照権を退避役に付ける。移行役で [migrate()](../../../../dev-loop/src/adapters/migrations.ts) を実行し、009 適用後に `SELECT restore_id, hold FROM public.deployment WHERE singleton` で復元 ID と保留なしを確認する。起動元には `dl_preview` だけを使う。
+2. 試用領域の `station.json` は信頼した運用者だけが設置する。指定チャットの UUID `chat`、固定 DB の `port`、専用ロールのランダムな `password`（32文字以上）、現行 `restoreId`、検証した Windows 版 Codex 0.180.0 の絶対パス `exe` のみ。ファイル自体を共有・コミットしない。接続先は `127.0.0.1`、データベースは `postgres` に固定。
+3. 同じ試用領域に空の `empty`、一時用の `temp`、専用の `model` を用意する。`model` をそのプロセスだけの `CODEX_HOME` とし、本人が公式の `codex login` で認証する。通常ホームの資格・設定を複製しない。`model/config.toml` は [modelConfig](../../../../dev-loop/src/adapters/preview-model.ts) と同一のバイト列にする。通常のチャット確認側は通常ホームを使う。専用の CLI には GitHub・DB の資格を渡さず、ツール・外部検索・MCP・再試行を無効にする。
+
+### 本人が許可した 1 回の試用
+
+新規設置時だけ、固定の試用領域に `new` と書いた `source-version` を作る。取得元が最後に確認した条件とその版だけを保持する。`inspect` で観測した変更も反映する。欠落、破損、中断により `.observing` が残ったときは保留し、初期化し直さない。判断や実行の証拠は DB に保管する。
+
+指定チャットから専用起動元を使う。`gh` で GitHub を読み、両リポジトリ ID、両 SHA、共通祖先、Issue #81・#98、参照名と全差分を確認する。通常コメント数、ローカルの対象ブランチの先端と作業ツリーでの使用を自動検査する。別名の作業、未共有ファイル、行へのレビューや CAW での並行作業は運用者が別途確認する。
+
+```powershell
+node dist/src/cli/preview.js inspect 149
+# 本人が対象と利用条件を確認した後だけ実行。依頼 ID は事前に控える
+node dist/src/cli/preview.js run <依頼ID>
+node dist/src/cli/preview.js lookup <依頼ID>
+node dist/src/cli/preview.js show <実行ID>
+```
+
+[起動元](../../../../dev-loop/src/cli/preview.ts)の `inspect` が返す対象と完全な SHA、送信本文の量に、運用者が費用見込み、試験結果、未確認事項を添える。P1〜P5、隔離の成立、本人回答の経路、費用のいずれかを確認できなければ P6 は保留する。`question` と `answer` をそのまま指定チャットの確認機能で使う。[本人回答](../../../../dev-loop/src/adapters/preview-owner.ts)はそのチャットの最新ターンの最新ユーザーメッセージに限定する。別の発言が入った場合や版の継続性を確認できない場合は保留する。CLI の引数や GitHub の投稿は本人回答の代用にしない。
+
+P6 は `gpt-6.2-astra`、推論量 low、5 分、入力本文 64 KiB、最終 JSON 32 KiB まで。ChatGPT Pro の通常利用枠を確認でき、別料金の利用を伴わない場合に限る。1 ターンの指定は実消費量や提供側内部の通信回数の確約ではない。最初の 201 を受けた起動元だけが、送信直前に DB と対象、本人判断を再照合して `turn/start` を発行できる。結果を確定・表示するときも再確認する。
+
+通信が切れたら依頼 ID で照会する。未完は再実行しない。旧起動元と子の終了、未共有分の保全、本人の明示指示を根拠とする手動停止は、同一復元世代で `PreviewSource.recovery` を与えた模擬試験で検証する。実際の試用入口にはこの証拠の取得を接続していないため、未完なら保留を維持して本人に知らせる。復元先も旧実行を保留する。正常終了、対象に合う最終回答、所見または確認範囲、未確認事項、再起動後の照会、正式記録への影響を別々に確認する。
+
 ## 実モデルの評価
 
 正常な変更の初回承認と、既知の不具合を含む専用例を分ける。正解を審査担当に渡さない。初回承認を意図的に修正要求へ誘導しない。見逃しと未確認をそのまま残す。実証の都合で同じ PR に二つの実装担当を置かない。

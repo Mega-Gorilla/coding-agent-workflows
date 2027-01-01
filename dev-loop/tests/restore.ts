@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { cp, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { before, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { digest, verified } from '../src/adapters/files.js'
@@ -13,7 +13,8 @@ import { assign, handoff, reclaim, rejectRenewal, restoredDeadline } from './res
 import { connect, diff, release, restore, snapshot, type RowValues } from './restore-db.js'
 import { capture, checkFinal, publishable, recover } from './restore-files.js'
 import { collect, examine } from './restore-read.js'
-import { RestoreService, control, corrected, rejectApi } from './restore-service.js'
+import { previewArchives, verifyPreviewRestore } from './restore-preview.js'
+import { RestoreService, control, corrected, legacyDist, rejectApi } from './restore-service.js'
 
 async function counters(pg: Cluster) {
   return pg.withAdmin(async db => {
@@ -82,12 +83,15 @@ async function preserve(pg: Cluster, target: string, file: string, backup: Await
 
 before(async () => { console.log('PostgreSQL', await preflight()) })
 
-test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', async t => {
-  const old = process.env.DL_OLD_DIST
-  assert.ok(old && isAbsolute(old), 'Set DL_OLD_DIST to the separate 007 build at fdf983a')
-  const previous: typeof latest = await import(pathToFileURL(join(old, 'src/adapters/migrations.js')).href)
-  const [seven, eight] = await Promise.all([previous.verifiedSql(), latest.verifiedSql()])
-  assert.equal(eight.length, 8)
+test('M2/M5/P5: upgrade populated 007 and 008, restore 009 and roll back in isolation', async t => {
+  const load = (version: 7 | 8): Promise<Pick<typeof latest, 'migrate' | 'verifiedSql'>> =>
+    import(pathToFileURL(join(legacyDist(version), 'src/adapters/migrations.js')).href)
+  const previous = await load(7), assignments = await load(8)
+  const [seven, eight, nine] = await Promise.all([
+    previous.verifiedSql(), assignments.verifiedSql(), latest.verifiedSql(),
+  ])
+  assert.equal(nine.length, 9)
+  assert.deepEqual(eight, nine.slice(0, 8))
   assert.deepEqual(seven, eight.slice(0, 7))
 
   await using cleanup = new AsyncDisposableStack()
@@ -107,7 +111,7 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
   await previous.migrate(source.migrator)
   await scenario.seed(source.app)
   const first = await collect(source, files, 7)
-  await rejectApi(source.app, 8)
+  await rejectApi(source.app, 8, 7)
   const before = await counters(source)
   assert.deepEqual(before.map(r => r.pr), [control, corrected])
   const t0 = await capture(source, files, join(root, '007'))
@@ -115,7 +119,7 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
   assert.ok(t0.db.tables.report_inputs.count > 0)
   assert.equal(t0.entries.length, 2)
 
-  await latest.migrate(source.migrator)
+  await assignments.migrate(source.migrator)
   const upgraded = await snapshot(source)
   // Compare every primary key and full row, including every old ledger timestamp.
   // Only pulls acquires a new field. Compare its old columns independently.
@@ -130,8 +134,8 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
   assert.equal(await source.withAdmin(async db =>
     (await db.query('SELECT FROM pulls WHERE generation IS DISTINCT FROM 0')).rowCount), 0)
   assert.deepEqual(await counters(source), before)
-  await latest.migrate(source.migrator)
-  await rejectApi(source.app, 7)
+  await assignments.migrate(source.migrator)
+  await rejectApi(source.app, 7, 8)
   await scenario.migrated(source.app)
   assert.deepEqual(await snapshot(source), upgraded)
   console.log('M2: 007 → 008', { next: before.map(r => r.next_seq), inputs: t0.db.tables.report_inputs.count })
@@ -140,6 +144,8 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
   const runs = [first, await collect(source, files, 8)]
   await closeClock(source.app)
   const t1 = await capture(source, files, join(root, '008'))
+  const [empty, pending] = await previewArchives(source, root, files, t1)
+  const previewSeal = { end: pending.hash, deleted: [] }
   await source.stop()
   // Compare against the migrated snapshot to distinguish new work from the added generation column.
   const delta = diff(upgraded, t1.db)
@@ -157,6 +163,14 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
   const current = { end: t1.hash, at: Date.now(), deleted: [], revoked: [], pending: 0 }
   console.log('M5: stopped 007/008', [t0, t1].map(a =>
     ({ receipts: a.db.tables.receipts.count, assignments: a.db.tables.assignments?.count ?? 0, files: a.entries.length })))
+
+  for (const archive of [empty, pending]) {
+    await t.test('P5: held 009 with ' + archive.db.tables.preview_runs.count + ' preview run(s)', async () => {
+      const pg = await fresh()
+      await verifyPreviewRestore(pg, archive)
+      await pg.stop()
+    })
+  }
 
   await t.test('M5: failed restore leaves only the administrator connected', async () => {
     const broken = await fresh()
@@ -208,6 +222,8 @@ test('M2/M5: migrate a populated 007, recover 008 and roll back in isolation', a
       }
       await verify('restore')
       async function resume(final = t1, file = saved?.file) {
+        // Keep the final 009 records even when returning to a separate 008.
+        await checkFinal(pending, previewSeal)
         await checkFinal(final, current)
         if (version === 7) {
           assert.ok(saved && file)
