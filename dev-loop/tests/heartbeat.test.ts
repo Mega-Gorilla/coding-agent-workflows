@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { startHeartbeat, type HeartbeatPort } from '../src/cli/heartbeat.js'
+import { implementationSession, type SessionConnection } from '../src/cli/session-heartbeat.js'
 import { manualClock } from './heartbeat.js'
 
 type View = Awaited<ReturnType<HeartbeatPort['observe']>>
 type Send = View['send']
 
-function fixture() {
+function setup() {
   const timer = manualClock(), calls: string[] = [], ids = new Set<string>()
   const holder = { repo_id: '1', pr: 2, head_repo_id: '3', head_ref: 'refs/heads/work', actor: 'dev',
     device: 'pc', session: 's', agent: 'codex', restore_id: 'orig', generation: 7, claim_receipt: randomUUID() }
@@ -25,9 +26,103 @@ function fixture() {
       return view.send(input, valid)
     } }),
   }
-  const watch = startHeartbeat(port, 'acquired', timer.clock)
-  return { port, view, watch, timer, calls, status, reply, ids }
+  return { port, view, timer, calls, status, reply, ids }
 }
+
+function fixture() {
+  const f = setup()
+  return { ...f, watch: startHeartbeat(f.port, 'acquired', f.timer.clock) }
+}
+
+function sessionFixture() {
+  const f = setup()
+  const transport = new AbortController()
+  let notify: ((message: unknown) => void) | undefined
+  let releases = 0
+  const connection: SessionConnection = {
+    closed: transport.signal,
+    onNotification(listener) { notify = listener; return () => { notify = undefined } },
+    async request(method, params) {
+      if (method === 'thread/unsubscribe') { releases++; return { status: 'unsubscribed' } }
+      assert.deepEqual(params, { threadId: 'A', includeTurns: false })
+      return { thread: { id: 'A', status: { type: 'active', activeFlags: ['waitingOnUserInput'] } } }
+    },
+  }
+  const client = implementationSession(connection, 'A', f.port.holder.session)
+  const start = () => client.start(f.port, 'acquired', f.timer.clock)
+  return { ...f, start, client, connection, transport, get releases() { return releases },
+    close(threadId: string) { notify?.({ method: 'thread/closed', params: { threadId } }) } }
+}
+
+test('H2: bind before starting, ignore another thread and stop on a lost or invalid observation', async () => {
+  for (const failure of ['binding', 'closed', 'disconnected', 'wrong thread', 'notLoaded', 'error']) {
+    const f = sessionFixture()
+    if (failure === 'binding') {
+      f.port.holder.session = 'different'
+      await assert.rejects(f.start(), /wrong implementation session/)
+    } else {
+      await f.start()
+      f.close('B')
+      await f.timer.step()
+      assert.deepEqual(f.calls.splice(0), ['status', 'heartbeat'])
+      if (failure === 'closed') f.close('A')
+      else if (failure === 'disconnected') f.transport.abort()
+      else f.connection.request = async () => {
+        if (failure === 'error') throw new Error('read unavailable')
+        return { thread: { id: failure === 'wrong thread' ? 'B' : 'A',
+          status: { type: failure === 'notLoaded' ? 'notLoaded' : 'idle' } } }
+      }
+      await f.timer.step()
+      assert.equal(f.client.reason, failure === 'closed' ? 'ended' : 'unobservable')
+    }
+    assert.equal(f.timer.scheduled, false)
+    assert.deepEqual(f.calls, [])
+    await f.client.end()
+  }
+})
+
+test('H2: cancellation and a late success cannot restart a pending session check', async t => {
+  let timeout: AbortController
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    assert.equal(ms, 5000)
+    timeout = new AbortController()
+    return timeout.signal
+  })
+  for (const during of ['start', 'timeout', 'closed']) {
+    const f = sessionFixture()
+    if (during !== 'start') await f.start()
+    const request = f.connection.request
+    let deliver!: (v: unknown) => void
+    const delayed = new Promise(resolve => { deliver = resolve })
+    f.connection.request = (method, params, signal) => method === 'thread/read'
+      ? delayed : request(method, params, signal)
+    const done = during === 'start' ? assert.rejects(f.start()) : f.timer.step()
+    await Promise.resolve()
+    if (during === 'timeout') timeout!.abort()
+    else if (during === 'closed') f.close('A')
+    else await f.client.end()
+    await done
+    deliver({ thread: { id: 'A', status: { type: 'idle' } } })
+    await f.timer.step()
+    assert.equal(f.client.stopped, true)
+    assert.deepEqual(f.calls, [])
+    await Promise.all([f.client.end(), f.client.end()])
+    assert.equal(f.releases, 1)
+  }
+})
+
+test('H3: only an API outage allows reconnect on the same implementation session', async () => {
+  const f = sessionFixture()
+  await f.start()
+  f.view.send = async (input, valid) => input.op === 'heartbeat' ? { status: 503 } : f.reply(input, valid)
+  await f.timer.step()
+  assert.equal(f.client.stopped, false)
+  f.view.send = f.reply
+  await f.timer.step()
+  assert.deepEqual(f.calls, ['status', 'heartbeat', 'status', 'reconnect', 'heartbeat'])
+  await f.client.end()
+  assert.equal(f.client.uncertain, true) // The first heartbeat still has no receipt.
+})
 
 test('H1/H2: one watcher per claim, eleven serial updates, session loss is terminal', async () => {
   const { port, timer, watch, calls, ids } = fixture()
