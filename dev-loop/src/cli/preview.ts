@@ -38,11 +38,22 @@ export function describe(input: Input, revision: string, restoreId: string, chat
 // A-1 can still look up the receipt after a verified change, without material
 // for a new run. Deny all other failures on both the initial and in-API checks.
 export async function singleTarget(mode: string, observe: () => Promise<Observation>) {
-  try { return await observe() }
-  catch (error) {
-    if (mode !== 'lookup' && mode !== 'show') throw error
-    if (error instanceof PreviewTargetChanged) return undefined
-    throw new Fault(403, 'forbidden')
+  async function readReceiptTarget() {
+    try { return await observe() }
+    catch (error) {
+      if (error instanceof PreviewTargetChanged) return undefined
+      throw new Fault(403, 'forbidden')
+    }
+  }
+  const initial = mode === 'lookup' || mode === 'show' ? await readReceiptTarget() : await observe()
+  const input = initial && material(initial.mergeBase, initial.patch)
+  return {
+    initial, input,
+    async current() {
+      const target = await readReceiptTarget()
+      requirePreview(target?.a1)
+      return target.revision
+    },
   }
 }
 
@@ -53,8 +64,9 @@ export function previewSource(input: Input | undefined, chat: string, restoreId:
     launcher: digest({ chat, url }), restoreId, matchesObservation: matches, stillCurrent,
     bodyDigest(runId) { requirePreview(input); return bodyDigest(input.prompt(runId)) },
     async current() {
-      requirePreview(input)
+      // A changed target can leave us without input. Recheck the reader even then.
       const revision = await current()
+      requirePreview(input)
       const owner = await answer()
       requirePreview(owner.chat === chat)
       const { question, templateDigest } = describe(input, revision, restoreId, chat)
@@ -154,13 +166,7 @@ async function main(args: string[]) {
       return planDisplay(await runPreview(api, expected, job, j => review(installation, j)))
     } finally { await api.stop() }
   }
-  const initial = await singleTarget(mode, observe)
-  const input = initial && material(initial.mergeBase, initial.patch)
-  const current = async () => {
-    const target = await singleTarget(mode, observe)
-    requirePreview(target?.a1)
-    return target.revision
-  }
+  const { initial, input, current } = await singleTarget(mode, observe)
   if (mode === 'inspect') {
     requirePreview(initial?.a1 && input)
     return describe(input, initial.revision, restoreId, chat)

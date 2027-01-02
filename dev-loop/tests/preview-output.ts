@@ -31,6 +31,9 @@ const draft: PlanContext = { kind: 'draft', planRunId: null, planDigest: null, p
 const review: PlanContext = { kind: 'review', planRunId, planDigest, priorThread: 'author', open: [] }
 const plan = sampleDraft(target), approved = sampleReview(target, planRunId, planDigest)
 const question = { id: 'q1', question: '上限を変更するか', options: ['100のまま', '再検討'] }
+export const draftHolds = [
+  { external: { required: true, reason: '外部仕様の調査が必要' } }, { unchecked: ['上限'] }, { questions: [question] },
+]
 
 test('T4: match the role, exact trial files, sources, and short summaries before retaining output', () => {
   const [loc, other] = plan.locations
@@ -53,9 +56,7 @@ test('T4: match the role, exact trial files, sources, and short summaries before
 
 test('T5: retained holds block the next stage, suggestions alone do not block approval', () => {
   assert.ok(readyForReview(plan))
-  for (const change of [
-    { external: { required: true, reason: '外部仕様の調査が必要' } }, { unchecked: ['上限'] }, { questions: [question] },
-  ]) {
+  for (const change of draftHolds) {
     const held = { ...plan, ...change }
     assert.ok(validPlanResult(held, target, draft))
     assert.equal(readyForReview(held), false)
@@ -83,6 +84,10 @@ test('T5: match every response and resolution by both earlier review and issue I
   const checks = open.map(key => ({ ...key, resolved: true, evidence: '割引後の値を照合済み' }))
   assert.ok(validPlanResult({ ...plan, responses }, target, revision))
   assert.ok(validPlanResult({ ...approved, checks }, target, retry))
+  for (const count of [0, 1]) {
+    assert.equal(validPlanResult({ ...plan, responses: responses.slice(0, count) }, target, revision), false)
+    assert.equal(validPlanResult({ ...approved, checks: checks.slice(0, count) }, target, retry), false)
+  }
   for (const keys of [[open[0]], [open[0], open[0]], [open[0], { ...open[1], id: 'older' }]]) {
     assert.equal(validPlanResult({ ...plan, responses }, target, { ...revision, open: keys }), false)
     assert.equal(validPlanResult({ ...approved, checks }, target, { ...retry, open: keys }), false)

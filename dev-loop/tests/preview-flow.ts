@@ -2,16 +2,20 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { TestContext } from 'node:test'
 import { listenPreview } from '../src/api/preview.js'
-import { planDisplay } from '../src/cli/preview-plan.js'
-import { revision } from '../src/cli/preview-target.js'
+import { codexReview } from '../src/adapters/codex-review.js'
+import { reviewSettings } from '../src/adapters/preview-model.js'
+import { runPreview } from '../src/cli/preview.js'
+import { planDisplay, planInput } from '../src/cli/preview-plan.js'
+import { fixture, revision } from '../src/cli/preview-target.js'
 import { snapshot } from './preview-target.js'
-import { previewFiles, type PreviewTarget } from '../src/contracts/preview.js'
-import type { PlanDraft, PlanReview } from '../src/contracts/preview-plan.js'
+import type { PreviewTarget } from '../src/contracts/preview.js'
+import { PlanDraft, PlanReview } from '../src/contracts/preview-plan.js'
 import { digest } from '../src/operations/common.js'
-import type { Next, PlanStep } from '../src/operations/preview-flow.js'
+import type { Next } from '../src/operations/preview-flow.js'
 import { allRows, type Cluster } from './postgres.js'
 import { approval, loseResponse } from './preview-db.js'
-import { sampleDraft, sampleReview } from './preview-output.js'
+import { draftHolds, sampleDraft, sampleReview } from './preview-output.js'
+import { mockReviewServer } from './preview-wire.js'
 
 type Api = Awaited<ReturnType<typeof listenPreview>>
 const conflict = { status: 409 }
@@ -19,19 +23,21 @@ const review = ({ step: { context } }: Next, target: PreviewTarget) =>
   sampleReview(target, context.planRunId!, context.planDigest!)
 
 // One synthetic target, independent launchers for each possible ending.
-export async function previewFlow(pg: Cluster, t: TestContext) {
+export async function previewFlow(pg: Cluster, t: TestContext, patch: string) {
   const baseline = await pg.withAdmin(allRows)
   const meta = snapshot()
-  const base = { ...approval(), revision: revision(meta, '') }, listeners: Api[] = []
-  let input = base, readable = true
-  function allow(plan: PlanStep, { questionId, sourceId, permitId } = approval()) {
-    input = { ...base, questionId, sourceId, permitId, plan, inputDigest: digest(plan.context) }
+  const target = { ...fixture, revision: revision(meta, ''), patch, mergeBase: fixture.base, baseRefOid: fixture.base, a1: true }
+  const listeners: Api[] = []
+  let input = approval(), readable = true, job: ReturnType<typeof planInput>
+  function allow(next: Next, permit = approval()) {
+    job = planInput(target, next, 'chat', 'initial')
+    input = { ...permit, ...job.request }
   }
   async function open(launcher: string, legacy = false) {
     const { plan, ...samePermit } = input
     const api = await listenPreview(pg.preview, {
       launcher, restoreId: 'initial', current: async () => legacy ? samePermit : input,
-      bodyDigest: runId => digest({ runId, input }),
+      bodyDigest: runId => job.bodyDigest(runId),
       planRevision: legacy ? undefined : async () => {
         if (!readable) throw new Error('access revoked')
         return revision(meta, '')
@@ -41,17 +47,31 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     return api
   }
   async function complete<T extends PlanDraft | PlanReview>(api: Api, next: Next, respond: (t: PreviewTarget) => T) {
-    allow(next.step)
-    const { runId, status } = await api.start(next.requestId)
-    assert.equal(status, 201)
-    await api.beforeTurn(runId)
-    const result = respond({ runId, inputDigest: input.inputDigest, files: previewFiles })
-    await api.finish(runId, { state: 'completed', threadId: randomUUID(), turnId: randomUUID(),
-      elapsedMs: 123, totalTokens: 42, result })
-    const view = await api.show(runId)
+    allow(next)
+    let result: T | undefined
+    const view = await runPreview(api, next.requestId, job, async send => {
+      assert.deepEqual(send.plan, next.step.context)
+      const options = { ...send, ...reviewSettings, cwd: 'empty', codexHome: 'home', signal: AbortSignal.timeout(12_000) }
+      const io = mockReviewServer({ ...options, threadId: randomUUID() }, (prompt, schema) => {
+        const payload = JSON.parse(prompt.split('\n').at(-1)!).input
+        assert.deepEqual(schema, JSON.parse(JSON.stringify(next.draft ? PlanReview : PlanDraft)))
+        assert.equal(payload.kind, next.draft ? 'review' : 'draft')
+        assert.deepEqual(payload.plan, next.draft)
+        assert.equal(payload.planRunId, next.step.context.planRunId)
+        assert.equal(payload.planDigest, next.step.context.planDigest)
+        assert.deepEqual(payload.open, next.step.context.open)
+        assert.deepEqual(payload.priorReview, next.review)
+        assert.doesNotMatch(prompt, /"priorThread"|issuer|clientId/)
+        result = respond(send)
+        return result
+      })
+      return { state: 'completed', ...await codexReview(io, options), elapsedMs: 123, totalTokens: 42 }
+    })
+    assert.equal(view.state, 'completed')
     assert.equal(view.historical, false)
     assert.equal(view.elapsedMs, 123)
     assert.equal(view.totalTokens, 42)
+    assert.ok(result)
     assert.deepEqual(view.result, result)
     return result
   }
@@ -68,7 +88,7 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     const legacy = await open('direct', true)
     const check = await direct.next(plan.runId)
     await assert.rejects(direct.start(check.requestId), conflict)
-    allow(check.step)
+    allow(check)
     await assert.rejects(legacy.show(plan.runId), { status: 404 })
     await assert.rejects(legacy.lookup(first.requestId), { status: 404 })
     await assert.rejects(legacy.start(first.requestId), conflict)
@@ -114,11 +134,18 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     await assert.rejects(direct.show(approved.runId), conflict)
     await direct.stop()
 
+    for (const [i, change] of draftHolds.entries()) {
+      const trial = await open('hold-' + i)
+      const held = await complete(trial, await trial.next(null), t => ({ ...sampleDraft(t), ...change }))
+      await assert.rejects(trial.next(held.runId), conflict)
+      await trial.stop()
+    }
+
     const author = await open('revision'), peer = await open('revision')
     const original = await complete(author, await author.next(null), t =>
       ({ ...sampleDraft(t), proposal: '1円を99個、割引1円で98 円と表示する試験を加える' }))
     const r1 = await author.next(original.runId)
-    allow(r1.step)
+    allow(r1)
     const old = input
     const [a, b] = await Promise.all([author.start(r1.requestId), peer.start(r1.requestId)])
     assert.deepEqual([a.status, b.status].sort(), [200, 201])
@@ -130,7 +157,7 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     const api = await open('revision')
     assert.equal((await api.lookup(r1.requestId)).reason, 'not_sent')
     await assert.rejects(api.next(original.runId), conflict)
-    allow(r1.step)
+    allow(r1)
     await assert.rejects(api.start(r1.requestId), conflict)
 
     // A stopped review advances the chain, but must keep the exact draft.
@@ -138,15 +165,16 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     assert.equal(r2.step.previousRunId, a.runId)
     assert.deepEqual(r2.step.context, r1.step.context)
     assert.deepEqual(r2.draft, original)
-    allow(r2.step, old)
+    allow(r2, old)
     await assert.rejects(api.start(r2.requestId), conflict)
     for (const key of ['inputDigest', 'settingsDigest'] as const) {
-      allow(r2.step)
+      allow(r2)
       input = { ...input, [key]: digest({ changed: key }) }
       await assert.rejects(api.start(r2.requestId), conflict)
     }
     for (const context of [first.step.context, { ...r2.step.context, planDigest: digest({}) }]) {
-      allow({ ...r2.step, context })
+      allow(r2)
+      input.plan = { ...r2.step, context }
       await assert.rejects(api.start(r2.requestId), conflict)
     }
     const finding = { id: 'limit', condition: '100個での受理', example: '99個では上限未満', verify: '100個で確認' }
@@ -169,7 +197,8 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     assert.deepEqual(recheck.step.context.open, [issue])
     assert.equal(recheck.step.context.planRunId, revised.runId)
     assert.notEqual(recheck.step.context.planDigest, r2.step.context.planDigest)
-    allow({ ...recheck.step, context: r2.step.context })
+    allow(recheck)
+    input.plan = { ...recheck.step, context: r2.step.context }
     await assert.rejects(api.start(recheck.requestId), conflict)
     const final = await complete(api, recheck, t => ({ ...review(recheck, t),
       checks: [{ ...issue, resolved: true, evidence: '100個の期待値を確認' }] }))
@@ -178,34 +207,47 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     await assert.rejects(api.next(final.runId), conflict)
     await api.stop()
 
-    // A lost receipt leaves the sole slot open. Reading it after restart cannot arm a turn.
-    const lost = await open('lost')
-    const pending = await lost.next(null)
-    allow(pending.step)
-    await loseResponse(201, () => lost.start(pending.requestId))
-    await lost.stop()
+    // Neither a lost receipt nor an interrupted turn can be relaunched after restart.
+    for (const [state, reason] of [['pending', 'completion_unconfirmed'], ['unknown', 'disconnected']] as const) {
+      const lost = await open(state)
+      const next = await lost.next(null)
+      allow(next)
+      const { requestId } = next
+      if (state === 'pending') await loseResponse(201, () => lost.start(requestId))
+      else {
+        const { runId } = await lost.start(requestId)
+        await lost.beforeTurn(runId)
+        await lost.finish(runId, { state, reason })
+      }
+      await lost.stop()
+      const before = await pg.withAdmin(allRows)
+      const restarted = await open(state)
+      const held = await restarted.lookup(requestId)
+      const { runId } = held
+      assert.equal(held.state, state)
+      assert.equal(held.reason, reason)
+      assert.equal(held.request, undefined)
+      await assert.rejects(restarted.beforeTurn(runId), conflict)
+      await assert.rejects(restarted.next(runId), conflict)
+      issue98.version = digest({ update: 2 })
+      const limited = await restarted.lookup(requestId)
+      assert.deepEqual(limited, { runId, requestId, state, reason, historical: true })
+      assert.deepEqual(await restarted.show(runId), limited)
+      assert.match(planDisplay(limited).next, /再送しない/)
+      await assert.rejects(restarted.next(null), { status: 403 })
+      meta.data.repository.viewerPermission = 'READ'
+      await assert.rejects(restarted.lookup(requestId), { status: 403 })
+      meta.data.repository.viewerPermission = 'WRITE'
+      issue98.version = version
+      await restore('restored')
+      try { await assert.rejects(restarted.show(runId), conflict) }
+      finally { await restore('initial') }
+      await restarted.stop()
+      assert.deepEqual(await pg.withAdmin(allRows), before)
+      // Release only this disposable fixture's single slot between cases.
+      if (state === 'pending') await pg.withAdmin(db => db.query('DELETE FROM preview_runs WHERE run_id=$1', [runId]))
+    }
     const before = await pg.withAdmin(allRows)
-    const restarted = await open('lost')
-    const held = await restarted.lookup(pending.requestId)
-    assert.equal(held.state, 'pending')
-    assert.equal(held.reason, 'completion_unconfirmed')
-    assert.equal(held.request, undefined)
-    await assert.rejects(restarted.beforeTurn(held.runId), conflict)
-    await assert.rejects(restarted.next(held.runId), conflict)
-    issue98.version = digest({ update: 2 })
-    const limited = await restarted.lookup(pending.requestId)
-    assert.deepEqual(limited, { runId: held.runId, requestId: pending.requestId, state: 'pending',
-      reason: 'completion_unconfirmed', historical: true })
-    assert.deepEqual(await restarted.show(held.runId), limited)
-    assert.match(planDisplay(limited).next, /再送しない/)
-    await assert.rejects(restarted.next(null), { status: 403 })
-    meta.data.repository.viewerPermission = 'READ'
-    await assert.rejects(restarted.lookup(pending.requestId), { status: 403 })
-    meta.data.repository.viewerPermission = 'WRITE'
-    await restore('restored')
-    try { await assert.rejects(restarted.show(held.runId), conflict) }
-    finally { await restore('initial') }
-    assert.deepEqual(await pg.withAdmin(allRows), before)
     delete baseline.preview_runs
     delete before.preview_runs
     assert.deepEqual(before, baseline)

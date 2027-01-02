@@ -40,7 +40,7 @@ const line = (value: object) => JSON.stringify(value) + '\n'
 
 export function mockReviewServer(options: Pick<ReviewOptions,
     'cwd' | 'codexHome' | 'cliVersion' | 'model' | 'modelProvider' | 'effort'> & { threadId?: string },
-    reply: (prompt: string) => PreviewResult | PlanDraft | PlanReview) {
+    reply: (prompt: string, schema: unknown) => PreviewResult | PlanDraft | PlanReview) {
   const stdin = new PassThrough(), stdout = new PassThrough()
   const { cwd, codexHome, cliVersion, model, modelProvider, effort } = options
   const assigned = options.threadId ?? threadId
@@ -51,7 +51,7 @@ export function mockReviewServer(options: Pick<ReviewOptions,
       ...settings, cwd, model, modelProvider, reasoningEffort: effort, thread: { ...thread, id: assigned, cwd, modelProvider, cliVersion },
     } }))
     else if (method === 'turn/start') {
-      const text = JSON.stringify(reply(params.input[0].text))
+      const text = JSON.stringify(reply(params.input[0].text, params.outputSchema))
       const messages = [item({ text }), done].map(m => ({ ...m, params: { ...m.params, threadId: assigned } }))
       stdout.write([...messages, { ...ack, id }].map(line).join(''))
     }
