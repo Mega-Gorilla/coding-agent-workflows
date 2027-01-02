@@ -12,7 +12,7 @@ import { digest, Fault } from '../operations/common.js'
 import type { PreviewSource, PreviewView } from '../operations/preview.js'
 import { Id, strict } from '../contracts/index.js'
 import { Uuid } from '../contracts/browse.js'
-import { requirePreview } from '../contracts/preview.js'
+import { PreviewTargetChanged, requirePreview } from '../contracts/preview.js'
 import { fixture, inspectTarget, matchesObservation, material } from './preview-target.js'
 import { planDisplay, planInput, type Observation } from './preview-plan.js'
 
@@ -35,13 +35,24 @@ export function describe(input: Input, revision: string, restoreId: string, chat
     question, answer: acceptTrial }
 }
 
-export function previewSource(input: Input, chat: string, restoreId: string,
+// A-1 can still look up the receipt after a verified change, without material
+// for a new run. All other observation failures must stop before opening the API.
+export async function singleTarget(mode: string, observe: () => Promise<Observation>) {
+  try { return await observe() }
+  catch (error) {
+    if ((mode === 'lookup' || mode === 'show') && error instanceof PreviewTargetChanged) return undefined
+    throw error
+  }
+}
+
+export function previewSource(input: Input | undefined, chat: string, restoreId: string,
     current: () => Promise<string>, answer: () => Promise<OwnerMessage>,
     matches: (version: string) => boolean, stillCurrent: () => boolean): PreviewSource {
   return {
     launcher: digest({ chat, url }), restoreId, matchesObservation: matches, stillCurrent,
-    bodyDigest: runId => bodyDigest(input.prompt(runId)),
+    bodyDigest(runId) { requirePreview(input); return bodyDigest(input.prompt(runId)) },
     async current() {
+      requirePreview(input)
       const revision = await current()
       const owner = await answer()
       requirePreview(owner.chat === chat)
@@ -142,23 +153,23 @@ async function main(args: string[]) {
       return planDisplay(await runPreview(api, expected, job, j => review(installation, j)))
     } finally { await api.stop() }
   }
-  const initial = await observe()
-  const input = material(initial.mergeBase, initial.patch)
+  const initial = await singleTarget(mode, observe)
+  const input = initial && material(initial.mergeBase, initial.patch)
   const current = async () => {
     const target = await observe()
     requirePreview(target.a1)
     return target.revision
   }
   if (mode === 'inspect') {
-    requirePreview(initial.a1)
+    requirePreview(initial?.a1 && input)
     return describe(input, initial.revision, restoreId, chat)
   }
   const source = previewSource(input, chat, restoreId, current, answer, matches, stillCurrent)
   const api = await listenPreview(db, source)
   try {
-    const result = mode === 'run' ? await runPreview(api, id, input, job => review(installation, job)) :
-      mode === 'show' ? await api.show(id) : await api.lookup(id)
-    return display(result)
+    if (mode === 'show' || mode === 'lookup') return display(await api[mode](id))
+    requirePreview(input)
+    return display(await runPreview(api, id, input, job => review(installation, job)))
   } finally {
     await api.stop()
   }

@@ -10,7 +10,7 @@ import { migrate } from '../src/adapters/migrations.js'
 import { review, reviewSettings } from '../src/adapters/preview-model.js'
 import { ownerReply } from './preview-owner.js'
 import { fixture, matchesObservation, material, revision, readMaterial, observedVersion } from '../src/cli/preview-target.js'
-import { describe, previewSource, readStation, runPreview } from '../src/cli/preview.js'
+import { describe, previewSource, readStation, runPreview, singleTarget } from '../src/cli/preview.js'
 import { cluster } from './postgres.js'
 import { previewDb } from './preview-db.js'
 import { previewFlow } from './preview-flow.js'
@@ -149,6 +149,26 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
         }), { status: 503 })
         const pending = await race.lookup(id)
         assert.equal(pending.state, 'pending')
+        if (revoke === 'station') {
+          const issue = meta.data.repository.issue98, saved = issue.version
+          issue.version = '0'.repeat(64)
+          const observe = async () => { await inspect(); return assert.fail('changed issue') }
+          const target = await singleTarget('lookup', observe)
+          assert.equal(target, undefined)
+          await assert.rejects(singleTarget('run', observe))
+          const lookup = await listenPreview(pg.preview, previewSource(target, chat, 'initial',
+            inspect, async () => bound, v => matchesObservation(dir, v), stillCurrent))
+          try {
+            const receipt = { runId: pending.runId, requestId: id, state: 'pending', reason: 'completion_unconfirmed' }
+            assert.deepEqual(await lookup.lookup(id), receipt)
+            assert.deepEqual(await lookup.show(pending.runId), receipt)
+            await assert.rejects(lookup.start(id), { status: 403 })
+          } finally { await lookup.stop() }
+          meta.data.repository.viewerPermission = 'READ'
+          await assert.rejects(singleTarget('show', observe))
+          meta.data.repository.viewerPermission = 'WRITE'
+          issue.version = saved
+        }
         await race.finish(pending.runId, { state: 'stopped', reason: 'not_sent' })
       }
       assert.equal(sends, 0)
