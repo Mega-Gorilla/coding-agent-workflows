@@ -82,7 +82,7 @@ export async function includedOnly(request: Parameters<NonNullable<ReviewOptions
 }
 
 export type Installation = { exe: string, home: string, cwd: string, temp: string }
-type Job = Pick<ReviewOptions, 'runId' | 'inputDigest' | 'files' | 'prompt' | 'beforeTurn'>
+type Job = Pick<ReviewOptions, 'runId' | 'inputDigest' | 'files' | 'prompt' | 'beforeTurn' | 'plan'>
 
 export async function checkInstall({ exe, home, cwd, temp }: Installation) {
   if (process.platform !== 'win32' ||
@@ -104,6 +104,7 @@ export async function review(installation: Installation, job: Job): Promise<Prev
   } catch {
     return { state: 'stopped', reason: 'not_sent' }
   }
+  const start = performance.now()
   const signal = AbortSignal.timeout(previewLimits.timeout)
   const closed = new Promise<number | null>(resolve => child.once('close', resolve))
   child.once('error', () => child.stdout.destroy())
@@ -122,7 +123,9 @@ export async function review(installation: Installation, job: Job): Promise<Prev
   clearTimeout(kill)
   // Node can report a spawn failure asynchronously, without ever creating a process.
   if (child.pid === undefined) return { state: 'stopped', reason: 'not_sent' }
-  return afterClose(outcome, exit, signal.aborted)
+  const elapsedMs = Math.ceil(performance.now() - start)
+  const result = afterClose(outcome, exit, signal.aborted || elapsedMs > previewLimits.timeout)
+  return result.state === 'completed' && job.plan ? { ...result, elapsedMs } : result
 }
 
 export function afterClose(outcome: PreviewOutcome | PreviewWireError, exit: number | null, timedOut: boolean): PreviewOutcome {

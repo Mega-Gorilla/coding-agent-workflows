@@ -12,10 +12,11 @@ import { digest, Fault } from '../operations/common.js'
 import type { PreviewSource, PreviewView } from '../operations/preview.js'
 import { Id, strict } from '../contracts/index.js'
 import { Uuid } from '../contracts/browse.js'
-import { requirePreview } from '../contracts/preview.js'
-import { fixture, matchesObservation, observe, observedVersion, readMaterial } from './preview-target.js'
+import { PreviewTargetChanged, requirePreview } from '../contracts/preview.js'
+import { fixture, inspectTarget, matchesObservation, material } from './preview-target.js'
+import { planDisplay, planInput, type Observation } from './preview-plan.js'
 
-type Input = Awaited<ReturnType<typeof readMaterial>>
+type Input = ReturnType<typeof material>
 type Api = Awaited<ReturnType<typeof listenPreview>>
 const scope = '試用・未投稿'
 const url = 'https://github.com/Mega-Gorilla/coding-agent-workflows/pull/149'
@@ -34,14 +35,38 @@ export function describe(input: Input, revision: string, restoreId: string, chat
     question, answer: acceptTrial }
 }
 
-export function previewSource(input: Input, chat: string, restoreId: string,
+// A-1 can still look up the receipt after a verified change, without material
+// for a new run. Deny all other failures on both the initial and in-API checks.
+export async function singleTarget(mode: string, observe: () => Promise<Observation>) {
+  async function readReceiptTarget() {
+    try { return await observe() }
+    catch (error) {
+      if (error instanceof PreviewTargetChanged) return undefined
+      throw new Fault(403, 'forbidden')
+    }
+  }
+  const initial = mode === 'lookup' || mode === 'show' ? await readReceiptTarget() : await observe()
+  const input = initial && material(initial.mergeBase, initial.patch)
+  return {
+    initial, input,
+    async current() {
+      const target = await readReceiptTarget()
+      requirePreview(target?.a1)
+      return target.revision
+    },
+  }
+}
+
+export function previewSource(input: Input | undefined, chat: string, restoreId: string,
     current: () => Promise<string>, answer: () => Promise<OwnerMessage>,
     matches: (version: string) => boolean, stillCurrent: () => boolean): PreviewSource {
   return {
     launcher: digest({ chat, url }), restoreId, matchesObservation: matches, stillCurrent,
-    bodyDigest: runId => bodyDigest(input.prompt(runId)),
+    bodyDigest(runId) { requirePreview(input); return bodyDigest(input.prompt(runId)) },
     async current() {
+      // A changed target can leave us without input. Recheck the reader even then.
       const revision = await current()
+      requirePreview(input)
       const owner = await answer()
       requirePreview(owner.chat === chat)
       const { question, templateDigest } = describe(input, revision, restoreId, chat)
@@ -53,7 +78,7 @@ export function previewSource(input: Input, chat: string, restoreId: string,
   }
 }
 
-export async function runPreview(api: Api, requestId: string, input: Input,
+export async function runPreview(api: Api, requestId: string, input: Input | ReturnType<typeof planInput>,
     send: (job: Parameters<typeof review>[1]) => ReturnType<typeof review>) {
   const { runId, status, bodyDigest: expected } = await api.start(requestId)
   if (status === 201) {
@@ -61,6 +86,7 @@ export async function runPreview(api: Api, requestId: string, input: Input,
     try { prompt = input.prompt(runId) } catch { /* no model child yet */ }
     const outcome = prompt && bodyDigest(prompt) === expected
       ? await send({ runId, files: input.files, inputDigest: input.inputDigest, prompt,
+          ...('step' in input && { plan: input.step.context }),
           beforeTurn: () => api.beforeTurn(runId) })
       : { state: 'stopped', reason: 'not_sent' } as const
     await api.finish(runId, outcome)
@@ -97,26 +123,60 @@ export function readStation(dir: string, chat: string | undefined) {
 }
 
 async function main(args: string[]) {
-  const [mode, id] = args
-  requirePreview(args.length === 2 && (mode === 'inspect' ? id === String(fixture.pr) : mode === 'show'
+  const planning = args[0] === 'plan'
+  if (planning) args = args.slice(1)
+  const [mode, id, expected] = args
+  if (planning && (mode === 'inspect' || mode === 'run')) {
+    requirePreview((id === 'first' || Value.Check(Uuid, id)) &&
+      (mode === 'inspect' ? args.length === 2 : args.length === 3 && /^a2a:[a-f0-9]{64}$/.test(expected)))
+  } else requirePreview(args.length === 2 && (mode === 'inspect' ? id === String(fixture.pr) : mode === 'show'
     ? Value.Check(Uuid, id) : ['lookup','run'].includes(mode) && Value.Check(Id, id)))
   const root = fileURLToPath(new URL('../../../../', import.meta.url))
   const dir = await realpath(join(root, '..', '..', 'personal-a1'))
   const { config, stillCurrent } = readStation(dir, process.env.CODEX_THREAD_ID)
   const { port, password, chat, restoreId, exe } = config
   const installation: Installation = { exe, home: join(dir, 'model'), cwd: join(dir, 'empty'), temp: join(dir, 'temp') }
-  const input = await readMaterial(root)
   if (mode === 'inspect' || mode === 'run') await checkInstall(installation)
-  const current = () => observedVersion(dir, () => observe(root))
-  if (mode === 'inspect') return describe(input, await current(), restoreId, chat)
-  const source = previewSource(input, chat, restoreId, current,
-    () => latestOwnerMessage(exe, installation.cwd, chat), version => matchesObservation(dir, version), stillCurrent)
-  const api = await listenPreview({ user: 'dl_preview', database: 'postgres', host: '127.0.0.1',
-    port, password, ssl: false, options: '-c timezone=UTC', client_encoding: 'UTF8' }, source)
+  const observe = () => inspectTarget(root, dir)
+  const answer = () => latestOwnerMessage(exe, installation.cwd, chat)
+  const matches = (v: string) => matchesObservation(dir, v)
+  const db = { user: 'dl_preview', database: 'postgres', host: '127.0.0.1',
+    port, password, ssl: false as const, options: '-c timezone=UTC', client_encoding: 'UTF8' }
+  if (planning) {
+    let target: Observation | undefined, job: ReturnType<typeof planInput> | undefined
+    const source: PreviewSource = {
+      launcher: digest({ chat, url }), restoreId, matchesObservation: matches, stillCurrent,
+      planRevision: async () => (target = await observe()).revision,
+      bodyDigest(runId) { requirePreview(job); return job.bodyDigest(runId) },
+      async current() {
+        requirePreview(job && (await observe()).revision === job.request.revision)
+        const owner = await answer()
+        requirePreview(owner.chat === chat)
+        return { ...job.request, ...permission(owner, job.notice.question) }
+      },
+    }
+    const api = await listenPreview(db, source)
+    try {
+      if (mode === 'show' || mode === 'lookup') return planDisplay(await api[mode](id))
+      const next = await api.next(id === 'first' ? null : id, expected)
+      requirePreview(target)
+      job = planInput(target, next, chat, restoreId)
+      if (mode === 'inspect') return job.notice
+      requirePreview(expected === next.requestId)
+      return planDisplay(await runPreview(api, expected, job, j => review(installation, j)))
+    } finally { await api.stop() }
+  }
+  const { initial, input, current } = await singleTarget(mode, observe)
+  if (mode === 'inspect') {
+    requirePreview(initial?.a1 && input)
+    return describe(input, initial.revision, restoreId, chat)
+  }
+  const source = previewSource(input, chat, restoreId, current, answer, matches, stillCurrent)
+  const api = await listenPreview(db, source)
   try {
-    const result = mode === 'run' ? await runPreview(api, id, input, job => review(installation, job)) :
-      mode === 'show' ? await api.show(id) : await api.lookup(id)
-    return display(result)
+    if (mode === 'show' || mode === 'lookup') return display(await api[mode](id))
+    requirePreview(input)
+    return display(await runPreview(api, id, input, job => review(installation, job)))
   } finally {
     await api.stop()
   }

@@ -156,6 +156,8 @@ export async function listenPreview(config: ClientConfig, source: PreviewSource)
     available()
     address = await app.listen({ host: '127.0.0.1', port: 0 })
     return { address, start, beforeTurn, finish, recover, stop,
+      next: (previous: string | null, expected?: string) =>
+        call('GET', 'next/' + (previous ?? 'first'), op => op.next(previous, expected)),
       show: (id: string) => read(id, 'show'), lookup: (id: string) => read(id, 'lookup') }
   } catch {
     await stop()

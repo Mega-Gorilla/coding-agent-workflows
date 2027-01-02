@@ -1,16 +1,18 @@
 import { Type } from 'typebox'
 import { Value } from 'typebox/value'
 import { Id } from '../contracts/index.js'
+import { PlanDraft, PlanReview, validPlanContext, validPlanResult, type PlanContext } from '../contracts/preview-plan.js'
 import { PreviewResult, previewLimits, validPreviewResult, validPreviewTarget, type PreviewTarget } from '../contracts/preview.js'
 import { listen, send, type CodexStdio, type Notification } from './codex-stdio.js'
 
 export type ReviewOptions = PreviewTarget & {
   prompt: string, cwd: string, codexHome: string, cliVersion: string,
   model: string, modelProvider: string, effort: string,
+  plan?: PlanContext
   prepare?: (request: (method: string, params: object) => Promise<unknown>, threadId?: string) => Promise<void>
   signal: AbortSignal, beforeTurn: () => Promise<void>,
 }
-type Review = { threadId: string, turnId: string, result: PreviewResult, totalTokens: number | null }
+type Review = { threadId: string, turnId: string, result: PreviewResult | PlanDraft | PlanReview, totalTokens: number | null }
 export class PreviewWireError extends Error {
   readonly sent: boolean
   constructor(sent: boolean) {
@@ -65,9 +67,11 @@ function check(ok: unknown): asserts ok {
 export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Review> {
   return new Promise((resolve, reject) => {
     const { model, modelProvider, effort, cwd, prompt, signal } = options
+    const plan = structuredClone(options.plan)
+    const outputSchema = !plan ? PreviewResult : plan.kind === 'draft' ? PlanDraft : PlanReview
     const early: Notification[] = []
     let threadId = '', turnId = '', sent = false, started = false, complete = false, closed = false
-    let final: { id: string, text: string, result: PreviewResult } | undefined
+    let final: { id: string, text: string, result: Review['result'] } | undefined
     let totalTokens: number | null = null
     let seq = 0, totalBytes = 0, earlyBytes = 0, threadRequested = false, usageChanged = false
     let pending: ((value: unknown) => void) | undefined
@@ -93,7 +97,8 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
       else reject(new PreviewWireError(sent))
     }
     function threadInfo(value: unknown) {
-      check(Value.Check(thread, value) && value.cwd === cwd && value.cliVersion === options.cliVersion &&
+      check(Value.Check(thread, value) && value.id !== plan?.priorThread &&
+        value.cwd === cwd && value.cliVersion === options.cliVersion &&
         (value.model == null || value.model === model) && (value.reasoningEffort == null || value.reasoningEffort === effort) &&
         value.modelProvider === modelProvider && (!threadId || value.id === threadId))
       threadId = value.id
@@ -109,9 +114,14 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
           return
         }
         check(final && t.status === 'completed')
+        let echoed = false
         for (const entry of t.items) {
-          if (entry.type === 'agentMessage') check(entry.phase && (entry.phase !== 'final_answer' ||
-            (entry.id === final.id && entry.text === final.text)))
+          if (entry.type !== 'agentMessage') continue
+          check(entry.phase)
+          if (entry.phase === 'final_answer') {
+            check(!echoed && entry.id === final.id && entry.text === final.text)
+            echoed = true
+          }
         }
         complete = true
         io.stdin.end()
@@ -133,7 +143,8 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
       if (entry.phase !== 'final_answer') return
       check(!final && Buffer.byteLength(entry.text) <= previewLimits.output)
       const result: unknown = JSON.parse(entry.text)
-      check(validPreviewResult(result, options))
+      if (plan) check(validPlanResult(result, options, plan))
+      else check(validPreviewResult(result, options))
       final = { id: entry.id, text: entry.text, result }
     }
     function notify(message: Notification, bytes: number) {
@@ -206,7 +217,7 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
       check(!usageChanged && live() && io.stdin.writable && io.stdout.readable)
       sent = true
       request('turn/start', {
-        threadId, model, effort, input: [{ type: 'text', text: prompt }], outputSchema: PreviewResult,
+        threadId, model, effort, input: [{ type: 'text', text: prompt }], outputSchema,
       }, value => {
         check(Value.Check(Type.Object({ turn }), value) && value.turn.status === 'inProgress' &&
           !value.turn.items.some(i => i.type === 'agentMessage'))
@@ -237,6 +248,11 @@ export function codexReview(io: CodexStdio, options: ReviewOptions): Promise<Rev
       arm()
       check(validPreviewTarget(options) &&
         Buffer.byteLength(prompt) <= previewLimits.input && prompt.includes(options.runId) && prompt.includes(options.inputDigest))
+      if (plan !== undefined) {
+        check(plan && validPlanContext(plan, options.runId))
+        if (plan.kind === 'review') check(plan.planRunId && prompt.includes(plan.planRunId) &&
+          plan.planDigest && prompt.includes(plan.planDigest))
+      }
       request('initialize', {
         clientInfo: { name: 'dl_preview', title: 'DL preview', version: '0.1' }, capabilities: { experimentalApi: false },
       }, value => { prepare(value).catch(stop) })

@@ -1,6 +1,6 @@
 # Dev Loop の記録 API と CLI
 
-**個人利用先行版 A-1**　[合成注文の試験用 PR #149](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/149) だけを、本人が指定したチャットから一度読み取る。[準備と操作](../docs/dev-loop/design/testing/agents.md#個人利用先行版-a-1)・[試用記録の移行と復元](../docs/dev-loop/design/testing/records.md#個人利用先行版-a-1-の移行と復元)を参照。通常の `npm test` からはモデルに送信しない。
+**個人利用先行版**　[合成注文の試験用 PR #149](https://github.com/Mega-Gorilla/coding-agent-workflows/pull/149) だけを扱う。[A-1 の準備と単発確認](../docs/dev-loop/design/testing/agents.md#個人利用先行版-a-1)に続き、[A-2a の起案と独立計画審査](../docs/dev-loop/design/testing/agents.md#個人利用先行版-a-2a)では送信ごとに本人が許可する。計画承認で止まり、編集・投稿しない。[試用記録の移行と復元](../docs/dev-loop/design/testing/records.md#個人利用先行版-a-1-の移行と復元)を参照。通常の `npm test` からはモデルに送信しない。
 
 [Issue #98](https://github.com/Mega-Gorilla/coding-agent-workflows/issues/98) の[段階 2 の記録](../docs/dev-loop/design/testing.md)と[段階 3A の担当](../docs/dev-loop/design/database.md#担当の移行-008)を Windows 1 台で検証する。**同じ試験に成功していても、別の依頼に自動で回答しない。** 実測と、それをどこに使うかという本人の判断を分け、再起動後も両方の出典をたどれるようにする。[計画](#計画レビューを記録する)・[両審査](#コード審査と整合性確認を記録する)・[最終資料](#最終資料を登録する)は、過去の受付と今の対象に使えるかを分けて確認する。
 

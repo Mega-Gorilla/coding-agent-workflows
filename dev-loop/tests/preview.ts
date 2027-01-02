@@ -9,27 +9,23 @@ import { codexReview } from '../src/adapters/codex-review.js'
 import { migrate } from '../src/adapters/migrations.js'
 import { review, reviewSettings } from '../src/adapters/preview-model.js'
 import { ownerReply } from './preview-owner.js'
-import { fixture, matchesObservation, material, revision, readMaterial, observedVersion } from '../src/cli/preview-target.js'
-import { describe, previewSource, readStation, runPreview } from '../src/cli/preview.js'
-import { cluster } from './postgres.js'
+import { fixture, inspectTarget, matchesObservation, material, revision, readMaterial, observedVersion } from '../src/cli/preview-target.js'
+import { describe, previewSource, readStation, runPreview, singleTarget } from '../src/cli/preview.js'
+import { allRows, cluster } from './postgres.js'
 import { previewDb } from './preview-db.js'
+import { previewFlow } from './preview-flow.js'
+import { snapshot } from './preview-target.js'
 import { mockReviewServer } from './preview-wire.js'
 
 // Run manually with the two fixture commits fetched. No gh, login or model in this exercise.
 test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', async t => {
-  const input = await readMaterial(fileURLToPath(new URL('../../../', import.meta.url)))
-  const { files, head, base, repository, branch } = fixture
+  const root = fileURLToPath(new URL('../../../', import.meta.url))
+  const input = await readMaterial(root)
+  const { files, head, base } = fixture
   const data = JSON.parse(input.prompt(randomUUID()).split('\n').at(-1)!)
   assert.throws(() => material(head, data.patch))
   assert.throws(() => material(base, data.patch.slice(0, -1)))
-  const issue = { id: 'fixture', state: 'OPEN', updatedAt: '2027-01-01T00:00:00Z' }
-  const repo = { databaseId: repository }
-  const pr = { ...issue, number: 149, isDraft: true, baseRefName: 'dev-loop', headRefName: branch,
-    baseRepository: repo, headRepository: repo, headRefOid: head, baseRefOid: base, body: data.spec.join('\n'),
-    changedFiles: 2, comments: { totalCount: 0 }, files: { nodes: files.map(f =>
-      ({ path: f.path, additions: f.maxLine, deletions: 0, changeType: 'ADDED' })), pageInfo: { hasNextPage: false } } }
-  const meta = { data: { viewer: { id: 'owner' }, repository: { ...repo, issue81: issue, issue98: issue,
-    viewerPermission: 'WRITE', pullRequest: pr } } }
+  const meta = snapshot(), pr = meta.data.repository.pullRequest
   const initial = revision(meta, '')
   const dir = await mkdtemp(join(process.env.DL_TMP!, 'preview-source-'))
   t.after(() => rm(dir, { recursive: true }))
@@ -154,9 +150,44 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
         }), { status: 503 })
         const pending = await race.lookup(id)
         assert.equal(pending.state, 'pending')
+        if (revoke === 'station') {
+          const issue = meta.data.repository.issue98, saved = issue.version
+          let unavailable = false
+          const observe = () => inspectTarget(root, dir, async () => {
+            if (unavailable) throw new Error('offline')
+            return { meta, local: '' }
+          })
+          // The issue changes either before the CLI starts or between the CLI and API checks.
+          for (const alreadyChanged of [true, false]) {
+            issue.version = alreadyChanged ? '0'.repeat(64) : saved
+            const target = await singleTarget('lookup', observe)
+            assert.equal(!target.input, alreadyChanged)
+            issue.version = '0'.repeat(64)
+            const lookup = await listenPreview(pg.preview, previewSource(target.input, chat, 'initial',
+              target.current, async () => bound, v => matchesObservation(dir, v), stillCurrent))
+            try {
+              const before = await pg.withAdmin(allRows)
+              meta.data.repository.viewerPermission = 'READ'
+              await assert.rejects(singleTarget('show', observe), { status: 403 })
+              await assert.rejects(lookup.lookup(id), { status: 403 })
+              meta.data.repository.viewerPermission = 'WRITE'
+              unavailable = true
+              await assert.rejects(lookup.show(pending.runId), { status: 403 })
+              unavailable = false
+              assert.deepEqual(await pg.withAdmin(allRows), before)
+              const receipt = { runId: pending.runId, requestId: id, state: 'pending', reason: 'completion_unconfirmed' }
+              assert.deepEqual(await lookup.lookup(id), receipt)
+              assert.deepEqual(await lookup.show(pending.runId), receipt)
+              await assert.rejects(lookup.start(id), { status: 403 })
+            } finally { await lookup.stop() }
+          }
+          await assert.rejects(singleTarget('run', observe))
+          issue.version = saved
+        }
         await race.finish(pending.runId, { state: 'stopped', reason: 'not_sent' })
       }
       assert.equal(sends, 0)
     } finally { await race.stop() }
+    await previewFlow(pg, t, data.patch)
   } finally { await pg.close() }
 })
