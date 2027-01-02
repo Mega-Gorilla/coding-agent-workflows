@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { Client, type ClientConfig } from 'pg'
-import { guard, migrate, verifiedSql } from '../src/adapters/migrations.js'
+import { guard, migrate, previewGuard, verifiedSql } from '../src/adapters/migrations.js'
 import { ledger, structure } from '../src/adapters/schema.js'
 import { listen } from '../src/api/server.js'
 import type { Receipt, Status } from '../src/contracts/index.js'
@@ -14,7 +14,7 @@ import { proposal } from './resync.js'
 import { Fixtures, claimToken, current, initial, item, one, repo, request, syncToken, token, two } from './fixtures.js'
 import { legacy, legacyDetails } from './legacy.js'
 import { assignment as task, completion, examplePlan } from './plan-fixtures.js'
-import { cluster, testPool, testClock } from './postgres.js'
+import { allRows, cluster, testPool, testClock } from './postgres.js'
 import { report } from './report-fixtures.js'
 import { round } from './review-fixtures.js'
 
@@ -25,18 +25,6 @@ function interrupt(t: TestContext, sql: string, fault: () => string) {
     if (args[0] === sql) args[0] += '\n;' + fault()
     return Reflect.apply(original, this, args)
   }).mock
-}
-
-// Keep PostgreSQL's full timestamp precision, including the ledger and receipt times.
-async function allRows(db: Client) {
-  const { rows } = await db.query<{ name: string }>(
-    "SELECT quote_ident(tablename) AS name FROM pg_tables WHERE schemaname='public' ORDER BY 1")
-  const tables: Record<string, string[]> = {}
-  for (const { name } of rows) {
-    const data = await db.query<{ value: string }>(`SELECT to_jsonb(t)::text AS value FROM public.${name} t ORDER BY 1`)
-    tables[name] = data.rows.map(row => row.value)
-  }
-  return tables
 }
 
 async function open(t: TestContext, app: ClientConfig, fixture: Fixtures, pr: number) {
@@ -78,8 +66,9 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
   await admin.connect()
   // Keep pristine copies with the same role grants for each upgrade path.
   const prefixes = [2, 3, 4, 5, 6, 7] as const
-  for (const prefix of [...prefixes, 'unmanaged', 'completed', 'pending']) {
+  for (const prefix of [...prefixes, 8, 'unmanaged', 'completed', 'pending']) {
     await admin.query('CREATE DATABASE prefix' + prefix + ' TEMPLATE postgres')
+    await admin.query('REVOKE TEMP ON DATABASE prefix' + prefix + ' FROM PUBLIC')
   }
   await api.connect()
   const start = (database = pg.app.database) =>
@@ -89,7 +78,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     "SELECT FROM pg_class WHERE relnamespace='public'::regnamespace")).rowCount, 0)
   const history = async () => (await admin.query('SELECT * FROM dl_migrations ORDER BY version')).rows
   const files = await verifiedSql()
-  const versions = [1, ...prefixes, 8]
+  const versions = [1, ...prefixes, 8, 9]
   async function rejectBoth(pattern: RegExp, database = pg.app.database, statement?: string) {
     await assert.rejects(start(database), pattern, statement)
     await assert.rejects(upgrade(database), pattern, statement)
@@ -107,6 +96,8 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     await assert.rejects(start(), /Migration required/)
     await assert.rejects(migrate(pg.admin), /version or role/)
     await assert.rejects(guard(pg.migrator, assert.fail), /version or role/)
+    await assert.rejects(guard(pg.preview, assert.fail), /version or role/)
+    await assert.rejects(previewGuard(pg.app, assert.fail), /version or role/)
     await empty()
     await admin.query('CREATE TABLE unrelated (n int)')
     await assert.rejects(upgrade(), /not empty/)
@@ -153,12 +144,14 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     assert.deepEqual(await allRows(admin), rows)
     for (const statement of [
       'CREATE TABLE forbidden (n int)', 'ALTER TABLE receipts ADD COLUMN forbidden int',
-      'DELETE FROM dl_migrations', 'UPDATE dl_migrations SET version=9',
+      'DELETE FROM dl_migrations', 'UPDATE dl_migrations SET version=10',
       'DELETE FROM receipts', 'TRUNCATE work_receipts', 'DELETE FROM evidence_files',
       'DELETE FROM request_closures', 'UPDATE request_closures SET expected_seq=1',
       'DELETE FROM answers', 'UPDATE answers SET answer=answer',
       'UPDATE answers SET proposal_ref=NULL',
       'UPDATE reports SET proof=proof', 'DELETE FROM report_inputs',
+      'SELECT * FROM preview_runs', 'INSERT INTO preview_runs DEFAULT VALUES',
+      'UPDATE preview_runs SET invalidated=true', 'DELETE FROM preview_runs',
     ]) await assert.rejects(api.query(statement), { code: '42501' })
     for (const table of ['public.sync_changes', 'public.item_revisions', 'public.plans',
                          'public.plan_requests', 'public.plan_results', 'public.plan_applications',
@@ -255,7 +248,7 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
         [{ repo_id: repo, pr, next_seq: before.receipts.length + 1, generation: '0' }])
       assert.ok(before.data && after.data)
       assert.deepEqual(after.data, { ...before.data, dl_migrations: after.data.dl_migrations,
-        pulls: after.data.pulls, assignments: [] })
+        pulls: after.data.pulls, assignments: [], preview_runs: [] })
     }
     if (prefix >= 6) {
       await migrate(config)
@@ -302,12 +295,12 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     }
     assert.deepEqual(await snapshot(), after)
   }
-  await t.test('003–008 rollback and retry preserve 2A answers', t => checkPrefix(t, 2))
-  await t.test('004–008 rollback and retry preserve 2B-1 declines', t => checkPrefix(t, 3))
-  await t.test('005–008 preserve 2B-2 decisions and a restored copy rejects old credentials', t => checkPrefix(t, 4))
-  await t.test('006–008 rollback and retry preserve all four plan records and receipt lookups', t => checkPrefix(t, 5))
-  await t.test('007–008 rollback and retry preserve reviews, findings and their receipts', t => checkPrefix(t, 6))
-  await t.test('008 error, disconnect and drift leave 007 intact, retry initializes generation once', t => checkPrefix(t, 7))
+  await t.test('003–009 rollback and retry preserve 2A answers', t => checkPrefix(t, 2))
+  await t.test('004–009 rollback and retry preserve 2B-1 declines', t => checkPrefix(t, 3))
+  await t.test('005–009 preserve 2B-2 decisions and a restored copy rejects old credentials', t => checkPrefix(t, 4))
+  await t.test('006–009 rollback and retry preserve all four plan records and receipt lookups', t => checkPrefix(t, 5))
+  await t.test('007–009 rollback and retry preserve reviews, findings and their receipts', t => checkPrefix(t, 6))
+  await t.test('008–009 leave 007 intact on failure, retry initializes generation once', t => checkPrefix(t, 7))
 
   for (const pending of [true, false]) await t.test('B5: migrate a 007 PR with a ' +
     (pending ? 'running' : 'completed') + ' consistency review', async t => {
@@ -559,8 +552,9 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     await reject("report_inputs VALUES ('7',1,'d1','plan','code')", '23503')
   })
 
-  await t.test('008 replay keeps an existing generation, claim, receipt order and next sequence', async () => {
-    await api.query(`
+  await t.test('009 rollback and retry preserve 008 generations, claims and receipt order', async t => {
+    const { db, config } = await prepare(t, 'prefix8', 8)
+    await db.query(`
       INSERT INTO repositories VALUES ('6');
       INSERT INTO pulls (repo_id, pr, next_seq, generation) VALUES ('6',1,3,1);
       INSERT INTO receipts (repo_id, pr, receipt_id, command_id, event_seq, actor, operation,
@@ -574,15 +568,60 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
                'initial', target_epoch, receipt_id, recorded_at, recorded_at + interval '300 seconds'
         FROM receipts WHERE repo_id='6' AND pr=1 AND receipt_id='claim'
     `)
-    const before = await allRows(admin)
+    const before = await allRows(db)
     assert.equal(before.assignments.length, 1)
-    await upgrade()
-    assert.deepEqual(await allRows(admin), before)
+    const schema = await structure(db)
+    await killMigration(t, files[8].sql, db, config.database)
+    const fault = interrupt(t, files[8].sql, () => 'GRANT UPDATE (request) ON preview_runs TO dl_preview')
+    await assert.rejects(migrate(config), /Schema mismatch/)
+    fault.restore()
+    assert.equal(await structure(db), schema)
+    assert.deepEqual(await allRows(db), before)
+    await migrate(config)
+    const after = await allRows(db)
+    assert.deepEqual(after.dl_migrations.slice(0, 8), before.dl_migrations)
+    assert.deepEqual(after, { ...before, dl_migrations: after.dl_migrations, preview_runs: [] })
+    await migrate(config)
+    assert.deepEqual(await allRows(db), after)
+  })
+
+  await t.test('009 grants only the preview columns and holds one pending or unknown run', async t => {
+    const preview = new Client(pg.preview)
+    t.after(() => preview.end())
+    await preview.connect()
+    const before = await allRows(admin)
+    for (const sql of [
+      'CREATE TABLE forbidden (id int)', 'CREATE TEMP TABLE forbidden (id int)',
+      'UPDATE deployment SET hold=false', 'SELECT applied_at FROM dl_migrations',
+      'INSERT INTO receipts DEFAULT VALUES', 'SELECT * FROM assignments',
+      "INSERT INTO preview_runs (status) VALUES ('completed')",
+      "UPDATE preview_runs SET request='{}'", "UPDATE preview_runs SET permission_id='new'",
+      'DELETE FROM preview_runs', 'TRUNCATE preview_runs',
+    ]) await assert.rejects(preview.query(sql), { code: '42501' }, sql)
+    const insert = (id: string, request = id, permission = id) => preview.query(`
+      INSERT INTO preview_runs (run_id, request_id, permission_id, restore_id, launcher, request)
+      VALUES ($1,$2,$3,'initial','test','{}') RETURNING status, reason`, [id, request, permission])
+    const occupied = { code: '23505', constraint: 'preview_runs_open' }
+    assert.deepEqual((await insert('one')).rows, [{ status: 'pending', reason: 'completion_unconfirmed' }])
+    await assert.rejects(insert('two'), occupied)
+    await assert.rejects(preview.query("UPDATE preview_runs SET status='completed'"), { code: '23514' })
+    await preview.query(`UPDATE preview_runs SET status='unknown', reason='disconnected',
+      result='{}', result_digest=repeat('a',64), finished_at=clock_timestamp()`)
+    await assert.rejects(insert('two'), occupied)
+    await preview.query("UPDATE preview_runs SET status='stopped', reason='manual_stop'")
+    await assert.rejects(insert('two', 'one'), { code: '23505', constraint: 'preview_runs_request_id_key' })
+    await assert.rejects(insert('two', 'two', 'one'), { code: '23505', constraint: 'preview_runs_permission_id_key' })
+    await insert('two')
+    const after = await allRows(admin)
+    assert.equal(after.preview_runs.length, 2)
+    assert.deepEqual(after, { ...before, preview_runs: after.preview_runs })
   })
 
   await t.test('neither a pending listener nor a running one permits migration', async t => {
     const release = await guard(pg.app, assert.fail)
     try { await assert.rejects(upgrade(), /lock unavailable/) } finally { await release() }
+    const stopPreview = await previewGuard(pg.preview, assert.fail)
+    try { await assert.rejects(upgrade(), /lock unavailable/) } finally { await stopPreview() }
     const server = await listen({ ...pg.app, application_name: 'gate-test' }, new Fixtures().resolve, undefined, await testClock(pg.app))
     try {
       await assert.rejects(upgrade(), /lock unavailable/)
@@ -629,16 +668,41 @@ test('M: checked migrations and API admission on PostgreSQL', async t => {
     await upgrade()
   })
 
+  await t.test('009 checks both sides of preview isolation and the slot predicate', async () => {
+    const schema = await structure(admin)
+    for (const sql of [
+      'REVOKE SELECT (hold) ON deployment FROM dl_preview',
+      'GRANT UPDATE (actor) ON receipts TO dl_preview',
+      'GRANT UPDATE (status) ON preview_runs TO dl_api',
+      'GRANT dl_api TO dl_preview',
+      'GRANT CREATE ON SCHEMA public TO dl_preview',
+      'REVOKE SELECT ON preview_runs FROM dl_backup',
+      "DROP INDEX preview_runs_open; CREATE UNIQUE INDEX preview_runs_open ON preview_runs ((1)) WHERE status='pending'",
+    ]) {
+      await admin.query('BEGIN')
+      try {
+        await admin.query(sql)
+        assert.notEqual(await structure(admin), schema, sql)
+      } finally { await admin.query('ROLLBACK') }
+    }
+    await admin.query('GRANT UPDATE (request) ON preview_runs TO dl_preview')
+    try {
+      await rejectBoth(/Schema mismatch/)
+      await assert.rejects(previewGuard(pg.preview, assert.fail), /Schema mismatch/)
+    } finally { await admin.query('REVOKE UPDATE (request) ON preview_runs FROM dl_preview') }
+    assert.equal(await structure(admin), schema)
+  })
+
   await t.test('unknown, divergent or skipped history and missing constraints stop both paths', async () => {
     const before = await allRows(admin)
-    await admin.query("INSERT INTO dl_migrations VALUES (9, '009-future.sql', 'unknown')")
+    await admin.query("INSERT INTO dl_migrations VALUES (10, '010-future.sql', 'unknown')")
     await rejectBoth(/history mismatch/)
-    await admin.query("DELETE FROM dl_migrations WHERE version=9; UPDATE dl_migrations SET sha256='fork' WHERE version=8")
+    await admin.query("DELETE FROM dl_migrations WHERE version=10; UPDATE dl_migrations SET sha256='fork' WHERE version=9")
     await rejectBoth(/history mismatch/)
-    await admin.query('UPDATE dl_migrations SET sha256=$1 WHERE version=8', [files[7].sha256])
-    await admin.query('UPDATE dl_migrations SET version=9 WHERE version=1')
+    await admin.query('UPDATE dl_migrations SET sha256=$1 WHERE version=9', [files[8].sha256])
+    await admin.query('UPDATE dl_migrations SET version=10 WHERE version=1')
     await rejectBoth(/history mismatch/)
-    await admin.query('UPDATE dl_migrations SET version=1 WHERE version=9')
+    await admin.query('UPDATE dl_migrations SET version=1 WHERE version=10')
     assert.deepEqual(await allRows(admin), before)
     await admin.query('ALTER TABLE evidence_files DROP CONSTRAINT evidence_files_pkey')
     await rejectBoth(/Schema mismatch/)

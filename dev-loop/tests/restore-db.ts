@@ -7,7 +7,7 @@ import { structure } from '../src/adapters/schema.js'
 import type { Cluster } from './postgres.js'
 
 const initial = { restore_id: 'initial', hold: false }
-const freshRoles = ['dl_admin', 'dl_api', 'dl_backup', 'dl_migrator']
+const freshRoles = ['dl_admin', 'dl_api', 'dl_backup', 'dl_migrator', 'dl_preview']
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
 async function deployment(db: Client) {
@@ -23,8 +23,8 @@ export async function connect(db: Client) {
   return rows.map(row => row.rolname)
 }
 
-// Compare names, never local OIDs, passwords or ACL array order. Only the two
-// explicit CONNECT grants removed on the restored copy are accounted for separately.
+// Compare names, never local OIDs, passwords or ACL array order. Explicit
+// CONNECT grants during isolation are accounted for separately.
 async function permissions(db: Client, version: number) {
   const { rows } = await db.query<{ line: string }>(`
     WITH relations AS (SELECT * FROM pg_class WHERE relnamespace='public'::regnamespace)
@@ -35,7 +35,8 @@ async function permissions(db: Client, version: number) {
                                       admin_option, inherit_option, set_option)::text FROM pg_auth_members
     UNION ALL SELECT json_build_array('database', datdba::regrole, a::text)::text
       FROM pg_database LEFT JOIN LATERAL unnest(datacl) a ON true
-      WHERE datname=current_database() AND a::text NOT IN ('dl_backup=c/dl_admin','dl_migrator=c/dl_admin')
+      WHERE datname=current_database() AND a::text NOT IN
+        ('dl_api=c/dl_admin','dl_backup=c/dl_admin','dl_migrator=c/dl_admin','dl_preview=c/dl_admin')
     UNION ALL SELECT json_build_array('schema', nspname, nspowner::regrole, a::text)::text
       FROM pg_namespace LEFT JOIN LATERAL unnest(nspacl) a ON true WHERE nspname='public'
     UNION ALL SELECT json_build_array('relation', relname, relowner::regrole, a::text)::text
@@ -46,15 +47,19 @@ async function permissions(db: Client, version: number) {
       FROM pg_proc p LEFT JOIN LATERAL unnest(proacl) a ON true WHERE pronamespace='public'::regnamespace
     UNION ALL SELECT json_build_array('defaults', defaclrole::regrole, defaclnamespace::regnamespace,
                                       defaclobjtype, a::text)::text FROM pg_default_acl, unnest(defaclacl) a`)
-  const updates = await db.query(`
+  const updates = async (role: string) => (await db.query(`
     SELECT relname || '.' || attname AS column FROM pg_class JOIN pg_attribute ON attrelid=pg_class.oid
     WHERE relnamespace='public'::regnamespace AND relkind='r' AND attnum>0 AND NOT attisdropped
-      AND has_column_privilege('dl_api', pg_class.oid, attnum, 'UPDATE') ORDER BY 1`)
-  assert.ok(version === 7 || version === 8)
+      AND has_column_privilege($1::name, pg_class.oid, attnum, 'UPDATE') ORDER BY 1`, [role]))
+    .rows.map(row => row.column)
+  assert.ok(version === 7 || version === 8 || version === 9)
   const columns = ['issues.condition_version', 'pulls.next_seq']
-  if (version === 8) columns.push('pulls.generation', 'assignments.last_heartbeat_at',
+  if (version >= 8) columns.push('pulls.generation', 'assignments.last_heartbeat_at',
     'assignments.lease_expires_at', 'assignments.released_at', 'assignments.release_reason', 'assignments.release_receipt')
-  assert.deepEqual(updates.rows.map(row => row.column), columns.sort())
+  assert.deepEqual(await updates('dl_api'), columns.sort())
+  assert.deepEqual(await updates('dl_preview'), version === 9
+    ? ['finished_at', 'invalidated', 'reason', 'result', 'result_digest', 'status'].map(c => 'preview_runs.' + c)
+    : [])
   const unsafe = await db.query(`
     SELECT relname FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND (
       NOT has_table_privilege('dl_backup', oid, 'SELECT')
@@ -134,7 +139,8 @@ export async function dump(c: Cluster, file: string) {
   await c.withAdmin(async db => {
     await idle(db)
     assert.deepEqual(await deployment(db), initial)
-    assert.deepEqual(await connect(db), freshRoles)
+    const { rows: [schema] } = await db.query("SELECT to_regclass('public.preview_runs') IS NOT NULL AS preview")
+    assert.deepEqual(await connect(db), schema.preview ? ['dl_admin', 'dl_backup'] : freshRoles)
     await writeFile(file, '', { flag: 'wx', mode: 0o600 })
     c.client('pg_dump', ['--format=custom', '--file=' + file])
     await idle(db)
@@ -153,7 +159,7 @@ export async function restore(c: Cluster, file: string, restoreId: string) {
     const { rowCount } = await db.query("SELECT FROM pg_class WHERE relnamespace='public'::regnamespace")
     assert.equal(rowCount, 0, 'Restore target must be empty')
     assert.deepEqual(await connect(db), freshRoles, 'Discard a previously failed target')
-    await db.query('REVOKE CONNECT ON DATABASE postgres FROM public, dl_api, dl_migrator, dl_backup')
+    await db.query('REVOKE CONNECT ON DATABASE postgres FROM public, dl_api, dl_migrator, dl_backup, dl_preview')
     await idle(db)
     assert.deepEqual(await connect(db), ['dl_admin'])
     c.client('pg_restore', ['--single-transaction', '--exit-on-error', file])
@@ -170,6 +176,7 @@ export async function restore(c: Cluster, file: string, restoreId: string) {
     await idle(db)
     assert.deepEqual(await connect(db), ['dl_admin'])
     assert.deepEqual(await deployment(db), { restore_id: restoreId, hold: true })
+    // The preview launcher remains disconnected even if no pending turn was backed up.
     await db.query('BEGIN; GRANT CONNECT ON DATABASE postgres TO dl_api')
     assert.deepEqual(await connect(db), ['dl_admin', 'dl_api'])
     await db.query('COMMIT')

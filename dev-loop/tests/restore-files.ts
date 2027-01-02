@@ -64,8 +64,8 @@ async function checkedManifest(archive: Archive) {
   return { file, deleted: manifest.deleted }
 }
 
-// Retain the stopped 008 checkpoint independently of the rollback.
-export async function checkFinal(archive: Archive, current: Current) {
+// Retain the stopped checkpoint independently of the rollback.
+export async function checkFinal(archive: Archive, current: Pick<Current, 'end' | 'deleted'>) {
   assert.equal(archive.hash, current.end)
   const { deleted } = await checkedManifest(archive)
   assert.deepEqual(deleted, current.deleted)

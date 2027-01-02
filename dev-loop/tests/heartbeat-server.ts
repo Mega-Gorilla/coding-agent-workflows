@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createInterface } from 'node:readline'
 import type { TestContext } from 'node:test'
+import { listen, send } from '../src/adapters/codex-stdio.js'
 import type { SessionConnection } from '../src/cli/session-heartbeat.js'
 
 // One private stdio connection. No sign-in, saved chats, model turns or extra subscriptions.
@@ -18,24 +18,15 @@ export async function appServer(t: TestContext, root: string, exe: string) {
   const disconnect = () => lost.abort()
   const exited = new Promise<number | null>(resolve => child.once('close', resolve))
   child.once('error', disconnect).once('exit', disconnect)
-  child.stdin.on('error', disconnect)
-  child.stdout.on('error', disconnect).once('end', disconnect)
   child.stderr.resume()
-  const lines = createInterface({ input: child.stdout })
   const listeners = new Set<(message: unknown) => void>()
   let seq = 0
   let pending: { id: number, finish: (ok: boolean, value?: unknown) => void } | undefined
-  lines.on('line', line => {
-    let msg
-    try { msg = JSON.parse(line) } catch { return disconnect() }
-    if (!msg || typeof msg !== 'object') return disconnect()
-    if ('id' in msg) {
-      if (pending && msg.id === pending.id)
-        pending.finish('result' in msg && !('error' in msg) && !('method' in msg), msg.result)
-    } else {
-      for (const listener of listeners) listener(msg)
-    }
-  })
+  const stop = listen(child, (id, result) => {
+    if (pending?.id === id) pending.finish(true, result)
+  }, msg => {
+    for (const listener of listeners) listener(msg)
+  }, disconnect)
 
   // Calls are serial, including launch and the two observation-only probes.
   async function call(method: string, params: object, signal?: AbortSignal): Promise<unknown> {
@@ -53,7 +44,7 @@ export async function appServer(t: TestContext, root: string, exe: string) {
       }
       pending = { id, finish }
       cancel.addEventListener('abort', abort, { once: true })
-      child.stdin.write(JSON.stringify({ id, method, params }) + '\n')
+      send(child, { id, method, params })
     })
   }
 
@@ -64,7 +55,7 @@ export async function appServer(t: TestContext, root: string, exe: string) {
   }
   t.after(async () => {
     const code = await close()
-    lines.close()
+    stop()
     assert.equal(await realpath(dir), dir)
     await rm(dir, { recursive: true, maxRetries: 5 })
     assert.equal(code, 0)
@@ -74,7 +65,7 @@ export async function appServer(t: TestContext, root: string, exe: string) {
 
   await call('initialize', { clientInfo: { name: 'dl_heartbeat', title: 'DL heartbeat', version: '0.1' },
     capabilities: { experimentalApi: false } })
-  child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n')
+  send(child, { method: 'initialized' })
   async function start() {
     const result = await call('thread/start', { cwd: dir, ephemeral: true, approvalPolicy: 'never',
       sandbox: 'read-only', config: { web_search: 'disabled' } }) as { thread: { id: string } }

@@ -39,6 +39,18 @@ export function testPool(db: PoolConfig) {
   return bindClock(new Pool(db), () => testClock(db))
 }
 
+// Keep PostgreSQL's full timestamp precision, including the ledger and receipt times.
+export async function allRows(db: Client) {
+  const { rows } = await db.query<{ name: string }>(
+    "SELECT quote_ident(tablename) AS name FROM pg_tables WHERE schemaname='public' ORDER BY 1")
+  const tables: Record<string, string[]> = {}
+  for (const { name } of rows) {
+    const data = await db.query<{ value: string }>(`SELECT to_jsonb(t)::text AS value FROM public.${name} t ORDER BY 1`)
+    tables[name] = data.rows.map(row => row.value)
+  }
+  return tables
+}
+
 const host = '127.0.0.1'
 const password = () => randomBytes(24).toString('hex')
 
@@ -133,6 +145,7 @@ export async function cluster() {
   const admin = config('dl_admin')
   const migrator = config('dl_migrator')
   const app = config('dl_api')
+  const preview = config('dl_preview')
   const backup = config('dl_backup')
   // On Windows every new connection starts another backend process. Keep a
   // single admin session for consecutive checks, except at isolation boundaries.
@@ -171,18 +184,19 @@ export async function cluster() {
       await db.query('SET log_min_error_statement = panic')
       await db.query(`
         create role dl_api login password '${app.password}';
+        create role dl_preview login password '${preview.password}';
         create role dl_migrator login password '${migrator.password}';
         create role dl_backup login password '${backup.password}';
         revoke all on database postgres from public;
-        grant connect on database postgres to dl_api, dl_migrator, dl_backup;
+        grant connect on database postgres to dl_api, dl_migrator, dl_backup, dl_preview;
         revoke all on schema public from public;
-        grant usage on schema public to dl_api, dl_migrator, dl_backup;
+        grant usage on schema public to dl_api, dl_migrator, dl_backup, dl_preview;
         grant create on schema public to dl_migrator;
         alter default privileges for role dl_migrator in schema public grant select on tables to dl_backup;
         alter default privileges for role dl_migrator in schema public grant select on sequences to dl_backup;
       `)
     }, true)
-    return { admin, migrator, app, root, withAdmin, client, stop, close }
+    return { admin, migrator, app, preview, root, withAdmin, client, stop, close }
   } catch (error) {
     await close()
     throw error

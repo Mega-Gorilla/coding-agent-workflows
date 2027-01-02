@@ -44,8 +44,19 @@ export async function atomic<T>(pool: Pool, work: (db: PoolClient) => Promise<T>
   }
 }
 
-export async function checkRestore(db: PoolClient, identity: Identity) {
+export async function checkRestore(db: PoolClient, identity: Pick<Identity, 'restore_id'>) {
   const { rows: [deployment] } = await db.query('SELECT restore_id, hold FROM deployment WHERE singleton')
   if (!deployment || deployment.hold) throw new Fault(503, 'unavailable')
   if (identity.restore_id !== deployment.restore_id) throw new Fault(409, 'stale_owner')
+}
+
+// A pooled session survives REVOKE CONNECT and NOLOGIN. Recheck after any row lock wait.
+export async function checkPreviewAccess(db: PoolClient) {
+  const { rowCount } = await db.query(`
+    SELECT FROM pg_catalog.pg_roles r CROSS JOIN pg_catalog.pg_database d
+    WHERE r.rolname='dl_preview' AND r.rolname=session_user AND r.rolname=current_user
+      AND r.rolcanlogin AND (r.rolvaliduntil IS NULL OR r.rolvaliduntil > clock_timestamp())
+      AND d.datname=current_database() AND d.datallowconn
+      AND has_database_privilege(r.oid, d.oid, 'CONNECT')`)
+  if (rowCount !== 1) throw new Fault(503, 'unavailable')
 }

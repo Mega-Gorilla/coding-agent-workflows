@@ -47,12 +47,17 @@ function client(url: string) {
   return { http, call, status: (pr = control) => http<Status>(pr, 'status') }
 }
 
+export function legacyDist(version: Version) {
+  const key = version === 7 ? 'DL_OLD_DIST' : 'DL_008_DIST'
+  const dist = process.env[key]
+  assert.ok(dist && isAbsolute(dist), 'Set ' + key + ' to the separate 00' + version + ' build')
+  return dist
+}
+
 async function withApi(db: ClientConfig, version: Version, f: Fixtures,
                        run?: (api: Client) => Promise<void>, permitted = new Set([control, corrected])) {
-  const dist = version === 7 ? process.env.DL_OLD_DIST : join(import.meta.dirname, '..')
-  assert.ok(dist && isAbsolute(dist))
   const { listen }: typeof import('../src/api/server.js') =
-    await import(pathToFileURL(join(dist, 'src/api/server.js')).href)
+    await import(pathToFileURL(join(legacyDist(version), 'src/api/server.js')).href)
   const base = f.readOptions(process.env.DL_TMP!)
   const read: ReadOptions = { root: base.root, resolve: async (credential, repoId) => ({
     ...await base.resolve(credential, repoId), pr: pr => permitted.has(pr) ? 'full' : undefined,
@@ -73,9 +78,9 @@ async function withApi(db: ClientConfig, version: Version, f: Fixtures,
   } finally { await api.stop() }
 }
 
-export async function rejectApi(db: ClientConfig, version: Version) {
+export async function rejectApi(db: ClientConfig, version: Version, installed: Version | 9) {
   await assert.rejects(withApi(db, version, new Fixtures()),
-    version === 7 ? /Migration history mismatch/ : /Migration required/)
+    version < installed ? /Migration history mismatch/ : /Migration required/)
 }
 
 const paths = (r: Receipt) => ['receipts/' + r.receipt_id, 'receipts?command_id=' + r.command_id]

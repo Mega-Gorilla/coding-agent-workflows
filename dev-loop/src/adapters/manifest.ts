@@ -47,5 +47,11 @@ export const manifest = [
     "name": "008-assignments.sql",
     "sha256": "ce972ba0261e633af0b6f0921304496aa2f93ff3aa0a788ae6a43832b6284427",
     "structure": "842a55cf2c6c21d1598e4da3efb3f1c1f012512786806425084a0a1e740f5a10"
+  },
+  {
+    "version": 9,
+    "name": "009-preview.sql",
+    "sha256": "3fb61c8036931c7ca081d2f41d7b87a0da448546a13af937077c0864b43df2fe",
+    "structure": "ee718e5b544667a9279d5b099eed6e6ff37e4d1bcc1ec4661db41b54e8c250d8"
   }
 ]
