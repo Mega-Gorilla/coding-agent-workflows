@@ -5,7 +5,7 @@ import { Type, type Static } from 'typebox'
 import { Value } from 'typebox/value'
 import { Id, PositiveInt, strict } from '../contracts/index.js'
 import { Uuid } from '../contracts/browse.js'
-import { PreviewResult, previewFiles, previewLimits, validPreviewResult, type PreviewFile } from '../contracts/preview.js'
+import { PreviewResult, PreviewTargetChanged, previewFiles, previewLimits, validPreviewResult, type PreviewFile } from '../contracts/preview.js'
 import { atomic, checkPreviewAccess, checkRestore, digest, Fault } from './common.js'
 import { PlanDraft, PlanReview, validPlanResult } from '../contracts/preview-plan.js'
 import { PlanStep, sameInput, slot, transition, version, type Next } from './preview-flow.js'
@@ -142,7 +142,8 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
 
   const planning = !!source.planRevision
   async function currentRevision() {
-    const value = await source.planRevision?.().catch(() => undefined)
+    const value = await source.planRevision?.().catch(error => error instanceof PreviewTargetChanged ? error : undefined)
+    if (value instanceof PreviewTargetChanged) return null
     if (!Value.Check(hash, value)) throw new Fault(403, 'forbidden')
     revision = value
     return value
@@ -214,6 +215,7 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
   async function next(previous: string | null, expected?: string) {
     if (previous !== null && !Value.Check(Uuid, previous)) throw new Fault(400, 'invalid_input')
     const rev = await currentRevision()
+    if (rev === null) throw new Fault(403, 'forbidden')
     if (expected !== undefined && expected !== slot(restoreId, launcher, previous)) throw new Fault(409, 'conflict')
     return transaction(db => resolveStep(db, previous, rev, expected ? 'verify' : 'inspect'))
   }
@@ -270,6 +272,7 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
       const rev = await currentRevision()
       return transaction(async db => {
         const row = await read(db, id, action.op === 'lookup')
+        if (rev === null && row.status !== 'pending' && row.status !== 'unknown') throw new Fault(403, 'forbidden')
         const fresh = !row.invalidated && row.request.revision === rev
         const historical = !fresh || await occupied(db, slot(restoreId, launcher, row.run_id))
         if (fresh && row.status === 'completed') await verifyStep(db, row.request_id, row.request, 'verify')

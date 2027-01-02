@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import type { TestContext } from 'node:test'
 import { listenPreview } from '../src/api/preview.js'
 import { planDisplay } from '../src/cli/preview-plan.js'
+import { revision } from '../src/cli/preview-target.js'
+import { snapshot } from './preview-target.js'
 import { previewFiles, type PreviewTarget } from '../src/contracts/preview.js'
 import type { PlanDraft, PlanReview } from '../src/contracts/preview-plan.js'
 import { digest } from '../src/operations/common.js'
@@ -19,7 +21,8 @@ const review = ({ step: { context } }: Next, target: PreviewTarget) =>
 // One synthetic target, independent launchers for each possible ending.
 export async function previewFlow(pg: Cluster, t: TestContext) {
   const baseline = await pg.withAdmin(allRows)
-  const base = approval(), listeners: Api[] = []
+  const meta = snapshot()
+  const base = { ...approval(), revision: revision(meta, '') }, listeners: Api[] = []
   let input = base, readable = true
   function allow(plan: PlanStep, { questionId, sourceId, permitId } = approval()) {
     input = { ...base, questionId, sourceId, permitId, plan, inputDigest: digest(plan.context) }
@@ -31,7 +34,7 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
       bodyDigest: runId => digest({ runId, input }),
       planRevision: legacy ? undefined : async () => {
         if (!readable) throw new Error('access revoked')
-        return base.revision
+        return revision(meta, '')
       },
     })
     listeners.push(api)
@@ -84,6 +87,11 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     assert.equal(approved.verdict, 'approved')
     const shown = planDisplay(await direct.show(approved.runId))
     assert.deepEqual(shown.draftUsage, { elapsedMs: 123, totalTokens: 42, separateThread: true })
+    const issue98 = meta.data.repository.issue98
+    const version = issue98.version
+    issue98.version = digest({ update: 1 })
+    await assert.rejects(direct.show(approved.runId), { status: 403 })
+    issue98.version = version
     await assert.rejects(direct.next(approved.runId), conflict)
     // Change the restore generation while the lookup is waiting on this exact row.
     await pg.withAdmin(async db => {
@@ -184,6 +192,19 @@ export async function previewFlow(pg: Cluster, t: TestContext) {
     assert.equal(held.request, undefined)
     await assert.rejects(restarted.beforeTurn(held.runId), conflict)
     await assert.rejects(restarted.next(held.runId), conflict)
+    issue98.version = digest({ update: 2 })
+    const limited = await restarted.lookup(pending.requestId)
+    assert.deepEqual(limited, { runId: held.runId, requestId: pending.requestId, state: 'pending',
+      reason: 'completion_unconfirmed', historical: true })
+    assert.deepEqual(await restarted.show(held.runId), limited)
+    assert.match(planDisplay(limited).next, /再送しない/)
+    await assert.rejects(restarted.next(null), { status: 403 })
+    meta.data.repository.viewerPermission = 'READ'
+    await assert.rejects(restarted.lookup(pending.requestId), { status: 403 })
+    meta.data.repository.viewerPermission = 'WRITE'
+    await restore('restored')
+    try { await assert.rejects(restarted.show(held.runId), conflict) }
+    finally { await restore('initial') }
     assert.deepEqual(await pg.withAdmin(allRows), before)
     delete baseline.preview_runs
     delete before.preview_runs

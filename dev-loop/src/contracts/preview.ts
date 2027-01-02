@@ -15,6 +15,9 @@ export function requirePreview(ok: unknown): asserts ok {
   if (!ok) throw new Error('Preview evidence unavailable')
 }
 
+// Only after verifying the reader and repository. Never a launch permission.
+export class PreviewTargetChanged extends Error {}
+
 const path = Type.String({ minLength: 1, maxLength: 256 })
 export const previewNote = Type.String({ minLength: 1, maxLength: 512 })
 export const previewDigest = Type.String({ pattern: '^[0-9a-f]{64}$' })

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
-import { previewFiles, previewLimits, requirePreview } from '../contracts/preview.js'
+import { PreviewTargetChanged, previewFiles, previewLimits, requirePreview } from '../contracts/preview.js'
 import { planSources } from '../contracts/preview-plan.js'
 import { digest } from '../operations/common.js'
 
@@ -135,20 +135,31 @@ export function summarize<T extends Document>({ title, body, comments, ...fields
   return { ...fields, version: sha256(parts.join('\0')) }
 }
 
-export function revision(meta: Metadata, local: string) {
+function requireReader(meta: Metadata<unknown>) {
   const { repository: repo, viewer } = meta.data
   const pr = repo.pullRequest
-  const { repository, branch, head, files } = fixture
-  requirePreview(!meta.errors && viewer.id === 'MDQ6VXNlcjQ1NTMwOTE2' && repo.databaseId === repository &&
-    ['WRITE','MAINTAIN','ADMIN'].includes(repo.viewerPermission))
+  requirePreview(!meta.errors && viewer.id === 'MDQ6VXNlcjQ1NTMwOTE2' && repo.databaseId === fixture.repository &&
+    ['WRITE','MAINTAIN','ADMIN'].includes(repo.viewerPermission) &&
+    pr.id === audited.pullRequest.id && pr.number === fixture.pr &&
+    pr.baseRepository.databaseId === fixture.repository && pr.headRepository.databaseId === fixture.repository)
+}
+
+function requireCurrent(ok: boolean) {
+  if (!ok) throw new PreviewTargetChanged()
+}
+
+export function revision(meta: Metadata, local: string) {
+  requireReader(meta)
+  const repo = meta.data.repository, pr = repo.pullRequest
+  const { branch, head, files } = fixture
   for (const key of ['issue81', 'issue98', 'issue108', 'pullRequest'] as const) {
     const record = repo[key]
-    requirePreview(record.id === audited[key].id && record.version === audited[key].version &&
-      record.state === 'OPEN' && typeof record.updatedAt === 'string' && Number.isFinite(Date.parse(record.updatedAt)))
+    requirePreview(record.id === audited[key].id && typeof record.updatedAt === 'string' &&
+      Number.isFinite(Date.parse(record.updatedAt)) && typeof record.version === 'string')
+    requireCurrent(record.version === audited[key].version && record.state === 'OPEN')
   }
-  requirePreview(pr.number === fixture.pr && pr.isDraft === true &&
+  requireCurrent(pr.isDraft === true &&
     pr.reviews.totalCount === 0 && pr.reviewThreads.totalCount === 0 &&
-    pr.baseRepository.databaseId === repository && pr.headRepository.databaseId === repository &&
     pr.headRefName === branch && pr.headRefOid === head && pr.baseRefName === 'dev-loop' &&
     pr.headRef.target.oid === head && repo.head.target.oid === head &&
     pr.baseRef.target.oid === repo.base.target.oid && /^[0-9a-f]{40}$/.test(repo.base.target.oid) &&
@@ -164,7 +175,9 @@ async function observe(root: string): Promise<{ meta: Metadata, local: string }>
     { windowsHide: true, timeout: 15_000, cwd: root, maxBuffer: 512 * 1024 })
   const response: Metadata<Document> = JSON.parse(stdout)
   const { viewer, repository: repo } = response.data
-  requirePreview(!response.errors && spec.every(line => repo.pullRequest.body.includes(line)))
+  requireReader(response)
+  requireCurrent(spec.every(line => repo.pullRequest.body.includes(line)) &&
+    [repo.issue81, repo.issue98, repo.issue108, repo.pullRequest].every(doc => !doc.comments.pageInfo.hasNextPage))
   const meta = { data: { viewer, repository: { ...repo,
     issue81: summarize(repo.issue81), issue98: summarize(repo.issue98), issue108: summarize(repo.issue108),
     pullRequest: summarize(repo.pullRequest),
@@ -189,7 +202,7 @@ export async function inspectTarget(root: string, dir: string, read = observe) {
   // Eligibility is separate from the shared observation. A-1 being out of
   // scope must not turn a valid A-2a generation into an unknown observation.
   const { base, baseRefOid, mergeBase } = target
-  requirePreview(baseRefOid === base || (baseRefOid === fixture.base && base === after150 && mergeBase === fixture.base))
+  requireCurrent(baseRefOid === base || (baseRefOid === fixture.base && base === after150 && mergeBase === fixture.base))
   return { ...target, revision: version, a1: base === fixture.base }
 }
 
