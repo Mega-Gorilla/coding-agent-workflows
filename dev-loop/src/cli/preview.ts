@@ -36,12 +36,13 @@ export function describe(input: Input, revision: string, restoreId: string, chat
 }
 
 // A-1 can still look up the receipt after a verified change, without material
-// for a new run. All other observation failures must stop before opening the API.
+// for a new run. Deny all other failures on both the initial and in-API checks.
 export async function singleTarget(mode: string, observe: () => Promise<Observation>) {
   try { return await observe() }
   catch (error) {
-    if ((mode === 'lookup' || mode === 'show') && error instanceof PreviewTargetChanged) return undefined
-    throw error
+    if (mode !== 'lookup' && mode !== 'show') throw error
+    if (error instanceof PreviewTargetChanged) return undefined
+    throw new Fault(403, 'forbidden')
   }
 }
 
@@ -156,8 +157,8 @@ async function main(args: string[]) {
   const initial = await singleTarget(mode, observe)
   const input = initial && material(initial.mergeBase, initial.patch)
   const current = async () => {
-    const target = await observe()
-    requirePreview(target.a1)
+    const target = await singleTarget(mode, observe)
+    requirePreview(target?.a1)
     return target.revision
   }
   if (mode === 'inspect') {

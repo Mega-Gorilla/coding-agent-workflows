@@ -122,14 +122,18 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
     }, verify)
   }
 
-  async function observe(track = true) {
+  async function observe(action?: Action) {
     try {
       const value = structuredClone(await source.current())
       if (Value.Check(request, value) && validRequest(value)) {
-        if (track) revision = value.revision
+        if (action?.op !== 'finish' || action.outcome.state === 'completed') revision = value.revision
         return value
       }
-    } catch { /* Never include an upstream exception or credential in the response. */ }
+    } catch (error) {
+      // A denied read cannot fall back to a stale receipt. Never forward upstream details.
+      if ((action?.op === 'lookup' || action?.op === 'show') && error instanceof Fault && error.status === 403)
+        throw new Fault(403, 'forbidden')
+    }
   }
 
   // The approved template has a fixed placeholder. Only the reservation knows
@@ -295,7 +299,7 @@ export function previewOperations(pool: Pool, source: PreviewSource, available: 
       if (!Value.Check(recovery, proof) || proof.runId !== id || proof.restoreId !== restoreId)
         throw new Fault(403, 'forbidden')
     }
-    const current = manual ? undefined : await observe(action.op !== 'finish' || action.outcome.state === 'completed')
+    const current = manual ? undefined : await observe(action)
     const answer = await transaction(async db => {
       const row = await read(db, id, action.op === 'lookup')
       if ('reservation' in action && (row.request_id !== action.reservation.requestId ||

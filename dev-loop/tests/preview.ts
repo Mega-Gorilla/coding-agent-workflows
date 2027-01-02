@@ -9,7 +9,7 @@ import { codexReview } from '../src/adapters/codex-review.js'
 import { migrate } from '../src/adapters/migrations.js'
 import { review, reviewSettings } from '../src/adapters/preview-model.js'
 import { ownerReply } from './preview-owner.js'
-import { fixture, matchesObservation, material, revision, readMaterial, observedVersion } from '../src/cli/preview-target.js'
+import { fixture, inspectTarget, matchesObservation, material, revision, readMaterial, observedVersion } from '../src/cli/preview-target.js'
 import { describe, previewSource, readStation, runPreview, singleTarget } from '../src/cli/preview.js'
 import { cluster } from './postgres.js'
 import { previewDb } from './preview-db.js'
@@ -19,7 +19,8 @@ import { mockReviewServer } from './preview-wire.js'
 
 // Run manually with the two fixture commits fetched. No gh, login or model in this exercise.
 test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', async t => {
-  const input = await readMaterial(fileURLToPath(new URL('../../../', import.meta.url)))
+  const root = fileURLToPath(new URL('../../../', import.meta.url))
+  const input = await readMaterial(root)
   const { files, head, base } = fixture
   const data = JSON.parse(input.prompt(randomUUID()).split('\n').at(-1)!)
   assert.throws(() => material(head, data.patch))
@@ -152,7 +153,7 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
         if (revoke === 'station') {
           const issue = meta.data.repository.issue98, saved = issue.version
           issue.version = '0'.repeat(64)
-          const observe = async () => { await inspect(); return assert.fail('changed issue') }
+          const observe = () => inspectTarget(root, dir, async () => ({ meta, local: '' }))
           const target = await singleTarget('lookup', observe)
           assert.equal(target, undefined)
           await assert.rejects(singleTarget('run', observe))
@@ -164,9 +165,17 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
             assert.deepEqual(await lookup.show(pending.runId), receipt)
             await assert.rejects(lookup.start(id), { status: 403 })
           } finally { await lookup.stop() }
-          meta.data.repository.viewerPermission = 'READ'
-          await assert.rejects(singleTarget('show', observe))
-          meta.data.repository.viewerPermission = 'WRITE'
+          // The issue or reader can also change between the CLI and the API checks.
+          const recheck = await listenPreview(pg.preview, previewSource(input, chat, 'initial',
+            async () => (await singleTarget('show', observe))?.revision ?? '',
+            async () => bound, v => matchesObservation(dir, v), stillCurrent))
+          try {
+            meta.data.repository.viewerPermission = 'READ'
+            await assert.rejects(singleTarget('show', observe), { status: 403 })
+            await assert.rejects(recheck.lookup(id), { status: 403 })
+            meta.data.repository.viewerPermission = 'WRITE'
+            assert.equal((await recheck.show(pending.runId)).state, 'pending')
+          } finally { await recheck.stop() }
           issue.version = saved
         }
         await race.finish(pending.runId, { state: 'stopped', reason: 'not_sent' })
