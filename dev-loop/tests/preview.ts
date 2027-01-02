@@ -13,23 +13,18 @@ import { fixture, matchesObservation, material, revision, readMaterial, observed
 import { describe, previewSource, readStation, runPreview } from '../src/cli/preview.js'
 import { cluster } from './postgres.js'
 import { previewDb } from './preview-db.js'
+import { previewFlow } from './preview-flow.js'
+import { snapshot } from './preview-target.js'
 import { mockReviewServer } from './preview-wire.js'
 
 // Run manually with the two fixture commits fetched. No gh, login or model in this exercise.
 test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', async t => {
   const input = await readMaterial(fileURLToPath(new URL('../../../', import.meta.url)))
-  const { files, head, base, repository, branch } = fixture
+  const { files, head, base } = fixture
   const data = JSON.parse(input.prompt(randomUUID()).split('\n').at(-1)!)
   assert.throws(() => material(head, data.patch))
   assert.throws(() => material(base, data.patch.slice(0, -1)))
-  const issue = { id: 'fixture', state: 'OPEN', updatedAt: '2027-01-01T00:00:00Z' }
-  const repo = { databaseId: repository }
-  const pr = { ...issue, number: 149, isDraft: true, baseRefName: 'dev-loop', headRefName: branch,
-    baseRepository: repo, headRepository: repo, headRefOid: head, baseRefOid: base, body: data.spec.join('\n'),
-    changedFiles: 2, comments: { totalCount: 0 }, files: { nodes: files.map(f =>
-      ({ path: f.path, additions: f.maxLine, deletions: 0, changeType: 'ADDED' })), pageInfo: { hasNextPage: false } } }
-  const meta = { data: { viewer: { id: 'owner' }, repository: { ...repo, issue81: issue, issue98: issue,
-    viewerPermission: 'WRITE', pullRequest: pr } } }
+  const meta = snapshot(), pr = meta.data.repository.pullRequest
   const initial = revision(meta, '')
   const dir = await mkdtemp(join(process.env.DL_TMP!, 'preview-source-'))
   t.after(() => rm(dir, { recursive: true }))
@@ -158,5 +153,6 @@ test('P1/P3: pin #149, confirm through a mock chat and replay only by lookup', a
       }
       assert.equal(sends, 0)
     } finally { await race.stop() }
+    await previewFlow(pg, t)
   } finally { await pg.close() }
 })

@@ -16,16 +16,16 @@ export function requirePreview(ok: unknown): asserts ok {
 }
 
 const path = Type.String({ minLength: 1, maxLength: 256 })
-const note = Type.String({ minLength: 1, maxLength: 512 })
-const digest = Type.String({ pattern: '^[0-9a-f]{64}$' })
+export const previewNote = Type.String({ minLength: 1, maxLength: 512 })
+export const previewDigest = Type.String({ pattern: '^[0-9a-f]{64}$' })
 export const PreviewResult = strict({
-  runId: Uuid, inputDigest: digest,
+  runId: Uuid, inputDigest: previewDigest,
   files: Type.Array(strict({
     path, status: Type.Enum(['checked', 'unchecked'] as const, { type: 'string' }),
     reason: Type.String({ maxLength: 512 }),
   }), { minItems: 2, maxItems: 2 }),
-  findings: Type.Array(strict({ path, line: PositiveInt, observation: note, impact: note }), { maxItems: 20 }),
-  unchecked: Type.Array(note, { maxItems: 20 }),
+  findings: Type.Array(strict({ path, line: PositiveInt, observation: previewNote, impact: previewNote }), { maxItems: 20 }),
+  unchecked: Type.Array(previewNote, { maxItems: 20 }),
 })
 export type PreviewResult = Static<typeof PreviewResult>
 
@@ -33,18 +33,22 @@ export type PreviewResult = Static<typeof PreviewResult>
 // Reject common credential and transcript markers even in otherwise valid summaries.
 const credential = /bearer\s|gh[pousr]_|github_pat_|sk-|private key|(?:token|secret|password|api[_-]?key)["'\s]*[:=]|:\/\//i
 const transcript = /[\p{C}\p{Zl}\p{Zp}]|(?:stdout|stderr|authorization|cookie|jsonrpc)["'\s]*:|diff --git|@@ -\d/iu
-function summary(text: string) {
+export function summary(text: string) {
   return text.trim().length > 0 && !credential.test(text) && !transcript.test(text)
 }
 
 export function validPreviewTarget({ runId, inputDigest, files }: PreviewTarget) {
-  return Value.Check(Uuid, runId) && Value.Check(digest, inputDigest) && files.length === 2 &&
+  return Value.Check(Uuid, runId) && Value.Check(previewDigest, inputDigest) && files.length === 2 &&
     files[0].path !== files[1].path && files.every(f => Value.Check(path, f.path) && Value.Check(PositiveInt, f.maxLine))
 }
 
+export function matchesPreview(value: Pick<PreviewTarget, 'runId' | 'inputDigest'>, target: PreviewTarget) {
+  return validPreviewTarget(target) && value.runId === target.runId && value.inputDigest === target.inputDigest &&
+    Buffer.byteLength(JSON.stringify(value)) <= previewLimits.output
+}
+
 export function validPreviewResult(value: unknown, target: PreviewTarget): value is PreviewResult {
-  if (!validPreviewTarget(target) || !Value.Check(PreviewResult, value) || value.runId !== target.runId ||
-      value.inputDigest !== target.inputDigest || Buffer.byteLength(JSON.stringify(value)) > previewLimits.output) return false
+  if (!Value.Check(PreviewResult, value) || !matchesPreview(value, target)) return false
   const checked = new Set<string>()
   for (const file of target.files) {
     const entry = value.files.find(f => f.path === file.path)

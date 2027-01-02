@@ -4,7 +4,9 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { codexReview, PreviewWireError, type ReviewOptions } from '../src/adapters/codex-review.js'
 import { afterClose, includedOnly } from '../src/adapters/preview-model.js'
-import { PreviewResult, previewLimits, validPreviewResult } from '../src/contracts/preview.js'
+import { PreviewResult, previewFiles, previewLimits, validPreviewResult } from '../src/contracts/preview.js'
+import { PlanDraft, PlanReview, type PlanContext } from '../src/contracts/preview-plan.js'
+import { sampleDraft, sampleReview } from './preview-output.js'
 
 const runId = '00000000-0000-0000-0000-000000000001', inputDigest = 'a'.repeat(64)
 const target = { runId, inputDigest, files: [{ path: 'one.ts', maxLine: 4 }, { path: 'two.ts', maxLine: 2 }] }
@@ -37,18 +39,21 @@ const updated = { method: 'thread/settings/updated', params: { threadId, threadS
 const line = (value: object) => JSON.stringify(value) + '\n'
 
 export function mockReviewServer(options: Pick<ReviewOptions,
-    'cwd' | 'codexHome' | 'cliVersion' | 'model' | 'modelProvider' | 'effort'>, reply: (prompt: string) => PreviewResult) {
+    'cwd' | 'codexHome' | 'cliVersion' | 'model' | 'modelProvider' | 'effort'> & { threadId?: string },
+    reply: (prompt: string) => PreviewResult | PlanDraft | PlanReview) {
   const stdin = new PassThrough(), stdout = new PassThrough()
   const { cwd, codexHome, cliVersion, model, modelProvider, effort } = options
+  const assigned = options.threadId ?? threadId
   stdin.on('data', chunk => {
     const { id, method, params } = JSON.parse(chunk.toString())
     if (method === 'initialize') stdout.write(line({ id, result: { ...initialized.result, codexHome } }))
     else if (method === 'thread/start') stdout.write(line({ id, result: {
-      ...settings, cwd, model, modelProvider, reasoningEffort: effort, thread: { ...thread, cwd, modelProvider, cliVersion },
+      ...settings, cwd, model, modelProvider, reasoningEffort: effort, thread: { ...thread, id: assigned, cwd, modelProvider, cliVersion },
     } }))
     else if (method === 'turn/start') {
       const text = JSON.stringify(reply(params.input[0].text))
-      stdout.write([item({ text }), done, { ...ack, id }].map(line).join(''))
+      const messages = [item({ text }), done].map(m => ({ ...m, params: { ...m.params, threadId: assigned } }))
+      stdout.write([...messages, { ...ack, id }].map(line).join(''))
     }
   })
   stdin.on('finish', () => stdout.end())
@@ -111,6 +116,46 @@ test('P4: one read-only turn, only the final item and its matching terminal even
   io.send(ack, final, done)
   io.stdout.end()
   assert.equal((await io.review).totalTokens, null)
+})
+
+test('T4: choose the schema before sending, require an independent plan review and normal exit', async () => {
+  const planRunId = '00000000-0000-4000-8000-000000000003', planDigest = 'c'.repeat(64)
+  const files = previewFiles, author = { runId: planRunId, inputDigest, files }
+  const draft: PlanContext = { kind: 'draft', planRunId: null, planDigest: null, priorThread: null, open: [] }
+  const first = open({ ...author, prompt: prompt.replace(runId, planRunId), plan: draft })
+  await first.start()
+  assert.deepEqual((first.writes[3].params as { outputSchema: object }).outputSchema, JSON.parse(JSON.stringify(PlanDraft)))
+  first.send(ack, item({ text: JSON.stringify(sampleDraft(author)) }), done)
+  first.stdout.end()
+  const previous = await first.review
+  const plan: PlanContext = { kind: 'review', planRunId, planDigest, priorThread: previous.threadId, open: [] }
+  const text = [prompt, planRunId, planDigest].join('\n')
+  for (const change of [{}, { id: 'new', parentThreadId: threadId }, { id: 'new', turns: [turn] }]) {
+    const refused = open({ prompt: text, files, plan })
+    refused.send(initialized, { id: 2, result: { ...settings, thread: { ...thread, ...change } } })
+    await refused.fails(false)
+  }
+  const unbound = open({ prompt, files, plan })
+  await unbound.fails(false)
+  const expected = sampleReview({ ...target, files }, planRunId, planDigest)
+  const options = { ...target, files, cwd, model, codexHome, modelProvider, effort, cliVersion, plan,
+    prompt: text, signal: new AbortController().signal, async beforeTurn() {} }
+  const io = mockReviewServer({ ...options, threadId: 'independent' }, () => expected)
+  const second = await codexReview(io, options)
+  assert.notEqual(second.threadId, previous.threadId)
+  assert.deepEqual(second.result, expected)
+  const outcome = { state: 'completed', ...second } as const
+  assert.deepEqual(afterClose(outcome, 0, false), outcome)
+  assert.equal(afterClose(outcome, null, false).state, 'unknown')
+  assert.equal(afterClose(outcome, 0, true).state, 'unknown')
+
+  for (const returned of [result, sampleDraft({ ...target, files }), { ...expected, sources: [] }]) {
+    const rejected = open({ files, plan: { ...plan, priorThread: 'different' }, prompt: text })
+    await rejected.start()
+    assert.deepEqual((rejected.writes[3].params as { outputSchema: object }).outputSchema, JSON.parse(JSON.stringify(PlanReview)))
+    rejected.send(ack, item({ text: JSON.stringify(returned) }), done)
+    await rejected.fails(true)
+  }
 })
 
 const config = { config: {
@@ -215,6 +260,7 @@ test('P4: reject unexpected identities, operations, errors and replies before or
     [ack, item({ phase: 'partial_answer' }), done], [ack, delta, done], [ack, done, final],
     [ack, item({ text: '{bad' }), done], [ack, item({ text: ' '.repeat(previewLimits.output) + agent.text }), done],
     [ack, final, final, done], [ack, final, done, final], [ack, final, done, done],
+    [ack, final, { ...done, params: { threadId, turn: { ...done.params.turn, items: [agent, agent] } } }],
     [final, done], [ack, final],
   ]) {
     const io = open()

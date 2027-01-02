@@ -35,7 +35,7 @@ async function loseCommit(operation: () => Promise<unknown>) {
   try { await assert.rejects(operation, { status: 503 }) } finally { failure.mock.restore() }
 }
 
-async function loseResponse(status: 200 | 201, operation: () => Promise<unknown>) {
+export async function loseResponse(status: 200 | 201, operation: () => Promise<unknown>) {
   const end = ServerResponse.prototype.end
   let dropped = false
   const failure = mock.method(ServerResponse.prototype, 'end', function (this: ServerResponse, ...args: unknown[]) {
@@ -109,7 +109,8 @@ export async function previewDb(pg: Cluster) {
     assert.equal((await restarted.start('same')).status, 200)
     await assert.rejects(restarted.start('new-request-same-answer'), conflict)
     await assert.rejects(restarted.beforeTurn(runId), conflict)
-    assert.equal((await restarted.show(runId)).result?.files.length, 2)
+    const saved = (await restarted.show(runId)).result
+    assert.ok(saved && 'files' in saved && saved.files.length === 2)
     input = { ...original, base: 'd'.repeat(40) }
     assert.equal((await restarted.show(runId)).state, 'stale')
     await restarted.stop()
